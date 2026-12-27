@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,15 +89,18 @@ func RefreshInbound(id int) error {
 	if err := database.GetDB().First(&inbound, id).Error; err != nil {
 		return err
 	}
-	if !IsVirtualInboundProtocol(inbound.Protocol) || !inbound.Enable {
+	if !IsVirtualInboundProtocol(inbound.Protocol) || inbound.NodeID != nil || !inbound.Enable {
 		return nil
 	}
 	return reconcileInbound(&inbound)
 }
 
 var (
-	virtualInboundRunning = func(id int) bool { return InboundStatus(id).Running }
-	restartVirtualInbound = RestartInbound
+	virtualInboundRunning  = func(id int) bool { return InboundStatus(id).Running }
+	restartVirtualInbound  = RestartInbound
+	startVirtualInbound    = StartInbound
+	stopVirtualInbound     = StopInbound
+	virtualStopWaitTimeout = 5 * time.Second
 )
 
 // ReconcileInbound rewrites credentials and kills removed or rotated OpenVPN sessions.
@@ -112,7 +116,7 @@ func ReconcileInbound(id int, forceKickEmails ...string) error {
 }
 
 func reconcileInbound(inbound *model.Inbound, forceKickEmails ...string) error {
-	if inbound == nil || !IsVirtualInboundProtocol(inbound.Protocol) || !inbound.Enable {
+	if inbound == nil || !IsVirtualInboundProtocol(inbound.Protocol) || inbound.NodeID != nil || !inbound.Enable {
 		return nil
 	}
 	dir := inboundDir(inbound.Id)
@@ -178,12 +182,26 @@ func SyncEnabledInbounds() {
 		return
 	}
 	var rows []model.Inbound
-	if err := database.GetDB().Where("enable = ? AND protocol = ?", true, model.OpenVPN).Find(&rows).Error; err != nil {
-		logger.Warning("OpenVPN credential reconcile:", err)
+	if err := database.GetDB().Where("protocol = ? AND node_id IS NULL", model.OpenVPN).Order("id").Find(&rows).Error; err != nil {
+		logger.Warning("OpenVPN sync:", err)
 		return
 	}
 	for i := range rows {
 		inbound := &rows[i]
+		if !inbound.Enable {
+			if virtualInboundRunning(inbound.Id) {
+				if err := stopVirtualInbound(inbound.Id); err != nil {
+					logger.Warningf("OpenVPN stop inbound %d: %v", inbound.Id, err)
+				}
+			}
+			continue
+		}
+		if !virtualInboundRunning(inbound.Id) {
+			if err := startVirtualInbound(inbound); err != nil {
+				logger.Warningf("OpenVPN start inbound %d: %v", inbound.Id, err)
+				continue
+			}
+		}
 		clients, err := activeInboundClients(inbound.Id)
 		if err != nil {
 			logger.Warningf("OpenVPN reconcile inbound %d: %v", inbound.Id, err)
@@ -251,22 +269,30 @@ func StartInbound(inbound *model.Inbound) error {
 
 // StopInbound terminates the tunnel daemon and withdraws its network rules.
 func StopInbound(id int) error {
-	return errors.Join(manager.Stop(id), RemoveNetworkRules(id))
+	stopErr := stopVirtualDaemon(id)
+	return errors.Join(stopErr, RemoveNetworkRules(id))
 }
 
 // RestartInbound stops the daemon and starts it again from the current settings.
 func RestartInbound(inbound *model.Inbound) error {
-	if err := manager.Stop(inbound.Id); err != nil {
+	if err := stopVirtualDaemon(inbound.Id); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for manager.Status(inbound.Id).Running && time.Now().Before(deadline) {
+	return StartInbound(inbound)
+}
+
+// stopVirtualDaemon terminates one daemon and waits for the process to exit.
+func stopVirtualDaemon(id int) error {
+	stopErr := manager.Stop(id)
+	deadline := time.Now().Add(virtualStopWaitTimeout)
+	for virtualInboundRunning(id) && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
-	if manager.Status(inbound.Id).Running {
-		return errors.New("tunnel did not stop in time")
+	var waitErr error
+	if virtualInboundRunning(id) {
+		waitErr = errors.New("tunnel did not stop in time")
 	}
-	return StartInbound(inbound)
+	return errors.Join(stopErr, waitErr)
 }
 
 // InboundStatus returns the live daemon state.
@@ -277,20 +303,18 @@ func InboundLogs(id int) string { return manager.Logs(id) }
 
 // CleanupInbound stops the daemon and removes its generated files.
 func CleanupInbound(id int) {
-	_ = manager.Stop(id)
-	deadline := time.Now().Add(3 * time.Second)
-	for manager.Status(id).Running && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-	}
+	_ = stopVirtualDaemon(id)
 	_ = RemoveNetworkRules(id)
 	_ = os.RemoveAll(inboundDir(id))
+	_ = DeleteStoredPKI(id)
 }
 
 // RemoveInboundFiles handles a protocol switch to a non-tunnel protocol.
 func RemoveInboundFiles(id int) {
-	_ = manager.Stop(id)
+	_ = stopVirtualDaemon(id)
 	_ = RemoveNetworkRules(id)
 	_ = os.RemoveAll(inboundDir(id))
+	_ = DeleteStoredPKI(id)
 }
 
 // StartEnabledInbounds launches every enabled virtual tunnel after the panel boots.
@@ -299,13 +323,16 @@ func StartEnabledInbounds() {
 		return
 	}
 	inbounds := []model.Inbound{}
-	err := database.GetDB().Where("enable = ? AND protocol = ?", true, model.OpenVPN).Find(&inbounds).Error
+	err := database.GetDB().Where("enable = ? AND protocol = ? AND node_id IS NULL", true, model.OpenVPN).Find(&inbounds).Error
 	if err != nil {
 		logger.Warning("virtual tunnel autostart:", err)
 		return
 	}
 	for i := range inbounds {
-		if err := StartInbound(&inbounds[i]); err != nil {
+		if virtualInboundRunning(inbounds[i].Id) {
+			continue
+		}
+		if err := startVirtualInbound(&inbounds[i]); err != nil {
 			logger.Warningf("virtual tunnel %q startup: %v", inbounds[i].Tag, err)
 		}
 	}
@@ -313,11 +340,51 @@ func StartEnabledInbounds() {
 
 // ValidateInbound performs the cheap checks before persisting an inbound.
 func ValidateInbound(inbound *model.Inbound) error {
+	if inbound == nil {
+		return errors.New("inbound is nil")
+	}
 	if !IsVirtualInboundProtocol(inbound.Protocol) {
 		return errors.New("not a virtual tunnel protocol")
 	}
+	if inbound.NodeID != nil {
+		return fmt.Errorf("%s inbounds cannot be assigned to a node", inbound.Protocol)
+	}
 	if inbound.Port < 1 || inbound.Port > 65535 {
 		return errors.New("port must be between 1 and 65535")
+	}
+	return validateInboundPoolUnique(inbound)
+}
+
+// validateInboundPoolUnique refuses a pool that overlaps another OpenVPN inbound's pool.
+func validateInboundPoolUnique(inbound *model.Inbound) error {
+	db := database.GetDB()
+	if db == nil {
+		return nil
+	}
+	cidr, err := virtualPoolCIDR(inbound)
+	if err != nil {
+		return err
+	}
+	_, poolNet, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return err
+	}
+	var others []model.Inbound
+	if err := db.Select("id", "settings").Where("protocol = ? AND id <> ?", model.OpenVPN, inbound.Id).Order("id").Find(&others).Error; err != nil {
+		return err
+	}
+	for i := range others {
+		otherCIDR, err := virtualPoolCIDR(&others[i])
+		if err != nil {
+			continue
+		}
+		_, otherNet, err := net.ParseCIDR(otherCIDR)
+		if err != nil {
+			continue
+		}
+		if poolNet.Contains(otherNet.IP) || otherNet.Contains(poolNet.IP) {
+			return fmt.Errorf("IPv4 pool %s overlaps the pool of inbound %d", poolNet.String(), others[i].Id)
+		}
 	}
 	return nil
 }

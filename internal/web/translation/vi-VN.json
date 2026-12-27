@@ -1037,6 +1037,7 @@
       "client": "Khách hàng",
       "enabled": "Đã bật",
       "remaining": "Còn lại",
+      "expires": "Hết hạn",
       "attachedInbounds": "Inbound đã gắn",
       "selectInbound": "Chọn một hoặc nhiều inbound",
       "selectAllInbounds": "Chọn tất cả",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "Thời hạn",
-      "speed": "Tốc độ"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "Tên",
@@ -1954,6 +1953,10 @@
       "subHwidManualImportOnPageDesc": "Với gói đăng ký có giới hạn HWID, trang đăng ký vẫn hiển thị các cấu hình MTProto, WireGuard và AmneziaWG mà Telegram, AmneziaVPN và bộ định tuyến nhập thủ công. Bất kỳ ai mở liên kết đăng ký đều có thể sao chép chúng: các cấu hình này không gắn với thiết bị nào. Bot Telegram cũng gửi các cấu hình này cho khách hàng.",
       "subInfoNodeEnable": "Cấu hình thông tin riêng / Nút ảo",
       "subInfoNodeEnableDesc": "Khi bật, ghi chú và lưu lượng/ngày còn lại sẽ hiển thị dưới dạng cấu hình SOCKS ảo riêng ở trên cùng, và đăng ký hết hạn/hết dung lượng chỉ trả về cấu hình trạng thái.",
+      "subExpiredTemplate": "Mẫu hết hạn",
+      "subExpiredTemplateDesc": "Mẫu cho cấu hình ảo khi tài khoản đăng ký đã hết hạn.",
+      "subTrafficDepletedTemplate": "Mẫu hết dung lượng",
+      "subTrafficDepletedTemplateDesc": "Mẫu cho cấu hình ảo khi tài khoản đăng ký đã dùng hết dung lượng.",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "Khi gói đăng ký không thể kết nối nữa, danh sách cấu hình được thay bằng một thông báo trạng thái rõ ràng giải thích lý do.",
       "subPlaceholderEnable": "Bật thông báo thay thế",

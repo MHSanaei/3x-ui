@@ -1037,6 +1037,7 @@
       "client": "العميل",
       "enabled": "مفعّل",
       "remaining": "المتبقي",
+      "expires": "ينتهي",
       "attachedInbounds": "الاتصالات الواردة المرتبطة",
       "selectInbound": "حدد اتصالاً واردًا واحدًا أو أكثر",
       "selectAllInbounds": "تحديد الكل",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "المدة",
-      "speed": "السرعة"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "الاسم",
@@ -1954,6 +1953,10 @@
       "subHwidManualImportOnPageDesc": "للاشتراك الذي له حد HWID، تظل صفحة الاشتراك تعرض إعدادات MTProto وWireGuard وAmneziaWG التي يستوردها Telegram وAmneziaVPN وأجهزة التوجيه يدويًا. يمكن لأي شخص يفتح رابط الاشتراك نسخها: هذه الإعدادات غير مرتبطة بجهاز. ويرسل بوت Telegram الإعدادات نفسها إلى العميل.",
       "subInfoNodeEnable": "تكوين معلومات منفصل / عقدة وهمية",
       "subInfoNodeEnableDesc": "عند التفعيل، يتم عرض الملاحظات وحركة المرور/الأيام المتبقية كتكوين SOCKS منفصل في الأعلى، وعند انتهاء الصلاحية أو نفاد البيانات يتم إرجاع تكوين الحالة فقط.",
+      "subExpiredTemplate": "قالب انتهاء الصلاحية",
+      "subExpiredTemplateDesc": "قالب التكوين الوهمي عند انتهاء صلاحية اشتراك المستخدم.",
+      "subTrafficDepletedTemplate": "قالب نفاد البيانات",
+      "subTrafficDepletedTemplateDesc": "قالب التكوين الوهمي عند استهلاك حصة بيانات المستخدم بالكامل.",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "عندما لا يستطيع الاشتراك الاتصال بعد الآن، تُستبدل قائمة الإعدادات برسالة واضحة واحدة تشرح السبب.",
       "subPlaceholderEnable": "تفعيل رسالة البديل",

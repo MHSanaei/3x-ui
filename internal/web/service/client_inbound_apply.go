@@ -23,11 +23,23 @@ import (
 	"gorm.io/gorm"
 )
 
+// droppedClientSessionsSupportsTargetedCutoff reports whether the running core can cut this inbound's sessions.
+var droppedClientSessionsSupportsTargetedCutoff = func(inbound *model.Inbound) bool {
+	process := currentXrayProcess()
+	if !processSupportsTargetedCutoff(process) {
+		return false
+	}
+	return runningInboundSupportsTargetedCutoffForCore(process.GetConfig(), inbound.Tag, processHasBroadTargetedCutoff(process))
+}
+
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
 // client: a core before 26.12.22 drops the credential only, so the restart is queued here.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
 	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
 		xrayState.noteConfigChange()
+	}
+	if inbound != nil && inbound.NodeID == nil && droppedClientSessionsSupportsTargetedCutoff(inbound) {
+		return false
 	}
 	on := restartAfterClientRemoval()
 	if on && removalLeavesXraySessions(inbound) {

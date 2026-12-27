@@ -31,6 +31,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -55,6 +56,16 @@ type InboundService struct {
 	// ArmRestart, when set by an HTTP handler, arms pending Xray restart before a pending receipt releases waiters.
 	ArmRestart func()
 }
+
+// Virtual daemon lifecycle hooks, overridable by tests.
+var (
+	virtualTunnelValidateInbound  = virtualtunnel.ValidateInbound
+	virtualTunnelPrepareInbound   = virtualtunnel.PrepareInbound
+	virtualTunnelStartInbound     = virtualtunnel.StartInbound
+	virtualTunnelStopInbound      = virtualtunnel.StopInbound
+	virtualTunnelCleanupInbound   = virtualtunnel.CleanupInbound
+	virtualTunnelReconcileInbound = virtualtunnel.ReconcileInbound
+)
 
 func (s *InboundService) clientSyncService() *ClientService {
 	cs := s.clientService
@@ -1713,6 +1724,14 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
 	inbound.Id = 0
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		if inbound.NodeID != nil {
+			return inbound, false, common.NewErrorf("%s inbounds cannot be assigned to a node", inbound.Protocol)
+		}
+		if err := virtualTunnelValidateInbound(inbound); err != nil {
+			return inbound, false, err
+		}
+	}
 	canonicalizeSettingsUsers(inbound)
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
@@ -1777,8 +1796,10 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return inbound, false, err
 		}
 	}
-	if err := validateInboundCoreBuild(inbound, nil); err != nil {
-		return inbound, false, err
+	if !virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		if err := validateInboundCoreBuild(inbound, nil); err != nil {
+			return inbound, false, err
+		}
 	}
 	dropUnusableMixedIP(inbound)
 	if err := s.validateNodeTrafficReset(inbound, nil); err != nil {
@@ -2017,7 +2038,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		if inbound.Enable {
+		if inbound.Enable && !virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
 			if inbound.NodeID != nil {
 				markDirty = true
 			} else {
@@ -2069,6 +2090,17 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		postCommitApply()
 	}
 
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		if _, err := virtualTunnelPrepareInbound(inbound); err != nil {
+			return inbound, false, fmt.Errorf("failed to prepare tunnel: %w", err)
+		}
+		if inbound.Enable {
+			if err := virtualTunnelStartInbound(inbound); err != nil {
+				return inbound, false, fmt.Errorf("failed to start tunnel: %w", err)
+			}
+		}
+	}
+
 	// A routed mtproto inbound is not an Xray inbound itself, so the runtime
 	// push above only (re)starts the mtg sidecar. The egress SOCKS bridge lives
 	// in the generated config, so force a regen to wire it in.
@@ -2077,6 +2109,21 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 
 	return inbound, needRestart, err
+}
+
+// CheckInboundPortConflict reports a port or listener conflict for an inbound.
+func (s *InboundService) CheckInboundPortConflict(inbound *model.Inbound) error {
+	if inbound == nil {
+		return errors.New("inbound is nil")
+	}
+	conflict, err := checkPortConflictTx(database.GetDB(), inbound, inbound.Id)
+	if err != nil {
+		return err
+	}
+	if conflict != nil {
+		return common.NewError(conflict.String())
+	}
+	return nil
 }
 
 func differentInboundHosts(a, b *int) bool {
@@ -2104,9 +2151,12 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	var postCommitApply, nodePush func()
 	var ib model.Inbound
 	loadErr := db.Model(model.Inbound{}).Where("id = ?", id).First(&ib).Error
+	localVirtual := loadErr == nil && ib.NodeID == nil && virtualtunnel.IsVirtualInboundProtocol(ib.Protocol)
 	if loadErr == nil {
 		shouldPushToRuntime := ib.NodeID != nil || ib.Enable
-		if shouldPushToRuntime {
+		if localVirtual {
+			postCommitApply = func() { virtualTunnelCleanupInbound(ib.Id) }
+		} else if shouldPushToRuntime {
 			if ib.NodeID != nil {
 				rt, push, _, perr := s.nodePushPlan(&ib)
 				if perr != nil {
@@ -2169,14 +2219,14 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	if postCommitApply != nil {
 		postCommitApply()
 	}
-	if loadErr == nil && ib.NodeID == nil {
+	if loadErr == nil && ib.NodeID == nil && !localVirtual {
 		if ib.Enable && needRestart {
 			noteLocalXrayRevocation(&ib)
 		} else {
 			xrayState.noteConfigChange()
 		}
 	}
-	if loadErr == nil && ib.Tag != "" {
+	if loadErr == nil && ib.Tag != "" && !localVirtual {
 		if routingChanged, syncErr := (&XraySettingService{}).RemoveInboundTagReferences(ib.Tag); syncErr != nil {
 			logger.Warning("DelInbound: sync routing on inbound delete failed:", syncErr)
 		} else if routingChanged {
@@ -2395,6 +2445,15 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	if inbound.Enable == enable {
 		return false, nil
 	}
+	localVirtual := inbound.NodeID == nil && virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol)
+	if localVirtual && enable {
+		if err := virtualTunnelValidateInbound(inbound); err != nil {
+			return false, err
+		}
+		if _, err := virtualTunnelPrepareInbound(inbound); err != nil {
+			return false, fmt.Errorf("failed to prepare tunnel: %w", err)
+		}
+	}
 	stream := inbound.StreamSettings
 	if enable {
 		if err := validateInboundTLSCertificates(stream, inbound.NodeID == nil); err != nil {
@@ -2456,6 +2515,18 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		return false, err
 	}
 	if !changed {
+		return false, nil
+	}
+	if localVirtual {
+		inbound.Enable = enable
+		if enable {
+			if err := virtualTunnelStartInbound(inbound); err != nil {
+				_ = database.GetDB().Model(&model.Inbound{}).Where("id = ?", id).Update("enable", false).Error
+				return false, fmt.Errorf("failed to start tunnel: %w", err)
+			}
+		} else if err := virtualTunnelStopInbound(inbound.Id); err != nil {
+			return false, fmt.Errorf("failed to stop tunnel: %w", err)
+		}
 		return false, nil
 	}
 	if inbound.NodeID == nil {
@@ -2622,7 +2693,15 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	}
 	// Restore the stored NodeID before any host-scoped check so a node inbound
 	// stays scoped to its own node (the payload's nodeId is unreliable, often absent).
+	requestedNodeID := inbound.NodeID
 	inbound.NodeID = oldInbound.NodeID
+	if (virtualtunnel.IsVirtualInboundProtocol(oldInbound.Protocol) || virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol)) &&
+		oldInbound.Protocol != inbound.Protocol {
+		return inbound, false, errors.New("virtual tunnel protocol can not be changed here")
+	}
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) && (inbound.NodeID != nil || requestedNodeID != nil) {
+		return inbound, false, common.NewErrorf("%s inbounds cannot be assigned to a node", inbound.Protocol)
+	}
 	// Operator edits keep the persisted enable flag. Node pushes carry the desired flag.
 	if !s.FromNodeSync {
 		inbound.Enable = oldInbound.Enable

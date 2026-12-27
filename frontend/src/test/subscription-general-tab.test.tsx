@@ -234,7 +234,7 @@ describe('SubscriptionGeneralTab', () => {
 });
 
 describe('Placeholder tab', () => {
-  it('sits after Incy and hides the old info templates', () => {
+  it('sits after Incy and keeps the info-node templates editable', () => {
     renderWithProviders(
       <MemoryRouter initialEntries={['/settings?subscriptionTab=placeholder#subscription']}>
         <SubscriptionGeneralTab
@@ -259,7 +259,7 @@ describe('Placeholder tab', () => {
     expect(screen.getByRole('switch', { name: 'Enable placeholder message' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('tab', { name: /Information/ }));
-    expect(screen.queryByText('Expired Template')).toBeNull();
-    expect(screen.queryByText('Traffic Depleted Template')).toBeNull();
+    expect(screen.getByText('Expired Template')).toBeTruthy();
+    expect(screen.getByText('Traffic Depleted Template')).toBeTruthy();
   });
 });

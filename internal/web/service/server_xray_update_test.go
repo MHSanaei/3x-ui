@@ -236,6 +236,111 @@ func TestUpdateXray(t *testing.T) {
 	}
 }
 
+func TestUpdateXrayRecordsCutoffDigestOnlyForPatchedCore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake cores are shell scripts")
+	}
+	const current, next = "26.6.27", "26.7.1"
+	for _, tc := range []struct {
+		name        string
+		patch       func(staged string) (string, error)
+		staleDigest bool
+		wantErr     string
+		wantPatched bool
+	}{
+		{
+			name: "patched core records the installed digest",
+			patch: func(staged string) (string, error) {
+				data, err := os.ReadFile(staged)
+				if err != nil {
+					return "", err
+				}
+				patched := staged + ".patched"
+				if err := os.WriteFile(patched, append(data, []byte("\n# cutoff patch\n")...), 0o755); err != nil {
+					return "", err
+				}
+				return patched, nil
+			},
+			staleDigest: true,
+			wantPatched: true,
+		},
+		{
+			name:        "unpatched official core removes the recorded digest",
+			staleDigest: true,
+		},
+		{
+			name: "failed patch leaves no recorded digest",
+			patch: func(string) (string, error) {
+				return "", errors.New("patch unavailable")
+			},
+			wantErr: "targeted-cutoff patch failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbDir := t.TempDir()
+			t.Setenv("XUI_DB_FOLDER", dbDir)
+			dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+			binFolder := t.TempDir()
+			t.Setenv("XUI_BIN_FOLDER", binFolder)
+			t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+
+			binary := filepath.Join(binFolder, xray.GetBinaryName())
+			if err := os.WriteFile(binary, []byte(fakeXrayCore(current, true)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			useFreeXrayAPIPort(t)
+			startFakeCore(t)
+
+			digestPath := filepath.Join(binFolder, installedCutoffDigestFile)
+			if tc.staleDigest {
+				if err := os.WriteFile(digestPath, []byte("stale\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prevPatch := xrayCorePatchBuild
+			if tc.patch != nil {
+				xrayCorePatchBuild = func(_ string, staged string) (string, error) {
+					return tc.patch(staged)
+				}
+			} else {
+				xrayCorePatchBuild = nil
+			}
+			t.Cleanup(func() { xrayCorePatchBuild = prevPatch })
+
+			xrayReleaseServer(t, "v"+next, xrayReleaseZip(t, fakeXrayCore(next, true)))
+			err := (&ServerService{}).UpdateXray("v" + next)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("UpdateXray error = %v, want it to contain %q", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("UpdateXray: %v", err)
+			}
+
+			if tc.wantPatched {
+				wantData, err := os.ReadFile(binary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sum := sha256.Sum256(wantData)
+				want := hex.EncodeToString(sum[:])
+				if got := readInstalledCutoffDigest(); got != want {
+					t.Fatalf("recorded digest = %q, want %q", got, want)
+				}
+				rawDigest, err := os.ReadFile(digestPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.TrimSpace(string(rawDigest)); got != want {
+					t.Fatalf("digest file = %q, want %q", got, want)
+				}
+			} else if _, err := os.Stat(digestPath); !os.IsNotExist(err) {
+				t.Fatalf("digest file still exists: %v", err)
+			}
+		})
+	}
+}
+
 // A core before 26.10.31 fails its config test while a listed geodata asset is missing,
 // with or without a schedule; the installed 26.12.22 runs the same config without the file.
 func TestUpdateXrayFetchesTheGeofileAnOlderCoreStats(t *testing.T) {

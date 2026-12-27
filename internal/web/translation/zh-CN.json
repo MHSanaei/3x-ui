@@ -1037,6 +1037,7 @@
       "client": "客户端",
       "enabled": "已启用",
       "remaining": "剩余",
+      "expires": "到期",
       "attachedInbounds": "关联入站",
       "selectInbound": "选择一个或多个入站",
       "selectAllInbounds": "全选",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "时长",
-      "speed": "速度"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "名称",
@@ -1954,6 +1953,10 @@
       "subHwidManualImportOnPageDesc": "对于设置了 HWID 限制的订阅，订阅页面仍会显示 Telegram、AmneziaVPN 和路由器需要手动导入的 MTProto、WireGuard 和 AmneziaWG 配置。任何打开订阅链接的人都可以复制这些配置：它们不绑定设备。Telegram 机器人也会向客户端发送这些配置。",
       "subInfoNodeEnable": "独立信息配置 / 提示节点",
       "subInfoNodeEnableDesc": "启用后，备注及剩余流量/天数将作为单独的 SOCKS 提示配置显示在顶部；过期或流量耗尽时仅返回状态提示。",
+      "subExpiredTemplate": "过期提示模板",
+      "subExpiredTemplateDesc": "用户订阅过期时提示配置的备注模板。",
+      "subTrafficDepletedTemplate": "流量耗尽模板",
+      "subTrafficDepletedTemplateDesc": "用户订阅流量用尽时提示配置的备注模板。",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "当订阅无法再连接时，用一条清晰的状态消息代替配置列表，说明断开原因。",
       "subPlaceholderEnable": "启用占位消息",

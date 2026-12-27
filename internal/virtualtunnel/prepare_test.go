@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -36,6 +37,7 @@ func TestParsePool(t *testing.T) {
 }
 
 func TestPrepareWritesOpenVPNConfig(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	dir := t.TempDir()
 	tunnel := &model.VirtualTunnel{Id: 1, Name: "openvpn", Protocol: ProtocolOpenVPN, Config: `{"port":11940,"transport":"udp","ipv4PoolCidr":"10.66.0.0/16","dnsServers":"1.1.1.1"}`}
 	spec, err := prepareOpenVPN(tunnel, dir)
@@ -54,6 +56,7 @@ func TestPrepareWritesOpenVPNConfig(t *testing.T) {
 }
 
 func TestPrepareOpenVPNCreatesPKI(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	dir := t.TempDir()
 	tunnel := &model.VirtualTunnel{Id: 1, Protocol: ProtocolOpenVPN, Config: `{}`}
 	if _, err := prepareOpenVPN(tunnel, dir); err != nil {
@@ -67,6 +70,7 @@ func TestPrepareOpenVPNCreatesPKI(t *testing.T) {
 }
 
 func TestPrepareOpenVPNAddsManagementSocket(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	dir := t.TempDir()
 	tunnel := &model.VirtualTunnel{Id: 7, Protocol: ProtocolOpenVPN, Config: `{}`}
 	if _, err := prepareOpenVPN(tunnel, dir); err != nil {
@@ -83,6 +87,7 @@ func TestPrepareOpenVPNAddsManagementSocket(t *testing.T) {
 }
 
 func TestPrepareRejectsBadSettings(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	cases := []struct {
 		name   string
 		config string
@@ -103,6 +108,7 @@ func TestPrepareRejectsBadSettings(t *testing.T) {
 }
 
 func TestPrepareWritesClientCredentials(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	dir := t.TempDir()
 	tunnel := &model.VirtualTunnel{
 		Id:       1,
@@ -132,5 +138,22 @@ func TestPrepareWritesClientCredentials(t *testing.T) {
 	authInfo, err := os.Stat(filepath.Join(dir, "auth.sh"))
 	if err != nil || (runtime.GOOS != "windows" && authInfo.Mode()&0o100 == 0) {
 		t.Fatalf("auth.sh is not executable: %v", err)
+	}
+}
+
+func TestPrepareOpenVPNFlushesStatusEverySecond(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	dir := t.TempDir()
+	tunnel := &model.VirtualTunnel{Id: 3, Protocol: ProtocolOpenVPN, Config: `{}`}
+	if _, err := prepareOpenVPN(tunnel, dir); err != nil {
+		t.Fatalf("prepareOpenVPN: %v", err)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "server.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "status " + filepath.Join(dir, "status.log") + " 1"
+	if !strings.Contains(string(conf), want+"\n") {
+		t.Fatalf("server.conf missing %q:\n%s", want, conf)
 	}
 }

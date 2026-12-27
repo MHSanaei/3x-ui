@@ -1,6 +1,7 @@
 package virtualtunnel
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 )
 
@@ -32,6 +34,41 @@ type openVPNSession struct {
 
 var usageMu sync.Mutex
 var lastOpenVPNSessions = map[int]map[string]openVPNSession{}
+
+const openVPNSessionsFile = "sessions.json"
+
+func openVPNSessionsPath(inboundID int) string {
+	return filepath.Join(tunnelDir(inboundID), openVPNSessionsFile)
+}
+
+func loadStoredOpenVPNSessions(inboundID int) map[string]openVPNSession {
+	raw, err := os.ReadFile(openVPNSessionsPath(inboundID))
+	if err != nil {
+		return nil
+	}
+	sessions := map[string]openVPNSession{}
+	if err := json.Unmarshal(raw, &sessions); err != nil {
+		return nil
+	}
+	return sessions
+}
+
+func storeOpenVPNSessions(inboundID int, sessions map[string]openVPNSession) error {
+	data, err := json.Marshal(sessions)
+	if err != nil {
+		return err
+	}
+	path := openVPNSessionsPath(inboundID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+func removeStoredOpenVPNSessions(inboundID int) {
+	delete(lastOpenVPNSessions, inboundID)
+	_ = os.Remove(openVPNSessionsPath(inboundID))
+}
 
 func parseOpenVPNSessions(raw string) (map[string]openVPNSession, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
@@ -79,10 +116,7 @@ func openVPNUsageDelta(previous, current map[string]openVPNSession) (map[string]
 	byEmail := map[string]OpenVPNClientUsage{}
 	var up, down int64
 	for key, session := range current {
-		prior, ok := previous[key]
-		if !ok {
-			continue
-		}
+		prior := previous[key]
 		deltaIn := session.BytesIn - prior.BytesIn
 		deltaOut := session.BytesOut - prior.BytesOut
 		if deltaIn < 0 {
@@ -131,9 +165,15 @@ func CollectOpenVPNUsage() ([]OpenVPNUsage, error) {
 		if err != nil {
 			continue
 		}
-		previous := lastOpenVPNSessions[row.Id]
+		previous, ok := lastOpenVPNSessions[row.Id]
+		if !ok {
+			previous = loadStoredOpenVPNSessions(row.Id)
+		}
 		byEmail, up, down := openVPNUsageDelta(previous, sessions)
 		lastOpenVPNSessions[row.Id] = sessions
+		if err := storeOpenVPNSessions(row.Id, sessions); err != nil {
+			return nil, err
+		}
 		clients := make([]OpenVPNClientUsage, 0, len(byEmail))
 		for _, client := range byEmail {
 			clients = append(clients, client)
@@ -145,7 +185,19 @@ func CollectOpenVPNUsage() ([]OpenVPNUsage, error) {
 	}
 	for id := range lastOpenVPNSessions {
 		if !enabled[id] {
-			delete(lastOpenVPNSessions, id)
+			removeStoredOpenVPNSessions(id)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(config.GetBinFolderPath(), "virtual-tunnels")); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			id, err := strconv.Atoi(entry.Name())
+			if err != nil || enabled[id] {
+				continue
+			}
+			_ = os.Remove(openVPNSessionsPath(id))
 		}
 	}
 	return result, nil

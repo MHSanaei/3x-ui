@@ -8,12 +8,18 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"gorm.io/gorm/clause"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 const defaultPKIIdentity = "3x-ui VPN"
@@ -41,13 +47,66 @@ func pkiPaths(dir string) (caCert, caKey, serverCert, serverKey string) {
 		filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
 }
 
-// ensurePKI writes a CA and a server certificate once per tunnel directory.
-func ensurePKI(dir string) error {
-	caCertPath, caKeyPath, serverCertPath, serverKeyPath := pkiPaths(dir)
-	if fileExists(caCertPath) && fileExists(caKeyPath) && fileExists(serverCertPath) && fileExists(serverKeyPath) {
-		return nil
+func readExistingFile(path string) (string, bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
 	}
-	return generatePKI(dir, defaultPKIIdentity, []string{"localhost"}, []net.IP{net.IPv4(127, 0, 0, 1)})
+	return string(data), true, nil
+}
+
+// ensurePKI writes a CA and server certificate, reconciling files with the stored copy.
+func ensurePKI(dir string, inboundID int) error {
+	caCertPath, caKeyPath, serverCertPath, serverKeyPath := pkiPaths(dir)
+	staticKeyPath := filepath.Join(dir, "ta.key")
+	allExist := true
+	for _, path := range []string{caCertPath, caKeyPath, serverCertPath, serverKeyPath} {
+		_, exists, err := readExistingFile(path)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			allExist = false
+		}
+	}
+	if allExist {
+		return storePKIFromFiles(inboundID, caCertPath, caKeyPath, serverCertPath, serverKeyPath, staticKeyPath)
+	}
+	stored, err := loadStoredPKI(inboundID)
+	if err != nil {
+		return err
+	}
+	if stored != nil && stored.CACert != "" && stored.CAKey != "" && stored.ServerCert != "" && stored.ServerKey != "" {
+		if err := writeFile(caCertPath, stored.CACert, 0o644); err != nil {
+			return err
+		}
+		if err := writeFile(caKeyPath, stored.CAKey, 0o600); err != nil {
+			return err
+		}
+		if err := writeFile(serverCertPath, stored.ServerCert, 0o644); err != nil {
+			return err
+		}
+		if err := writeFile(serverKeyPath, stored.ServerKey, 0o600); err != nil {
+			return err
+		}
+		if stored.TLSCryptKey != "" {
+			if _, exists, err := readExistingFile(staticKeyPath); err != nil {
+				return err
+			} else if !exists {
+				if err := writeFile(staticKeyPath, stored.TLSCryptKey, 0o600); err != nil {
+					return err
+				}
+			}
+		}
+		return storePKIFromFiles(inboundID, caCertPath, caKeyPath, serverCertPath, serverKeyPath, staticKeyPath)
+	}
+	if err := generatePKI(dir, defaultPKIIdentity, []string{"localhost"}, []net.IP{net.IPv4(127, 0, 0, 1)}); err != nil {
+		return err
+	}
+	return storePKIFromFiles(inboundID, caCertPath, caKeyPath, serverCertPath, serverKeyPath, staticKeyPath)
 }
 
 func generatePKI(dir, identity string, dnsNames []string, ipAddresses []net.IP) error {
@@ -112,21 +171,121 @@ func generatePKI(dir, identity string, dnsNames []string, ipAddresses []net.IP) 
 	return writePEM(serverKeyPath, "EC PRIVATE KEY", serverKeyDER, 0o600)
 }
 
-// ensureStaticKey writes OpenVPN's 2048-bit tls-crypt key once.
-func ensureStaticKey(path string) error {
-	if fileExists(path) {
-		return nil
-	}
+func generateStaticKeyContent() (string, error) {
 	buf := make([]byte, 256)
 	if _, err := rand.Read(buf); err != nil {
-		return err
+		return "", err
 	}
 	hexKey := hex.EncodeToString(buf)
 	lines := make([]string, 0, len(hexKey)/32)
 	for i := 0; i < len(hexKey); i += 32 {
 		lines = append(lines, hexKey[i:i+32])
 	}
-	content := "#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n" +
-		strings.Join(lines, "\n") + "\n-----END OpenVPN Static key V1-----\n"
-	return os.WriteFile(path, []byte(content), 0o600)
+	return "#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n" +
+		strings.Join(lines, "\n") + "\n-----END OpenVPN Static key V1-----\n", nil
+}
+
+// ensureStaticKey writes OpenVPN's 2048-bit tls-crypt key, reconciling it with the stored copy.
+func ensureStaticKey(path string, inboundID int) error {
+	content, exists, err := readExistingFile(path)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return storeStaticKey(inboundID, content)
+	}
+	stored, err := loadStoredPKI(inboundID)
+	if err != nil {
+		return err
+	}
+	if stored != nil && stored.TLSCryptKey != "" {
+		return writeFile(path, stored.TLSCryptKey, 0o600)
+	}
+	content, err = generateStaticKeyContent()
+	if err != nil {
+		return err
+	}
+	if err := writeFile(path, content, 0o600); err != nil {
+		return err
+	}
+	return storeStaticKey(inboundID, content)
+}
+
+func loadStoredPKI(inboundID int) (*model.VirtualTunnelPKI, error) {
+	if inboundID <= 0 || database.GetDB() == nil {
+		return nil, nil
+	}
+	var row model.VirtualTunnelPKI
+	err := database.GetDB().Where("inbound_id = ?", inboundID).First(&row).Error
+	if err != nil {
+		if database.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+func upsertStoredPKI(row *model.VirtualTunnelPKI) error {
+	if row == nil || row.InboundId <= 0 || database.GetDB() == nil {
+		return nil
+	}
+	return database.GetDB().Clauses(clause.OnConflict{UpdateAll: true}).Create(row).Error
+}
+
+func storePKIFromFiles(inboundID int, caCertPath, caKeyPath, serverCertPath, serverKeyPath, staticKeyPath string) error {
+	if inboundID <= 0 || database.GetDB() == nil {
+		return nil
+	}
+	row := &model.VirtualTunnelPKI{InboundId: inboundID}
+	for path, dst := range map[string]*string{
+		caCertPath:     &row.CACert,
+		caKeyPath:      &row.CAKey,
+		serverCertPath: &row.ServerCert,
+		serverKeyPath:  &row.ServerKey,
+	} {
+		content, exists, err := readExistingFile(path)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("PKI file %s is missing", path)
+		}
+		*dst = content
+	}
+	existing, err := loadStoredPKI(inboundID)
+	if err != nil {
+		return err
+	}
+	if staticKey, exists, err := readExistingFile(staticKeyPath); err != nil {
+		return err
+	} else if exists {
+		row.TLSCryptKey = staticKey
+	} else if existing != nil {
+		row.TLSCryptKey = existing.TLSCryptKey
+	}
+	return upsertStoredPKI(row)
+}
+
+func storeStaticKey(inboundID int, content string) error {
+	if inboundID <= 0 || database.GetDB() == nil {
+		return nil
+	}
+	stored, err := loadStoredPKI(inboundID)
+	if err != nil {
+		return err
+	}
+	if stored == nil {
+		stored = &model.VirtualTunnelPKI{InboundId: inboundID}
+	}
+	stored.TLSCryptKey = content
+	return upsertStoredPKI(stored)
+}
+
+// DeleteStoredPKI removes the persisted PKI for an inbound that is being deleted.
+func DeleteStoredPKI(inboundID int) error {
+	if inboundID <= 0 || database.GetDB() == nil {
+		return nil
+	}
+	return database.GetDB().Where("inbound_id = ?", inboundID).Delete(&model.VirtualTunnelPKI{}).Error
 }

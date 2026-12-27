@@ -431,7 +431,7 @@ func (a *ClientController) delete(c *gin.Context) {
 		}
 		needRestart, err = clientSvc.DeleteBoundNodeClient(deleteCtx, &a.inboundService, email, c.Query("identity"), id)
 	} else {
-		if handled, derr := clientSvc.DeleteVirtualClientContext(deleteCtx, email); handled {
+		if handled, derr := clientSvc.DeleteVirtualClientContext(deleteCtx, email, keepTraffic); handled {
 			if derr == nil {
 				notifyClientsChanged()
 			}

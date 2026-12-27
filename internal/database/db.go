@@ -96,6 +96,7 @@ func allModels() []any {
 		&model.NodeClientReplica{},
 		&model.NodePendingReplicaRetirement{},
 		&model.NodePendingDepletion{},
+		&model.VirtualTunnelPKI{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
 		&model.TuicTrafficReceipt{},
@@ -117,15 +118,6 @@ func migrateClientTrafficLastSubFetchColumn() error {
 		return nil
 	}
 	return migrator.AddColumn(&xray.ClientTraffic{}, "LastSubFetch")
-}
-
-// dropExternalAppsTable removes the retired standalone process manager's storage.
-func dropExternalAppsTable() error {
-	migrator := db.Migrator()
-	if migrator.HasTable("external_apps") {
-		return migrator.DropTable("external_apps")
-	}
-	return nil
 }
 
 func migrateOutboundSubscriptionUserAgentColumn() error {
@@ -257,9 +249,6 @@ func initModels() error {
 		}
 	}
 	if err := dropLegacyInboundPortUnique(); err != nil {
-		return err
-	}
-	if err := dropExternalAppsTable(); err != nil {
 		return err
 	}
 	if err := migrateHostVerifyPeerCertByNameColumn(); err != nil {

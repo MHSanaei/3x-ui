@@ -100,11 +100,11 @@ func connectionFor(inbound *model.Inbound, client model.Client, server, dir stri
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return ClientConnection{}, err
 		}
-		if err := ensurePKI(dir); err != nil {
+		if err := ensurePKI(dir, inbound.Id); err != nil {
 			return ClientConnection{}, err
 		}
 		staticKeyPath := filepath.Join(dir, "ta.key")
-		if err := ensureStaticKey(staticKeyPath); err != nil {
+		if err := ensureStaticKey(staticKeyPath, inbound.Id); err != nil {
 			return ClientConnection{}, err
 		}
 		ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))

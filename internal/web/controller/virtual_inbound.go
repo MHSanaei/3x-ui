@@ -33,8 +33,21 @@ func virtualInboundReplyError(c *gin.Context, err error) {
 	jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 }
 
+func virtualInboundNodeError(protocol model.Protocol) error {
+	return fmt.Errorf("%s inbounds cannot be assigned to a node", protocol)
+}
+
 func (a *InboundController) addVirtualInbound(c *gin.Context, inbound *model.Inbound, userID int) {
+	if inbound.NodeID != nil {
+		virtualInboundReplyError(c, virtualInboundNodeError(inbound.Protocol))
+		return
+	}
+	inbound.Id = 0
 	if err := virtualtunnel.ValidateInbound(inbound); err != nil {
+		virtualInboundReplyError(c, err)
+		return
+	}
+	if err := a.inboundService.CheckInboundPortConflict(inbound); err != nil {
 		virtualInboundReplyError(c, err)
 		return
 	}
@@ -77,6 +90,10 @@ func (a *InboundController) updateVirtualInbound(c *gin.Context, id int, inbound
 		virtualInboundReplyError(c, errors.New("virtual tunnel protocol can not be changed here"))
 		return
 	}
+	if stored.NodeID != nil || inbound.NodeID != nil {
+		virtualInboundReplyError(c, virtualInboundNodeError(stored.Protocol))
+		return
+	}
 	inbound.Id = id
 	inbound.UserId = stored.UserId
 	inbound.NodeID = nil
@@ -84,6 +101,14 @@ func (a *InboundController) updateVirtualInbound(c *gin.Context, id int, inbound
 		inbound.Tag = stored.Tag
 	}
 	inbound.Tag = virtualInboundTag(inbound)
+	if err := virtualtunnel.ValidateInbound(inbound); err != nil {
+		virtualInboundReplyError(c, err)
+		return
+	}
+	if err := a.inboundService.CheckInboundPortConflict(inbound); err != nil {
+		virtualInboundReplyError(c, err)
+		return
+	}
 	// A protocol switch must not keep the previous daemon's keys and configs.
 	if stored.Protocol != inbound.Protocol {
 		virtualtunnel.CleanupInbound(id)
@@ -109,8 +134,9 @@ func (a *InboundController) updateVirtualInbound(c *gin.Context, id int, inbound
 			virtualInboundReplyError(c, fmt.Errorf("updated but failed to start: %w", err))
 			return
 		}
-	} else {
-		_ = virtualtunnel.StopInbound(id)
+	} else if err := virtualtunnel.StopInbound(id); err != nil {
+		virtualInboundReplyError(c, err)
+		return
 	}
 	jsonObj(c, inbound, nil)
 	if user := sessionUserIDFromContext(c); user > 0 {
@@ -127,13 +153,20 @@ func (a *InboundController) setVirtualInboundEnabled(c *gin.Context, id int, ena
 		return false
 	}
 	if enable {
+		if err := virtualtunnel.ValidateInbound(&stored); err != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+			c.Abort()
+			return true
+		}
 		if err := virtualtunnel.StartInbound(&stored); err != nil {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 			c.Abort()
 			return true
 		}
-	} else {
-		_ = virtualtunnel.StopInbound(id)
+	} else if err := virtualtunnel.StopInbound(id); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		c.Abort()
+		return true
 	}
 	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", id).Update("enable", enable).Error; err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)

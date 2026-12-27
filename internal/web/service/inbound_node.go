@@ -1555,6 +1555,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if snapIb == nil {
 				continue
 			}
+			// OpenVPN daemons are local-only; a node snapshot must never create a master row.
+			if virtualtunnel.IsVirtualInboundProtocol(snapIb.Protocol) {
+				snap.Inbounds[snapIdx] = nil
+				continue
+			}
 			snapTags[snapIb.Tag] = struct{}{}
 			// Record the prefix-flipped form too so the orphan sweep below keeps a
 			// central inbound whether its tag carries the n<id>- prefix or not.

@@ -859,10 +859,6 @@ install_virtual_tunnel_deps() {
             apk add --no-cache openvpn nftables > /dev/null 2>&1 || true
             ;;
     esac
-    # The panel configures and starts OpenVPN per inbound; a distro-default unit would hold the port.
-    if command -v systemctl > /dev/null 2>&1; then
-        systemctl disable --now openvpn > /dev/null 2>&1 || true
-    fi
 }
 
 gen_random_string() {

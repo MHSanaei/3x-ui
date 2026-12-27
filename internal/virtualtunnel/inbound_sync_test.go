@@ -195,6 +195,9 @@ func TestReconcileInboundKicksForcedEmailWhenCredentialsAreUnchanged(t *testing.
 
 func TestSyncEnabledInboundsReconcilesStaleCredentialFiles(t *testing.T) {
 	ib, alice, _ := setupOpenVPNReconcileFixture(t)
+	originalRunning := virtualInboundRunning
+	virtualInboundRunning = func(int) bool { return true }
+	t.Cleanup(func() { virtualInboundRunning = originalRunning })
 	if err := database.GetDB().Model(&model.ClientRecord{}).Where("id = ?", alice.Id).Update("enable", false).Error; err != nil {
 		t.Fatal(err)
 	}

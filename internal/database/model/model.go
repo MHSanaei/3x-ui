@@ -67,6 +67,16 @@ type TunnelClient struct {
 	Password string
 }
 
+// VirtualTunnelPKI stores the OpenVPN PKI and tls-crypt key for one inbound.
+type VirtualTunnelPKI struct {
+	InboundId   int    `json:"inboundId" gorm:"primaryKey;autoIncrement:false"`
+	CACert      string `json:"-" gorm:"type:text"`
+	CAKey       string `json:"-" gorm:"type:text"`
+	ServerCert  string `json:"-" gorm:"type:text"`
+	ServerKey   string `json:"-" gorm:"type:text"`
+	TLSCryptKey string `json:"-" gorm:"type:text"`
+}
+
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.
 type Inbound struct {
 	SnapshotRevision     string               `json:"-" gorm:"->;not null;default:''"`

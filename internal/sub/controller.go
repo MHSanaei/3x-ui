@@ -571,7 +571,8 @@ func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (Pag
 		if final == service.SubConfigsNone || (final == service.SubConfigsHandImport && access != final) {
 			page.Result, page.LinkRemarks = []string{}, []string{}
 		}
-		if final != service.SubConfigsNone && page.PlaceholderMessage == "" {
+		// Device-limited pages only hand out the hand-import protocols; OpenVPN profiles stay hidden.
+		if final == service.SubConfigsAll && page.PlaceholderMessage == "" {
 			connections, err := subReq.virtualConnections(subId)
 			if err != nil {
 				writeSubError(c, err)

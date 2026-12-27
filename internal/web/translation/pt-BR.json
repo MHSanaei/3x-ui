@@ -1037,6 +1037,7 @@
       "client": "Cliente",
       "enabled": "Habilitado",
       "remaining": "Restante",
+      "expires": "Expira",
       "attachedInbounds": "Inbounds associados",
       "selectInbound": "Selecione um ou mais inbounds",
       "selectAllInbounds": "Selecionar tudo",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "Duração",
-      "speed": "Velocidade"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "Nome",
@@ -1954,6 +1953,10 @@
       "subHwidManualImportOnPageDesc": "Em uma assinatura com limite de HWID, a página da assinatura continua mostrando as configurações MTProto, WireGuard e AmneziaWG que o Telegram, o AmneziaVPN e os roteadores importam manualmente. Qualquer pessoa que abrir o link da assinatura poderá copiá-las: essas configurações não ficam vinculadas a um dispositivo. O bot do Telegram envia ao cliente as mesmas configurações.",
       "subInfoNodeEnable": "Configuração de informações separada / Nó fictício",
       "subInfoNodeEnableDesc": "Quando ativado, observações e tráfego/dias restantes são exibidos em uma configuração SOCKS fictícia no topo, e assinaturas expiradas/esgotadas retornam apenas o status.",
+      "subExpiredTemplate": "Modelo expirado",
+      "subExpiredTemplateDesc": "Modelo para a configuração fictícia quando a assinatura expirou.",
+      "subTrafficDepletedTemplate": "Modelo de tráfego esgotado",
+      "subTrafficDepletedTemplateDesc": "Modelo para a configuração fictícia quando a cota de tráfego foi esgotada.",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "Quando a assinatura não puder mais conectar, a lista de configurações é substituída por uma mensagem de status clara explicando o motivo.",
       "subPlaceholderEnable": "Ativar mensagem substituta",

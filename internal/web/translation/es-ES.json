@@ -1037,6 +1037,7 @@
       "client": "Cliente",
       "enabled": "Habilitado",
       "remaining": "Restante",
+      "expires": "Expira",
       "attachedInbounds": "Inbounds asociados",
       "selectInbound": "Selecciona uno o más inbounds",
       "selectAllInbounds": "Seleccionar todo",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "Duración",
-      "speed": "Velocidad"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "Nombre",
@@ -1954,6 +1953,10 @@
       "subHwidManualImportOnPageDesc": "En una suscripción con límite de HWID, la página de la suscripción sigue mostrando las configuraciones de MTProto, WireGuard y AmneziaWG que Telegram, AmneziaVPN y los routers importan manualmente. Cualquiera que abra el enlace de la suscripción podrá copiarlas: estas configuraciones no están vinculadas a un dispositivo. El bot de Telegram envía al cliente las mismas configuraciones.",
       "subInfoNodeEnable": "Configuración de información separada / Nodo ficticio",
       "subInfoNodeEnableDesc": "Si está activado, la información de tráfico y días restantes se muestra en un nodo SOCKS ficticio arriba, y las suscripciones caducadas o agotadas devuelven solo el estado.",
+      "subExpiredTemplate": "Plantilla de expirado",
+      "subExpiredTemplateDesc": "Plantilla para el nodo ficticio cuando la suscripción ha expirado.",
+      "subTrafficDepletedTemplate": "Plantilla de tráfico agotado",
+      "subTrafficDepletedTemplateDesc": "Plantilla para el nodo ficticio cuando el límite de tráfico se ha agotado.",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "Cuando una suscripción ya no puede conectarse, la lista de configuraciones se sustituye por un mensaje de estado claro que explica el motivo.",
       "subPlaceholderEnable": "Activar mensaje de marcador",

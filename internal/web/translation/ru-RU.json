@@ -1037,6 +1037,7 @@
       "client": "Клиент",
       "enabled": "Включён",
       "remaining": "Остаток",
+      "expires": "Истекает",
       "attachedInbounds": "Привязанные входящие",
       "selectInbound": "Выберите один или несколько входящих",
       "selectAllInbounds": "Выбрать всё",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "Длительность",
-      "speed": "Скорость"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "Имя",
@@ -1954,6 +1953,10 @@
       "subHwidManualImportOnPageDesc": "Для подписки с лимитом HWID страница подписки всё равно показывает конфиги MTProto, WireGuard и AmneziaWG, которые Telegram, AmneziaVPN и роутеры импортируют вручную. Их сможет скопировать любой, кто откроет ссылку на подписку: эти конфиги не привязаны к устройству. Telegram-бот отправляет клиенту те же конфиги.",
       "subInfoNodeEnable": "Отдельный инфо-конфиг / фиктивный узел",
       "subInfoNodeEnableDesc": "Если включено, примечание и остаток трафика/дней отображаются отдельным SOCKS-конфигом вверху, а при истечении срока/трафика возвращается только статус.",
+      "subExpiredTemplate": "Шаблон истекшей подписки",
+      "subExpiredTemplateDesc": "Шаблон для фиктивного узла, когда срок действия подписки истек.",
+      "subTrafficDepletedTemplate": "Шаблон исчерпания трафика",
+      "subTrafficDepletedTemplateDesc": "Шаблон для фиктивного узла, когда лимит трафика исчерпан.",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "Когда подписка больше не может подключиться, список конфигураций заменяется одним понятным сообщением о причине.",
       "subPlaceholderEnable": "Включить сообщение-заглушку",

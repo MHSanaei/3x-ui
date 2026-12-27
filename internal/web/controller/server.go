@@ -313,10 +313,12 @@ const (
 	installXrayWriterKey = "installXrayResponseController"
 )
 
-// Transport write deadline leaves headroom past the 12m pre-swap budget for swap
-// and reply delivery; upstream reverse proxies may enforce a shorter limit.
+// Transport write deadline leaves headroom past the pre-swap budget and source build;
+// upstream reverse proxies may enforce a shorter limit.
+const installXrayWriteTimeoutDefault = 20 * time.Minute
+
 var (
-	installXrayWriteTimeout = 15 * time.Minute
+	installXrayWriteTimeout = installXrayWriteTimeoutDefault
 	installXrayReplyTimeout = 30 * time.Second
 )
 
@@ -344,11 +346,15 @@ func (a *ServerController) installXray(c *gin.Context) {
 	if deadlines == nil {
 		deadlines = http.NewResponseController(c.Writer)
 	}
-	_ = deadlines.SetWriteDeadline(time.Now().Add(installXrayWriteTimeout))
+	if err := deadlines.SetWriteDeadline(time.Now().Add(installXrayWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		logger.Warning("failed to extend install Xray write deadline:", err)
+	}
 
 	version := c.Param("version")
 	err := updateXrayForInstall(&a.serverService, c.Request.Context(), version)
-	_ = deadlines.SetWriteDeadline(time.Now().Add(installXrayReplyTimeout))
+	if err := deadlines.SetWriteDeadline(time.Now().Add(installXrayReplyTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		logger.Warning("failed to restore install Xray write deadline:", err)
+	}
 	jsonMsg(c, I18nWeb(c, "pages.index.xraySwitchVersionPopover"), err)
 }
 

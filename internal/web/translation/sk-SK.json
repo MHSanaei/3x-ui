@@ -1037,6 +1037,7 @@
       "client": "Klient",
       "enabled": "Zapnutý",
       "remaining": "Zostáva",
+      "expires": "Platnosť",
       "attachedInbounds": "Priradené vstupy",
       "selectInbound": "Vyberte jeden alebo viac vstupov",
       "selectAllInbounds": "Vybrať všetko",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "Platnosť",
-      "speed": "Rýchlosť"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "Názov",
@@ -2084,6 +2083,10 @@
       "subHwidManualImportOnPageDesc": "Pri predplatnom s limitom HWID stránka predplatného naďalej zobrazuje konfigurácie MTProto, WireGuard a AmneziaWG, ktoré Telegram, AmneziaVPN a routery importujú ručne. Ktokoľvek, kto otvorí odkaz na predplatné, ich môže skopírovať: tieto konfigurácie nie sú viazané na zariadenie. Telegram bot posiela klientovi tie isté konfigurácie.",
       "subInfoNodeEnable": "Samostatný informačný profil",
       "subInfoNodeEnableDesc": "Názov a zostávajúce dáta/dni sa zobrazia hore ako samostatný nefunkčný profil SOCKS. Odbery so skončenou platnosťou alebo vyčerpaným limitom potom vrátia iba stavový profil.",
+      "subExpiredTemplate": "Šablóna skončenej platnosti",
+      "subExpiredTemplateDesc": "Šablóna informačného profilu pre účet so skončenou platnosťou.",
+      "subTrafficDepletedTemplate": "Šablóna vyčerpaného limitu",
+      "subTrafficDepletedTemplateDesc": "Šablóna informačného profilu pre účet s vyčerpaným dátovým limitom.",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "Keď sa predplatné už nemôže pripojiť, zoznam konfigurácií sa nahradí jednou jasnou správou o dôvode.",
       "subPlaceholderEnable": "Povoliť zástupnú správu",

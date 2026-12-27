@@ -1377,6 +1377,7 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 		return fmt.Errorf("xray %s installation was canceled before swap: %w", version, err)
 	}
 
+	patchedCore := false
 	if xrayCorePatchBuild != nil {
 		patched, patchErr := xrayCorePatchBuild(version, staged)
 		if patchErr != nil {
@@ -1394,6 +1395,7 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 				return fmt.Errorf("xray %s patched core failed the config check and was not installed: %w", version, patchCheckErr)
 			}
 			staged = patched
+			patchedCore = true
 		}
 	}
 
@@ -1406,6 +1408,9 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 	}
 	if err := os.Rename(staged, target); err != nil {
 		return err
+	}
+	if err := recordInstalledCutoffDigest(patchedCore, target); err != nil {
+		return fmt.Errorf("xray %s is installed, but recording its cutoff proof failed: %w", version, err)
 	}
 
 	if err := s.xrayService.RestartXrayFrom(true, XrayOriginBinaryUpdate); err != nil {

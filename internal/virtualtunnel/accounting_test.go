@@ -54,11 +54,15 @@ func TestOpenVPNStatusDeltasReachUsageCollector(t *testing.T) {
 		return usage
 	}
 	status(1000, 2000)
-	if got := collect(); len(got) != 0 {
-		t.Fatalf("first snapshot must be a baseline, got %+v", got)
+	got := collect()
+	if len(got) != 1 || got[0].InboundID != ib.Id || got[0].Up != 1000 || got[0].Down != 2000 {
+		t.Fatalf("first snapshot must count the full new session, got %+v", got)
+	}
+	if len(got[0].Clients) != 1 || got[0].Clients[0].Email != "alice@example.test" || got[0].Clients[0].Up != 1000 || got[0].Clients[0].Down != 2000 {
+		t.Fatalf("first snapshot client usage = %+v", got[0].Clients)
 	}
 	status(1300, 2600)
-	got := collect()
+	got = collect()
 	if len(got) != 1 || got[0].InboundID != ib.Id || got[0].Tag != ib.Tag || got[0].Up != 300 || got[0].Down != 600 {
 		t.Fatalf("second snapshot delta = %+v", got)
 	}
@@ -72,6 +76,81 @@ func TestOpenVPNStatusDeltasReachUsageCollector(t *testing.T) {
 	got = collect()
 	if len(got) != 1 || got[0].Up != 150 || got[0].Down != 200 {
 		t.Fatalf("third snapshot delta = %+v", got)
+	}
+}
+
+func TestOpenVPNUsagePersistsAcrossRestartWithoutDoubleCounting(t *testing.T) {
+	root := t.TempDir()
+	dbtest.InitDB(t, filepath.Join(root, "x-ui.db"))
+	t.Setenv("XUI_BIN_FOLDER", root)
+	resetUsage := func() {
+		usageMu.Lock()
+		lastOpenVPNSessions = map[int]map[string]openVPNSession{}
+		usageMu.Unlock()
+	}
+	resetUsage()
+	t.Cleanup(resetUsage)
+	ib := &model.Inbound{UserId: 1, Enable: true, Tag: "vpn-openvpn", Protocol: model.OpenVPN, Port: 1194}
+	if err := database.GetDB().Create(ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	dir := tunnelDir(ib.Id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	status := func(rx, tx int) {
+		body := strings.Join([]string{
+			"OpenVPN CLIENT LIST",
+			"Updated,2026-12-22 06:00:00",
+			"Common Name,Real Address,Bytes Received,Bytes Sent,Connected Since",
+			"alice@example.test,203.0.113.8:50000," + itoa(rx) + "," + itoa(tx) + ",2026-12-22 05:59:00",
+			"ROUTING TABLE",
+			"Virtual Address,Common Name,Real Address,Last Ref",
+			"GLOBAL STATS",
+			"END",
+		}, "\n")
+		if err := os.WriteFile(filepath.Join(dir, "status.log"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collect := func() []OpenVPNUsage {
+		usage, err := CollectOpenVPNUsage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return usage
+	}
+	status(1000, 2000)
+	if got := collect(); len(got) != 1 || got[0].Up != 1000 || got[0].Down != 2000 {
+		t.Fatalf("first snapshot = %+v, want full 1000/2000", got)
+	}
+	if _, err := os.Stat(openVPNSessionsPath(ib.Id)); err != nil {
+		t.Fatalf("sessions baseline was not persisted: %v", err)
+	}
+	resetUsage()
+	status(1500, 2300)
+	got := collect()
+	if len(got) != 1 || got[0].Up != 500 || got[0].Down != 300 {
+		t.Fatalf("after restart = %+v, want only the 500/300 delta", got)
+	}
+	resetUsage()
+	if got := collect(); len(got) != 0 {
+		t.Fatalf("after restart without new bytes = %+v, want no double counting", got)
+	}
+	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := collect(); len(got) != 0 {
+		t.Fatalf("disabled inbound usage = %+v", got)
+	}
+	if _, err := os.Stat(openVPNSessionsPath(ib.Id)); !os.IsNotExist(err) {
+		t.Fatalf("sessions baseline for disabled inbound still exists: %v", err)
+	}
+	usageMu.Lock()
+	_, stillRemembered := lastOpenVPNSessions[ib.Id]
+	usageMu.Unlock()
+	if stillRemembered {
+		t.Fatal("disabled inbound still has in-memory session state")
 	}
 }
 

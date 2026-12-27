@@ -1037,6 +1037,7 @@
       "client": "クライアント",
       "enabled": "有効",
       "remaining": "残量",
+      "expires": "有効期限",
       "attachedInbounds": "関連付けされたインバウンド",
       "selectInbound": "1 つ以上のインバウンドを選択",
       "selectAllInbounds": "すべて選択",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "期間",
-      "speed": "速度"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "名前",
@@ -1954,6 +1953,10 @@
       "subHwidManualImportOnPageDesc": "HWID 制限のあるサブスクリプションでも、Telegram、AmneziaVPN、ルーターが手動でインポートする MTProto、WireGuard、AmneziaWG の設定をサブスクリプションページに表示します。サブスクリプションのリンクを開いた人は誰でもコピーできます。これらの設定は端末に紐付けられません。Telegram ボットもクライアントに同じ設定を送信します。",
       "subInfoNodeEnable": "個別情報設定 / ダミーノード",
       "subInfoNodeEnableDesc": "有効にすると、備考と残りの通信量/日数が上部の独立したSOCKSダミー構成として表示され、期限切れや通信量超過時はステータスのみが返されます。",
+      "subExpiredTemplate": "期限切れテンプレート",
+      "subExpiredTemplateDesc": "サブスクリプションの有効期限が切れた際のダミー構成用テンプレート。",
+      "subTrafficDepletedTemplate": "通信量超過テンプレート",
+      "subTrafficDepletedTemplateDesc": "サブスクリプションの通信量が上限に達した際のダミー構成用テンプレート。",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "サブスクリプションが接続できなくなった場合、設定リストの代わりに理由を説明する明確なステータスメッセージを表示します。",
       "subPlaceholderEnable": "プレースホルダーメッセージを有効にする",

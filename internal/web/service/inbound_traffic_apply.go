@@ -214,12 +214,17 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 			continue
 		}
 		if virtualtunnel.IsVirtualInboundProtocol(plan.inbound.Protocol) {
-			if plan.action == trafficRemoveUser || plan.action == trafficAddUser {
+			switch plan.action {
+			case trafficDisableInbound:
+				if err := virtualTunnelStopInbound(plan.inbound.Id); err != nil {
+					logger.Warningf("virtual tunnel %d stop failed: %v", plan.inbound.Id, err)
+				}
+			case trafficRemoveUser, trafficAddUser:
 				var kick []string
 				if plan.action == trafficRemoveUser && plan.email != "" {
 					kick = append(kick, plan.email)
 				}
-				if err := virtualtunnel.ReconcileInbound(plan.inbound.Id, kick...); err != nil {
+				if err := virtualTunnelReconcileInbound(plan.inbound.Id, kick...); err != nil {
 					logger.Warningf("virtual tunnel %d reconcile failed: %v", plan.inbound.Id, err)
 				}
 			}

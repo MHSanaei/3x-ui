@@ -1037,6 +1037,7 @@
       "client": "Klien",
       "enabled": "Aktif",
       "remaining": "Sisa",
+      "expires": "Kedaluwarsa",
       "attachedInbounds": "Inbound terlampir",
       "selectInbound": "Pilih satu atau lebih inbound",
       "selectAllInbounds": "Pilih semua",
@@ -1247,9 +1248,7 @@
       "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
       "vpnPassword": "VPN password",
       "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
-      "vpnProtocols": "Used by these VPN inbounds:",
-      "duration": "Durasi",
-      "speed": "Kecepatan"
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "Nama",
@@ -1954,6 +1953,10 @@
       "subHwidManualImportOnPageDesc": "Untuk langganan dengan batas HWID, halaman langganan tetap menampilkan konfigurasi MTProto, WireGuard, dan AmneziaWG yang diimpor secara manual oleh Telegram, AmneziaVPN, dan router. Siapa pun yang membuka tautan langganan dapat menyalinnya: konfigurasi ini tidak terikat pada perangkat. Bot Telegram mengirimkan konfigurasi yang sama kepada klien.",
       "subInfoNodeEnable": "Konfigurasi Info Terpisah / Node Dummy",
       "subInfoNodeEnableDesc": "Saat diaktifkan, catatan dan sisa kuota/hari disajikan sebagai konfigurasi SOCKS dummy terpisah di bagian atas, dan langganan kedaluwarsa/habis hanya mengembalikan status.",
+      "subExpiredTemplate": "Templat Kedaluwarsa",
+      "subExpiredTemplateDesc": "Templat untuk konfigurasi dummy saat akun langganan telah kedaluwarsa.",
+      "subTrafficDepletedTemplate": "Templat Kuota Habis",
+      "subTrafficDepletedTemplateDesc": "Templat untuk konfigurasi dummy saat kuota data langganan telah habis.",
       "subPlaceholder": "Placeholder",
       "subPlaceholderIntro": "Saat langganan tidak bisa terhubung lagi, daftar konfigurasi diganti dengan satu pesan status yang jelas beserta alasannya.",
       "subPlaceholderEnable": "Aktifkan pesan placeholder",
