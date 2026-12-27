@@ -383,7 +383,7 @@ describe('InboundFormModal tag preview integration', () => {
     const { tagInput, save } = await openEditor(
       editableVlessInbound({
         protocol: 'masque',
-        settings: { clients: [], address: ['10.10.0.0/16'] },
+        settings: { clients: [], address: ['10.14.0.1/24'] },
         streamSettings: {
           network: 'masque',
           security: 'tls',
