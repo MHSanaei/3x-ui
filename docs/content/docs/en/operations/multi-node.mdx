@@ -39,6 +39,95 @@ and emitting `node.up` / `node.down` events (see the
   those as read-only **transitive** sub-nodes (Node 1 → Node 2 → Node 3).
 </Callout>
 
+### Check proxy transfers
+
+**Online** means the master can reach the node's management API. The proxy
+port can still be unreachable, or a connection can stop transferring after
+the first few packets. A transfer check sends its own traffic, even when no
+clients are connected.
+
+1. On the master, configure a proxy outbound that connects to the node's
+   actual proxy listener. Use valid proxy credentials. The node's API token
+   only grants management access.
+2. In **Nodes**, edit the directly managed node and enable **Check proxy transfers**.
+   Select the enabled proxy outbound in the master's Xray settings that carries
+   traffic to this node. The form can suggest a unique match by IP address.
+   Verify the tag before saving. The check uses that outbound's IPv4 or IPv6
+   destination. A hostname follows its DNS policy. The **Connection outbound**
+   setting routes management requests separately.
+3. Set **Check interval** (60–3600 seconds, default 300) and **Failures before
+   alert** (1–10, default 10). Repeat for each node you want to monitor.
+4. In the notification settings for email, Telegram, Discord or WeChat,
+   select **Transfer check failed** (`node.traffic.failed`) and **Transfer
+   check recovered** (`node.traffic.recovered`) as needed.
+
+The master runs an isolated Xray test and downloads **64 KiB** over HTTPS from
+`speed.cloudflare.com` through the selected outbound. The entire body must
+arrive within 15 seconds. The size is four times a reported stall point of
+about 16 KiB, so receiving only the initial data cannot pass. It costs about
+18 MiB per day per route at the default interval, plus protocol overhead.
+The target sees the proxy's egress IP. This traffic may count against quotas.
+
+In **Status**, focus or tap the indicator for a route to see its latest check,
+last success and consecutive failures. Each node has its own counter. The
+first failure starts retries. The threshold triggers one alert and the next
+success triggers one recovery. Ten checks five minutes apart span 45 minutes
+from the first failed check to the tenth. A failed transfer can also mean
+the test endpoint or another part of the path is unavailable.
+
+Monitoring is off by default. Only enabled, online nodes with a fresh heartbeat
+are tested. An offline node pauses checks. The master stores the failure count
+and outstanding alert in its database across restarts and changes to timing
+or API settings. Turning monitoring or the node off, changing the monitored
+tag or replacing the peer starts a new history.
+
+Connection errors, timeouts and incomplete downloads count as failures.
+The tooltip and logs show the reason. An unexpected test response, including
+HTTP 403, 429 or 5xx, gives **Unknown**. This leaves the counter unchanged.
+An unavailable local tester also gives **Unknown**. After a local error,
+the master schedules a separate retry for each affected route after 15 seconds,
+then uses the normal interval. Manual tests can run independently.
+
+Before renaming, disabling or removing a monitored proxy or a required dialer,
+select another proxy or turn off the check. A missing route gives **Unknown**.
+Only resolver queries receive a separate direct route in the temporary core.
+The transfer itself never falls back to a direct connection.
+
+### Check an outbound without a remote panel
+
+An exit may run only Xray. It has no panel API to answer a heartbeat. The
+master can still test that path, even with an empty **Nodes** list.
+
+1. In **Xray Settings → Outbounds**, save a supported proxy with a server
+   address and port. An IPv4 address, IPv6 address or hostname works.
+   Direct, block, disabled and addressless entries have no check control.
+2. Choose **Check proxy transfers** for that outbound, enable the switch
+   and save. The schedule starts on the master. The defaults are 300 seconds
+   and 10 consecutive failures. Use the same notification switches as for
+   node checks. Outbound events use `outbound.traffic.failed` and
+   `outbound.traffic.recovered`.
+3. Check the result in the outbound row. A route can pass even when no
+   clients are connected. On the dashboard, select a summary title to open
+   the corresponding page.
+   - The **Nodes** summary shows the total, online, offline and disabled counts.
+     **Transfer check 2 / 3** means two of three monitored nodes passed.
+     The panel still counts an offline node as monitored while checks are paused.
+   - The **Outbounds** summary shows how many proxies are eligible, how many
+     are monitored and how many passed or failed. In both summaries,
+     **Retrying or unknown** includes routes awaiting a retry or missing a
+     recent result.
+4. Below the counts, look for node names and outbound tags with failed checks,
+   retries or missing results. Offline nodes also appear here. Each summary
+   shows up to two entries. Hover over the additional count or focus it with
+   the keyboard to preview up to five more. Select it to expand the full list.
+
+For a check managed by a node, the gear under **Outbounds** opens that node’s
+settings. The check still requires an online heartbeat. Turn off the existing
+check before switching between node and outbound monitoring. Each tag has its own schedule, so select just
+one when several tags carry the same traffic. A changed proxy or dialer
+requires a new opt-in. The check uses the saved route, including its dialers.
+It does not test which route a client or load balancer would select.
+
 ### Restart a node
 
 Open a directly configured node's action menu and choose **Restart Xray** or

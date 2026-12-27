@@ -304,17 +304,34 @@ func (s *OutboundService) testOutboundsParsed(items []map[string]any, testURL st
 // start failures / early exits that a poisoned config would explain, false
 // for environmental failures like a missing binary or no free ports).
 func (s *OutboundService) runHTTPProbeBatch(items []*httpBatchItem, allOutbounds []any, testURL string, realDelay bool, dns json_util.RawMessage) (retryPerItem bool, err error) {
+	return s.runProbeBatch(items, allOutbounds, dns, false, func(it *httpBatchItem, port int, auth *url.Userinfo) {
+		probeThroughSocks(port, testURL, httpProbeTimeout, realDelay, it.result, auth)
+	})
+}
+
+// runProbeBatch shares the isolated Xray process lifecycle between manual
+// latency tests and scheduled transfers. Scheduled probes always require auth.
+func (s *OutboundService) runProbeBatch(items []*httpBatchItem, allOutbounds []any, dns json_util.RawMessage, scheduled bool, probe func(*httpBatchItem, int, *url.Userinfo)) (bool, error) {
 	ports, release, err := reserveLoopbackPorts(len(items))
 	if err != nil {
 		return false, fmt.Errorf("Failed to reserve test ports: %w", err)
 	}
 	defer release()
 
-	cfg := buildBatchTestConfig(items, allOutbounds, ports)
+	var extraRules []map[string]any
+	if scheduled {
+		var tag string
+		dns, tag = transferDNS(dns, allOutbounds)
+		if tag != "" {
+			allOutbounds = append(allOutbounds, map[string]any{"tag": tag, "protocol": "freedom"})
+			extraRules = append(extraRules, map[string]any{"type": "field", "inboundTag": []string{tag}, "outboundTag": tag})
+		}
+	}
+	cfg := buildBatchTestConfig(items, allOutbounds, ports, extraRules...)
 	managed, plan := s.OpenVPN.TransformProbe(json.RawMessage(cfg.OutboundConfigs))
 	cfg.OutboundConfigs, cfg.OpenVPN = json_util.RawMessage(managed), plan
 	var auth *url.Userinfo
-	if plan != nil {
+	if scheduled || plan != nil {
 		password := rand.Text()
 		auth = url.UserPassword("probe", password)
 		settings, _ := json.Marshal(map[string]any{
@@ -363,12 +380,15 @@ func (s *OutboundService) runHTTPProbeBatch(items []*httpBatchItem, allOutbounds
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			probeThroughSocks(port, testURL, httpProbeTimeout, realDelay, it.result, auth)
+			probe(it, port, auth)
 		}(items[i], ports[i])
 	}
 	wg.Wait()
 
 	if !proc.IsRunning() {
+		if scheduled {
+			return false, ErrTransferCoreExited
+		}
 		detail := proc.GetResult()
 		for _, it := range items {
 			if !it.result.Success {
@@ -414,7 +434,7 @@ func waitForPortsReady(proc batchProcess, ports []int, timeout time.Duration) *p
 // buildBatchTestConfig assembles the temp instance config: one loopback SOCKS
 // inbound per tested outbound, a routing rule binding each inbound to its
 // outbound tag, and the full outbound context so dialerProxy chains resolve.
-func buildBatchTestConfig(items []*httpBatchItem, allOutbounds []any, ports []int) *xray.Config {
+func buildBatchTestConfig(items []*httpBatchItem, allOutbounds []any, ports []int, extraRules ...map[string]any) *xray.Config {
 	// allOutbounds is the template's outbound list; subscription outbounds
 	// are injected at runtime and aren't part of it, so append any tested
 	// outbound whose tag is missing. When a tested outbound's tag collides
@@ -471,7 +491,7 @@ func buildBatchTestConfig(items []*httpBatchItem, allOutbounds []any, ports []in
 	outboundsJSON, _ := json.Marshal(outbounds)
 
 	inbounds := make([]xray.InboundConfig, len(items))
-	rules := make([]any, len(items))
+	rules := make([]map[string]any, len(items))
 	for i, it := range items {
 		inTag := fmt.Sprintf("test-in-%d", i)
 		inbounds[i] = xray.InboundConfig{
@@ -489,7 +509,7 @@ func buildBatchTestConfig(items []*httpBatchItem, allOutbounds []any, ports []in
 	}
 	routingJSON, _ := json.Marshal(map[string]any{
 		"domainStrategy": "AsIs",
-		"rules":          rules,
+		"rules":          append(rules, extraRules...),
 	})
 
 	logJSON, _ := json.Marshal(map[string]any{

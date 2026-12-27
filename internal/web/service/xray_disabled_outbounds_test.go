@@ -594,3 +594,48 @@ func TestSharedOutboundAvailabilityCases(t *testing.T) {
 		})
 	}
 }
+
+func TestSaveProtectsNodeTrafficProbeAndItsDialer(t *testing.T) {
+	const (
+		proxy  = `{"protocol":"socks","tag":"edge","settings":{"servers":[{"address":"proxy.example","port":1080}]},"streamSettings":{"sockopt":{"dialerProxy":"transport"}}}`
+		dialer = `{"protocol":"freedom","tag":"transport"}`
+	)
+	template := func(routes, balancers string) string {
+		return fmt.Sprintf(`{"outbounds":[{"protocol":"freedom","tag":"direct"},%s],"routing":{"rules":[],"balancers":[%s]}}`, routes, balancers)
+	}
+	for _, tc := range []struct{ name, routes, balancers string }{
+		{"removed", dialer, ""},
+		{"renamed", strings.Replace(proxy, `"edge"`, `"new"`, 1) + "," + dialer, ""},
+		{"disabled", strings.Replace(proxy, `"tag":"edge"`, `"tag":"edge","enabled":false`, 1) + "," + dialer, ""},
+		{"missing dialer", proxy, ""},
+		{"disabled dialer", proxy + `,{"protocol":"freedom","tag":"transport","enabled":false}`, ""},
+		{"replaced with direct", dialer + `,{"protocol":"freedom","tag":"edge"}`, ""},
+		{"replaced with balancer", dialer, `{"tag":"edge","selector":["direct"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initDisabledOutboundsDB(t)
+			before, after := template(proxy+","+dialer, ""), template(tc.routes, tc.balancers)
+			svc := &XraySettingService{}
+			if err := svc.saveSetting("xrayTemplateConfig", before); err != nil {
+				t.Fatal(err)
+			}
+			node := &model.Node{Name: "tokyo", Address: "node.example", Port: 2053, Enable: true, TrafficCheckInterval: 300, TrafficProbeTag: "edge"}
+			if err := database.GetDB().Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+			const want = `traffic check for node "tokyo" requires proxy outbound "edge"`
+			if err := svc.SaveXraySetting(after); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("save error = %v, want %q", err, want)
+			}
+			if got, err := svc.GetXrayConfigTemplate(); err != nil || got != before {
+				t.Fatalf("refused edit changed template: %s (%v)", got, err)
+			}
+			if err := database.GetDB().Model(node).Update("traffic_check_interval", 0).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.SaveXraySetting(after); err != nil {
+				t.Fatalf("still refused after turning off the check: %v", err)
+			}
+		})
+	}
+}

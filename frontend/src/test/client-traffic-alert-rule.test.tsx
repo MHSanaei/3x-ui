@@ -70,3 +70,27 @@ it('edits the limit and the window every notifier shares', () => {
   fireEvent.change(limit, { target: { value: '' } });
   expect(updateSetting).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  ['Telegram', TelegramNotifications, 'tgEnabledEvents'],
+  ['email', EmailNotifications, 'smtpEnabledEvents'],
+  ['Discord', DiscordNotifications, 'discordEnabledEvents'],
+  ['WeChat', WechatNotifications, 'wechatEnabledEvents'],
+] as const)(
+  '%s keeps node traffic and reachability alerts independent',
+  (_, Notifications, key) => {
+    const updateSetting = vi.fn();
+    render(
+      <Notifications
+        allSetting={new AllSetting({ [key]: 'node.down,node.traffic.failed' })}
+        updateSetting={updateSetting}
+      />,
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Transfer check failed' }));
+    expect(updateSetting).toHaveBeenLastCalledWith({ [key]: 'node.down' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Transfer check recovered' }));
+    expect(updateSetting).toHaveBeenLastCalledWith({
+      [key]: 'node.down,node.traffic.failed,node.traffic.recovered',
+    });
+  },
+);

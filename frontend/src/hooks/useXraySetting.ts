@@ -322,6 +322,7 @@ export function useXraySetting(): UseXraySettingResult {
       setSavedXraySetting(sentXraySetting);
       setSavedOutboundTestUrl(sentTestUrl);
       queryClient.invalidateQueries({ queryKey: keys.xray.config() });
+      queryClient.invalidateQueries({ queryKey: keys.xray.trafficChecks() });
       queryClient.invalidateQueries({ queryKey: keys.xray.openvpnStatus() });
     },
   });

@@ -1,3 +1,5 @@
+import i18next from 'i18next';
+import ruRU from '../../../../../internal/web/translation/ru-RU.json';
 import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -37,6 +39,38 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: Infinity } },
 });
 queryClient.setQueryData(keys.xray.masterRouting(), []);
+queryClient.setQueryData(keys.xray.config(), { xraySetting: template });
+const schedule = { trafficCheckInterval: 300, trafficFailureThreshold: 10 };
+const transfers = [
+  {
+    ...schedule,
+    tag: 'frankfurt',
+    managedByNode: true,
+    nodeId: 7,
+    trafficCheck: {
+      tag: 'frankfurt',
+      status: 'healthy',
+      lastCheck: 1770000000,
+      lastSuccess: 1770000000,
+      failures: 0,
+    },
+  },
+  {
+    ...schedule,
+    tag: 'tokyo',
+    managedByNode: false,
+    trafficCheck: {
+      tag: 'tokyo',
+      status: 'failed',
+      reason: 'partial',
+      lastCheck: 1770000000,
+      lastSuccess: 1769997000,
+      failures: 10,
+    },
+  },
+  { ...schedule, tag: 'tokyo-chain', managedByNode: false, trafficCheckInterval: 0 },
+];
+queryClient.setQueryData(keys.xray.trafficChecks(), transfers);
 
 function StatefulTab({ isMobile }: { isMobile: boolean }) {
   const [settings, setSettings] = useState<XraySettingsValue | null>(template);
@@ -86,7 +120,24 @@ const meta = {
   beforeEach: () => {
     const { get, post } = HttpUtil;
     const reply = async <T,>() => new Msg<T>(true);
-    HttpUtil.get = reply;
+    HttpUtil.get = async <T,>(url: string) => {
+      if (url === '/panel/api/nodes/list') {
+        const owner = {
+          ...schedule,
+          id: 7,
+          name: 'Frankfurt',
+          address: 'fra-1.proxy.example.com',
+          port: 2053,
+          enable: true,
+          hasApiToken: true,
+          trafficProbeTag: 'frankfurt',
+        };
+        return new Msg(true, '', [owner] as T);
+      }
+      return url === '/panel/api/xray/trafficChecks'
+        ? new Msg(true, '', transfers as T)
+        : reply<T>();
+    };
     HttpUtil.post = reply;
     return () => {
       Object.assign(HttpUtil, { get, post });
@@ -116,5 +167,56 @@ export const DisableWithDependents: Story = {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Disable' }));
     await waitFor(() => expect(canvas.getByText('Unavailable')).toBeVisible());
     await expect(canvas.getByRole('switch', { name: 'Enabled tokyo' })).not.toBeChecked();
+  },
+};
+
+export const ManagedTransfer: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const owner = canvas.getByRole('button', { name: 'Edit · Transfer check · frankfurt' });
+    await userEvent.click(owner);
+    const dialog = within(await screen.findByRole('dialog'));
+    await expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue('Frankfurt');
+    await waitFor(() => expect(dialog.getByLabelText('Check interval (seconds)')).toBeVisible());
+    await expect(dialog.getByLabelText('Check interval (seconds)')).toHaveValue('300');
+  },
+};
+
+export const TransferSettings: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole('button', { name: 'Transfer check · Passed' })).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Transfer check · Failed' })).toBeVisible();
+    await expect(
+      canvas.getByRole('button', { name: 'Edit · Transfer check · tokyo' }),
+    ).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Transfer check · Off' })).toBeVisible();
+    const configure = canvas.getByRole('button', { name: 'Edit · Transfer check · tokyo-chain' });
+    configure.focus();
+    await userEvent.keyboard('{Enter}');
+    const dialog = within(await screen.findByRole('dialog'));
+    await userEvent.click(dialog.getByRole('switch'));
+    await expect(dialog.getByLabelText('Check interval (seconds)')).toHaveValue('300');
+    await expect(dialog.getByLabelText('Failures before alert')).toHaveValue('10');
+  },
+};
+
+export const RussianTransfers: Story = {
+  beforeEach: async () => {
+    const original = i18next.language;
+    i18next.addResourceBundle('ru-RU', 'translation', ruRU);
+    await i18next.changeLanguage('ru-RU');
+    return async () => {
+      await i18next.changeLanguage(original);
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const status = canvas.getByRole('button', { name: 'Проверка передачи · Успешно' });
+    status.focus();
+    const tip = await screen.findByRole('tooltip');
+    await expect(tip).toHaveTextContent('Эта проверка настраивается в разделе «Узлы».');
+    await expect(tip).toHaveTextContent('64 КиБ');
+    status.blur();
   },
 };

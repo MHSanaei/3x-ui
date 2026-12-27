@@ -4,6 +4,7 @@ import {
   NodeMasterViewSchema,
   NodeOnlineObservationSchema,
   NodeTelemetrySchema,
+  NodeTrafficCheckSchema,
 } from '@/generated/zod';
 
 export const NodeRecordSchema = z
@@ -45,6 +46,10 @@ export const NodeRecordSchema = z
     disabledCount: z.number().optional(),
     depletedCount: z.number().optional(),
     lastHeartbeat: z.number().optional(),
+    trafficCheckInterval: z.number().optional(),
+    trafficFailureThreshold: z.number().optional(),
+    trafficProbeTag: z.string().optional(),
+    trafficCheck: NodeTrafficCheckSchema.nullish(),
     lastError: z.string().optional(),
     // Xray state captured from the remote node's own /panel/api/server/status.
     // Lets the nodes list show a distinct indicator when the panel API is reachable
@@ -88,6 +93,14 @@ export const ProbeResultSchema = z
   })
   .loose();
 
+export const transferDefaults = {
+  trafficCheckInterval: 300,
+  trafficFailureThreshold: 10,
+};
+
+const intervalError = 'pages.nodes.trafficMonitor.invalidInterval';
+const thresholdError = 'pages.nodes.trafficMonitor.invalidThreshold';
+
 export const NodeFormSchema = z
   .object({
     id: z.number().optional(),
@@ -113,8 +126,29 @@ export const NodeFormSchema = z
       .nullish()
       .transform((tags) => tags ?? []),
     outboundTag: z.string().optional(),
+    monitorTraffic: z.boolean().default(false),
+    trafficCheckInterval: z
+      .number({ error: intervalError })
+      .int(intervalError)
+      .min(60, intervalError)
+      .max(3600, intervalError)
+      .default(transferDefaults.trafficCheckInterval),
+    trafficProbeTag: z.string().trim().default(''),
+    trafficFailureThreshold: z
+      .number({ error: thresholdError })
+      .int(thresholdError)
+      .min(1, thresholdError)
+      .max(10, thresholdError)
+      .default(transferDefaults.trafficFailureThreshold),
   })
   .superRefine((val, ctx) => {
+    if (val.monitorTraffic && !val.trafficProbeTag) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['trafficProbeTag'],
+        message: 'pages.nodes.trafficMonitor.invalidTag',
+      });
+    }
     if (val.tlsVerifyMode !== 'mtls' && val.apiToken.length === 0 && !val.hasStoredToken) {
       ctx.addIssue({
         code: 'custom',

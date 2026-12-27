@@ -55,6 +55,8 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g = g.Group("/xray")
 	g.GET("/getDefaultJsonConfig", a.getDefaultXrayConfig)
 	g.GET("/getOutboundsTraffic", a.getOutboundsTraffic)
+	g.GET("/trafficChecks", a.trafficChecks)
+	g.POST("/trafficChecks", a.setTrafficCheck)
 	g.GET("/getXrayResult", a.getXrayResult)
 	g.GET("/openvpnStatus", a.getOpenVPNStatus)
 
@@ -791,4 +793,25 @@ func (a *XraySettingController) removeMasterRouting(c *gin.Context) {
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.xray.masterRouting.removed"), a.MasterRoutingService.Remove(req.MasterGuid))
+}
+
+func (a *XraySettingController) trafficChecks(c *gin.Context) {
+	rows, err := a.XraySettingService.OutboundTrafficChecks()
+	jsonObj(c, rows, err)
+}
+
+func (a *XraySettingController) setTrafficCheck(c *gin.Context) {
+	var body struct {
+		Tag       string `json:"tag" binding:"required"`
+		Interval  *int   `json:"trafficCheckInterval" binding:"required"`
+		Threshold *int   `json:"trafficFailureThreshold" binding:"required,min=1,max=10"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		jsonObj(c, nil, common.NewError("invalid outbound transfer settings"))
+		return
+	}
+	err := a.XraySettingService.SetOutboundTrafficCheck(service.OutboundTrafficRequest{
+		Tag: body.Tag, TrafficCheckInterval: *body.Interval, TrafficFailureThreshold: *body.Threshold,
+	})
+	jsonObj(c, nil, err)
 }

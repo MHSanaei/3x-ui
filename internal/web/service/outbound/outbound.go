@@ -278,7 +278,7 @@ func extractOutboundEndpoints(ob map[string]any) []string {
 		}
 	}
 	switch protocol {
-	case "vmess", "vless", "trojan", "shadowsocks", "http", "socks", "hysteria", "masque":
+	case "vmess", "vless", "trojan", "shadowsocks", "http", "socks", "hysteria", "hysteria2", "tuic", "masque":
 		addServer(settings["address"], settings["port"])
 	case "wireguard":
 		if peers, ok := settings["peers"].([]any); ok {

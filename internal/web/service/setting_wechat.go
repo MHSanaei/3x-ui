@@ -114,6 +114,7 @@ func validateWechatSettings(settings *entity.AllSetting) error {
 		switch eventbus.EventType(strings.TrimSpace(value)) {
 		case "", eventbus.EventLoginAttempt, eventbus.EventCPUHigh, eventbus.EventMemoryHigh,
 			eventbus.EventNodeDown, eventbus.EventNodeUp, eventbus.EventXrayCrash,
+			eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered,
 			eventbus.EventOutboundDown, eventbus.EventOutboundUp, eventbus.EventClientTrafficHigh,
 			eventbus.EventSubLeakDetected:
 		default:

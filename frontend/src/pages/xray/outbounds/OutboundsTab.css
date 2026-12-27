@@ -317,3 +317,82 @@
   font-size: 12px;
   opacity: 0.7;
 }
+
+.outbound-transfer-table .ant-table-content {
+  overflow-x: auto;
+}
+
+.outbound-transfer-table .ant-table-content > table {
+  min-width: 1150px;
+}
+
+.outbound-transfer-table .identity-cell {
+  min-width: 148px;
+}
+
+.outbound-transfer-table .address-list {
+  min-width: 126px;
+}
+
+.outbound-transfer-table .address-pill {
+  overflow-wrap: anywhere;
+}
+
+.outbound-transfer-table :is(.traffic-up, .traffic-down) {
+  display: block;
+  white-space: nowrap;
+}
+
+.outbound-transfer-table .traffic-sep {
+  display: none;
+}
+
+.outbound-transfer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  inline-size: 148px;
+}
+
+.outbound-transfer .node-traffic-status {
+  align-self: center;
+  background: var(--ant-color-fill-tertiary);
+  border-radius: 12px;
+  font-size: var(--ant-font-size-sm);
+  font-weight: 500;
+  line-height: 18px;
+  padding: 3px 8px;
+  column-gap: 5px;
+}
+
+.outbound-transfer .node-status-healthy {
+  background: var(--ant-color-success-bg);
+}
+
+.outbound-transfer .node-status-failed {
+  background: var(--ant-color-error-bg);
+}
+
+.outbound-transfer .node-status-pending {
+  background: var(--ant-color-warning-bg);
+}
+
+.outbound-transfer .node-status-info {
+  color: inherit;
+}
+
+.outbound-transfer .ant-btn {
+  color: var(--ant-color-text-secondary);
+  flex-shrink: 0;
+}
+
+.card-transfer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  color: var(--ant-color-text-secondary);
+  font-size: var(--ant-font-size-sm);
+}

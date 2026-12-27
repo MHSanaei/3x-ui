@@ -1357,6 +1357,9 @@ export interface Node {
   status: string;
   telemetry?: NodeTelemetry | null;
   tlsVerifyMode: string;
+  trafficCheckInterval: number;
+  trafficFailureThreshold: number;
+  trafficProbeTag: string;
   transitive?: boolean;
   unavailableMetrics?: string[];
   updatedAt: number;
@@ -1425,6 +1428,9 @@ export interface NodeMutationRequest {
   remark: string;
   scheme: string;
   tlsVerifyMode: string;
+  trafficCheckInterval?: number | null;
+  trafficFailureThreshold?: number | null;
+  trafficProbeTag?: string | null;
 }
 
 export interface NodeOnlineObservation {
@@ -1516,6 +1522,16 @@ export interface NodeTelemetry {
   uptimeSecs?: number | null;
 }
 
+export interface NodeTrafficCheck {
+  failures: number;
+  httpStatus?: number;
+  lastCheck: number;
+  lastSuccess: number;
+  reason?: string;
+  status: string;
+  tag: string;
+}
+
 export interface NodeTrafficSnapshotV1 {
   activeInboundTree: Record<string, string[]>;
   clients: NodeClientTraffic[];
@@ -1572,6 +1588,10 @@ export interface NodeView {
   status: string;
   telemetry?: NodeTelemetry | null;
   tlsVerifyMode: string;
+  trafficCheck?: NodeTrafficCheck | null;
+  trafficCheckInterval: number;
+  trafficFailureThreshold: number;
+  trafficProbeTag: string;
   transitive?: boolean;
   unavailableMetrics?: string[];
   updatedAt: number;
@@ -1594,6 +1614,21 @@ export interface OpenVPNPreflightReport {
   terminal?: OpenVPNFinding | null;
   truncated: boolean;
   validated: boolean;
+}
+
+export interface OutboundTrafficCheck {
+  managedByNode: boolean;
+  nodeId?: number;
+  tag: string;
+  trafficCheck?: NodeTrafficCheck | null;
+  trafficCheckInterval: number;
+  trafficFailureThreshold: number;
+}
+
+export interface OutboundTrafficRequest {
+  tag: string;
+  trafficCheckInterval: number;
+  trafficFailureThreshold: number;
 }
 
 export interface OutboundTraffics {

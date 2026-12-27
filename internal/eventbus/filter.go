@@ -1,9 +1,27 @@
 package eventbus
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
+
+// Transfer checks share notification switches. Their event IDs stay distinct
+// so an outbound cannot suppress a node alert with the same name.
+func (t EventType) EnabledIn(events string) bool {
+	switch t {
+	case EventOutboundTrafficFailed:
+		t = EventNodeTrafficFailed
+	case EventOutboundTrafficRecovered:
+		t = EventNodeTrafficRecovered
+	}
+	for value := range strings.SplitSeq(events, ",") {
+		if t != "" && strings.TrimSpace(value) == string(t) {
+			return true
+		}
+	}
+	return false
+}
 
 // RateLimiter prevents notification spam from flapping events.
 type RateLimiter struct {

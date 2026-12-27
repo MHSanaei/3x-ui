@@ -18,6 +18,8 @@ import {
   USAGE_WARN_PERCENT,
 } from '@/models/status';
 import { useTheme } from '@/hooks/useTheme';
+import { useNodeOverviewQuery } from '@/api/queries/useNodesQuery';
+import { useOutboundTrafficChecks } from '@/api/outboundTrafficChecks';
 import { useStatusQuery } from '@/api/queries/useStatusQuery';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import AppSidebar from '@/layouts/AppSidebar';
@@ -29,6 +31,7 @@ import VitalTile from './VitalTile';
 import ThroughputCard from './ThroughputCard';
 import ConnectionsCard from './ConnectionsCard';
 import SystemStrip from './SystemStrip';
+import TransferOverview from './TransferOverview';
 import { mean, peak, useOverviewHistory } from './useOverviewHistory';
 import { OVERVIEW_RANGES } from './OverviewRangeSelect';
 import type { OverviewRange } from './OverviewRangeSelect';
@@ -43,6 +46,17 @@ const XrayLogModal = lazy(() => import('./XrayLogModal'));
 const AmneziaWGLogModal = lazy(() => import('./AmneziaWGLogModal'));
 const VersionModal = lazy(() => import('./VersionModal'));
 import './IndexPage.css';
+
+function LiveTransfers() {
+  const { nodes, fetchError, refreshError } = useNodeOverviewQuery();
+  const outbounds = useOutboundTrafficChecks();
+  return (
+    <TransferOverview
+      nodes={fetchError || refreshError ? undefined : nodes}
+      outbounds={outbounds.isError ? undefined : outbounds.data}
+    />
+  );
+}
 
 function metricFoot(label: string, value: string) {
   return (
@@ -356,11 +370,14 @@ export default function IndexPage() {
                     />
                   </div>
 
-                  <SystemStrip
-                    status={status}
-                    showIp={showIp}
-                    onToggleIp={() => setShowIp((v) => !v)}
-                  />
+                  <div className="ov-details">
+                    <LiveTransfers />
+                    <SystemStrip
+                      status={status}
+                      showIp={showIp}
+                      onToggleIp={() => setShowIp((v) => !v)}
+                    />
+                  </div>
                 </div>
               )}
             </Spin>

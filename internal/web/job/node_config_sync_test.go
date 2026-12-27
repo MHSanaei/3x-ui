@@ -333,11 +333,13 @@ func TestNodeSelectionGrowthImportsWithoutPushing(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			addr := server.Listener.Addr().(*net.TCPAddr)
+			const transferState = `{"Guid":"growing-guid","tag":"edge","status":"pending","failures":2}`
 			node := &model.Node{
 				Name: "growing", Guid: "growing-guid", Scheme: "http", Address: addr.IP.String(), Port: addr.Port,
 				BasePath: "/", ApiToken: "fixture", AllowPrivateAddress: true, Enable: true, TlsVerifyMode: "verify",
 				Status: "online", ConfigDirty: true, ConfigDirtyAt: 1, InboundsAdoptedAt: 1,
 				InboundSyncMode: "selected", InboundTags: []string{"desired"},
+				TrafficCheckInterval: 300, TrafficFailureThreshold: 5, TrafficProbeTag: "edge", TrafficCheckState: transferState,
 			}
 			if err := db.Create(node).Error; err != nil {
 				t.Fatal(err)
@@ -391,6 +393,10 @@ func TestNodeSelectionGrowthImportsWithoutPushing(t *testing.T) {
 			poll(2)
 			if got := managed(); node.ConfigDirty || !slices.Equal(got, []string{"desired", "fresh"}) {
 				t.Fatalf("after the save: dirty=%t inbounds=%v, want both without a push", node.ConfigDirty, got)
+			}
+			if node.TrafficCheckInterval != 300 || node.TrafficFailureThreshold != 5 || node.TrafficProbeTag != "edge" || node.TrafficCheckState != transferState {
+				t.Fatalf("adding a selected inbound changed transfer monitoring: interval=%d threshold=%d tag=%q state=%q",
+					node.TrafficCheckInterval, node.TrafficFailureThreshold, node.TrafficProbeTag, node.TrafficCheckState)
 			}
 			if node.InboundsAdoptedAt == 0 || writes.Load() != 0 {
 				t.Fatalf("adopted_at=%d, inbound writes=%d, want adopted without a write", node.InboundsAdoptedAt, writes.Load())
