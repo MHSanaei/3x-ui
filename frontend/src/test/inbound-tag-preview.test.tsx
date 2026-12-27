@@ -379,6 +379,28 @@ describe('InboundFormModal tag preview integration', () => {
     expect(await save()).toMatchObject({ port: 45678, tag: 'my-custom-tag' });
   });
 
+  it('generates the ID of a MASQUE inbound from its ALPN', async () => {
+    const { tagInput, save } = await openEditor(
+      editableVlessInbound({
+        protocol: 'masque',
+        settings: { clients: [], address: ['10.10.0.0/16'] },
+        streamSettings: {
+          network: 'masque',
+          security: 'tls',
+          masqueSettings: { path: '/masque' },
+          tlsSettings: {
+            serverName: 'masque.example.test',
+            alpn: ['h2'],
+            certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }],
+          },
+        },
+      }),
+    );
+    expect(tagInput.value).toBe('in-41234-tcp');
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '45678' } });
+    expect(await save()).toMatchObject({ port: 45678, tag: 'in-45678-tcp' });
+  });
+
   it('keeps ordinary save enabled for unchanged, blank, and unavailable preview states', async () => {
     const inbound = editableVlessInbound();
     const onSaved = vi.fn();
