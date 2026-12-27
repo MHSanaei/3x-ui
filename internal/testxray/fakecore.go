@@ -1,4 +1,4 @@
-package main
+package testxray
 
 import (
 	"context"
@@ -45,9 +45,11 @@ type fakeConfig struct {
 	} `json:"inbounds"`
 }
 
-func main() {
-	cfgPath := flag.String("c", "", "config path")
-	flag.Parse()
+// runCore is the stand-in core: it binds the config's listeners and waits to be killed.
+func runCore(args []string) {
+	flags := flag.NewFlagSet("testxray", flag.ExitOnError)
+	cfgPath := flags.String("c", "", "config path")
+	_ = flags.Parse(args)
 	if *cfgPath == "" {
 		os.Exit(2)
 	}
