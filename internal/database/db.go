@@ -42,10 +42,18 @@ var (
 	db                   *gorm.DB
 	publishedDB          atomic.Pointer[gorm.DB]
 	connectionGeneration atomic.Uint64
+	restoreGeneration    atomic.Uint64
 )
 
 // ConnectionGeneration invalidates read histories when InitDB replaces the database pool.
 func ConnectionGeneration() uint64 { return connectionGeneration.Load() }
+
+// RestoreGeneration changes when a restore replaces the data. Unlike ConnectionGeneration it
+// stays put when a failed restore reopens the original database.
+func RestoreGeneration() uint64 { return restoreGeneration.Load() }
+
+// MarkRestored records that a restore replaced the data.
+func MarkRestored() { restoreGeneration.Add(1) }
 
 var backupSQLiteTimeout = 2 * time.Minute
 

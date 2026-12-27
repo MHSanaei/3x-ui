@@ -2065,6 +2065,23 @@ func retireServiceReadAPI(process *xray.Process) {
 	}
 }
 
+func (s *XrayService) lockTraffic(ctx context.Context) error {
+	if ctx.Done() == nil {
+		s.trafficMu.Lock()
+		return nil
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !s.trafficMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
 // GetXrayTraffic fetches the current traffic statistics from the running Xray process.
 func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
 	traffic, clientTraffic, _, err := s.GetXrayTrafficWithProcess()
@@ -2079,7 +2096,14 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 
 // GetXrayTrafficWithCoverage fetches traffic with producing process and local presence family coverage.
 func (s *XrayService) GetXrayTrafficWithCoverage() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
-	s.trafficMu.Lock()
+	return s.GetXrayTrafficWithCoverageContext(context.Background())
+}
+
+// GetXrayTrafficWithCoverageContext is GetXrayTrafficWithCoverage with its wait and its queries bounded by ctx.
+func (s *XrayService) GetXrayTrafficWithCoverageContext(ctx context.Context) ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
+	if err := s.lockTraffic(ctx); err != nil {
+		return nil, nil, nil, xray.TrafficCoverage{}, err
+	}
 	defer s.trafficMu.Unlock()
 
 	process := currentXrayProcess()
@@ -2103,7 +2127,7 @@ func (s *XrayService) GetXrayTrafficWithCoverage() ([]*xray.Traffic, []*xray.Cli
 		}
 	}
 
-	traffic, clientTraffic, coverage, err := s.trafficAPI.GetTrafficWithCoverage()
+	traffic, clientTraffic, coverage, err := s.trafficAPI.GetTrafficWithCoverageContext(ctx)
 	if err != nil {
 		s.trafficAPI.CloseConn()
 		logger.Debug("Failed to fetch Xray traffic:", err)
@@ -2991,9 +3015,32 @@ func retainsPriorXrayConfig(desired, prior *xray.Config) bool {
 	return true
 }
 
+// outgoingTrafficTimeout bounds how long a core that stopped answering can delay its own stop.
+const outgoingTrafficTimeout = 2 * time.Second
+
+var outgoingTrafficCollector func(context.Context) error
+
+// SetOutgoingTrafficCollector registers what reads a serving core's last counters before it stops.
+// It runs under the lifecycle lock, so it must not take that lock or write to the database.
+func SetOutgoingTrafficCollector(collect func(context.Context) error) {
+	outgoingTrafficCollector = collect
+}
+
+func collectOutgoingTraffic(process *xray.Process) {
+	if outgoingTrafficCollector == nil || process == nil || process != currentXrayProcess() || !process.IsRunning() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), outgoingTrafficTimeout)
+	defer cancel()
+	if err := outgoingTrafficCollector(ctx); err != nil {
+		logger.Warning("read the final Xray traffic before stopping the core failed, usage since the last poll is lost:", err)
+	}
+}
+
 // stopAndCheckCoreExit confirms that cmd.Wait has reaped the core before
 // callers replace it or acknowledge that its sessions have been closed.
 func (s *XrayService) stopAndCheckCoreExit(process *xray.Process) (bool, error) {
+	collectOutgoingTraffic(process)
 	stop := s.stopCore
 	if stop == nil {
 		stop = (*xray.Process).Stop
