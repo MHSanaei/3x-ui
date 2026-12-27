@@ -213,7 +213,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			return errXrayRecoveryNotNeeded
 		}
 		return nil
-	}, postVerify, auth)
+	}, postVerify, auth, nil)
 	if errors.Is(err, errXrayRecoveryNotNeeded) {
 		return nil, nil
 	}
