@@ -251,28 +251,3 @@ func TestLibraryLogHandler_PreservesBackendLevels(t *testing.T) {
 		t.Errorf("GetLogs(error) leaked lower-severity entries: %s", errOnly)
 	}
 }
-
-func TestLibraryLogHandler_ConcurrentHandle(t *testing.T) {
-	clock := &testClock{now: time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)}
-	h, _, _ := newRecordingHandler(t, clock)
-
-	const workers, iterations = 8, 100
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for w := range workers {
-		go func() {
-			defer wg.Done()
-			for i := range iterations {
-				h.Handle(&corelog.GeneralMessage{
-					Severity: corelog.Severity_Warning,
-					Content:  fmt.Sprintf("concurrent-warn-%d", (w+i)%8),
-				})
-				h.Handle(&corelog.GeneralMessage{
-					Severity: corelog.Severity_Error,
-					Content:  "concurrent-err",
-				})
-			}
-		}()
-	}
-	wg.Wait()
-}

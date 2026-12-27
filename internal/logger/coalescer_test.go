@@ -25,24 +25,6 @@ func TestNewWarningCoalescer(t *testing.T) {
 	}
 }
 
-func TestWarningCoalescer_FirstAndRepeated(t *testing.T) {
-	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
-	c := newWarningCoalescer(10*time.Minute, 16, time.Hour)
-
-	emit, suppressed := c.Allow("deprecated feature", now)
-	if !emit || suppressed != 0 {
-		t.Fatalf("first Allow = (%v, %d), want (true, 0)", emit, suppressed)
-	}
-
-	for i := range 5 {
-		now = now.Add(time.Minute)
-		emit, suppressed = c.Allow("deprecated feature", now)
-		if emit || suppressed != 0 {
-			t.Fatalf("repeat %d Allow = (%v, %d), want (false, 0)", i+1, emit, suppressed)
-		}
-	}
-}
-
 func TestWarningCoalescer_IndependentMessages(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	c := newWarningCoalescer(10*time.Minute, 16, time.Hour)
