@@ -246,7 +246,7 @@ func initModels() error {
 	if err := migrateNodePendingClientDeleteNodeIdentitiesColumn(db); err != nil {
 		return err
 	}
-	unrecordedRemovals := db.Migrator().HasTable(&model.Node{}) && !db.Migrator().HasTable(&model.NodeRosterRemoval{})
+	unrecordedRemovals := predatesRosterRemovals(db)
 	models := allModels()
 	for _, mdl := range models {
 		if IsPostgres() && postgresModelSettled(mdl) {
@@ -262,7 +262,7 @@ func initModels() error {
 		}
 	}
 	if unrecordedRemovals {
-		if err := markUnrecordedRosterRemovals(); err != nil {
+		if err := markUnrecordedRosterRemovals(db); err != nil {
 			return err
 		}
 	}

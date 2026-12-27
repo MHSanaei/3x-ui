@@ -942,3 +942,22 @@ func TestCopyMigrationDataHandlesScopedInboundTrigger(t *testing.T) {
 		t.Fatalf("expected scoped inbounds trigger after copyMigrationData, got %q", triggerDef)
 	}
 }
+
+// `x-ui migrate-db` copies an old SQLite file straight into PostgreSQL.
+func TestCopyMigrationDataMarksRemovalsAnOldSourceNeverRecorded(t *testing.T) {
+	dst, _ := snapshotRevisionDDLDB(t, DialectPostgres)
+	srcPath := t.TempDir() + "/src.db"
+	inboundID := writeBackupWithoutRosterRemovals(t, srcPath)
+
+	if err := copyMigrationData(openCopyTestDB(t, srcPath), dst); err != nil {
+		t.Fatalf("copyMigrationData: %v", err)
+	}
+
+	var rows []model.NodeRosterRemoval
+	if err := dst.Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].InboundId != inboundID || rows[0].Email != "" {
+		t.Fatalf("removal rows = %+v, want one unnamed row for inbound %d", rows, inboundID)
+	}
+}
