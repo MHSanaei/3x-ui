@@ -514,8 +514,9 @@ export default function InboundFormModal({
 
   useEffect(() => {
     if (!open) return;
-    if (wTag === lastWrittenTagRef.current) return;
-    autoTagRef.current = isAutoInboundTag(wTag, currentTagInput());
+    const currentTag = (getV('tag') as string | undefined) ?? '';
+    if (currentTag === lastWrittenTagRef.current) return;
+    autoTagRef.current = isAutoInboundTag(currentTag, currentTagInput());
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [open, wTag]);
 
