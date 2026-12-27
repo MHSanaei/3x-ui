@@ -41,7 +41,10 @@ func TestInboundTLSAdmissionAcrossNodeAndOperatorScopes(t *testing.T) {
 	api.POST("/inbounds/update/:id", inbounds.updateInbound)
 	previous := runtime.GetManager()
 	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
-	t.Cleanup(func() { runtime.SetManager(previous) })
+	t.Cleanup(func() {
+		runtime.SetManager(previous)
+		_ = (&service.XrayService{}).IsNeedRestartAndSetFalse()
+	})
 
 	certServer := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(certServer.Close)

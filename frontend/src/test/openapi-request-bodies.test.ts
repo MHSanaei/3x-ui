@@ -27,7 +27,9 @@ interface OpenApiRequestBody {
 }
 
 interface OpenApiOperation {
+  parameters?: { name: string; in: string }[];
   requestBody?: OpenApiRequestBody;
+  responses?: Record<string, { content?: Record<string, { schema: OpenApiSchema }> }>;
 }
 
 const paths = buildSpec().paths as Record<string, Record<string, OpenApiOperation>>;
@@ -136,5 +138,32 @@ describe('generated OpenAPI request bodies', () => {
     expect(bulkAttach.schema.properties?.emails?.items).toEqual({ type: 'string' });
 
     expect(paths['/panel/api/server/updateGeofile'].post).not.toHaveProperty('requestBody');
+  });
+
+  it('documents staged inbound endpoints as Protobuf requests and responses', () => {
+    for (const action of ['begin', 'chunk', 'commit', 'abort']) {
+      const path = `/panel/api/inbounds/stage/${action}`;
+      const op = paths[path]?.post;
+      if (!op) throw new Error(`${path} has no POST operation`);
+
+      expect(op.parameters?.filter((p) => p.in === 'header').map((p) => p.name)).toEqual([
+        'X-3x-Master-Push',
+      ]);
+      expect(Object.keys(op.requestBody?.content ?? {})).toEqual(['application/x-protobuf']);
+      expect(op.requestBody?.content['application/x-protobuf'].schema).toMatchObject({
+        type: 'string',
+        format: 'binary',
+      });
+
+      const responses = op.responses ?? {};
+      expect(Object.keys(responses).sort()).toEqual(['200', '400', '403', '409', '413', '429']);
+      for (const response of Object.values(responses)) {
+        expect(Object.keys(response.content ?? {})).toEqual(['application/x-protobuf']);
+        expect(response.content?.['application/x-protobuf'].schema).toMatchObject({
+          type: 'string',
+          format: 'binary',
+        });
+      }
+    }
   });
 });

@@ -161,6 +161,7 @@ type AllSetting struct {
 	RestartXrayOnClientDisable  bool   `json:"restartXrayOnClientDisable" form:"restartXrayOnClientDisable"`
 
 	RestartOnClientDepleted *bool `json:"restartXrayOnClientDepleted,omitempty" form:"restartXrayOnClientDepleted"`
+	NodeStagedInboundEnable *bool `json:"nodeStagedInboundEnable,omitempty" form:"nodeStagedInboundEnable" example:"false"`
 	NodeTrafficFetchTimeout int   `json:"nodeTrafficFetchTimeout" form:"nodeTrafficFetchTimeout" example:"4"`
 
 	SubEncrypt            bool   `json:"subEncrypt" form:"subEncrypt"`

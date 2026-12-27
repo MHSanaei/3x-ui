@@ -53,6 +53,9 @@ message Envelope {
     InboundMovePeerStatus move_peer_status = 32;
     InboundMovePeerRecoveryStatus move_peer_recovery = 33;
     ConfigTooLargeRejection config_too_large = 34;
+    InboundStageBeginResponse inbound_stage_begin = 35;
+    InboundStageChunkResponse inbound_stage_chunk = 36;
+    InboundStageCommitResponse inbound_stage_commit = 37;
   }
 }
 
@@ -660,4 +663,79 @@ message InboundMovePeerRecoveryEvidence {
 message InboundMovePeerRecoveryStatus {
   InboundMovePeerIdentity peer = 1;
   InboundMovePeerRecoveryEvidence evidence = 2;
+}
+
+// Bounded staged inbound config push messages (#7457).
+enum InboundStageOperation {
+  INBOUND_STAGE_OP_UNSPECIFIED = 0;
+  INBOUND_STAGE_OP_ADD = 1;
+  INBOUND_STAGE_OP_UPDATE = 2;
+}
+
+enum InboundStageRuntimeOutcome {
+  INBOUND_STAGE_RUNTIME_UNSPECIFIED = 0;
+  INBOUND_STAGE_RUNTIME_APPLIED = 1;
+  INBOUND_STAGE_RUNTIME_RESTART_PENDING = 2;
+}
+
+message InboundStageBeginRequest {
+  InboundStageOperation operation = 1;
+  int64 target_id = 2;
+  string target_tag = 3;
+  string revision_fingerprint = 4;
+  int32 codec_version = 5;
+  int64 total_bytes = 6;
+  int32 chunk_size = 7;
+  int32 chunk_count = 8;
+  string payload_sha256 = 9;
+  int32 membership_count = 10;
+}
+
+message InboundStageBeginResponse {
+  string handle = 1;
+  int64 max_total_bytes = 2;
+  int32 max_chunk_bytes = 3;
+  int32 max_chunks = 4;
+  int32 max_memberships = 5;
+  int64 ttl_seconds = 6;
+  string receiver_incarnation = 7;
+  string baseline_digest = 8;
+  int32 next_chunk_index = 9;
+  bool already_applied = 10;
+  int64 applied_inbound_id = 11;
+  string applied_tag = 12;
+  InboundStageRuntimeOutcome runtime_outcome = 13;
+}
+
+message InboundStageChunkRequest {
+  string handle = 1;
+  int32 index = 2;
+  int64 offset = 3;
+  string chunk_sha256 = 4;
+  bytes data = 5;
+}
+
+message InboundStageChunkResponse {
+  string handle = 1;
+  int32 accepted_index = 2;
+  int32 next_chunk_index = 3;
+  int64 received_bytes = 4;
+}
+
+message InboundStageCommitRequest {
+  string handle = 1;
+  string payload_sha256 = 2;
+  int64 total_bytes = 3;
+}
+
+message InboundStageCommitResponse {
+  int64 inbound_id = 1;
+  string tag = 2;
+  string payload_sha256 = 3;
+  bool committed = 4;
+  InboundStageRuntimeOutcome runtime_outcome = 5;
+}
+
+message InboundStageAbortRequest {
+  string handle = 1;
 }

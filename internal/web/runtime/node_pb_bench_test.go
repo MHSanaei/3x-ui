@@ -389,6 +389,75 @@ func BenchmarkNodeWireInboundConfigPush(b *testing.B) {
 	})
 }
 
+func buildRepresentativeVLESSInbound(tb testing.TB, count int) *model.Inbound {
+	tb.Helper()
+	clients := make([]map[string]any, count)
+	for i := range count {
+		disabled := i%11 == 0
+		clients[i] = map[string]any{
+			"id":         fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1),
+			"email":      fmt.Sprintf("member-%06d.edge@synthetic.test", i+1),
+			"enable":     !disabled,
+			"flow":       "xtls-rprx-vision",
+			"limitIp":    (i % 5) + 1,
+			"totalGB":    int64(107_374_182_400) + int64(i)*1_048_576,
+			"expiryTime": int64(1_893_456_000_000) + int64(i)*1000,
+			"subId":      fmt.Sprintf("sub-synth-%06d-abcd", i+1),
+			"tgId":       int64(9_007_199_254_740_000) + int64(i),
+			"comment":    fmt.Sprintf("synthetic tier-%02d region-eu-central", i%16),
+			"reset":      30,
+			"created_at": int64(1_730_000_000_000) + int64(i)*100,
+			"updated_at": int64(1_735_000_000_000) + int64(i)*100,
+			"customMeta": fmt.Sprintf("opaque-%04d", i%1024),
+		}
+	}
+	settingsJSON, err := json.Marshal(map[string]any{
+		"clients":    clients,
+		"decryption": "none",
+		"fallbacks":  []any{},
+	})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return &model.Inbound{
+		Tag:            "n1-vless-443",
+		Remark:         "VLESS Scale Fixture",
+		Enable:         true,
+		Port:           443,
+		Protocol:       model.VLESS,
+		Listen:         "0.0.0.0",
+		Settings:       string(settingsJSON),
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"dest":"example.com:443","serverNames":["example.com"],"shortIds":["a1b2c3d4"]}}`,
+		Sniffing:       `{"enabled":true,"destOverride":["http","tls","quic"]}`,
+	}
+}
+
+func BenchmarkNodeWireInboundConfigScaleFixtures(b *testing.B) {
+	for _, count := range []int{7349, 10000, 20000, 54000} {
+		ib := buildRepresentativeVLESSInbound(b, count)
+		formRaw := []byte(wireInbound(ib, 1).Encode())
+		formZstd := wirecodec.Compress(formRaw)
+		pbRaw, err := proto.Marshal(InboundConfigPushToProto(ib, 1))
+		if err != nil {
+			b.Fatal(err)
+		}
+		pbZstd := wirecodec.Compress(pbRaw)
+		b.Run(fmt.Sprintf("n=%d/proto_marshal", count), func(b *testing.B) {
+			b.ReportAllocs()
+			b.ReportMetric(float64(len(formRaw)), "form_raw_bytes")
+			b.ReportMetric(float64(len(formZstd)), "form_zstd_bytes")
+			b.ReportMetric(float64(len(pbRaw)), "pb_raw_bytes")
+			b.ReportMetric(float64(len(pbZstd)), "pb_zstd_bytes")
+			for range b.N {
+				raw, err := proto.Marshal(InboundConfigPushToProto(ib, 1))
+				if err != nil || len(raw) != len(pbRaw) {
+					b.Fatalf("marshal err=%v len=%d", err, len(raw))
+				}
+			}
+		})
+	}
+}
+
 type benchmarkPayloadWriter struct {
 	io.Writer
 	bytes *atomic.Int64

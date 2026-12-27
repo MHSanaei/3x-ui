@@ -139,6 +139,7 @@ func pauseDatabaseWork(ctx context.Context) error {
 		cancelDrain()
 	}
 	xrayState.cancelStartup()
+	AbortAllInboundStages()
 
 	started := time.Now()
 	select {

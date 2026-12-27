@@ -24,19 +24,23 @@ const maxDecodedConfigBytes = wirecodec.MaxDecodedConfigBytes
 // the X-Config-Sha256 integrity hash before the body reaches the handler. A
 // request carrying neither envelope header passes through untouched, so old
 // panels and plain calls keep working (mixed-version safe).
-func ConfigEnvelopeMiddleware() gin.HandlerFunc {
-	return ConfigEnvelopeMiddlewareWithLimit(maxDecodedConfigBytes)
+func ConfigEnvelopeMiddleware(caps ...func() string) gin.HandlerFunc {
+	return ConfigEnvelopeMiddlewareWithLimit(maxDecodedConfigBytes, caps...)
 }
 
 // ConfigEnvelopeMiddlewareWithLimit enforces a custom decoded body ceiling
 // for node endpoints that accept payloads larger than MaxDecodedConfigBytes.
-func ConfigEnvelopeMiddlewareWithLimit(maxBytes int) gin.HandlerFunc {
+func ConfigEnvelopeMiddlewareWithLimit(maxBytes int, caps ...func() string) gin.HandlerFunc {
 	if maxBytes <= 0 {
 		maxBytes = maxDecodedConfigBytes
 	}
 	limitHeader := strconv.Itoa(maxBytes)
 	return func(c *gin.Context) {
-		c.Header(wirecodec.CapsHeader, wirecodec.NodeCaps)
+		advertised := wirecodec.NodeCaps
+		if len(caps) > 0 && caps[0] != nil {
+			advertised = caps[0]()
+		}
+		c.Header(wirecodec.CapsHeader, advertised)
 		c.Header(wirecodec.ConfigLimitHeader, limitHeader)
 
 		enc := c.GetHeader("Content-Encoding")

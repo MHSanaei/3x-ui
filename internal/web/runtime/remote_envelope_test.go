@@ -273,6 +273,42 @@ func TestInboundEnvelopeRejectsOversizeBeforeSending(t *testing.T) {
 	}
 }
 
+func TestInboundEnvelopeProtobufDecodedLimit(t *testing.T) {
+	const limit = 64
+	var configPosts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set(wirecodec.ConfigLimitHeader, "64")
+		if isInboundConfigPush(req.Method, strings.TrimPrefix(req.URL.Path, "/")) {
+			configPosts.Add(1)
+		}
+		writeFakeProto(w, http.StatusOK, &nodepb.Envelope{Success: true})
+	}))
+	defer srv.Close()
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	ctx := t.Context()
+	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	// A short bytes field takes one tag byte and one length byte.
+	body := &nodepb.InboundConfigPushRequest{Settings: strings.Repeat("a", limit-2)}
+	if got := proto.Size(body); got != limit {
+		t.Fatalf("fixture size = %d, want %d", got, limit)
+	}
+	const path = "panel/api/inbounds/add"
+	if _, err := r.do(ctx, http.MethodPost, path, body); err != nil {
+		t.Fatalf("exact-limit protobuf: %v", err)
+	}
+	body.Settings += "a"
+	_, err := r.do(ctx, http.MethodPost, path, body)
+	requireConfigSizeError(t, err, limit+1, limit, inboundConfigLimitPreflight)
+	if got := configPosts.Load(); got != 1 {
+		t.Fatalf("server received %d config requests, want 1", got)
+	}
+	if _, err := r.do(ctx, http.MethodPost, "other-protobuf-route", body); err != nil {
+		t.Fatalf("non-inbound protobuf was rejected: %v", err)
+	}
+}
+
 func requireConfigSizeError(t *testing.T, err error, size, limit int, origin string) {
 	t.Helper()
 	var outcome *InboundConfigTooLargeError

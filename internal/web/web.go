@@ -620,7 +620,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 	// add/update/delete to either the local xray or a remote node panel.
 	// The closures bridge into XrayService (which owns the running xray
 	// process state) without forcing the runtime package to import service.
-	mgr := runtime.NewManager(s.xrayService.LocalRuntimeDeps())
+	mgr := runtime.NewManager(s.xrayService.LocalRuntimeDeps(), s.settingService.StagedInboundEnabled)
 	runtime.SetManager(mgr)
 	mgr.SetNodeEgressResolver(&s.settingService)
 	// Supply the master client certificate for nodes in mtls mode. Issued lazily
@@ -868,6 +868,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 		}
 	} else {
 		service.ClearServerContext(s.ctx)
+	}
+	if err := runPanelStopPhase("inbound stage cleanup", func() error {
+		service.AbortAllInboundStages()
+		return nil
+	}); err != nil {
+		logger.Warning("inbound stage cleanup on shutdown failed:", err)
 	}
 	if s.cronGuard != nil {
 		_ = runPanelStopPhase("cron drain", func() error {

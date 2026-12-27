@@ -70,6 +70,9 @@ func (a *APIController) checkAPIAuth(c *gin.Context) {
 			if isMovePeerScope(row.Scope) && strings.Contains(c.FullPath(), runtime.InboundMovePeerPath+"/") {
 				c.Set(inboundMoveCredentialKey, moveBearerFingerprint(after))
 			}
+			if strings.Contains(c.FullPath(), inboundStageRouteBase+"/") {
+				c.Set(inboundStageBearerKey, stageBearerFingerprint(after))
+			}
 		}
 	}
 	// Verified mTLS keeps its historical node-sync identity. Only an explicit
@@ -129,6 +132,10 @@ var nodeSyncScopeAllow = map[string]map[string]struct{}{
 	"/inbounds/add":                {http.MethodPost: {}},
 	"/inbounds/del/:id":            {http.MethodPost: {}},
 	"/inbounds/update/:id":         {http.MethodPost: {}},
+	"/inbounds/stage/begin":        {http.MethodPost: {}},
+	"/inbounds/stage/chunk":        {http.MethodPost: {}},
+	"/inbounds/stage/commit":       {http.MethodPost: {}},
+	"/inbounds/stage/abort":        {http.MethodPost: {}},
 	"/inbounds/:id/guardedRemark":  {http.MethodPost: {}},
 	"/inbounds/:id/subSortIndex":   {http.MethodPost: {}},
 	"/clients/add":                 {http.MethodPost: {}},
@@ -234,16 +241,25 @@ func relAPIPath(fullPath string) string {
 	return after
 }
 
+// nodeCaps advertises staged sync only when the local operator opted in.
+func (a *APIController) nodeCaps() string {
+	if a.settingService.StagedInboundEnabled() {
+		return wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage
+	}
+	return wirecodec.NodeCaps
+}
+
 // initRouter sets up the API routes for inbounds, server, and other endpoints.
 func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	a.registerInboundMovePeerRoutes(g)
+	a.registerInboundStageRoutes(g)
 	// Main API group
 	api := g.Group("/panel/api")
 	api.Use(a.checkAPIAuth)
 	api.Use(a.enforceTokenScope)
 	// Decode + verify the node config envelope (zstd + X-Config-Sha256) and
 	// advertise support, before CSRF/handlers read the body.
-	api.Use(middleware.ConfigEnvelopeMiddleware())
+	api.Use(middleware.ConfigEnvelopeMiddleware(a.nodeCaps))
 	api.Use(middleware.CSRFMiddleware(getRemoteIp))
 
 	api.GET("/openapi.json", ServeOpenAPISpec)

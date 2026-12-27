@@ -149,7 +149,7 @@ var errDuplicateContainer = errors.New("nodepb: duplicate object or container")
 func validateEnvelopeBounds(raw []byte, limits EnvelopeLimits, snapshotStats, singularStats *int) error {
 	hasObject := false
 	return visitWireFields(raw, func(num protowire.Number, typ protowire.Type, val []byte) error {
-		if num < 10 || num > 34 || (num == 14 && typ != protowire.VarintType) || (num != 14 && typ != protowire.BytesType) {
+		if num < 10 || num > 37 || (num == 14 && typ != protowire.VarintType) || (num != 14 && typ != protowire.BytesType) {
 			return nil
 		}
 		if hasObject {

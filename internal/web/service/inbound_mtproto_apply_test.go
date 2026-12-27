@@ -98,3 +98,63 @@ func TestUpdateInboundMtprotoUnchangedDoesNotRestart(t *testing.T) {
 		}
 	})
 }
+
+func TestSidecarEditsIgnoreUnrelatedPendingXrayFlags(t *testing.T) {
+	setupConflictDB(t)
+	installFakeMtg(t)
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }}))
+	t.Cleanup(func() { runtime.SetManager(nil) })
+
+	prevPending := pendingXrayRestart.Swap(nil)
+	prevReconcile := isNeedXrayReconcile.Swap(false)
+	t.Cleanup(func() {
+		pendingXrayRestart.Store(prevPending)
+		isNeedXrayReconcile.Store(prevReconcile)
+		nodePushReceipt.Range(func(key, _ any) bool {
+			nodePushReceipt.Delete(key)
+			return true
+		})
+	})
+
+	// Arm unrelated global Xray flags before performing sidecar Add/Update edits.
+	(&XrayService{}).SetToNeedRestart()
+	isNeedXrayReconcile.Store(true)
+
+	mtAdd := &model.Inbound{
+		UserId: 1, Tag: "mt-pending-flags", Remark: "initial", Enable: true, Port: 46111,
+		Protocol: model.MTProto, Listen: "127.0.0.1",
+		Settings: `{"clients":[{"email":"mtf","secret":"` + mtprotoTestSecretA + `","enable":true}]}`,
+	}
+	created, needRestart, err := (&InboundService{}).AddInbound(mtAdd)
+	if err != nil {
+		t.Fatalf("AddInbound mtproto: %v", err)
+	}
+	t.Cleanup(func() { mtproto.GetManager().Remove(created.Id) })
+	if needRestart {
+		t.Fatal("ordinary mtproto AddInbound must not request Xray restart due to unrelated pending flags")
+	}
+
+	update := *loadInboundByTag(t, "mt-pending-flags")
+	update.Remark = "edited-with-flags"
+	_, needRestart, err = (&InboundService{FromNodeSync: true}).UpdateInbound(&update)
+	if err != nil {
+		t.Fatalf("UpdateInbound mtproto: %v", err)
+	}
+	if needRestart {
+		t.Fatal("ordinary mtproto UpdateInbound must not request Xray restart due to unrelated pending flags")
+	}
+
+	// Routed MTProto still requires an Xray restart and stays excluded from replay receipts.
+	routed := *loadInboundByTag(t, "mt-pending-flags")
+	routed.Settings = `{"routeThroughXray":true,"clients":[{"email":"mtf","secret":"` + mtprotoTestSecretA + `","enable":true}]}`
+	_, needRestart, err = (&InboundService{FromNodeSync: true}).UpdateInbound(&routed)
+	if err != nil {
+		t.Fatalf("UpdateInbound routed mtproto: %v", err)
+	}
+	if !needRestart {
+		t.Fatal("routed mtproto UpdateInbound must still request Xray restart")
+	}
+	if _, stored := nodePushReceipt.Load(routed.Id); stored {
+		t.Fatal("routed mtproto UpdateInbound must remain excluded from nodePushReceipt")
+	}
+}

@@ -1695,6 +1695,8 @@
       "restartXrayOnClientDisable": "クライアント無効化後に Xray を再起動",
       "restartXrayOnClientDisableDesc": "クライアントがサービス対象でなくなったとき（有効期限や通信量上限による自動無効化、または手動での無効化・削除）、接続を終わらせるため Xray を再起動します。",
       "restartXrayOnClientDepleted": "クライアントのクォータ超過または期限切れ時に Xray を再起動",
+      "nodeStagedInboundEnable": "大規模インバウンドの同期",
+      "nodeStagedInboundEnableDesc": "通常のリクエスト上限を超える VLESS インバウンドの段階的同期を許可します。十分な RAM と CPU がある場合にのみマスターと受信ノードの両方で有効にしてください。既定では無効で、通常の同期には影響しません。",
       "nodeTrafficFetchTimeout": "ノード通信量の取得タイムアウト（秒）",
       "fragment": "フラグメント",
       "fragmentDesc": "TLS helloパケットのフラグメントを有効にする",

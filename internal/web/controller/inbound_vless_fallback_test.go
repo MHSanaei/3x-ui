@@ -20,6 +20,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 func TestVlessFallbackHTTPAndImportValidation(t *testing.T) {
@@ -29,7 +30,10 @@ func TestVlessFallbackHTTPAndImportValidation(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(folder, "x-ui.db"))
 	previous := runtime.GetManager()
 	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
-	t.Cleanup(func() { runtime.SetManager(previous) })
+	t.Cleanup(func() {
+		runtime.SetManager(previous)
+		_ = (&service.XrayService{}).IsNeedRestartAndSetFalse()
+	})
 	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeNodeSync} {
 		if err := database.GetDB().Create(&model.ApiToken{Name: scope, Token: crypto.HashTokenSHA256(scope), Enabled: true, Scope: scope}).Error; err != nil {
 			t.Fatal(err)

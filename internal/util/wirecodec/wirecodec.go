@@ -30,6 +30,18 @@ const (
 	DepletionReceiverBusyCode = "DEPLETION_RECEIVER_BUSY"
 	// SnapshotPartStaleCode marks a snapshot structure part that no longer matches its manifest token.
 	SnapshotPartStaleCode = "SNAPSHOT_PART_STALE"
+	// StageTooLargeCode marks a staged inbound transfer exceeding negotiated bounds.
+	StageTooLargeCode = "STAGE_TOO_LARGE"
+	// StageBusyCode marks a staged inbound transfer rejected due to concurrency or spool budget.
+	StageBusyCode = "STAGE_BUSY"
+	// StageDisabledCode marks a receiver whose operator has not enabled staged sync.
+	StageDisabledCode = "STAGE_DISABLED"
+	// StageStaleCode marks a staged inbound handle or baseline that is no longer valid.
+	StageStaleCode = "STAGE_STALE"
+	// StageIntegrityFailedCode marks a chunk or full-payload integrity or ordering mismatch.
+	StageIntegrityFailedCode = "STAGE_INTEGRITY_FAILED"
+	// StageInvalidRequestCode marks a malformed staged inbound request.
+	StageInvalidRequestCode = "STAGE_INVALID_REQUEST"
 
 	// HashHeader carries the lowercase-hex SHA-256 of the (uncompressed) body.
 	HashHeader = "X-Config-Sha256"
@@ -68,8 +80,24 @@ const (
 	CapScopedInboundRemark           = "scoped-inbound-remark-v1"
 	// CapMasterRouting: the node takes a master's routing rules at xray/masterRouting.
 	CapMasterRouting = "master-routing-v1"
-	// NodeCaps is the full CapsHeader value this build advertises.
+	// CapInboundConfigStage marks a node supporting bounded staged inbound pushes beyond the single-request limit.
+	CapInboundConfigStage = "inbound-config-stage-v1"
+	// NodeCaps contains capabilities advertised even when large inbound synchronization is off.
 	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapTrafficSnapshotStructureParts + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapMasterRouting + "," + CapProtobuf
+
+	// Bounded staged inbound reconciliation limits shared by sender and receiver.
+	StageCodecVersion       = 1
+	StageMaxTotalBytes      = 64 << 20  // 64 MiB serialized InboundConfigPushRequest
+	StageMaxChunkBytes      = 2 << 20   // 2 MiB raw chunk data per request
+	StageMaxChunks          = 64        // max sequential chunks per stage
+	StageMaxMemberships     = 65536     // max client/peer memberships per staged inbound
+	StageMaxActivePerSender = 1         // active stages per authenticated sender credential
+	StageMaxActiveGlobal    = 2         // active stages globally per receiver
+	StageMaxSpoolBytes      = 128 << 20 // total reserved spool bytes across active stages
+	StageTTLSeconds         = 120       // absolute stage TTL in seconds (2 minutes)
+	StageMaxMetadataBytes   = 1 << 20   // 1 MiB combined non-roster staged JSON bytes
+	StageMaxNonRosterTokens = 16384     // max combined JSON tokens in non-roster settings, streamSettings, and sniffing
+	StageMaxClientTokens    = 128       // max JSON tokens per staged VLESS client object
 
 	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
 	MaxDeleteFenceEmails = 64

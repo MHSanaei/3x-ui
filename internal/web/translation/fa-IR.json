@@ -1699,6 +1699,8 @@
       "restartXrayOnClientDisable": "ری‌استارت Xray پس از غیرفعال‌سازی کلاینت",
       "restartXrayOnClientDisableDesc": "وقتی کاربری به‌صورت دستی غیرفعال یا حذف می‌شود، Xray ری‌استارت شود تا اتصال‌های فعالش بسته شوند. غیرفعال شدن خودکار به‌خاطر اتمام زمان یا محدودیت ترافیک را سوئیچ بعدی کنترل می‌کند.",
       "restartXrayOnClientDepleted": "ری‌استارت Xray پس از اتمام سهمیه یا انقضای کاربر",
+      "nodeStagedInboundEnable": "همگام‌سازی Inboundهای بزرگ",
+      "nodeStagedInboundEnableDesc": "انتقال مرحله‌ای Inboundهای بزرگ VLESS که از سقف عادی درخواست عبور می‌کنند. فقط در صورت کافی بودن RAM و CPU، روی هر دو پنل Master و Node فعال کنید. پیش‌فرض خاموش است و همگام‌سازی عادی تغییر نمی‌کند.",
       "nodeTrafficFetchTimeout": "مهلت دریافت ترافیک نود (ثانیه)",
       "fragment": "فرگمنت",
       "fragmentDesc": "فعال کردن فرگمنت برای بسته‌ی نخست تی‌ال‌اس",

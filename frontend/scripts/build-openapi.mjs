@@ -162,7 +162,7 @@ function buildOperation(ep, tag) {
   if (params.length > 0) op.parameters = params;
 
   if (ep.body || bodyParams.length > 0 || ep.requestSchema) {
-    const contentType = requestBodyContentType(ep, bodyParams);
+    const contentType = ep.requestContentType ?? requestBodyContentType(ep, bodyParams);
     const example = contentType === 'application/json' ? tryParseJson(ep.body) : undefined;
     const properties = {};
     const required = [];

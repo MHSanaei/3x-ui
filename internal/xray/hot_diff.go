@@ -382,8 +382,14 @@ func diffInboundUsers(oldIb, newIb *InboundConfig, diff *HotDiff) bool {
 		cipher = shadowsocksSettingsMethod(newRest)
 	}
 	var vlessTestseed []uint32
+	var vlessFlow string
 	if newIb.Protocol == "vless" {
 		vlessTestseed = vlessSettingsTestseed(newRest)
+		var flowOK bool
+		vlessFlow, flowOK = vlessSettingsFlow(newRest)
+		if !flowOK {
+			return false
+		}
 	}
 	for email, oldC := range oldClients {
 		newC, exists := newClients[email]
@@ -392,12 +398,20 @@ func diffInboundUsers(oldIb, newIb *InboundConfig, diff *HotDiff) bool {
 		}
 		diff.RemovedUsers = append(diff.RemovedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email})
 		if exists {
-			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed)})
+			user, ok := prepareInboundHotUser(newIb.Protocol, newC.user, cipher, vlessTestseed, vlessFlow)
+			if !ok {
+				return false
+			}
+			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: user})
 		}
 	}
 	for email, newC := range newClients {
 		if _, exists := oldClients[email]; !exists {
-			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed)})
+			user, ok := prepareInboundHotUser(newIb.Protocol, newC.user, cipher, vlessTestseed, vlessFlow)
+			if !ok {
+				return false
+			}
+			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: user})
 		}
 	}
 	return true
@@ -436,6 +450,85 @@ func vlessSettingsTestseed(rest []byte) []uint32 {
 		return nil
 	}
 	return seed
+}
+
+// VLESSSettingsFlow reads the top-level settings.flow inherited by empty client flows.
+func VLESSSettingsFlow(raw json_util.RawMessage) (string, bool) {
+	return vlessSettingsFlow(raw)
+}
+
+func vlessSettingsFlow(raw []byte) (string, bool) {
+	members, ok := decodeJSONObject(raw)
+	if !ok {
+		return "", false
+	}
+	var (
+		found bool
+		flow  string
+	)
+	for _, m := range members {
+		if !strings.EqualFold(m.key, "flow") {
+			continue
+		}
+		if found || m.key != "flow" {
+			return "", false
+		}
+		trimmed := bytes.TrimSpace(m.val)
+		if bytes.Equal(trimmed, []byte("null")) {
+			found = true
+			continue
+		}
+		var val string
+		if json.Unmarshal(trimmed, &val) != nil {
+			return "", false
+		}
+		flow = val
+		found = true
+	}
+	return flow, true
+}
+
+// resolveVLESSUserFlow verifies canonical lowercase flow on a VLESS user and reports root inheritance.
+func resolveVLESSUserFlow(user map[string]any, rootFlow string) (applyRoot bool, ok bool) {
+	var (
+		hasFlow bool
+		flow    string
+	)
+	for k, v := range user {
+		if !strings.EqualFold(k, "flow") {
+			continue
+		}
+		if k != "flow" || hasFlow {
+			return false, false
+		}
+		s, isStr := v.(string)
+		if !isStr {
+			return false, false
+		}
+		flow = s
+		hasFlow = true
+	}
+	return rootFlow != "" && flow == "", true
+}
+
+func prepareInboundHotUser(protocol string, user map[string]any, cipher string, vlessTestseed []uint32, vlessFlow string) (map[string]any, bool) {
+	applyFlow := ""
+	if protocol == "vless" {
+		applyRoot, ok := resolveVLESSUserFlow(user, vlessFlow)
+		if !ok {
+			return nil, false
+		}
+		if applyRoot {
+			applyFlow = vlessFlow
+		}
+	}
+	out := userWithInboundDefaults(user, cipher, vlessTestseed)
+	if applyFlow == "" {
+		return out, true
+	}
+	cloned := maps.Clone(out)
+	cloned["flow"] = applyFlow
+	return cloned, true
 }
 
 func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed []uint32) map[string]any {
@@ -736,6 +829,234 @@ func rawEqualNormalized(a, b json_util.RawMessage) bool {
 		return false
 	}
 	return bytes.Equal(na, nb)
+}
+
+type vlessLiveClientKey struct {
+	id          string
+	flow        string
+	reverseJSON string
+	level       int64
+	seed        [4]uint32
+	hasSeed     bool
+}
+
+// xrayEffectiveInboundEqual reports whether two inbound configs are equivalent to
+// Xray-core, ignoring panel-only client/stream metadata and client slice order for VLESS.
+func xrayEffectiveInboundEqual(a, b *InboundConfig) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Port != b.Port || a.Protocol != b.Protocol || a.Tag != b.Tag {
+		return false
+	}
+	if !rawEqualNormalized(a.Listen, b.Listen) || !rawEqualNormalized(a.Sniffing, b.Sniffing) {
+		return false
+	}
+	if !strings.EqualFold(a.Protocol, "vless") {
+		return inboundEqualNormalized(a, b)
+	}
+	if !rawEqualNormalized(stripPanelStreamMetadata(a.StreamSettings), stripPanelStreamMetadata(b.StreamSettings)) {
+		return false
+	}
+	aRest, aClients, aOK := canonicalVLESSSettingsForLiveMatch(a.Settings)
+	if !aOK || bytes.Equal(a.Settings, b.Settings) {
+		return aOK
+	}
+	bRest, bClients, bOK := canonicalVLESSSettingsForLiveMatch(b.Settings)
+	if !bOK || !bytes.Equal(aRest, bRest) || len(aClients) != len(bClients) {
+		return false
+	}
+	for email, aKey := range aClients {
+		if bKey, ok := bClients[email]; !ok || aKey != bKey {
+			return false
+		}
+	}
+	return true
+}
+
+func stripPanelStreamMetadata(raw json_util.RawMessage) json_util.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var stream map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&stream) != nil || stream == nil {
+		return raw
+	}
+	if tlsSettings, ok := stream["tlsSettings"].(map[string]any); ok {
+		delete(tlsSettings, "settings")
+	}
+	if realitySettings, ok := stream["realitySettings"].(map[string]any); ok {
+		delete(realitySettings, "settings")
+	}
+	delete(stream, "externalProxy")
+	out, err := json.Marshal(stream)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func canonicalVLESSSettingsForLiveMatch(raw json_util.RawMessage) ([]byte, map[string]vlessLiveClientKey, bool) {
+	if len(raw) == 0 {
+		return nil, nil, false
+	}
+	members, ok := decodeJSONObject(raw)
+	if !ok {
+		return nil, nil, false
+	}
+	var (
+		rawClients json.RawMessage
+		hasClients bool
+		hasFlow    bool
+		rootFlow   string
+	)
+	restMap := make(map[string]any, len(members))
+	for _, m := range members {
+		if strings.EqualFold(m.key, "users") {
+			return nil, nil, false
+		}
+		if strings.EqualFold(m.key, "clients") {
+			if hasClients || m.key != "clients" {
+				return nil, nil, false
+			}
+			rawClients = m.val
+			hasClients = true
+			continue
+		}
+		if strings.EqualFold(m.key, "flow") {
+			if hasFlow || m.key != "flow" {
+				return nil, nil, false
+			}
+			trimmed := bytes.TrimSpace(m.val)
+			if !bytes.Equal(trimmed, []byte("null")) {
+				if json.Unmarshal(trimmed, &rootFlow) != nil {
+					return nil, nil, false
+				}
+			}
+			hasFlow = true
+		}
+		var decoded any
+		dec := json.NewDecoder(bytes.NewReader(m.val))
+		dec.UseNumber()
+		if dec.Decode(&decoded) != nil {
+			return nil, nil, false
+		}
+		if _, dup := restMap[m.key]; dup {
+			return nil, nil, false
+		}
+		restMap[m.key] = decoded
+	}
+	if !hasClients || bytes.Equal(bytes.TrimSpace(rawClients), []byte("null")) {
+		return nil, nil, false
+	}
+	var rawClientItems []json.RawMessage
+	if json.Unmarshal(rawClients, &rawClientItems) != nil {
+		return nil, nil, false
+	}
+	var inboundSeed []uint32
+	if mayContainTestseedKey(raw) {
+		inboundSeed = vlessSettingsTestseed(raw)
+	}
+	delete(restMap, "encryption")
+	rest, err := json.Marshal(restMap)
+	if err != nil {
+		return nil, nil, false
+	}
+	clients := make(map[string]vlessLiveClientKey, len(rawClientItems))
+	for _, rawClient := range rawClientItems {
+		email, key, ok := parseCanonicalVLESSLiveClient(rawClient, rootFlow, inboundSeed)
+		if !ok {
+			return nil, nil, false
+		}
+		if _, dup := clients[email]; dup {
+			return nil, nil, false
+		}
+		clients[email] = key
+	}
+	return rest, clients, true
+}
+
+func parseCanonicalVLESSLiveClient(raw []byte, rootFlow string, inboundSeed []uint32) (string, vlessLiveClientKey, bool) {
+	members, ok := decodeJSONObject(raw)
+	if !ok {
+		return "", vlessLiveClientKey{}, false
+	}
+	var (
+		email, id, flow string
+		level           int64
+		reverseRaw      json.RawMessage
+		seedRaw         any
+		seen            uint8
+	)
+	const (
+		seenEmail uint8 = 1 << iota
+		seenID
+		seenFlow
+		seenLevel
+		seenReverse
+		seenTestseed
+	)
+	for _, m := range members {
+		switch {
+		case strings.EqualFold(m.key, "email"):
+			if m.key != "email" || seen&seenEmail != 0 || json.Unmarshal(m.val, &email) != nil {
+				return "", vlessLiveClientKey{}, false
+			}
+			seen |= seenEmail
+		case strings.EqualFold(m.key, "id"):
+			if m.key != "id" || seen&seenID != 0 || json.Unmarshal(m.val, &id) != nil {
+				return "", vlessLiveClientKey{}, false
+			}
+			seen |= seenID
+		case strings.EqualFold(m.key, "flow"):
+			if m.key != "flow" || seen&seenFlow != 0 || json.Unmarshal(m.val, &flow) != nil {
+				return "", vlessLiveClientKey{}, false
+			}
+			seen |= seenFlow
+		case strings.EqualFold(m.key, "level"):
+			if m.key != "level" || seen&seenLevel != 0 || json.Unmarshal(m.val, &level) != nil {
+				return "", vlessLiveClientKey{}, false
+			}
+			seen |= seenLevel
+		case strings.EqualFold(m.key, "reverse"):
+			if m.key != "reverse" || seen&seenReverse != 0 {
+				return "", vlessLiveClientKey{}, false
+			}
+			reverseRaw = m.val
+			seen |= seenReverse
+		case strings.EqualFold(m.key, "testseed"):
+			if m.key != "testseed" || seen&seenTestseed != 0 || json.Unmarshal(m.val, &seedRaw) != nil {
+				return "", vlessLiveClientKey{}, false
+			}
+			seen |= seenTestseed
+		}
+	}
+	if email == "" {
+		return "", vlessLiveClientKey{}, false
+	}
+	effFlow := flow
+	if effFlow == "" {
+		effFlow = rootFlow
+	}
+	key := vlessLiveClientKey{id: id, flow: effFlow, level: level}
+	if len(reverseRaw) > 0 && !bytes.Equal(bytes.TrimSpace(reverseRaw), []byte("null")) {
+		if normRev, ok := canonicalJSON(json_util.RawMessage(reverseRaw)); ok {
+			key.reverseJSON = string(normRev)
+		} else {
+			key.reverseJSON = string(reverseRaw)
+		}
+	}
+	seed := parseVLESSTestseed(seedRaw)
+	if len(seed) < 4 && len(inboundSeed) >= 4 {
+		seed = inboundSeed
+	}
+	if len(seed) >= 4 {
+		key.seed = [4]uint32{seed[0], seed[1], seed[2], seed[3]}
+		key.hasSeed = true
+	}
+	return email, key, true
 }
 
 // canonicalJSON renders a JSON value in canonical form: sorted object keys,

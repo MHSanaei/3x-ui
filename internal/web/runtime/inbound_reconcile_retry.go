@@ -16,15 +16,21 @@ import (
 
 type inboundReconcileAttemptKey struct{}
 
+func isScheduledReconcile(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(inboundReconcileAttemptKey{}) != nil
+}
+
 // ErrInboundReconcileCoolingDown keeps the desired revision dirty without
 // logging the same rejection on ticks that did not make an attempt.
 var ErrInboundReconcileCoolingDown = errors.New("inbound config retry is cooling down")
 
 type inboundReconcileRetry struct {
-	fingerprint string
-	inboundID   int
-	attempt     int
-	next        time.Time
+	fingerprint   string
+	inboundID     int
+	attempt       int
+	next          time.Time
+	stageBlocked  bool
+	stageNoticeAt time.Time
 }
 
 func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, existsOnNode bool, now func() time.Time) (bool, error) {
@@ -40,12 +46,17 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	retry := r.inboundRetries[ib.Tag]
 	r.mu.Unlock()
 	if retry.fingerprint != fp || retry.inboundID != ib.Id {
-		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
+		noticeAt := retry.stageNoticeAt
+		if retry.inboundID != ib.Id {
+			noticeAt = time.Time{}
+		}
+		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id, stageNoticeAt: noticeAt}
 	}
 	if existsOnNode && pushed && previous.fingerprint == fp && previous.inboundID == ib.Id {
 		return false, nil
 	}
-	if now().Before(retry.next) {
+	// A changed opt-in/capability can resume a blocked revision immediately.
+	if now().Before(retry.next) && (!retry.stageBlocked || !r.nodeSupportsStagedConfig()) {
 		return false, ErrInboundReconcileCoolingDown
 	}
 	var attempted bool
@@ -71,8 +82,9 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	var statusErr *remoteHTTPError
 	var rejection wirecodec.InboundConfigRejection
 	var sizeError *InboundConfigTooLargeError
+	retry.stageBlocked = errors.Is(err, ErrInboundStageDisabled)
 	switch {
-	case errors.As(err, &sizeError):
+	case retry.stageBlocked || errors.As(err, &sizeError):
 		base = 15 * time.Second
 	case errors.As(err, &rejection) && rejection != wirecodec.InboundApplyFailed:
 		base = 15 * time.Second
@@ -83,7 +95,13 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 		}
 	}
 	retry.attempt = min(retry.attempt+1, 30)
-	retry.next = now().Add(min(base<<min(retry.attempt-1, 4), time.Minute) + rand.N(2*time.Second))
+	current := now()
+	retry.next = current.Add(min(base<<min(retry.attempt-1, 4), time.Minute) + rand.N(2*time.Second))
+	// Rate-limit only the stage warning. Ordinary pushes can retry on the usual schedule.
+	quietStageBlock := retry.stageBlocked && current.Before(retry.stageNoticeAt)
+	if retry.stageBlocked && !quietStageBlock {
+		retry.stageNoticeAt = current.Add(time.Hour)
+	}
 	r.mu.Lock()
 	if r.inboundRetryGeneration != generation || r.snapshotEpochs.identity != identity {
 		r.mu.Unlock()
@@ -94,6 +112,9 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	}
 	r.inboundRetries[ib.Tag] = retry
 	r.mu.Unlock()
+	if quietStageBlock {
+		return false, ErrInboundReconcileCoolingDown
+	}
 	return false, fmt.Errorf("revision %.12s attempt %d, next retry %s: %w", fp, retry.attempt, retry.next.UTC().Format(time.RFC3339), err)
 }
 
