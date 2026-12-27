@@ -2,14 +2,13 @@ package xray
 
 import (
 	"strings"
+	"time"
 
 	corelog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/serial"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
-
-const libraryLogSource = "xray-core"
 
 type libraryLogSink struct {
 	debug   func(...any)
@@ -31,21 +30,20 @@ func defaultLibraryLogSink() libraryLogSink {
 // It omits SeverityLogger so internal/logger enforces per-backend levels.
 type LibraryLogHandler struct {
 	coalescer *logger.WarningCoalescer
+	now       func() time.Time
 	sink      libraryLogSink
 }
 
-func NewLibraryLogHandler(coalescer *logger.WarningCoalescer) *LibraryLogHandler {
-	if coalescer == nil {
-		coalescer = logger.NewWarningCoalescer(logger.WarningCoalescerConfig{})
-	}
+func NewLibraryLogHandler() *LibraryLogHandler {
 	return &LibraryLogHandler{
-		coalescer: coalescer,
+		coalescer: logger.NewWarningCoalescer(),
+		now:       time.Now,
 		sink:      defaultLibraryLogSink(),
 	}
 }
 
 func RegisterLibraryLogHandler() {
-	corelog.RegisterHandler(NewLibraryLogHandler(nil))
+	corelog.RegisterHandler(NewLibraryLogHandler())
 }
 
 func (h *LibraryLogHandler) Handle(msg corelog.Message) {
@@ -68,7 +66,7 @@ func (h *LibraryLogHandler) Handle(msg corelog.Message) {
 		case corelog.Severity_Error:
 			h.sink.error(text)
 		case corelog.Severity_Warning:
-			emit, suppressed := h.coalescer.Allow(libraryLogSource, "WARNING", text)
+			emit, suppressed := h.coalescer.Allow(text, h.now())
 			if !emit {
 				return
 			}

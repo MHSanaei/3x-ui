@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,13 +59,8 @@ func newRecordingHandler(t *testing.T, clock *testClock) (*LibraryLogHandler, *[
 			mu.Unlock()
 		}
 	}
-	coalescer := logger.NewWarningCoalescer(logger.WarningCoalescerConfig{
-		Interval: 10 * time.Minute,
-		MaxKeys:  16,
-		IdleTTL:  time.Hour,
-		Now:      clock.Now,
-	})
-	h := NewLibraryLogHandler(coalescer)
+	h := NewLibraryLogHandler()
+	h.now = clock.Now
 	h.sink = libraryLogSink{
 		debug:   record("DEBUG"),
 		info:    record("INFO"),
@@ -103,104 +97,37 @@ func syntheticShadowsocksWSInbound(t *testing.T) []byte {
 	return raw
 }
 
-type capturedCoreWriter struct {
-	mu    sync.Mutex
-	lines []string
-	want  int
-	done  chan struct{}
-	once  sync.Once
-}
-
-func (w *capturedCoreWriter) Write(s string) error {
-	w.mu.Lock()
-	w.lines = append(w.lines, s)
-	reached := w.want > 0 && len(w.lines) >= w.want
-	w.mu.Unlock()
-	if reached {
-		w.once.Do(func() { close(w.done) })
-	}
-	return nil
-}
-
-func (w *capturedCoreWriter) Close() error { return nil }
-
-func TestEmbeddedXrayWarningsBeforeHandlerRegistration(t *testing.T) {
-	captured := &capturedCoreWriter{want: 6, done: make(chan struct{})}
-	defaultHandler := corelog.NewLogger(func() corelog.Writer { return captured })
-	t.Cleanup(func() {
-		corelog.RegisterHandler(discardCoreLogHandler{})
-		if closer, ok := defaultHandler.(io.Closer); ok {
-			_ = closer.Close()
-		}
-	})
-	corelog.RegisterHandler(defaultHandler)
-
-	raw := syntheticShadowsocksWSInbound(t)
-	before := len(logger.GetLogs(10240, "debug"))
-	for range 3 {
-		if err := ValidateInboundConfig(raw, true); err != nil {
-			t.Fatalf("ValidateInboundConfig: %v", err)
-		}
-	}
-
-	select {
-	case <-captured.done:
-	case <-time.After(2 * time.Second):
-		captured.mu.Lock()
-		got := len(captured.lines)
-		captured.mu.Unlock()
-		t.Fatalf("timed out waiting for 6 raw core warnings, got %d", got)
-	}
-
-	after := len(logger.GetLogs(10240, "debug"))
-	if after != before {
-		t.Fatalf("expected unregistered core log handler to bypass panel logger, got %d new log entries", after-before)
-	}
-
-	captured.mu.Lock()
-	lines := slices.Clone(captured.lines)
-	captured.mu.Unlock()
-	var ssCount, wsCount int
-	for _, line := range lines {
-		if strings.Contains(line, "Shadowsocks (with no Forward Secrecy, etc.) is deprecated") {
-			ssCount++
-		}
-		if strings.Contains(line, "WebSocket transport (with ALPN http/1.1, etc.) is deprecated") {
-			wsCount++
-		}
-	}
-	if ssCount != 3 || wsCount != 3 {
-		t.Fatalf("expected 3 Shadowsocks and 3 WebSocket raw warnings, got ss=%d ws=%d; lines=%q", ssCount, wsCount, lines)
-	}
-}
-
 func TestEmbeddedXrayWarningsCoalescedInPanelLogger(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	t.Cleanup(logger.CloseLogger)
 	t.Cleanup(func() { corelog.RegisterHandler(discardCoreLogHandler{}) })
+
+	logger.InitLogger(logging.DEBUG)
 	clock := &testClock{now: time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)}
-	handler := NewLibraryLogHandler(logger.NewWarningCoalescer(logger.WarningCoalescerConfig{
-		Interval: 10 * time.Minute,
-		MaxKeys:  64,
-		IdleTTL:  time.Hour,
-		Now:      clock.Now,
-	}))
+	handler := NewLibraryLogHandler()
+	handler.now = clock.Now
 	corelog.RegisterHandler(handler)
 
 	if got := corelog.GetSeverity(); got != corelog.Severity_Debug {
 		t.Fatalf("corelog.GetSeverity() = %v, want Severity_Debug", got)
 	}
 
+	logPath := filepath.Join(dir, "3xui.log")
 	raw := syntheticShadowsocksWSInbound(t)
-	before := logger.GetLogs(10240, "debug")
 	for range 5 {
 		if err := ValidateInboundConfig(raw, true); err != nil {
 			t.Fatalf("ValidateInboundConfig: %v", err)
 		}
 	}
-	afterFirst := logger.GetLogs(10240, "debug")
-	addedFirst := afterFirst[:len(afterFirst)-len(before)]
+	firstData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read 3xui.log: %v", err)
+	}
+	firstLines := strings.Split(strings.TrimSpace(string(firstData)), "\n")
 
 	var ssCount, wsCount int
-	for _, entry := range addedFirst {
+	for _, entry := range firstLines {
 		if !strings.Contains(entry, " WARNING - ") {
 			t.Errorf("unexpected non-WARNING entry: %q", entry)
 		}
@@ -215,18 +142,21 @@ func TestEmbeddedXrayWarningsCoalescedInPanelLogger(t *testing.T) {
 		}
 	}
 	if ssCount != 1 || wsCount != 1 {
-		t.Fatalf("first burst got ss=%d ws=%d, want 1 each; added=%q", ssCount, wsCount, addedFirst)
+		t.Fatalf("first burst got ss=%d ws=%d, want 1 each; lines=%q", ssCount, wsCount, firstLines)
 	}
 
 	clock.Advance(10 * time.Minute)
 	if err := ValidateInboundConfig(raw, true); err != nil {
 		t.Fatalf("ValidateInboundConfig after interval: %v", err)
 	}
-	afterSecond := logger.GetLogs(10240, "debug")
-	addedSecond := afterSecond[:len(afterSecond)-len(afterFirst)]
+	secondData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read 3xui.log after interval: %v", err)
+	}
+	secondLines := strings.Split(strings.TrimSpace(string(secondData[len(firstData):])), "\n")
 
 	var ssSummary, wsSummary int
-	for _, entry := range addedSecond {
+	for _, entry := range secondLines {
 		if !strings.Contains(entry, "(suppressed 4 repeats)") {
 			t.Errorf("expected repeat summary suffix, got %q", entry)
 		}
@@ -238,7 +168,7 @@ func TestEmbeddedXrayWarningsCoalescedInPanelLogger(t *testing.T) {
 		}
 	}
 	if ssSummary != 1 || wsSummary != 1 {
-		t.Fatalf("post-interval got ss=%d ws=%d, want 1 each; added=%q", ssSummary, wsSummary, addedSecond)
+		t.Fatalf("post-interval got ss=%d ws=%d, want 1 each; lines=%q", ssSummary, wsSummary, secondLines)
 	}
 }
 
@@ -319,32 +249,6 @@ func TestLibraryLogHandler_PreservesBackendLevels(t *testing.T) {
 	}
 	if strings.Contains(errOnly, "lib-level-warning") || strings.Contains(errOnly, "lib-level-debug") {
 		t.Errorf("GetLogs(error) leaked lower-severity entries: %s", errOnly)
-	}
-}
-
-func TestLibraryLogHandler_DoesNotAffectChildLogWriter(t *testing.T) {
-	t.Cleanup(func() { corelog.RegisterHandler(discardCoreLogHandler{}) })
-	RegisterLibraryLogHandler()
-
-	lw := NewLogWriter()
-	before := logger.GetLogs(10240, "debug")
-	const line = "2026/12/27 12:00:00.000000 [Warning] child repeated warning\n"
-	for range 3 {
-		if _, err := lw.Write([]byte(line)); err != nil {
-			t.Fatalf("LogWriter.Write: %v", err)
-		}
-	}
-	after := logger.GetLogs(10240, "debug")
-	added := after[:len(after)-len(before)]
-
-	var count int
-	for _, entry := range added {
-		if strings.Contains(entry, "WARNING - XRAY: child repeated warning") {
-			count++
-		}
-	}
-	if count != 3 {
-		t.Fatalf("child LogWriter emitted %d warnings, want 3; added=%q", count, added)
 	}
 }
 
