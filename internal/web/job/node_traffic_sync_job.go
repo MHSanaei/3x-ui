@@ -68,23 +68,23 @@ type NodeTrafficSyncJob struct {
 	settingService service.SettingService
 	xrayService    service.XrayService
 
-	ctx                        context.Context
-	cancel                     context.CancelFunc
-	dispatch                   sync.Mutex
-	closed                     bool
-	workers                    sync.WaitGroup
-	polls                      map[int]*nodePollState
-	inFlight, nextNode         int
-	configs                    map[int]*nodeConfigPollState
-	configInFlight, nextConfig int
-	retirements                map[int]*nodeReplicaRetireState
-	retireInFlight, nextRetire int
-	routing                    map[int]*nodeRoutingState
-	routingInFlight            int
-	nextRouting                int
-	fences                     map[int]*service.NodeConfigFence
-	maintaining, publishing    bool
-	hadNodes                   bool
+	ctx                          context.Context
+	cancel                       context.CancelFunc
+	dispatch                     sync.Mutex
+	closed                       bool
+	workers                      sync.WaitGroup
+	polls                        map[int]*nodePollState
+	inFlight, nextNode           int
+	configs                      map[int]*nodeConfigPollState
+	configInFlight, nextConfig   int
+	cleanups                     map[int]*nodeCleanupState
+	cleanupInFlight, nextCleanup int
+	routing                      map[int]*nodeRoutingState
+	routingInFlight              int
+	nextRouting                  int
+	fences                       map[int]*service.NodeConfigFence
+	maintaining, publishing      bool
+	hadNodes                     bool
 
 	structural       atomicBool
 	noGuidIpEndpoint sync.Map
@@ -118,7 +118,7 @@ func NewNodeTrafficSyncJob() *NodeTrafficSyncJob {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &NodeTrafficSyncJob{
 		ctx: ctx, cancel: cancel, polls: make(map[int]*nodePollState),
-		configs: make(map[int]*nodeConfigPollState), retirements: make(map[int]*nodeReplicaRetireState),
+		configs: make(map[int]*nodeConfigPollState), cleanups: make(map[int]*nodeCleanupState),
 		fences: make(map[int]*service.NodeConfigFence), routing: make(map[int]*nodeRoutingState),
 	}
 }
@@ -176,13 +176,13 @@ func (j *NodeTrafficSyncJob) Run() {
 			delete(j.configs, id)
 		}
 	}
-	for id, retire := range j.retirements {
+	for id, cleanup := range j.cleanups {
 		node := present[id]
-		if retire.busy && !sameActiveNode(retire.node, node) {
-			retire.cancel()
+		if cleanup.busy && !sameActiveNode(cleanup.node, node) {
+			cleanup.cancel()
 		}
-		if !retire.busy && node == nil {
-			delete(j.retirements, id)
+		if !cleanup.busy && node == nil {
+			delete(j.cleanups, id)
 		}
 	}
 	for id, routing := range j.routing {
@@ -195,7 +195,7 @@ func (j *NodeTrafficSyncJob) Run() {
 		}
 	}
 	for id := range j.fences {
-		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.retirements[id] == nil {
+		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.cleanups[id] == nil {
 			delete(j.fences, id)
 		}
 	}
@@ -231,7 +231,7 @@ func (j *NodeTrafficSyncJob) Run() {
 
 	now := time.Now()
 	j.dispatchConfig(mgr, nodes, now)
-	j.dispatchReplicaRetirements(mgr, nodes, now)
+	j.dispatchCleanNodeCleanup(mgr, nodes, now)
 	j.dispatchRouting(mgr, nodes, now)
 	for remaining := len(nodes); remaining > 0 && j.inFlight < nodeTrafficSyncConcurrency; remaining-- {
 		j.nextNode %= len(nodes)

@@ -356,6 +356,23 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL pending node delete diagnostics and downgrade guard
+        run: |
+          set -o pipefail
+          tests=(
+            TestGetNodePendingDeletesDiagnostics
+            TestGetNodePendingDeletesDoesNotLogCursorInDebugSQL
+            TestQuarantinedNodeClientDeleteDowngradeGuard
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-pending-node-deletes.log
+          for test in "${tests[@]}"; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-pending-node-deletes.log; then
+              echo "expected PostgreSQL pending-delete test to pass: $test" >&2
+              exit 1
+            fi
+          done
+
       - name: PostgreSQL node-reported client deadlines
         run: |
           set -o pipefail
