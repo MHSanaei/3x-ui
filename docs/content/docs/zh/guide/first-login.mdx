@@ -18,7 +18,7 @@ http://<your-server-ip>:<port>/<web-base-path>
 
 ### 找到你的登录凭据
 
-脚本安装在完成时会打印一份凭据摘要，同时也会将其写入一个仅 root 可读的文件：
+脚本安装在生成新凭据时会打印凭据摘要，并将其写入仅 root 可读的文件：
 
 ```bash title="/etc/x-ui/install-result.env (mode 600)"
 XUI_USERNAME=...
@@ -30,14 +30,19 @@ XUI_API_TOKEN=...
 XUI_DB_TYPE=sqlite
 ```
 
-如果你错过了这些信息，可以使用管理工具：
+此文件只在安装脚本生成凭据时创建；Docker 或手动启动二进制文件不会创建它。重新安装时如果保留了已有的非默认账号，也可能没有此文件。请妥善保管。
+
+如果凭据已丢失，无法从面板数据库中读回已有密码。通过脚本安装时，请以 root 身份运行 `x-ui`，选择 **7 — Reset Username & Password** 来设置新的凭据。`x-ui settings`（或菜单项 11）用于查看端口和 Web 根路径，而不是用户名和密码。
+
+对于 **Docker**，请在容器首次启动的日志中查找凭据（仅在生成新的面板用户时显示）：
 
 ```bash
-x-ui              # menu → 11 (View Current Settings)
-x-ui settings     # or the one-shot form
+docker logs <container> 2>&1 | grep "No panel user existed"
 ```
 
-对于 **Docker**，请从容器日志中读取生成的凭据，或运行 `docker exec -it <container> x-ui setting -show`。
+如果没有这条日志，请运行 `docker exec -it <container> x-ui` 打开容器的管理菜单，选择 **7 — Reset Username & Password**。运行 `docker exec <container> x-ui settings` 可查看端口和 Web 根路径。
+
+对于 **手动安装二进制文件**，凭据同样会在首次启动日志中显示。如果凭据丢失，可使用已安装的二进制文件的 `setting` 子命令，配合 `-username` 和 `-password` 参数设置新的凭据。
 
 <Callout type="warn">
   如果你的面板仍在使用默认的 `admin` / `admin`（面板会就此发出警告），请立即修改——在创建任何入站之前。
@@ -51,11 +56,11 @@ x-ui settings     # or the one-shot form
 - **8 — Reset Web Base Path**（将其随机化）
 - **10 — Change Port**
 
-修改用户名或密码会**注销所有现有会话**；如果当时启用了双因素认证，还会将其禁用。
+修改用户名或密码会**注销所有现有会话**。在管理菜单中可以选择是否禁用双因素认证。
 
 ## 双因素认证（2FA）
 
-3x-ui 支持 TOTP 双因素认证（兼容 Google Authenticator、Aegis 等）。在**面板设置**中启用即可——启用后，登录页面除了密码外还会要求输入一个 6 位验证码，并且开启该功能会强制所有人重新登录。你可以通过菜单的 **Reset Username & Password** 步骤，或使用 `x-ui setting -resetTwoFactor` 来禁用它。
+3x-ui 支持 TOTP 双因素认证（兼容 Google Authenticator、Aegis 等）。在**面板设置**中启用即可——启用后，登录页面除了密码外还会要求输入一个 6 位验证码，并且开启该功能会强制所有人重新登录。你可以通过菜单的 **Reset Username & Password** 步骤，或使用 `/usr/local/x-ui/x-ui setting -resetTwoFactor`（脚本安装）或 `docker exec <container> /app/x-ui setting -resetTwoFactor`（Docker） 来禁用它。
 
 ## 内置登录保护
 
