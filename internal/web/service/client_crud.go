@@ -2093,7 +2093,7 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 	if identity != "" && (existing.Email != email || existing.ClientDeleteVersion() != identity) {
 		return false, errClientDeleteIncarnationChanged
 	}
-	target := clientDeleteTarget{id: id, identity: identity}
+	target := clientDeleteTarget{id: id, identity: identity, rows: &nodeDeleteIdentities{}}
 	tombstoneClientEmail(existing.Email)
 
 	inboundIds, err := s.GetInboundIdsForRecord(id)

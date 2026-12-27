@@ -195,7 +195,7 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 		t.Fatalf("detach c2New: %v", err)
 	}
 	if err := runSerializedTx(func(tx *gorm.DB) error {
-		_, err := queueNodeClientDeletes(tx, &node1.Id, []string{c2.Email})
+		_, err := queueNodeClientDeletes(tx, &node1.Id, []string{c2.Email}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("queueNodeClientDeletes: %v", err)

@@ -158,13 +158,14 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		}
 	}
 	if err := deliverNodeClientDeletes(ctx, nodeID, rt, fences); err != nil {
-		// A full rewrite or sweep could detach a newer version of the pending client.
+		// The pushes still run: the master's rows decide who an inbound serves, and
+		// stopping here left a deleted client connected and the node unsynced for good.
+		errs = append(errs, err)
 		if recheck != nil {
 			if stale := recheck(); stale != nil {
-				return errors.Join(append(errs, err, stale)...)
+				return errors.Join(append(errs, stale)...)
 			}
 		}
-		return errors.Join(append(errs, err, s.reconcilePendingInboundRemarks(ctx, rt, n, fences))...)
 	}
 	var inbounds []*model.Inbound
 	if err := db.WithContext(ctx).Model(model.Inbound{}).Where("node_id = ?", nodeID).Order("id").Find(&inbounds).Error; err != nil {

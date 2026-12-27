@@ -2,7 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,7 +19,70 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
-func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string) ([]model.NodePendingClientDelete, error) {
+// inboundRowDeleteIdentities returns, per email, the identity each entry of one inbound
+// row carries. Builds before #7852 stamped created_at per inbound, apart from the record.
+func inboundRowDeleteIdentities(inboundID int, settings string, emails []string) map[string][]string {
+	found := make(map[string][]string, len(emails))
+	idx := inboundSettingsIdxCache.getOne(database.GetDB(), inboundID)
+	if idx == nil || idx.raw != settings {
+		if idx, _ = parseFastSettingsIndex(settings); idx == nil {
+			return found
+		}
+	}
+	for _, email := range emails {
+		for _, position := range idx.findExactPositions(email) {
+			span := idx.spans[position]
+			var entry struct {
+				CreatedAt int64  `json:"created_at"`
+				SubID     string `json:"subId"`
+			}
+			if json.Unmarshal([]byte(idx.raw[span.start:span.end]), &entry) != nil {
+				continue
+			}
+			row := model.ClientRecord{Email: email, CreatedAt: entry.CreatedAt, SubID: entry.SubID}
+			if identity := row.ClientDeleteIdentity(); identity != "" && !slices.Contains(found[email], identity) {
+				found[email] = append(found[email], identity)
+			}
+		}
+	}
+	return found
+}
+
+// nodeDeleteIdentities gathers the row identities of one delete request per node:
+// the request detaches a node's inbounds one by one, and only the last one binds.
+type nodeDeleteIdentities struct {
+	mu     sync.Mutex
+	byNode map[int]map[string][]string
+}
+
+// add records what one inbound row held and returns, for its emails, everything gathered so far.
+func (g *nodeDeleteIdentities) add(nodeID int, emails []string, found map[string][]string) map[string][]string {
+	if g == nil {
+		return found
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.byNode == nil {
+		g.byNode = make(map[int]map[string][]string)
+	}
+	node := g.byNode[nodeID]
+	if node == nil {
+		node = make(map[string][]string, len(emails))
+		g.byNode[nodeID] = node
+	}
+	gathered := make(map[string][]string, len(emails))
+	for _, email := range emails {
+		for _, identity := range found[email] {
+			if !slices.Contains(node[email], identity) {
+				node[email] = append(node[email], identity)
+			}
+		}
+		gathered[email] = slices.Clone(node[email])
+	}
+	return gathered
+}
+
+func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string, rowIdentities map[string][]string) ([]model.NodePendingClientDelete, error) {
 	if nodeID == nil || len(emails) == 0 {
 		return nil, nil
 	}
@@ -35,13 +102,23 @@ func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string) ([]model.
 	rows := make([]model.NodePendingClientDelete, 0, len(emails))
 	for _, email := range emails {
 		client := clients[email]
+		identity := client.ClientDeleteIdentity()
+		var others []string
+		for _, candidate := range rowIdentities[email] {
+			if candidate != identity {
+				others = append(others, candidate)
+			}
+		}
 		rows = append(rows, model.NodePendingClientDelete{
-			NodeId: *nodeID, Email: email, ClientId: client.Id, Generation: generation, Identity: client.ClientDeleteIdentity(), QueuedAt: queuedAt,
+			NodeId: *nodeID, Email: email, ClientId: client.Id, Generation: generation, Identity: identity,
+			NodeIdentities: strings.Join(others, " "), QueuedAt: queuedAt,
 		})
 	}
 	err := tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"client_id", "generation", "last_attempt_at", "identity", "remote_record", "remote_version", "queued_at", "recovery_state"}),
+		Columns: []clause.Column{{Name: "node_id"}, {Name: "email"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"client_id", "generation", "last_attempt_at", "identity", "node_identities", "remote_record", "remote_version", "queued_at", "recovery_state",
+		}),
 	}).CreateInBatches(rows, 200).Error
 	if err != nil {
 		return nil, err
@@ -98,6 +175,13 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 					return applied, false, err
 				}
 				record, version, bindErr := remote.BindClientDelete(ctx, row.Email, identity)
+				// The record's stamp is the earliest across every node; this node may hold its own.
+				for _, candidate := range strings.Fields(row.NodeIdentities) {
+					if !errors.Is(bindErr, runtime.ErrNodeDeleteBindingMismatch) {
+						break
+					}
+					record, version, bindErr = remote.BindClientDelete(ctx, row.Email, candidate)
+				}
 				if bindErr != nil {
 					if errors.Is(bindErr, runtime.ErrNodeDeleteOriginalUnknown) {
 						bindErr = errors.Join(bindErr, quarantineNodeClientDelete(db, row, "original_identity_unavailable"))
@@ -204,8 +288,15 @@ func OnlyNodeClientDeleteCoolingDown(err error) bool {
 	return errors.Is(err, ErrNodeClientDeleteCoolingDown)
 }
 
-// Reconciliation holds the exclusive node turn while delivering one bounded
-// page. A failed page keeps the node dirty so snapshots cannot readopt clients.
+// nodeClientDeleteQuarantined marks a deletion only an operator or a node upgrade
+// can settle. Retrying it changes nothing, so it must not hold the node's config sync.
+func nodeClientDeleteQuarantined(err error) bool {
+	return errors.Is(err, runtime.ErrNodeDeleteBindingMismatch) || errors.Is(err, runtime.ErrNodeDeleteOriginalUnknown) ||
+		errors.Is(err, runtime.ErrMigratedDeleteNeedsBoundPeer) || errors.Is(err, runtime.ErrQuarantinedDeleteNeedsBoundPeer)
+}
+
+// deliverNodeClientDeletes sends one bounded page under the exclusive node turn.
+// Its error means a deletion the master can still deliver is outstanding.
 func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtime, fences nodeMoveFences) error {
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingClientDelete
@@ -237,13 +328,20 @@ func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtim
 		if applied.DownstreamPending && err == nil {
 			err = applied.DeletePendingReason
 		}
-		if err != nil {
-			if firstErr == nil {
-				firstErr = &nodeClientDeleteDeliveryError{cause: err}
+		if err == nil {
+			continue
+		}
+		if nodeClientDeleteQuarantined(err) {
+			if row.RecoveryState == "" {
+				logger.Warningf("node client delete set aside: node_id=%d: %s", nodeID, runtime.ClientDeleteFailure(err))
 			}
-			if sendCtx.Err() != nil {
-				break
-			}
+			continue
+		}
+		if firstErr == nil {
+			firstErr = &nodeClientDeleteDeliveryError{cause: err}
+		}
+		if sendCtx.Err() != nil {
+			break
 		}
 	}
 	if firstErr != nil {
@@ -252,7 +350,10 @@ func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtim
 	return pendingNodeClientDeletes(db, nodeID)
 }
 
+// pendingNodeClientDeletes reports the deliverable backlog as a cooldown and records
+// when the whole queue, quarantined deletions included, is next due.
 func pendingNodeClientDeletes(db *gorm.DB, nodeID int) error {
+	generation := database.ConnectionGeneration()
 	var backlog struct {
 		Remaining   int
 		Quarantined int
@@ -266,13 +367,91 @@ func pendingNodeClientDeletes(db *gorm.DB, nodeID int) error {
 		Scan(&backlog).Error; err != nil {
 		return err
 	}
-	if backlog.Remaining != 0 {
-		var age int64
-		if backlog.Oldest != 0 {
-			age = max(time.Now().UnixMilli()-backlog.Oldest, 0)
-		}
-		logger.Debugf("node delete backlog: node_id=%d pending=%d quarantined=%d oldest_ms=%d", nodeID, backlog.Remaining, backlog.Quarantined, age)
-		return &nodeClientDeleteCooldown{until: time.Unix(0, backlog.NextTurn)}
+	next := time.Unix(0, backlog.NextTurn)
+	nodeClientDeleteProbes.publish(generation, nodeID, backlog.Remaining, next)
+	if backlog.Remaining == 0 {
+		return nil
 	}
-	return nil
+	var age int64
+	if backlog.Oldest != 0 {
+		age = max(time.Now().UnixMilli()-backlog.Oldest, 0)
+	}
+	logger.Debugf("node delete backlog: node_id=%d pending=%d quarantined=%d oldest_ms=%d", nodeID, backlog.Remaining, backlog.Quarantined, age)
+	if backlog.Remaining == backlog.Quarantined {
+		return nil
+	}
+	return &nodeClientDeleteCooldown{until: next}
+}
+
+// nodeClientDeleteProbeTimes lets a clean node's queue be probed on its own cadence
+// without a query per tick while every queue is empty.
+type nodeClientDeleteProbeTimes struct {
+	mu         sync.Mutex
+	generation uint64
+	seeded     bool
+	due        map[int]time.Time
+}
+
+var nodeClientDeleteProbes = &nodeClientDeleteProbeTimes{due: make(map[int]time.Time)}
+
+func (p *nodeClientDeleteProbeTimes) publish(generation uint64, nodeID, remaining int, next time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.generation != generation {
+		p.generation, p.seeded = generation, false
+		clear(p.due)
+	}
+	if remaining == 0 {
+		delete(p.due, nodeID)
+		return
+	}
+	p.due[nodeID] = next
+}
+
+// NodeHasDueClientDeletes reports whether a queued deletion of the node is due for delivery.
+func NodeHasDueClientDeletes(nodeID int, now time.Time) bool {
+	p := nodeClientDeleteProbes
+	generation := database.ConnectionGeneration()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.seeded || p.generation != generation {
+		var queues []struct {
+			NodeId   int
+			NextTurn int64
+		}
+		if err := database.GetDB().Model(&model.NodePendingClientDelete{}).
+			Select("node_id, MIN("+nodeDeleteRetryDue+") AS next_turn",
+				nodeClientDeleteRetryDelay.Nanoseconds(), nodeClientDeleteProbeDelay.Nanoseconds()).
+			Group("node_id").Scan(&queues).Error; err != nil {
+			return false
+		}
+		if p.generation != generation {
+			clear(p.due)
+		}
+		p.generation, p.seeded = generation, true
+		for _, queue := range queues {
+			p.due[queue.NodeId] = time.Unix(0, queue.NextTurn)
+		}
+	}
+	next, queued := p.due[nodeID]
+	return queued && !now.Before(next)
+}
+
+// DeliverScheduledNodeClientDeletes probes the queue of a clean node. A dirty node
+// gets the same page from its reconciliation, before the inbound pushes.
+func (s *InboundService) DeliverScheduledNodeClientDeletes(ctx context.Context, rt *runtime.Remote, nodeID int) error {
+	turn := reserveNodeConfigTurn(nodeID, 0, nodeFullClientDelete)
+	defer turn.release()
+	if !turn.wait(ctx) {
+		return ctx.Err()
+	}
+	db := database.GetDB()
+	if err := checkNodeDeliveryPeer(ctx, db, rt, nodeID, turn.generation); err != nil {
+		return err
+	}
+	fences, err := readNodeMoveFences(db.WithContext(ctx), nodeID)
+	if err != nil {
+		return err
+	}
+	return deliverNodeClientDeletes(ctx, nodeID, rt, fences)
 }

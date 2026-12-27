@@ -173,6 +173,15 @@ func migrateNodeRenewalColumns(tx *gorm.DB) error {
 	return nil
 }
 
+// Deletions queued before the column carry only the record identity.
+func migrateNodePendingClientDeleteNodeIdentitiesColumn(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.NodePendingClientDelete{}) || migrator.HasColumn(&model.NodePendingClientDelete{}, "node_identities") {
+		return nil
+	}
+	return migrator.AddColumn(&model.NodePendingClientDelete{}, "NodeIdentities")
+}
+
 // Existing nodes start with NULL telemetry until their next successful heartbeat.
 func migrateNodeTelemetryColumn(tx *gorm.DB) error {
 	migrator := tx.Migrator()
@@ -231,6 +240,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateNodeTelemetryColumn(db); err != nil {
+		return err
+	}
+	if err := migrateNodePendingClientDeleteNodeIdentitiesColumn(db); err != nil {
 		return err
 	}
 	models := allModels()

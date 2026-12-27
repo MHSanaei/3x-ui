@@ -776,9 +776,6 @@ func TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce(t *testing.T) {
 	var interrupted atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reply := map[string]any{"success": true}
-		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/panel/api/inbounds/") {
-			t.Error("pending delete allowed whole-inbound reconciliation to bypass its identity check")
-		}
 		switch r.URL.Path {
 		case "/panel/api/clients/del/" + deleted:
 			http.Error(w, "fixture delete unavailable", http.StatusServiceUnavailable)
@@ -854,7 +851,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 	if err := db.Create(&[]*model.ClientRecord{&original, &replacement}).Error; err != nil {
 		t.Fatal(err)
 	}
-	var deletes atomic.Int32
+	var deletes, binds atomic.Int32
 	var legacyPeer atomic.Bool
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !legacyPeer.Load() {
@@ -864,6 +861,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 		query := r.URL.Query()
 		switch {
 		case r.URL.Path == "/panel/api/clients/get":
+			binds.Add(1)
 			switch query.Get("email") {
 			case original.Email:
 				if query.Get("deleteBinding") != original.ClientDeleteIdentity() {
@@ -900,6 +898,9 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 	}))
 	defer peer.Close()
 	node := reconcileTestNode(t, peer, "migrated-delete", "all", nil)
+	if NodeHasDueClientDeletes(node.Id, time.Now()) {
+		t.Fatal("an empty queue was reported due")
+	}
 	if err := db.Migrator().DropTable(&model.NodePendingClientDelete{}); err != nil {
 		t.Fatal(err)
 	}
@@ -923,8 +924,8 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := runtime.NewRemote(node, nil)
-	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt, nodeMoveFences{}); !errors.Is(err, runtime.ErrNodeDeleteOriginalUnknown) {
-		t.Fatalf("expected a distinct quarantine result: %v", err)
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt, nodeMoveFences{}); err != nil {
+		t.Fatalf("a deletion set aside for the operator still held the queue: %v", err)
 	}
 	var kept []model.NodePendingClientDelete
 	if err := db.Find(&kept).Error; err != nil {
@@ -934,16 +935,20 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 		kept[0].RecoveryState != "original_identity_unavailable" || kept[0].RemoteRecord != nil {
 		t.Fatalf("unexpected queue after migration: deletes=%d rows=%+v", deletes.Load(), kept)
 	}
-	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt, nodeMoveFences{}); time.Until(NodeClientDeleteRetryAt(err)) < 4*time.Minute {
-		t.Fatalf("quarantined generation retried without its read-only probe delay: %v", err)
+	asked := binds.Load()
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt, nodeMoveFences{}); err != nil || binds.Load() != asked {
+		t.Fatalf("quarantined generation retried without its read-only probe delay: asked %d more times, err=%v", binds.Load()-asked, err)
+	}
+	if now := time.Now(); NodeHasDueClientDeletes(node.Id, now.Add(4*time.Minute)) || !NodeHasDueClientDeletes(node.Id, now.Add(nodeClientDeleteProbeDelay)) {
+		t.Fatal("the quarantined generation is not scheduled for its probe five minutes after the attempt")
 	}
 	legacyPeer.Store(true)
 	upgrade := model.NodePendingClientDelete{NodeId: node.Id, Email: "legacy-peer@example.test", Generation: "upgrade"}
 	if err := db.Create(&upgrade).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil), nodeMoveFences{}); !errors.Is(err, runtime.ErrMigratedDeleteNeedsBoundPeer) {
-		t.Fatalf("expected the legacy peer to require an upgrade: %v", err)
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil), nodeMoveFences{}); err != nil {
+		t.Fatalf("a deletion waiting for the node's upgrade still held the queue: %v", err)
 	}
 	var staged model.NodePendingClientDelete
 	if err := sameNodeClientDelete(db, upgrade).Take(&staged).Error; err != nil || staged.RecoveryState != "bound_peer_required" || deletes.Load() != 2 {
@@ -953,7 +958,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 	if err := sameNodeClientDelete(db, upgrade).Update("last_attempt_at", 0).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil), nodeMoveFences{}); !OnlyNodeClientDeleteCoolingDown(err) {
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil), nodeMoveFences{}); err != nil {
 		t.Fatalf("upgraded receiver did not verify the original generation: %v", err)
 	}
 	if err := sameNodeClientDelete(db, upgrade).Take(&staged).Error; !errors.Is(err, gorm.ErrRecordNotFound) || deletes.Load() != 3 {

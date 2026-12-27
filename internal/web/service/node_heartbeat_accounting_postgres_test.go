@@ -745,21 +745,27 @@ func TestNodeAccountingEarlyWindowConflictAndAuthorityPostgres(t *testing.T) {
 		if err := runScheduledAccounting(t, svc, fence, sampled, scheduledSharedSnapshot(inbounds, "rev-1", 100, 100), nil); err != nil {
 			t.Fatal(err)
 		}
-		// Delete and recreate the client with new credentials (new incarnation).
-		if err := db.Model(&model.ClientRecord{}).Where("email = ?", scheduledSharedEmail).
-			Update("uuid", "99999999-9999-4999-8999-999999999999").Error; err != nil {
-			t.Fatal(err)
+		// Delete and recreate the client with new credentials (new incarnation): the record
+		// and the master's inbound rows carry them, the node still reports the old ones.
+		const recreatedUUID = "99999999-9999-4999-8999-999999999999"
+		setCredentials := func(uuid string) {
+			t.Helper()
+			if err := db.Model(&model.ClientRecord{}).Where("email = ?", scheduledSharedEmail).Update("uuid", uuid).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&model.Inbound{}).Where("node_id = ?", node.Id).
+				Update("settings", strings.ReplaceAll(scheduledSharedSettings, scheduledSharedUUID, uuid)).Error; err != nil {
+				t.Fatal(err)
+			}
 		}
+		setCredentials(recreatedUUID)
 		if err := runScheduledAccounting(t, svc, fence, sampled, scheduledSharedSnapshot(inbounds, "rev-2", 250, 250), nil); err != nil {
 			t.Fatal(err)
 		}
 		assertUpDown(t, readTraffic(t, db, scheduledSharedEmail), 100, 100, "recreated client rejected stale credential usage")
 
 		// Restore matching credentials, then test reset epoch + pending reset fences.
-		if err := db.Model(&model.ClientRecord{}).Where("email = ?", scheduledSharedEmail).
-			Update("uuid", scheduledSharedUUID).Error; err != nil {
-			t.Fatal(err)
-		}
+		setCredentials(scheduledSharedUUID)
 		stamp, err := fence.Capture(t.Context(), sampled)
 		if err != nil {
 			t.Fatal(err)

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -24,12 +25,63 @@ type fencedUsageMembership struct {
 	Devices                                                             []model.WireguardDevice `gorm:"serializer:json;column:wg_devices"`
 }
 
+// verifiable excludes multi-device clients: their snapshot counters are per device.
+func (m fencedUsageMembership) verifiable(client model.Client) bool {
+	return m.Email != "" && m.Email == client.Email &&
+		len(m.Devices) == 0 && len(client.WireguardDevices) == 0
+}
+
 func (m fencedUsageMembership) matches(client model.Client) bool {
-	return m.Email != "" && m.Email == client.Email && m.UUID == client.ID &&
-		len(m.Devices) == 0 && len(client.WireguardDevices) == 0 &&
+	return m.verifiable(client) && m.UUID == client.ID &&
 		(m.CreatedAt == 0 || client.CreatedAt == 0 || m.CreatedAt == client.CreatedAt) &&
 		m.Password == client.Password && m.Auth == client.Auth && m.Secret == client.Secret &&
 		m.PublicKey == client.PublicKey && m.PreSharedKey == client.PreSharedKey && m.SubID == client.SubID
+}
+
+// fencedInboundEntries reads the client entries of the master's own inbound rows.
+// The shared record aggregates every inbound; only the row says what this node was given.
+type fencedInboundEntries struct {
+	tx      *gorm.DB
+	indexes map[int]*fastSettingsIndex
+}
+
+func (e *fencedInboundEntries) index(inboundID int) (*fastSettingsIndex, error) {
+	if idx, loaded := e.indexes[inboundID]; loaded {
+		return idx, nil
+	}
+	var settings string
+	if err := e.tx.Model(&model.Inbound{}).Where("id = ?", inboundID).Pluck("settings", &settings).Error; err != nil {
+		return nil, err
+	}
+	idx := inboundSettingsIdxCache.getOne(database.GetDB(), inboundID)
+	if idx == nil || idx.raw != settings {
+		idx, _ = parseFastSettingsIndex(settings)
+	}
+	if e.indexes == nil {
+		e.indexes = make(map[int]*fastSettingsIndex)
+	}
+	e.indexes[inboundID] = idx
+	return idx, nil
+}
+
+// holds reports whether the row lists reported once, with the same identity and credentials.
+func (e *fencedInboundEntries) holds(inboundID int, reported model.Client) (bool, error) {
+	idx, err := e.index(inboundID)
+	if err != nil || idx == nil {
+		return false, err
+	}
+	positions := idx.findExactPositions(reported.Email)
+	if len(positions) != 1 {
+		return false, nil
+	}
+	span := idx.spans[positions[0]]
+	var stored model.Client
+	if json.Unmarshal([]byte(idx.raw[span.start:span.end]), &stored) != nil {
+		return false, nil
+	}
+	return len(stored.WireguardDevices) == 0 && stored.ID == reported.ID && stored.CreatedAt == reported.CreatedAt &&
+		stored.Password == reported.Password && stored.Auth == reported.Auth && stored.Secret == reported.Secret &&
+		stored.PublicKey == reported.PublicKey && stored.PreSharedKey == reported.PreSharedKey && stored.SubID == reported.SubID, nil
 }
 
 type fencedUsageCounter struct {
@@ -119,6 +171,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 	for _, inbound := range remoteByInbound {
 		byRemote[inbound.remote] = inbound.local
 	}
+	masterEntries := fencedInboundEntries{tx: tx}
 	members := make(map[int]map[string]fencedUsageMembership, len(byRemote))
 	expected := make(map[string]int)
 	for _, row := range rows {
@@ -152,7 +205,14 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 			}
 			for _, client := range configured[i] {
 				_, duplicate := accepted[client.Email]
-				accepted[client.Email] = !duplicate && members[local.Id][client.Email].matches(client)
+				member := members[local.Id][client.Email]
+				verified := !duplicate && member.matches(client)
+				if !duplicate && !verified && member.verifiable(client) {
+					if verified, err = masterEntries.holds(local.Id, client); err != nil {
+						return nil, model.Node{}, model.Node{}, err
+					}
+				}
+				accepted[client.Email] = verified
 			}
 			for email, verified := range accepted {
 				if verified {
