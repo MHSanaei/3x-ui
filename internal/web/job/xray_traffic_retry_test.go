@@ -141,7 +141,7 @@ func TestFlushDrainedTCPInboundKeepsPendingUsageWithoutClaimingDrain(t *testing.
 	}
 	job := NewXrayTrafficJob()
 	job.pending = &xrayTrafficSample{
-		generation: database.ConnectionGeneration(),
+		generation: database.RestoreGeneration(),
 		id:         "before-source-drain", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 25, Down: 50}},
 	}
 	if err := db.Migrator().DropTable(&model.XrayTrafficReceipt{}); err != nil {
@@ -242,7 +242,7 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 			job.xrayService.SetToNeedRestart()
 		}
 	})
-	job.pending = &xrayTrafficSample{generation: database.ConnectionGeneration(), id: "offline-sample", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 10}}}
+	job.pending = &xrayTrafficSample{generation: database.RestoreGeneration(), id: "offline-sample", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 10}}}
 
 	job.Run()
 	job.Run()
@@ -852,7 +852,7 @@ func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testin
 			t.Fatal(err)
 		}
 		job.pending = &xrayTrafficSample{
-			generation: database.ConnectionGeneration(),
+			generation: database.RestoreGeneration(),
 			id:         uuid.NewString(), core: core, collectedAt: *now,
 			traffics: []*xray.Traffic{{Tag: "retry-in", IsInbound: true, Up: 15}},
 			clients:  []*xray.ClientTraffic{{Email: "retry@example", Up: 15}},

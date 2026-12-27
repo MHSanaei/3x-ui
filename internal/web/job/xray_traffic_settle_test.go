@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,10 +101,11 @@ func TestOutgoingCoreTrafficIsCommittedOnceByTheNextPoll(t *testing.T) {
 	assertOutgoingTrafficTotals(t, 100)
 	restore()
 
-	job.Run()
-	assertOutgoingTrafficTotals(t, 260)
-	job.Run()
-	assertOutgoingTrafficTotals(t, 260)
+	// An unconfirmed sample is retried alone; the poll after it reads what came since.
+	for _, want := range []int64{220, 260, 260} {
+		job.Run()
+		assertOutgoingTrafficTotals(t, want)
+	}
 }
 
 func TestOutgoingCoreTrafficIsNotCommittedToARestoredDatabase(t *testing.T) {
@@ -123,11 +126,131 @@ func TestOutgoingCoreTrafficIsNotCommittedToARestoredDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	openOutgoingTrafficDB(t, 7)
+	database.MarkRestored()
 	job.Run()
 	assertOutgoingTrafficTotals(t, 7)
 	fake.counter.Store(150)
 	job.Run()
 	assertOutgoingTrafficTotals(t, 37)
+}
+
+// lostAckPool commits every transaction and, while armed, reports the commit as failed,
+// like a connection that drops before the server's answer arrives.
+type lostAckPool struct {
+	*sql.DB
+	armed atomic.Bool
+}
+
+type lostAckTx struct {
+	*sql.Tx
+	pool *lostAckPool
+}
+
+func (p *lostAckPool) GetDBConn() (*sql.DB, error) { return p.DB, nil }
+
+func (p *lostAckPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := p.DB.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &lostAckTx{Tx: tx, pool: p}, nil
+}
+
+func (tx *lostAckTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	if tx.pool.armed.Load() {
+		return errors.New("injected lost commit acknowledgement")
+	}
+	return nil
+}
+
+func loseCommitAcks(t *testing.T) *lostAckPool {
+	t.Helper()
+	db := database.GetDB()
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := db.Statement.ConnPool
+	pool := &lostAckPool{DB: conn}
+	db.Statement.ConnPool = pool
+	t.Cleanup(func() { db.Statement.ConnPool = original })
+	return pool
+}
+
+func TestOutgoingCoreTrafficIsCountedOnceWhenACommitAckIsLost(t *testing.T) {
+	t.Run("the poll's commit, then the core stops", func(t *testing.T) {
+		fake, job := startOutgoingTrafficJob(t)
+		pool := loseCommitAcks(t)
+		pool.armed.Store(true)
+		fake.counter.Store(50)
+		job.Run()
+		pool.armed.Store(false)
+		if job.pending == nil {
+			t.Fatal("the lost acknowledgement did not leave the sample unconfirmed")
+		}
+		fake.counter.Store(120)
+		if err := job.CollectOutgoingCore(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		job.Run()
+		job.Run()
+		assertOutgoingTrafficTotals(t, 120)
+	})
+	t.Run("the stopped core's commit, then a poll", func(t *testing.T) {
+		fake, job := startOutgoingTrafficJob(t)
+		pool := loseCommitAcks(t)
+		fake.counter.Store(120)
+		if err := job.CollectOutgoingCore(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		fake.counter.Store(150)
+		pool.armed.Store(true)
+		job.Run()
+		pool.armed.Store(false)
+		assertOutgoingTrafficTotals(t, 120)
+		job.Run()
+		job.Run()
+		assertOutgoingTrafficTotals(t, 150)
+	})
+}
+
+func TestShutdownFlushInformsTheReceiverOfEverythingItCommits(t *testing.T) {
+	fake, job := startOutgoingTrafficJob(t)
+	var informed atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		time.Sleep(100 * time.Millisecond)
+		var report informReport
+		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+			t.Error(err)
+		}
+		for _, client := range report.Clients {
+			informed.Add(client.Up)
+		}
+	}))
+	t.Cleanup(server.Close)
+	routeExternalInformTo(t, server)
+	enableExternalInform(t, &job.externalInform, "http://192.0.2.1/traffic", 60)
+
+	fake.counter.Store(40)
+	job.Run()
+	restore := failClientTrafficWrites(t)
+	fake.counter.Store(100)
+	job.Run()
+	restore()
+	fake.counter.Store(130)
+	if err := job.CollectOutgoingCore(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.FlushStoppedTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	assertOutgoingTrafficTotals(t, 130)
+	if got := informed.Load(); got != 130 {
+		t.Fatalf("the receiver was told %d bytes when the flush returned, the panel counted 130", got)
+	}
 }
 
 func TestOutgoingCoreTrafficReachesTheExternalInform(t *testing.T) {
@@ -204,7 +327,7 @@ func TestFlushDrainedTCPInboundCommitsOutgoingTrafficFirst(t *testing.T) {
 	}
 	job := NewXrayTrafficJob()
 	job.outgoing = []*xrayTrafficSample{{
-		generation: database.ConnectionGeneration(), id: "stopped-core",
+		generation: database.RestoreGeneration(), id: "stopped-core",
 		clients: []*xray.ClientTraffic{{Email: "retry@example", Up: 25, Down: 50}},
 	}}
 	// No core runs, so the drain itself fails; the traffic of the stopped one must not wait for it.

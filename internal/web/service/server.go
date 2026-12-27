@@ -2347,6 +2347,7 @@ func (s *ServerService) ImportDBContext(ctx context.Context, file multipart.File
 		dbReopened = false
 		return common.NewErrorf("Inbound migration failed and the original database was restored: %v", err)
 	}
+	database.MarkRestored()
 	if err := saveSettingOn(database.GetDB(), pgmaintenance.EnabledSettingKey, "false"); err != nil {
 		return common.NewErrorf("Imported DB but failed to disable automatic maintenance: %v", err)
 	}
@@ -2727,6 +2728,9 @@ func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLea
 	}
 	if err != nil {
 		return fmt.Errorf("reopening PostgreSQL after import failed: %w", err)
+	}
+	if imported {
+		database.MarkRestored()
 	}
 	return nil
 }
