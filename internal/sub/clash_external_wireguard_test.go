@@ -24,7 +24,8 @@ func TestClashExternalWireguardOptions(t *testing.T) {
 		// mihomo refuses the whole config unless reserved is exactly three bytes.
 		{"reserved too short", "&reserved=12%2C34", nil},
 		{"reserved not a byte", "&reserved=12%2C34%2C256", nil},
-		{"mtu", "&mtu=1280", map[string]any{"mtu": 1280}},
+		{"mtu", "&mtu=1380", map[string]any{"mtu": 1380}},
+		{"mtu below the IPv6 minimum", "&mtu=1200", map[string]any{"mtu": 1280}},
 		{"keepalive", "&keepalive=25", map[string]any{"persistent-keepalive": 25}},
 		{"dns", "&dns=1.1.1.1%2C2606%3A4700%3A4700%3A%3A1111", map[string]any{
 			"dns": []string{"1.1.1.1", "2606:4700:4700::1111"}, "remote-dns-resolve": true,
@@ -39,5 +40,12 @@ func TestClashExternalWireguardOptions(t *testing.T) {
 				t.Fatalf("got %#v\nwant %#v", got, want)
 			}
 		})
+	}
+}
+
+func TestClashExternalWireguardKeepsSmallMTUWithoutIPv6(t *testing.T) {
+	const link = "wireguard://c2VjcmV0@192.0.2.1:51820?publickey=cHVi&address=10.0.0.2%2F32&mtu=1200#wg"
+	if got := (&SubClashService{}).clashProxyFromExternal(link, "external")["mtu"]; got != 1200 {
+		t.Fatalf("mtu = %v, want 1200", got)
 	}
 }
