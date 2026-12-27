@@ -168,7 +168,13 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		}
 	}
 	var inbounds []*model.Inbound
-	if err := db.WithContext(ctx).Model(model.Inbound{}).Where("node_id = ?", nodeID).Order("id").Find(&inbounds).Error; err != nil {
+	// One snapshot: a removal landing between the two reads would be neither pushed nor kept.
+	if err := readNodeSnapshot(db.WithContext(ctx), func(tx *gorm.DB) error {
+		if err := tx.Model(model.Inbound{}).Where("node_id = ?", nodeID).Order("id").Find(&inbounds).Error; err != nil {
+			return err
+		}
+		return scopeRosterTx(tx, inbounds...)
+	}); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
 	remoteInbounds, err := rt.ListInboundOptions(ctx)
@@ -291,6 +297,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 				nodeID:     nodeID,
 				generation: dbGen,
 				remote:     rt,
+				rosterMark: runtimeIb.RosterRemovalMark,
 			}, fp); pErr != nil {
 				rt.ForgetPushedInbound(runtimeIb.Tag)
 				errs = append(errs, fmt.Errorf("persist delivered baseline for inbound %d: %w", ib.Id, pErr))
@@ -2171,6 +2178,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 		for _, ib := range snap.Inbounds {
 			if ib != nil {
+				rawSettings[ib] = ib.Settings
 				applied := claims.applyCached(ib.Settings, &settingsCache)
 				if applied != ib.Settings {
 					ib.Settings = applied
@@ -2181,6 +2189,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		settingsCache.retainInbounds(snap.Inbounds)
 	}
 	if !skipStructure || structuralChange {
+		unconfirmed, err := inboundsWithRosterRemovals(tx, nodeID)
+		if err != nil {
+			return false, err
+		}
 		detached := make(map[int]struct{})
 		for _, snapIb := range snap.Inbounds {
 			if snapIb == nil {
@@ -2254,6 +2266,15 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 				if err := s.clientService.syncInboundClients(tx, c.Id, filtered, nil, true, &linkResult); err != nil {
 					return err
+				}
+				if _, ok := unconfirmed[c.Id]; ok && !dirty && !justPushed {
+					reported, hasRaw := rawSettings[snapIb]
+					if !hasRaw {
+						reported = snapIb.Settings
+					}
+					if err := confirmRosterRemovalsTx(tx, c.Id, reported); err != nil {
+						return err
+					}
 				}
 				if adopt && !dirty && !justPushed && (isNew || c.NodeDeliveredFp == "" || wireChanged) {
 					wireIb := adoptedWireInboundForRow(c, snapIb, p.wireSettings, isNew)

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,9 @@ type fakeNodeHTTP struct {
 	// hold makes requests outside inbound discovery block until the master gives up.
 	hold    bool
 	release chan struct{}
+	// updates are the inbound update forms received; onUpdate runs before the node answers one.
+	updates  []url.Values
+	onUpdate func()
 }
 
 func newFakeNodeHTTP(t *testing.T) *fakeNodeHTTP {
@@ -90,6 +94,15 @@ func newFakeNodeHTTP(t *testing.T) *fakeNodeHTTP {
 			case <-f.release:
 			}
 			return
+		}
+		if strings.Contains(r.URL.Path, "/inbounds/update/") && r.ParseForm() == nil {
+			f.mu.Lock()
+			f.updates = append(f.updates, r.PostForm)
+			onUpdate := f.onUpdate
+			f.mu.Unlock()
+			if onUpdate != nil {
+				onUpdate()
+			}
 		}
 		if pending {
 			_, _ = w.Write([]byte(`{"success":true,"obj":{"nodePending":true}}`))

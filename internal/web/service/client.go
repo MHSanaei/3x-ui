@@ -48,6 +48,8 @@ type ClientService struct {
 	FromNodeSync bool
 	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
 	MasterGuid string
+	// retainedEmails are clients a push kept for another owner; syncing them claims nothing.
+	retainedEmails map[string]struct{}
 	// WriteOrigin specifies who initiated a client mutation for provenance transitions.
 	WriteOrigin ClientWriteOrigin
 }

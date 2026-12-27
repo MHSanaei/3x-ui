@@ -1916,16 +1916,18 @@ type InboundConfigPushRequest struct {
 	Port           int32                  `protobuf:"varint,8,opt,name=port,proto3" json:"port,omitempty"`
 	Protocol       string                 `protobuf:"bytes,9,opt,name=protocol,proto3" json:"protocol,omitempty"`
 	// Opaque protocol-specific Xray JSON fields retained verbatim for fidelity.
-	Settings              string  `protobuf:"bytes,10,opt,name=settings,proto3" json:"settings,omitempty"`
-	StreamSettings        string  `protobuf:"bytes,11,opt,name=stream_settings,json=streamSettings,proto3" json:"stream_settings,omitempty"`
-	Tag                   string  `protobuf:"bytes,12,opt,name=tag,proto3" json:"tag,omitempty"`
-	Sniffing              string  `protobuf:"bytes,13,opt,name=sniffing,proto3" json:"sniffing,omitempty"`
-	ShareAddrStrategy     string  `protobuf:"bytes,14,opt,name=share_addr_strategy,json=shareAddrStrategy,proto3" json:"share_addr_strategy,omitempty"`
-	ShareAddr             string  `protobuf:"bytes,15,opt,name=share_addr,json=shareAddr,proto3" json:"share_addr,omitempty"`
-	DisableFlow           bool    `protobuf:"varint,16,opt,name=disable_flow,json=disableFlow,proto3" json:"disable_flow,omitempty"`
-	TrafficReset          *string `protobuf:"bytes,17,opt,name=traffic_reset,json=trafficReset,proto3,oneof" json:"traffic_reset,omitempty"`
-	TrafficResetDay       *int32  `protobuf:"varint,18,opt,name=traffic_reset_day,json=trafficResetDay,proto3,oneof" json:"traffic_reset_day,omitempty"`
-	PreserveClientTraffic *bool   `protobuf:"varint,19,opt,name=preserve_client_traffic,json=preserveClientTraffic,proto3,oneof" json:"preserve_client_traffic,omitempty"`
+	Settings              string   `protobuf:"bytes,10,opt,name=settings,proto3" json:"settings,omitempty"`
+	StreamSettings        string   `protobuf:"bytes,11,opt,name=stream_settings,json=streamSettings,proto3" json:"stream_settings,omitempty"`
+	Tag                   string   `protobuf:"bytes,12,opt,name=tag,proto3" json:"tag,omitempty"`
+	Sniffing              string   `protobuf:"bytes,13,opt,name=sniffing,proto3" json:"sniffing,omitempty"`
+	ShareAddrStrategy     string   `protobuf:"bytes,14,opt,name=share_addr_strategy,json=shareAddrStrategy,proto3" json:"share_addr_strategy,omitempty"`
+	ShareAddr             string   `protobuf:"bytes,15,opt,name=share_addr,json=shareAddr,proto3" json:"share_addr,omitempty"`
+	DisableFlow           bool     `protobuf:"varint,16,opt,name=disable_flow,json=disableFlow,proto3" json:"disable_flow,omitempty"`
+	TrafficReset          *string  `protobuf:"bytes,17,opt,name=traffic_reset,json=trafficReset,proto3,oneof" json:"traffic_reset,omitempty"`
+	TrafficResetDay       *int32   `protobuf:"varint,18,opt,name=traffic_reset_day,json=trafficResetDay,proto3,oneof" json:"traffic_reset_day,omitempty"`
+	PreserveClientTraffic *bool    `protobuf:"varint,19,opt,name=preserve_client_traffic,json=preserveClientTraffic,proto3,oneof" json:"preserve_client_traffic,omitempty"`
+	RosterScoped          bool     `protobuf:"varint,20,opt,name=roster_scoped,json=rosterScoped,proto3" json:"roster_scoped,omitempty"`
+	RemovedClients        []string `protobuf:"bytes,21,rep,name=removed_clients,json=removedClients,proto3" json:"removed_clients,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -2091,6 +2093,20 @@ func (x *InboundConfigPushRequest) GetPreserveClientTraffic() bool {
 		return *x.PreserveClientTraffic
 	}
 	return false
+}
+
+func (x *InboundConfigPushRequest) GetRosterScoped() bool {
+	if x != nil {
+		return x.RosterScoped
+	}
+	return false
+}
+
+func (x *InboundConfigPushRequest) GetRemovedClients() []string {
+	if x != nil {
+		return x.RemovedClients
+	}
+	return nil
 }
 
 type SubSortIndexRequest struct {
@@ -6381,7 +6397,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x0e_online_emailsB\x0e\n" +
 	"\f_online_treeB\x16\n" +
 	"\x14_active_inbound_treeB\x12\n" +
-	"\x10_last_online_map\"\xda\x05\n" +
+	"\x10_last_online_map\"\xa8\x06\n" +
 	"\x18InboundConfigPushRequest\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12$\n" +
@@ -6404,7 +6420,9 @@ const file_node_wire_proto_rawDesc = "" +
 	"\fdisable_flow\x18\x10 \x01(\bR\vdisableFlow\x12(\n" +
 	"\rtraffic_reset\x18\x11 \x01(\tH\x00R\ftrafficReset\x88\x01\x01\x12/\n" +
 	"\x11traffic_reset_day\x18\x12 \x01(\x05H\x01R\x0ftrafficResetDay\x88\x01\x01\x12;\n" +
-	"\x17preserve_client_traffic\x18\x13 \x01(\bH\x02R\x15preserveClientTraffic\x88\x01\x01B\x10\n" +
+	"\x17preserve_client_traffic\x18\x13 \x01(\bH\x02R\x15preserveClientTraffic\x88\x01\x01\x12#\n" +
+	"\rroster_scoped\x18\x14 \x01(\bR\frosterScoped\x12'\n" +
+	"\x0fremoved_clients\x18\x15 \x03(\tR\x0eremovedClientsB\x10\n" +
 	"\x0e_traffic_resetB\x14\n" +
 	"\x12_traffic_reset_dayB\x1a\n" +
 	"\x18_preserve_client_traffic\";\n" +

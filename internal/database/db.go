@@ -95,6 +95,7 @@ func allModels() []any {
 		&model.NodePendingClientDelete{},
 		&model.NodeClientReplica{},
 		&model.NodePendingReplicaRetirement{},
+		&model.NodeRosterRemoval{},
 		&model.NodePendingDepletion{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
@@ -245,6 +246,7 @@ func initModels() error {
 	if err := migrateNodePendingClientDeleteNodeIdentitiesColumn(db); err != nil {
 		return err
 	}
+	unrecordedRemovals := predatesRosterRemovals(db)
 	models := allModels()
 	for _, mdl := range models {
 		if IsPostgres() && postgresModelSettled(mdl) {
@@ -256,6 +258,11 @@ func initModels() error {
 				continue
 			}
 			log.Printf("Error auto migrating model: %v", err)
+			return err
+		}
+	}
+	if unrecordedRemovals {
+		if err := markUnrecordedRosterRemovals(db); err != nil {
 			return err
 		}
 	}
@@ -275,6 +282,9 @@ func initModels() error {
 		return err
 	}
 	if err := pruneOrphanedClientInbounds(); err != nil {
+		return err
+	}
+	if err := pruneOrphanedRosterRemovals(); err != nil {
 		return err
 	}
 	if err := pruneOrphanedHosts(); err != nil {
