@@ -87,6 +87,15 @@ func (b *trafficMutationBatch) markNodesTx(tx *gorm.DB) error {
 	return nil
 }
 
+// Read in the maintenance transaction, so each scope matches the roster it travels with.
+func (b *trafficMutationBatch) scopeRemoteRostersTx(tx *gorm.DB) error {
+	inbounds := make([]*model.Inbound, len(b.remotePlans))
+	for i := range b.remotePlans {
+		inbounds[i] = &b.remotePlans[i].newInbound
+	}
+	return scopeRosterTx(tx, inbounds...)
+}
+
 // Reserve on the writer after maintenance commits so a newer client edit cannot pass it.
 func reserveTrafficRemoteTurns(plans []trafficInboundUpdatePlan) []*nodeConfigTurn {
 	if len(plans) == 0 {
@@ -147,6 +156,7 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 							nodeID:     *plan.newInbound.NodeID,
 							generation: dbGen,
 							remote:     rem,
+							rosterMark: plan.newInbound.RosterRemovalMark,
 						}, fp); pErr != nil {
 							rem.ForgetPushedInbound(plan.newInbound.Tag)
 							err = pErr

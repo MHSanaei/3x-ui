@@ -146,6 +146,9 @@ func (s *InboundService) maintainTrafficLockedContext(ctx context.Context) (bool
 		if err := batch.markNodesTx(tx); err != nil {
 			return err
 		}
+		if err := batch.scopeRemoteRostersTx(tx); err != nil {
+			return err
+		}
 		needRestart = needRestart0 || needRestart1 || needRestart2
 		clientsDisabled = disabledClientsCount > 0
 		if restartRemote && len(nodeIDs) > 0 {

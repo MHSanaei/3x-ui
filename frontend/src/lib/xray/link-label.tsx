@@ -68,6 +68,9 @@ function fromBase64Url(value: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+// Hysteria2 lets the authority carry a hop list ("host:123,5000-6000"), which URL refuses as a port.
+const HOP_PORT_AUTHORITY = /^([a-z0-9]+:\/\/[^/?#]*:)(\d+(?:[,-]\d+)+)(?=[/?#]|$)/i;
+
 /* Pull protocol, transport, security plus the remark and port out of a share
    link. vless/trojan carry network+security as `type`/`security` query params
    and the remark in the URL hash; vmess packs them into the base64 JSON as
@@ -116,15 +119,23 @@ export function parseLinkParts(link: string): LinkParts | null {
       /* unparseable payload, fall back to protocol only */
     }
   } else {
+    let hopPorts = '';
+    let urlText = trimmed;
+    if (scheme === 'hysteria2' || scheme === 'hy2') {
+      urlText = trimmed.replace(HOP_PORT_AUTHORITY, (_, head: string, ports: string) => {
+        hopPorts = ports;
+        return head + ports.split(/[,-]/)[0];
+      });
+    }
     try {
-      const url = new URL(trimmed);
+      const url = new URL(urlText);
       network = url.searchParams.get('type') ?? '';
       // type=masque would only repeat the protocol tag; the HTTP version is what varies.
       if (scheme === 'masque') network = url.searchParams.get('alpn') === 'h2' ? 'h2' : 'h3';
       security = url.searchParams.get('security') ?? '';
       /* tg://proxy links (mtproto) carry the port in a `port` query param, not
          the URL authority, so fall back to it when there is no authority port. */
-      port = url.port || (url.searchParams.get('port') ?? '');
+      port = hopPorts || url.port || (url.searchParams.get('port') ?? '');
       const hash = url.hash.replace(/^#/, '');
       try {
         remark = decodeURIComponent(hash);

@@ -21,6 +21,8 @@ type deliveredFingerprintGuard struct {
 	generation uint64
 
 	remote *runtime.Remote
+	// rosterMark is the highest removal row the delivered push carried.
+	rosterMark int64
 }
 
 // checkNodeDeliveryPeer verifies the selected Remote without replacing it.
@@ -97,6 +99,9 @@ func persistInboundDeliveredFingerprint(ctx context.Context, guard deliveredFing
 	}
 	return runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
 		if err := checkDeliveredFingerprintOwnerTx(ctx, tx, guard); err != nil {
+			return err
+		}
+		if err := database.AckRosterRemovalsTx(tx, guard.inboundID, guard.rosterMark); err != nil {
 			return err
 		}
 		return setInboundDeliveredFingerprintTx(tx, guard.inboundID, guard.nodeID, fp)
