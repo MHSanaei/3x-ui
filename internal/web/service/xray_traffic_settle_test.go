@@ -5,75 +5,84 @@ import (
 	"errors"
 	"runtime"
 	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-func TestStopXraySettlesTrafficBeforeStoppingCore(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake core is a shell script")
-	}
-	_, core := setupDepletionCoreFixture(t, "settle-stop@test")
-	t.Cleanup(func() { SetXrayTrafficSettler(nil) })
-	settleCalls := 0
-	SetXrayTrafficSettler(func(ctx context.Context) error {
-		settleCalls++
+// collectOutgoingTrafficWith counts the reads of core's last counters and checks when each one runs.
+func collectOutgoingTrafficWith(t *testing.T, core *xray.Process, result error) *int {
+	t.Helper()
+	calls := 0
+	SetOutgoingTrafficCollector(func(ctx context.Context) error {
+		calls++
 		if !core.IsRunning() {
-			t.Error("traffic settlement ran after the core stopped")
+			t.Error("the final traffic was read after the core stopped")
+		}
+		if lock.TryLock() {
+			lock.Unlock()
+			t.Error("the final traffic was read outside the lifecycle lock, long before the stop")
 		}
 		if _, ok := ctx.Deadline(); !ok {
-			t.Error("traffic settlement context has no deadline")
+			t.Error("the final traffic read has no deadline")
 		}
-		return nil
+		return result
 	})
-	if err := (&XrayService{}).StopXrayFrom(XrayOriginManual); err != nil {
-		t.Fatalf("StopXrayFrom: %v", err)
-	}
-	if settleCalls != 1 {
-		t.Fatalf("settlement calls = %d, want 1", settleCalls)
-	}
-	if core.IsRunning() {
-		t.Fatal("core is still running after StopXrayFrom")
-	}
+	t.Cleanup(func() { SetOutgoingTrafficCollector(nil) })
+	return &calls
 }
 
-func TestStopXrayExposesTrafficSettlementFailureAfterStopping(t *testing.T) {
+func TestStopXrayReadsFinalTrafficBeforeStoppingCore(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake core is a shell script")
 	}
-	_, core := setupDepletionCoreFixture(t, "settle-stop-error@test")
-	t.Cleanup(func() { SetXrayTrafficSettler(nil) })
-	settleErr := errors.New("stats unavailable")
-	SetXrayTrafficSettler(func(context.Context) error { return settleErr })
-	err := (&XrayService{}).StopXrayFrom(XrayOriginManual)
-	if !errors.Is(err, settleErr) {
-		t.Fatalf("StopXrayFrom error = %v, want settlement failure", err)
-	}
-	if core.IsRunning() {
-		t.Fatal("settlement failure must not leave a panel-shutdown core running")
+	for name, collectErr := range map[string]error{"read": nil, "stats unavailable": errors.New("stats unavailable")} {
+		t.Run(name, func(t *testing.T) {
+			_, core := setupDepletionCoreFixture(t, "settle-stop@test")
+			calls := collectOutgoingTrafficWith(t, core, collectErr)
+			if err := (&XrayService{}).StopXrayFrom(XrayOriginManual); err != nil {
+				t.Fatalf("StopXrayFrom of a core that stopped: %v", err)
+			}
+			if core.IsRunning() {
+				t.Fatal("core is still running after StopXrayFrom")
+			}
+			if *calls != 1 {
+				t.Fatalf("final traffic reads = %d, want 1", *calls)
+			}
+		})
 	}
 }
 
-func TestRestartXraySettlesTrafficBeforeStoppingServingCore(t *testing.T) {
+func TestRestartXrayReadsFinalTrafficOnlyWhenTheCoreIsReplaced(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake core is a shell script")
 	}
 	_, previous := setupDepletionCoreFixture(t, "settle-restart@test")
-	t.Cleanup(func() { SetXrayTrafficSettler(nil) })
-	settled := false
-	SetXrayTrafficSettler(func(context.Context) error {
-		if !previous.IsRunning() {
-			t.Error("traffic settlement ran after the old core stopped")
-		}
-		settled = true
-		return nil
-	})
+	calls := collectOutgoingTrafficWith(t, previous, nil)
+	if err := (&XrayService{}).RestartXrayFrom(false, XrayOriginManual); err != nil {
+		t.Fatalf("RestartXrayFrom without a change: %v", err)
+	}
+	if XrayProcess() != previous || *calls != 0 {
+		t.Fatalf("an unchanged config replaced the core (%t) or read its final traffic %d times", XrayProcess() != previous, *calls)
+	}
 	if err := (&XrayService{}).RestartXrayFrom(true, XrayOriginManual); err != nil {
 		t.Fatalf("RestartXrayFrom: %v", err)
 	}
-	if !settled {
-		t.Fatal("restart did not settle the old core's traffic")
+	if *calls != 1 {
+		t.Fatalf("final traffic reads = %d, want 1", *calls)
 	}
-	current := XrayProcess()
-	if current == nil || current == previous || !current.IsRunning() {
+	if current := XrayProcess(); current == nil || current == previous || !current.IsRunning() {
 		t.Fatal("restart did not replace the serving core")
+	}
+}
+
+func TestXrayTrafficReadHonorsContextWhileAPollIsRunning(t *testing.T) {
+	var service XrayService
+	service.trafficMu.Lock()
+	defer service.trafficMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, _, _, _, err := service.GetXrayTrafficWithCoverageContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context deadline exceeded", err)
 	}
 }

@@ -67,7 +67,7 @@ var startTime = time.Now()
 var xrayTrafficJob = job.NewXrayTrafficJob()
 
 func init() {
-	service.SetXrayTrafficSettler(xrayTrafficJob.SettleOutgoingCore)
+	service.SetOutgoingTrafficCollector(xrayTrafficJob.CollectOutgoingCore)
 }
 
 // cronPanicLogger adapts the package logger to cron's Printf-style logger so a
@@ -910,6 +910,10 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 	}
 	if stopXray {
 		if err := s.xrayService.StopXrayFrom(service.XrayOriginPanelShutdown); err != nil && !errors.Is(err, service.ErrXrayNotRunning) {
+			err2 = common.Combine(err2, err)
+		}
+		if err := xrayTrafficJob.FlushStoppedTraffic(); err != nil {
+			logger.Warning("persist final Xray traffic on shutdown failed:", err)
 			err2 = common.Combine(err2, err)
 		}
 	}

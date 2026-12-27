@@ -2065,6 +2065,23 @@ func retireServiceReadAPI(process *xray.Process) {
 	}
 }
 
+func (s *XrayService) lockTraffic(ctx context.Context) error {
+	if ctx.Done() == nil {
+		s.trafficMu.Lock()
+		return nil
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !s.trafficMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
 // GetXrayTraffic fetches the current traffic statistics from the running Xray process.
 func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
 	traffic, clientTraffic, _, err := s.GetXrayTrafficWithProcess()
@@ -2079,7 +2096,14 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 
 // GetXrayTrafficWithCoverage fetches traffic with producing process and local presence family coverage.
 func (s *XrayService) GetXrayTrafficWithCoverage() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
-	s.trafficMu.Lock()
+	return s.GetXrayTrafficWithCoverageContext(context.Background())
+}
+
+// GetXrayTrafficWithCoverageContext is GetXrayTrafficWithCoverage with its wait and its queries bounded by ctx.
+func (s *XrayService) GetXrayTrafficWithCoverageContext(ctx context.Context) ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
+	if err := s.lockTraffic(ctx); err != nil {
+		return nil, nil, nil, xray.TrafficCoverage{}, err
+	}
 	defer s.trafficMu.Unlock()
 
 	process := currentXrayProcess()
@@ -2103,7 +2127,7 @@ func (s *XrayService) GetXrayTrafficWithCoverage() ([]*xray.Traffic, []*xray.Cli
 		}
 	}
 
-	traffic, clientTraffic, coverage, err := s.trafficAPI.GetTrafficWithCoverage()
+	traffic, clientTraffic, coverage, err := s.trafficAPI.GetTrafficWithCoverageContext(ctx)
 	if err != nil {
 		s.trafficAPI.CloseConn()
 		logger.Debug("Failed to fetch Xray traffic:", err)
@@ -2283,32 +2307,6 @@ func (s *XrayService) RestartXrayFrom(isForce bool, origin XrayOrigin) error {
 	return s.restartXrayFrom(isForce, origin, "", false)
 }
 
-// xrayTrafficSettler is installed by the web layer's shared traffic job.
-var xrayTrafficSettler func(context.Context) error
-
-// SetXrayTrafficSettler registers the traffic job that settles final usage before a core stop.
-func SetXrayTrafficSettler(settle func(context.Context) error) {
-	xrayTrafficSettler = settle
-}
-
-const xrayTrafficSettleTimeout = 5 * time.Second
-
-func settleXrayTrafficBeforeCoreStop(ctx context.Context) error {
-	settle := xrayTrafficSettler
-	if settle == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	settleCtx, cancel := context.WithTimeout(ctx, xrayTrafficSettleTimeout)
-	defer cancel()
-	if err := settle(settleCtx); err != nil {
-		return fmt.Errorf("settle final Xray traffic: %w", err)
-	}
-	return nil
-}
-
 func urgentRestartOrigin(origin XrayOrigin) bool {
 	return origin == XrayOriginInboundMoveCompleted || origin == XrayOriginDatabaseRestore || origin == XrayOriginClientDepletion
 }
@@ -2332,10 +2330,6 @@ func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger Xr
 		if retryAt, deferred := xrayState.deferBeforeBuild(database.ConnectionGeneration(), xrayNow()); deferred {
 			return &xrayPreBuildDeferredError{retryAt: retryAt}
 		}
-	}
-	// Settlement stays fail-open: a degraded stats API must not block a core restart.
-	if err := settleXrayTrafficBeforeCoreStop(context.Background()); err != nil {
-		logger.Warning("settle Xray traffic before restart failed:", err)
 	}
 	// Committed traffic maintenance can take the Xray lock to update the live snapshot.
 	if _, _, err := s.inboundService.AddTraffic(nil, nil); err != nil {
@@ -3021,9 +3015,32 @@ func retainsPriorXrayConfig(desired, prior *xray.Config) bool {
 	return true
 }
 
+// outgoingTrafficTimeout bounds how long a core that stopped answering can delay its own stop.
+const outgoingTrafficTimeout = 2 * time.Second
+
+var outgoingTrafficCollector func(context.Context) error
+
+// SetOutgoingTrafficCollector registers what reads a serving core's last counters before it stops.
+// It runs under the lifecycle lock, so it must not take that lock or write to the database.
+func SetOutgoingTrafficCollector(collect func(context.Context) error) {
+	outgoingTrafficCollector = collect
+}
+
+func collectOutgoingTraffic(process *xray.Process) {
+	if outgoingTrafficCollector == nil || process == nil || process != currentXrayProcess() || !process.IsRunning() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), outgoingTrafficTimeout)
+	defer cancel()
+	if err := outgoingTrafficCollector(ctx); err != nil {
+		logger.Warning("read the final Xray traffic before stopping the core failed, usage since the last poll is lost:", err)
+	}
+}
+
 // stopAndCheckCoreExit confirms that cmd.Wait has reaped the core before
 // callers replace it or acknowledge that its sessions have been closed.
 func (s *XrayService) stopAndCheckCoreExit(process *xray.Process) (bool, error) {
+	collectOutgoingTraffic(process)
 	stop := s.stopCore
 	if stop == nil {
 		stop = (*xray.Process).Stop
@@ -3379,10 +3396,6 @@ func (s *XrayService) StopXray() error {
 
 // StopXrayFrom records the outcome of a stop initiated by the panel.
 func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
-	settleErr := settleXrayTrafficBeforeCoreStop(context.Background())
-	if settleErr != nil {
-		logger.Warning("settle Xray traffic before stop failed:", settleErr)
-	}
 	// Signal stop and cancel any in-flight startup probe before waiting on the lifecycle lock.
 	xrayState.requestStop()
 	lock.Lock()
@@ -3408,9 +3421,6 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 		}
 		xrayState.clearRevocationUpTo(stopRevGen)
 		xrayState.clearUnreapedCause()
-		if settleErr != nil {
-			return settleErr
-		}
 		return ErrXrayNotRunning
 	}
 	start := time.Now()
@@ -3460,7 +3470,7 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 		}
 	}
 	event.Log(err != nil)
-	return errors.Join(err, settleErr)
+	return err
 }
 
 // SetToNeedRestart marks that Xray needs to be restarted.

@@ -111,10 +111,10 @@ func TestGracefulShutdownPersistsFinalXrayTraffic(t *testing.T) {
 	previousJob := xrayTrafficJob
 	trafficJob := job.NewXrayTrafficJob()
 	xrayTrafficJob = trafficJob
-	service.SetXrayTrafficSettler(trafficJob.SettleOutgoingCore)
+	service.SetOutgoingTrafficCollector(trafficJob.CollectOutgoingCore)
 	t.Cleanup(func() {
 		xrayTrafficJob = previousJob
-		service.SetXrayTrafficSettler(previousJob.SettleOutgoingCore)
+		service.SetOutgoingTrafficCollector(previousJob.CollectOutgoingCore)
 	})
 
 	assertTotals := func(want int64) {
