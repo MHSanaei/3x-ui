@@ -33,6 +33,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/tgbot"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"github.com/joho/godotenv"
 	"github.com/op/go-logging"
@@ -94,6 +95,7 @@ func runWebServer() {
 	default:
 		log.Fatalf("Unknown log level: %v", config.GetLogLevel())
 	}
+	xray.RegisterLibraryLogHandler()
 
 	_ = godotenv.Load()
 
