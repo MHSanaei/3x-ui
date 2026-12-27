@@ -257,6 +257,8 @@ func InboundConfigPushFromProto(pb *nodepb.InboundConfigPushRequest, dst *model.
 	dst.ShareAddrStrategy = pb.ShareAddrStrategy
 	dst.ShareAddr = pb.ShareAddr
 	dst.DisableFlow = pb.DisableFlow
+	dst.RosterScoped = pb.RosterScoped
+	dst.RemovedClients = pb.RemovedClients
 	if pb.TrafficReset != nil {
 		dst.TrafficReset = *pb.TrafficReset
 	}

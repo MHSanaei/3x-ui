@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -350,6 +351,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			owner := owners[email]
 			ownsPeer := owner.peer.inboundID == ibID
 			ownsDevices := owner.devices.inboundID == ibID
+			_, retained := s.retainedEmails[email]
 			row, ok := existing[email]
 			if !ok {
 				// Pending rows have no previous owner; preserve the initial record
@@ -358,7 +360,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				ownsDevices = ownsDevices || owner.devices.inboundID == 0
 				if prev, dup := pending[email]; !dup {
 					keepTunnelOwnedFields(incoming, &model.ClientRecord{}, ownsPeer, ownsDevices)
-					stampNewClientProvenance(incoming, origin, s.MasterGuid, fromNodeSnapshot)
+					stampNewClientProvenance(incoming, origin, s.MasterGuid, fromNodeSnapshot || retained)
 					pending[email] = incoming
 					toCreate = append(toCreate, incoming)
 				} else {
@@ -377,7 +379,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			applyClientRecordMerge(row, incoming)
 			keepLinkOwnedFields(row, &stepBefore, ownsPeer, ownsDevices)
 			_, alreadyAttached := existingInboundLinks[inboundClientKey{inboundID: ibID, clientID: row.Id}]
-			transitionExistingClientProvenance(row, beforeByEmail[email], origin, s.MasterGuid, fromNodeSnapshot, !prune, prune && !alreadyAttached)
+			transitionExistingClientProvenance(row, beforeByEmail[email], origin, s.MasterGuid, fromNodeSnapshot || retained, !prune, prune && !alreadyAttached)
 			row.UpdatedAt = max(incoming.UpdatedAt, row.UpdatedAt)
 
 			idByEmail[email] = row.Id
@@ -661,6 +663,7 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 	reattachedByNode := make(map[int][]int)
 	var allDeleted []int
 	var allRelinked []int
+	var rosterChanges []rosterChange
 
 	for _, sp := range specs {
 		have := make(map[int]struct{}, len(currentByIb[sp.inboundId]))
@@ -700,6 +703,19 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 				}
 			}
 		}
+		change := rosterChange{inboundID: sp.inboundId}
+		if sp.nodeID != nil && authoritative {
+			change.removed = delIDs
+			for _, em := range sp.detachEmails {
+				if _, keep := sp.wantedFlow[detachIDByEmail[em]]; !keep {
+					change.removedEmails = append(change.removedEmails, em)
+				}
+			}
+		}
+		// A rename back keeps its link, so the insert below would not see it.
+		if sp.nodeID != nil && len(sp.detachEmails) > 0 {
+			change.wanted = slices.Clone(sp.wantedIds)
+		}
 		if len(delIDs) > 0 {
 			toDeleteByIb[sp.inboundId] = append(toDeleteByIb[sp.inboundId], delIDs...)
 			if sp.nodeID != nil {
@@ -719,8 +735,12 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 			})
 			allRelinked = append(allRelinked, id)
 			if sp.nodeID != nil {
+				change.wanted = append(change.wanted, id)
 				reattachedByNode[*sp.nodeID] = append(reattachedByNode[*sp.nodeID], id)
 			}
+		}
+		if len(change.removed)+len(change.removedEmails)+len(change.wanted) > 0 {
+			rosterChanges = append(rosterChanges, change)
 		}
 	}
 
@@ -772,6 +792,9 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 				}
 			}
 		}
+	}
+	if err := recordRosterChanges(tx, rosterChanges); err != nil {
+		return nil, nil, err
 	}
 	for nodeID, cids := range detachedByNode {
 		if err := database.CaptureFormerPeerReplicasTx(tx, nodeID, cids); err != nil {
@@ -963,6 +986,9 @@ func (s *ClientService) DetachInbound(tx *gorm.DB, inboundId int) error {
 		return err
 	}
 	if err := tx.Where("inbound_id = ?", inboundId).Delete(&model.ClientInbound{}).Error; err != nil {
+		return err
+	}
+	if err := database.ClearInboundRosterRemovalsTx(tx, inboundId); err != nil {
 		return err
 	}
 	if nodeID > 0 && len(detachedIDs) > 0 {

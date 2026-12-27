@@ -86,6 +86,12 @@ type Inbound struct {
 	// Last confirmed wire payload SHA-256 on this inbound's node (#7762); empty means unknown.
 	NodeDeliveredFp string `json:"-" form:"-" gorm:"->;column:node_delivered_fp;not null;default:''"`
 
+	// Transport only: a scoped push keeps the node's clients it neither lists nor names as removed.
+	RosterScoped   bool     `json:"-" form:"rosterScoped" gorm:"-"`
+	RemovedClients []string `json:"-" form:"removedClients" gorm:"-"`
+	// Highest removal row a push carries, which its delivery acknowledges.
+	RosterRemovalMark int64 `json:"-" form:"-" gorm:"-"`
+
 	DisableFlow bool `json:"disableFlow" form:"disableFlow" gorm:"column:disable_flow;default:false" example:"false"`
 
 	// OriginNodeGuid is the panelGuid of the node that physically hosts this

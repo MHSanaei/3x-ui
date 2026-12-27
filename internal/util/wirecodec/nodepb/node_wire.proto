@@ -214,6 +214,8 @@ message InboundConfigPushRequest {
   optional string traffic_reset = 17;
   optional int32 traffic_reset_day = 18;
   optional bool preserve_client_traffic = 19;
+  bool roster_scoped = 20;
+  repeated string removed_clients = 21;
 }
 
 message SubSortIndexRequest {
