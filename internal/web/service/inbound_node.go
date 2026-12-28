@@ -266,17 +266,19 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			}
 			continue
 		}
-		if outcome[ib.Id] != nil {
-			continue
-		}
 		match := matches[ib.Id]
 		if match.at == nil && match.err == nil && n.ServerBelow(ib.OriginNodeGuid) != "" {
 			// Only the server below can bring it back; made here it would run on the node itself.
 			logger.Infof("inbound %q is gone from the server below node %s that ran it", ib.Tag, n.Name)
 			continue
 		}
-		if err := match.refusal(owed, outcome, nil); err != nil {
-			fail(ib, "reconcile", err)
+		refused := outcome[ib.Id]
+		if refused == nil {
+			if refused = match.refusal(owed, outcome, nil); refused != nil {
+				fail(ib, "reconcile", refused)
+			}
+		}
+		if refused != nil && (match.at == nil || match.err != nil) {
 			continue
 		}
 		var runtimeIb *model.Inbound
@@ -296,6 +298,12 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		if err := recheck(); err != nil {
 			saveCursor(ib.Id)
 			return errors.Join(append(errs, err)...)
+		}
+		if refused != nil {
+			if err := s.pushWhereItIs(pushCtx, rt, view, runtimeIb, *match.at, dbGen); err != nil {
+				errs = append(errs, fmt.Errorf("reconcile inbound %d in its old place: %w", ib.Id, err))
+			}
+			continue
 		}
 		if match.at == nil && rt.CatalogConfigMark().Sequence > 0 && (len(view.remote) > 0 || rt.CatalogConfigMark().VouchesForAnEmptyList()) &&
 			absenceMeansDeleted(selection, n, ib) && !runtime.InboundChangedSinceBase(runtimeIb, nodeID) {

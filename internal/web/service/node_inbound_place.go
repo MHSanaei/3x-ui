@@ -141,15 +141,11 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 		if err != nil {
 			return fmt.Errorf("prepare inbound %d: %w", member.Id, err)
 		}
-		here := *built
-		here.Tag, here.Port, here.Listen = m.at.Tag, m.at.Port, m.at.Listen
-		if known := view.links.nodeTag(member); view.links.sameTag(known, here.Tag) {
-			here.Tag = known
-		}
-		if err := loosenInboundBase(ctx, &here, view.node.Id); err != nil {
+		here := view.where(built, *m.at)
+		if err := loosenInboundBase(ctx, here, view.node.Id); err != nil {
 			return fmt.Errorf("record the push of inbound %d: %w", member.Id, err)
 		}
-		if err := rt.PlaceInbound(ctx, built, &here, *m.at); err != nil {
+		if err := rt.PlaceInbound(ctx, built, here, *m.at); err != nil {
 			return fmt.Errorf("reconcile inbound %d: %w", member.Id, err)
 		}
 		if member == step.ib {
@@ -177,6 +173,36 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 	m.at = &at
 	matches[step.ib.Id] = m
 	return nil
+}
+
+// where is built with the tag and the listener that the node still has for it.
+func (v *nodeInboundView) where(built *model.Inbound, at runtime.RemoteInboundOption) *model.Inbound {
+	here := *built
+	here.Tag, here.Port, here.Listen = at.Tag, at.Port, at.Listen
+	if known := v.links.nodeTag(built); v.links.sameTag(known, here.Tag) {
+		here.Tag = known
+	}
+	return &here
+}
+
+// pushWhereItIs brings the node everything new about an inbound but the place it cannot take yet: a client
+// cut off here must not stay connected there because of a port.
+func (s *InboundService) pushWhereItIs(ctx context.Context, rt *runtime.Remote, view *nodeInboundView, built *model.Inbound,
+	at runtime.RemoteInboundOption, dbGen uint64,
+) error {
+	if at.Tag == asideTag(at.Id) {
+		// It is switched off there until its own place comes free.
+		return nil
+	}
+	here := view.where(built, at)
+	if len(here.RemovedClients) == 0 && !runtime.InboundChangedSinceBase(here, view.node.Id) {
+		return nil
+	}
+	if err := rt.PlaceInbound(ctx, built, here, at); err != nil {
+		return errors.Join(err, loosenInboundBase(ctx, here, view.node.Id))
+	}
+	guard := deliveredFingerprintGuard{inboundID: built.Id, nodeID: view.node.Id, generation: dbGen, remote: rt, rosterMark: built.RosterRemovalMark}
+	return persistInboundDeliveredFingerprint(ctx, guard, here)
 }
 
 func (v *nodeInboundView) freePort() int {

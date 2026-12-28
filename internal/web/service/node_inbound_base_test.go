@@ -142,6 +142,91 @@ func TestInboundDeletedOnTheNodeIsMadeAgainOnlyWithAnEdit(t *testing.T) {
 	}
 }
 
+// An inbound cannot move to a port the node uses for one of its own, but its other edits can still reach it.
+func TestInboundThatCannotMoveStillTakesItsOtherEdits(t *testing.T) {
+	a := identityInbound("in-443-tcp", 443, "a", oursUUID, 700)
+	b := identityInbound("in-444-tcp", 444, "b", heldUUID, 5)
+	own := identityInbound("in-555-tcp", 555, "private", privateUUID, 5)
+	for _, tc := range []struct {
+		name  string
+		edits func(n *syncedNode)
+		want  string
+	}{
+		{"its client is disabled", func(n *syncedNode) {
+			n.movePort("a", 555)
+			n.sync()
+			n.editClient("a", func(c *model.Client) { c.Enable = false })
+		}, "in-443-tcp:on:a=false in-444-tcp:on:b=true in-555-tcp:on:private=true"},
+		{"it is disabled before the node heard of the move", func(n *syncedNode) {
+			n.movePort("a", 555)
+			if _, err := n.svc.SetInboundEnable(n.row("a").Id, false); err != nil {
+				t.Fatal(err)
+			}
+		}, "in-443-tcp:off:a=true in-444-tcp:on:b=true in-555-tcp:on:private=true"},
+		{"another one waits for its place", func(n *syncedNode) {
+			n.movePort("a", 555)
+			n.movePort("b", 443)
+			n.sync()
+			n.editClient("b", func(c *model.Client) { c.Enable = false })
+		}, "in-443-tcp:on:a=true in-444-tcp:on:b=false in-555-tcp:on:private=true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "selected", []string{"in-443-tcp", "in-444-tcp"}, a, b, own)
+			tc.edits(n)
+			n.sync()
+			n.sync()
+			var got []string
+			for _, ib := range n.remote.inbounds() {
+				held, _ := ParseInboundSettingsClients(ib.Settings)
+				got = append(got, fmt.Sprintf("%s:%s:%s=%t", ib.Tag, map[bool]string{true: "on", false: "off"}[ib.Enable], held[0].Email, held[0].Enable))
+			}
+			if got := strings.Join(got, " "); got != tc.want {
+				t.Errorf("node holds %s\nwant       %s", got, tc.want)
+			}
+			if !reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the move is no longer pending")
+			}
+			before := len(n.claims)
+			n.sync()
+			if again := n.claims[before:]; len(again) != 0 {
+				t.Errorf("with nothing new, the node was sent %q again", again)
+			}
+			n.remote.mu.Lock()
+			delete(n.remote.rows, 3)
+			n.remote.mu.Unlock()
+			n.sync()
+			if port := n.remote.inbounds()[0].Port; port != 555 {
+				t.Errorf("with the port free, the inbound is on %d, want 555", port)
+			}
+		})
+	}
+}
+
+// Two inbounds trade ports and the second one is refused its new place: the first, moved out of the way, has to
+// stay switched off instead of serving on the port it was parked on.
+func TestInboundSetAsideStaysOffWhileItWaits(t *testing.T) {
+	n := newSyncedNode(t, "all", nil, identityInbound("alpha", 443, "a", oursUUID, 700), identityInbound("beta", 444, "b", heldUUID, 5))
+	n.setStatus("offline")
+	for _, move := range []struct {
+		remark string
+		port   int
+	}{{"b", 555}, {"a", 444}, {"b", 443}} {
+		n.edit(move.remark, func(ib *model.Inbound) { ib.Port = move.port })
+	}
+	n.setStatus("online")
+	n.remote.refuse = func(ib *model.Inbound) bool { return ib.Remark == "b" && ib.Port == 443 }
+	n.sync()
+	n.sync()
+	if a := n.remote.inbounds()[0]; a.Tag != asideTag(1) || a.Enable {
+		t.Fatalf("a is %q on port %d, enabled %t, while it waits", a.Tag, a.Port, a.Enable)
+	}
+	n.remote.refuse = nil
+	n.sync()
+	if got, want := n.remote.state(), "1:alpha:444:a:700 2:beta:443:b:5"; got != want {
+		t.Fatalf("node holds %s, want %s", got, want)
+	}
+}
+
 // A node that lost every client gets all of them back, not only the ones changed here.
 // The node's copy can come back under a new id with its old tag. An edit owed for it has to reach that copy.
 func TestEditReachesACopyWithANewID(t *testing.T) {

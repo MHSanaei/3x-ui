@@ -76,7 +76,7 @@ func TestRefusedInboundDoesNotHoldTheRestOfTheNode(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			wantNode: "1:in-443-tcp:443:good:700 2:in-444-tcp:444:private:5 3:in-445-tcp:445:moved:40",
+			wantNode: "1:in-443-tcp:443:good:700 2:in-444-tcp:444:private:5 3:in-445-tcp:445:held:40",
 			wantTag:  "in-444-tcp",
 			wantUp:   40,
 		},
