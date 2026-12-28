@@ -1,10 +1,7 @@
 package service
 
 import (
-	"time"
-
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -20,33 +17,13 @@ func (s *ClientService) renewalReenables(email string, newTotal, newExpiry int64
 		return false
 	}
 
-	cond, condArgs := depletedCond(db)
-	var wasDepleted int64
-	if err := db.Model(xray.ClientTraffic{}).
-		Where(cond+" AND email = ?", append(append([]any{}, condArgs...), email)...).
-		Count(&wasDepleted).Error; err != nil || wasDepleted == 0 {
+	if depleted, err := depletedByAnyServer(db, []xray.ClientTraffic{traffic}); err != nil || len(depleted) == 0 {
 		return false // off for another reason than depletion: the operator's off stands
 	}
-
-	// Project the post-renewal row: total/expiry move, up/down and a fresh
-	// cross-panel push can still deplete it.
-	now := time.Now().UnixMilli()
-	used := traffic.Up + traffic.Down
-	if newTotal > 0 && used >= newTotal {
-		return false // still over quota
-	}
-	if newExpiry > 0 && newExpiry <= now {
-		return false // still expired
-	}
-	if newTotal > 0 {
-		var globalDepleted int64
-		if err := db.Model(&model.ClientGlobalTraffic{}).
-			Where("email = ? AND updated_at >= ? AND up + down >= ?", email, globalTrafficFreshSince(time.Now()), newTotal).
-			Count(&globalDepleted).Error; err == nil && globalDepleted > 0 {
-			return false // a master's pushed usage still depletes the fresh quota
-		}
-	}
-	return true
+	// The renewed limits have to clear what every server of the client has counted.
+	traffic.Total, traffic.ExpiryTime = newTotal, newExpiry
+	still, err := depletedByAnyServer(db, []xray.ClientTraffic{traffic})
+	return err == nil && len(still) == 0
 }
 
 // storedTrafficLimits reads a client's enforcement row; ok is false when the

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -928,9 +929,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		if ibRes.needRestart {
 			needRestart = true
 		}
-		for _, email := range ibRes.disabledDepleted {
-			wasDisabledDepleted[email] = struct{}{}
-		}
+		maps.Copy(wasDisabledDepleted, ibRes.disabledDepleted)
 		for email := range ibRes.flowHonored {
 			flowHonored[email] = true
 		}
@@ -951,20 +950,17 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		}
 	}
 
-	cond, condArgs := depletedCond(db)
 	candidateEmails := make([]string, 0, len(plan))
 	for email, entry := range plan {
 		if (entry.applyExpiry || entry.applyTotal) && (scope == nil || !scope.committedAdjustments[email]) {
 			candidateEmails = append(candidateEmails, email)
 		}
 	}
-	disabled, err := bulkAdjustDisabledDepleted(db, candidateEmails, cond, condArgs)
+	disabled, err := depletedClientEmails(db, candidateEmails, true)
 	if err != nil {
 		return result, needRestart, err
 	}
-	for _, email := range disabled {
-		wasDisabledDepleted[email] = struct{}{}
-	}
+	maps.Copy(wasDisabledDepleted, disabled)
 
 	wantAdTag := ""
 	if adjustAdTag && adTag != bulkFlowClear {
@@ -1095,21 +1091,9 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	}
 
 	if len(wasDisabledDepleted) > 0 {
-		stillDepleted := map[string]struct{}{}
-		wasList := make([]string, 0, len(wasDisabledDepleted))
-		for e := range wasDisabledDepleted {
-			wasList = append(wasList, e)
-		}
-		for _, batch := range chunkStrings(wasList, sqlInChunk) {
-			var rows []string
-			if err := db.Model(xray.ClientTraffic{}).
-				Where(cond+" AND email IN ?", append(append([]any{}, condArgs...), batch)...).
-				Pluck("email", &rows).Error; err != nil {
-				return result, needRestart, err
-			}
-			for _, e := range rows {
-				stillDepleted[e] = struct{}{}
-			}
+		stillDepleted, err := depletedClientEmails(db, slices.Collect(maps.Keys(wasDisabledDepleted)), false)
+		if err != nil {
+			return result, needRestart, err
 		}
 		reEnable := make([]string, 0, len(wasDisabledDepleted))
 		for e := range wasDisabledDepleted {
@@ -1139,7 +1123,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 
 type bulkInboundAdjustResult struct {
 	perEmailSkipped  map[string]string
-	disabledDepleted []string
+	disabledDepleted map[string]struct{}
 	flowHonored      map[string]bool
 	// flowIneligible is tracked apart from perEmailSkipped: a flow directive
 	// that an inbound cannot carry must not suppress the expiry/total write for
@@ -1321,7 +1305,8 @@ func (s *ClientService) bulkAdjustInboundClients(
 
 	// Serialize against the traffic poll to avoid the cross-transaction
 	// lock-order deadlock on inbounds/client_records (runSerializedTx).
-	var limited, previouslyDepleted []string
+	var limited []string
+	var previouslyDepleted map[string]struct{}
 	txErr := mutation.commitThen(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
 		records, err := scope.inboundRecords(tx, inboundId, emails)
 		if err != nil {
@@ -1361,8 +1346,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 			return nil
 		}
 		// Commit enforcement limits before delivering any runtime changes.
-		cond, args := depletedCond(tx)
-		previouslyDepleted, err = bulkAdjustDisabledDepleted(tx, limited, cond, args)
+		previouslyDepleted, err = depletedClientEmails(tx, limited, true)
 		if err != nil {
 			return err
 		}
@@ -3254,20 +3238,6 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 	}
 
 	return res
-}
-
-func bulkAdjustDisabledDepleted(tx *gorm.DB, emails []string, cond string, condArgs []any) ([]string, error) {
-	var disabled []string
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		var rows []string
-		if err := tx.Model(xray.ClientTraffic{}).
-			Where(cond+" AND enable = ? AND email IN ?", append(append([]any{}, condArgs...), false, batch)...).
-			Pluck("email", &rows).Error; err != nil {
-			return nil, err
-		}
-		disabled = append(disabled, rows...)
-	}
-	return disabled, nil
 }
 
 // Lock the relevant clients before calling this. The email uniquely identifies the traffic row.
