@@ -137,6 +137,25 @@
     "themeSystem": "Sistema"
   },
   "pages": {
+    "mesh": {
+      "title": "Tsubasa Mesh aislado",
+      "help": "Solo servicio aislado preparado por el administrador. Sin inicio automático ni garantía de acceso remoto. Solo puertos TCP autorizados.",
+      "uncertain": "No se pudo confirmar la operación. Revise el estado antes de reintentar.",
+      "unavailable": "No disponible o estado sin cargar",
+      "localMap": "Mapa local (no conexión en vivo)",
+      "revoked": "Revocado localmente",
+      "active": "Activo en el mapa",
+      "inactive": "Inactivo en el mapa",
+      "revoke": "Revocar acceso",
+      "pending": "Invitación pendiente",
+      "inviteRelay": "Invitar relé",
+      "port": "Puerto TCP autorizado",
+      "shareTCP": "Compartir servicio TCP",
+      "revokeHelp": "¿Revocar este nodo localmente? No se garantiza la convergencia remota.",
+      "invitationHelp": "¿Crear una invitación de un solo uso para un destinatario autorizado?",
+      "secret": "Invitación de un solo uso",
+      "secretHelp": "Cópiela de forma segura ahora. Este secreto se muestra una sola vez y desaparece al cerrar."
+    },
     "login": {
       "title": "Bienvenido",
       "loginAgain": "El límite de tiempo de inicio de sesión ha expirado. Por favor, inicia sesión nuevamente.",

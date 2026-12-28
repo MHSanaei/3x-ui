@@ -137,6 +137,25 @@
     "themeSystem": "跟随系统"
   },
   "pages": {
+    "mesh": {
+      "title": "隔离的 Tsubasa Mesh",
+      "help": "仅限管理员预先配置的隔离服务。不会自动启动，也不保证远端可达。仅可共享管理员允许的 TCP 端口。",
+      "uncertain": "操作结果未能确认。重试前请检查状态。",
+      "unavailable": "不可用或尚未读取状态",
+      "localMap": "本地映射（不代表实时连接）",
+      "revoked": "本地已撤销",
+      "active": "映射中有效",
+      "inactive": "映射中无效",
+      "revoke": "撤销访问",
+      "pending": "待使用邀请",
+      "inviteRelay": "邀请中继",
+      "port": "获准共享的 TCP 服务端口",
+      "shareTCP": "共享 TCP 服务",
+      "revokeHelp": "撤销此节点的本地权限？不保证远端状态同步。",
+      "invitationHelp": "为获授权的接收者生成一次性邀请？",
+      "secret": "一次性邀请",
+      "secretHelp": "请立即安全复制。此密钥仅显示一次，关闭后即从界面移除。"
+    },
     "login": {
       "title": "欢迎",
       "loginAgain": "登录时效已过，请重新登录",

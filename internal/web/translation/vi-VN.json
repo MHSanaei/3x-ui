@@ -137,6 +137,25 @@
     "themeSystem": "Hệ thống"
   },
   "pages": {
+    "mesh": {
+      "title": "Tsubasa Mesh cô lập",
+      "help": "Chỉ dịch vụ cô lập do quản trị viên chuẩn bị. Không tự khởi động hoặc bảo đảm truy cập từ xa. Chỉ các cổng TCP được phép.",
+      "uncertain": "Không thể xác nhận thao tác. Kiểm tra trạng thái trước khi thử lại.",
+      "unavailable": "Không khả dụng hoặc chưa tải trạng thái",
+      "localMap": "Bản đồ cục bộ (không phải kết nối trực tiếp)",
+      "revoked": "Đã thu hồi cục bộ",
+      "active": "Hoạt động trên bản đồ",
+      "inactive": "Không hoạt động trên bản đồ",
+      "revoke": "Thu hồi quyền truy cập",
+      "pending": "Lời mời đang chờ",
+      "inviteRelay": "Mời nút chuyển tiếp",
+      "port": "Cổng TCP được cho phép",
+      "shareTCP": "Chia sẻ dịch vụ TCP",
+      "revokeHelp": "Thu hồi nút này cục bộ? Không bảo đảm đồng bộ từ xa.",
+      "invitationHelp": "Tạo lời mời dùng một lần cho người nhận được phép?",
+      "secret": "Lời mời dùng một lần",
+      "secretHelp": "Sao chép an toàn ngay. Bí mật chỉ hiển thị một lần và biến mất khi đóng."
+    },
     "login": {
       "title": "Chào mừng",
       "loginAgain": "Thời hạn đăng nhập đã hết. Vui lòng đăng nhập lại.",

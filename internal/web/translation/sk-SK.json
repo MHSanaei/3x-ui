@@ -137,6 +137,25 @@
     "themeSystem": "Systém"
   },
   "pages": {
+    "mesh": {
+      "title": "Izolovaný Tsubasa Mesh",
+      "help": "Len izolovaná služba pripravená správcom. Bez automatického spustenia a záruky vzdialeného prístupu. Len povolené TCP porty.",
+      "uncertain": "Operáciu sa nepodarilo potvrdiť. Pred opakovaním skontrolujte stav.",
+      "unavailable": "Nedostupné alebo stav nenačítaný",
+      "localMap": "Lokálna mapa (nie živé pripojenie)",
+      "revoked": "Lokálne odvolané",
+      "active": "Aktívne v mape",
+      "inactive": "Neaktívne v mape",
+      "revoke": "Odvolať prístup",
+      "pending": "Čakajúce pozvanie",
+      "inviteRelay": "Pozvať relé",
+      "port": "Povolený TCP port",
+      "shareTCP": "Zdieľať TCP službu",
+      "revokeHelp": "Odvolať tento uzol lokálne? Vzdialená synchronizácia nie je zaručená.",
+      "invitationHelp": "Vytvoriť jednorazové pozvanie pre oprávneného príjemcu?",
+      "secret": "Jednorazové pozvanie",
+      "secretHelp": "Bezpečne skopírujte teraz. Tajomstvo sa zobrazí len raz a po zatvorení zmizne."
+    },
     "login": {
       "title": "Vitajte",
       "loginAgain": "Platnosť prihlásenia vypršala. Prihláste sa znova.",

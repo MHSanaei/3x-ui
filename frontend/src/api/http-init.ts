@@ -40,6 +40,7 @@ export interface HttpRequestOptions {
   params?: unknown;
   timeout?: number;
   signal?: AbortSignal;
+  retryCsrf?: boolean;
 }
 
 function readMetaToken(): string | null {
@@ -243,7 +244,7 @@ export async function httpRequest(
   }
   let res = await performFetch(method, url, data, options, sentToken);
 
-  if (res.status === 403 && !SAFE_METHODS.has(upper)) {
+  if (res.status === 403 && !SAFE_METHODS.has(upper) && options.retryCsrf !== false) {
     const fresh = await refreshCsrfToken(sentToken);
     if (fresh) {
       res = await performFetch(method, url, data, options, fresh);

@@ -137,6 +137,25 @@
     "themeSystem": "Sistem"
   },
   "pages": {
+    "mesh": {
+      "title": "Tsubasa Mesh terisolasi",
+      "help": "Hanya layanan terisolasi yang disiapkan administrator. Tanpa mulai otomatis atau jaminan akses jarak jauh. Hanya port TCP yang diizinkan.",
+      "uncertain": "Operasi tidak dapat dikonfirmasi. Periksa status sebelum mencoba ulang.",
+      "unavailable": "Tidak tersedia atau status belum dimuat",
+      "localMap": "Peta lokal (bukan koneksi langsung)",
+      "revoked": "Dicabut secara lokal",
+      "active": "Aktif di peta",
+      "inactive": "Tidak aktif di peta",
+      "revoke": "Cabut akses",
+      "pending": "Undangan tertunda",
+      "inviteRelay": "Undang relai",
+      "port": "Port layanan TCP yang diizinkan",
+      "shareTCP": "Bagikan layanan TCP",
+      "revokeHelp": "Cabut node ini secara lokal? Sinkronisasi jarak jauh tidak dijamin.",
+      "invitationHelp": "Buat undangan sekali pakai untuk penerima yang berwenang?",
+      "secret": "Undangan sekali pakai",
+      "secretHelp": "Salin dengan aman sekarang. Rahasia ini hanya ditampilkan sekali dan hilang saat ditutup."
+    },
     "login": {
       "title": "Selamat Datang",
       "loginAgain": "Sesi Anda telah berakhir, harap masuk kembali",

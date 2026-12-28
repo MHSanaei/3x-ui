@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -96,7 +97,7 @@ func TestBulkResetSupportedTrafficSkipsTsubasaWithoutBlockingOtherClients(t *tes
 	mkTraffic(t, ordinary.Id, "ordinary", 10, 20, 0, 0, true)
 	mkTraffic(t, tunnel.Id, "local-tunnel", 30, 40, 0, 0, true)
 	affected, _, skipped, err := svc.BulkResetSupportedTrafficWithRestart(&InboundService{}, []string{"ordinary", "local-tunnel"})
-	if err != nil || affected != 1 || skipped["local-tunnel"] != errTsubasaTraffic || skipped["ordinary"] != nil {
+	if err != nil || affected != 1 || !errors.Is(skipped["local-tunnel"], errTsubasaTraffic) || skipped["ordinary"] != nil {
 		t.Fatalf("mixed reset: affected=%d skipped=%v err=%v", affected, skipped, err)
 	}
 	if tr := trafficOf(t, "ordinary"); tr.Up != 0 || tr.Down != 0 {

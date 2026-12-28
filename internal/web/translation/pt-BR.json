@@ -137,6 +137,25 @@
     "themeSystem": "Sistema"
   },
   "pages": {
+    "mesh": {
+      "title": "Tsubasa Mesh isolado",
+      "help": "Somente serviço isolado preparado pelo administrador. Sem início automático ou garantia de acesso remoto. Apenas portas TCP autorizadas.",
+      "uncertain": "Não foi possível confirmar a operação. Verifique o estado antes de tentar novamente.",
+      "unavailable": "Indisponível ou estado não carregado",
+      "localMap": "Mapa local (não conexão ativa)",
+      "revoked": "Revogado localmente",
+      "active": "Ativo no mapa",
+      "inactive": "Inativo no mapa",
+      "revoke": "Revogar acesso",
+      "pending": "Convite pendente",
+      "inviteRelay": "Convidar relay",
+      "port": "Porta TCP autorizada",
+      "shareTCP": "Compartilhar serviço TCP",
+      "revokeHelp": "Revogar este nó localmente? A convergência remota não é garantida.",
+      "invitationHelp": "Criar convite de uso único para destinatário autorizado?",
+      "secret": "Convite de uso único",
+      "secretHelp": "Copie com segurança agora. Este segredo é exibido uma única vez e desaparece ao fechar."
+    },
     "login": {
       "title": "Bem-vindo",
       "loginAgain": "Sua sessão expirou, faça login novamente",

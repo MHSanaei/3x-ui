@@ -137,6 +137,25 @@
     "themeSystem": "System"
   },
   "pages": {
+    "mesh": {
+      "title": "Isolated Tsubasa Mesh",
+      "help": "Administrator-provisioned isolated service only. No automatic startup or remote reachability guarantee. Only administrator-allowlisted TCP ports can be shared.",
+      "uncertain": "Operation could not be confirmed. Inspect status before retrying.",
+      "unavailable": "Not available or status not yet loaded",
+      "localMap": "Local map (not live connectivity)",
+      "revoked": "Revoked locally",
+      "active": "Active in map",
+      "inactive": "Inactive in map",
+      "revoke": "Revoke access",
+      "pending": "Pending invitation",
+      "inviteRelay": "Invite relay",
+      "port": "Approved TCP service port",
+      "shareTCP": "Share TCP service",
+      "revokeHelp": "Revoke this node locally? Remote convergence is not guaranteed.",
+      "invitationHelp": "Create a single-use invitation for an authorized recipient?",
+      "secret": "One-time invitation",
+      "secretHelp": "Copy securely now. This secret is displayed only once; closing removes it from this screen."
+    },
     "login": {
       "title": "Welcome",
       "loginAgain": "Your session has expired, please log in again",

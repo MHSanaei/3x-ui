@@ -137,6 +137,25 @@
     "themeSystem": "Sistem"
   },
   "pages": {
+    "mesh": {
+      "title": "Yalıtılmış Tsubasa Mesh",
+      "help": "Yalnızca yönetici tarafından hazırlanmış yalıtılmış hizmet. Otomatik başlatma veya uzaktan erişim garantisi yoktur. Yalnızca izinli TCP portları.",
+      "uncertain": "İşlem doğrulanamadı. Tekrar denemeden önce durumu kontrol edin.",
+      "unavailable": "Kullanılamıyor veya durum yüklenmedi",
+      "localMap": "Yerel harita (canlı bağlantı değil)",
+      "revoked": "Yerelde iptal edildi",
+      "active": "Haritada etkin",
+      "inactive": "Haritada etkin değil",
+      "revoke": "Erişimi iptal et",
+      "pending": "Bekleyen davet",
+      "inviteRelay": "Aktarıcı davet et",
+      "port": "İzinli TCP hizmet portu",
+      "shareTCP": "TCP hizmetini paylaş",
+      "revokeHelp": "Bu düğümün yerel erişimi iptal edilsin mi? Uzak eşitleme garanti edilmez.",
+      "invitationHelp": "Yetkili alıcı için tek kullanımlık davet oluşturulsun mu?",
+      "secret": "Tek kullanımlık davet",
+      "secretHelp": "Şimdi güvenli biçimde kopyalayın. Gizli bilgi bir kez gösterilir ve kapatıldığında ekrandan silinir."
+    },
     "login": {
       "title": "Hoş Geldiniz",
       "loginAgain": "Oturum süreniz doldu, lütfen tekrar giriş yapın.",
