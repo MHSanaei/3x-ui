@@ -280,3 +280,24 @@ func TestKernelTrafficSurvivesAFailedWrite(t *testing.T) {
 		t.Fatalf("the panel counts %d/%d, want the peer's 5010/501", got.Up, got.Down)
 	}
 }
+
+// Nothing but this job sees what a kernel interface carries: its inbound showed no usage, and a data cap
+// on it never applied.
+func TestKernelInboundCountsItsTrafficAndStopsAtItsCap(t *testing.T) {
+	inbound := &model.Inbound{UserId: 1, Tag: "awg-capped", Enable: true, Port: 45301, Total: 5000, Protocol: model.AmneziaWG, Settings: `{"clients":[]}`}
+	read := kernelPeer(t, inbound, "a@x")
+	check := func(up, down int64, enabled bool) {
+		t.Helper()
+		var got model.Inbound
+		if err := database.GetDB().Take(&got, inbound.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got.Up != up || got.Down != down || got.Enable != enabled {
+			t.Fatalf("inbound counts %d/%d, enabled=%t; want %d/%d, %t", got.Up, got.Down, got.Enable, up, down, enabled)
+		}
+	}
+	read(1000, 2000)
+	check(1000, 2000, true)
+	read(1500, 4000)
+	check(1500, 4000, false)
+}

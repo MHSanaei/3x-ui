@@ -2316,18 +2316,27 @@ func (s *InboundService) GetInboundsByIDs(ids []int) (map[int]*model.Inbound, er
 // GetInboundRemarks returns the remarks of the given inbounds keyed by id
 // without loading their settings; ids that do not exist are absent.
 func (s *InboundService) GetInboundRemarks(ids []int) (map[int]string, error) {
+	return inboundNames(ids, "remark", func(ib *model.Inbound) string { return ib.Remark })
+}
+
+// InboundTagsByID is GetInboundRemarks for the tags.
+func (s *InboundService) InboundTagsByID(ids []int) (map[int]string, error) {
+	return inboundNames(ids, "tag", func(ib *model.Inbound) string { return ib.Tag })
+}
+
+func inboundNames(ids []int, column string, name func(*model.Inbound) string) (map[int]string, error) {
 	db := database.GetDB()
-	remarks := make(map[int]string, len(ids))
+	names := make(map[int]string, len(ids))
 	for _, batch := range chunkInts(ids, sqlInChunk) {
 		var rows []model.Inbound
-		if err := db.Select("id", "remark").Where("id IN ?", batch).Find(&rows).Error; err != nil {
+		if err := db.Select("id", column).Where("id IN ?", batch).Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		for i := range rows {
-			remarks[rows[i].Id] = rows[i].Remark
+			names[rows[i].Id] = name(&rows[i])
 		}
 	}
-	return remarks, nil
+	return names, nil
 }
 
 func (s *InboundService) GetInboundDetail(id int) (*model.Inbound, error) {

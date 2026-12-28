@@ -190,9 +190,18 @@ func collectKernelTrafficWith(inboundService *service.InboundService, kernel []a
 		emailsByID[d.Instance.Id] = emails
 	}
 
+	managed := manager.ManagedIDs()
+	// Before any counter is read: a reading that cannot be charged must not become the baseline.
+	tags, err := inboundService.InboundTagsByID(managed)
+	if err != nil {
+		logger.Warning("amneziawg job: loading the inbounds of kernel interfaces:", err)
+		return
+	}
+
 	now := time.Now()
+	var inbounds []*xray.Traffic
 	var traffics []*xray.ClientTraffic
-	for _, id := range manager.ManagedIDs() {
+	for _, id := range managed {
 		state, ok := manager.TrafficStateFor(id)
 		if !ok {
 			continue
@@ -217,7 +226,14 @@ func collectKernelTrafficWith(inboundService *service.InboundService, kernel []a
 		// Adopted: downtime traffic is unknowable without durable accounting state.
 		// Otherwise deltas, never totals: counters restart at zero on every rebuild.
 		if !state.Adopted {
+			// Xray meters every other inbound, but the kernel routes these packets past it.
+			total := &xray.Traffic{IsInbound: true, Tag: tags[id]}
+			if total.Tag != "" {
+				inbounds = append(inbounds, total)
+			}
 			for _, delta := range collector.Delta(state.Name, stats) {
+				total.Up += delta.Up
+				total.Down += delta.Down
 				email := emails[delta.PublicKey]
 				if email == "" {
 					email = collector.EmailFor(state.Name, delta.PublicKey)
@@ -242,7 +258,7 @@ func collectKernelTrafficWith(inboundService *service.InboundService, kernel []a
 
 	// A client that just crossed its limit is disabled here; the next reconcile
 	// tick drops its peer from the interface, which is what cuts it off.
-	needRestart, clientsDisabled, err := unsaved.submit(inboundService, nil, traffics)
+	needRestart, clientsDisabled, err := unsaved.submit(inboundService, inbounds, traffics)
 	if err != nil {
 		logger.Warning("amneziawg job: recording kernel-mode traffic failed, keeping it for the next run:", err)
 	}
