@@ -524,3 +524,48 @@ func TestImportedInboundIsNewToItsNode(t *testing.T) {
 		})
 	}
 }
+
+// A node without a GUID is node:<id> to its panel, so node 1 of our node 1 has the key we would give that
+// node itself. Its inbounds use other ports than the node's, and older builds stored the key as it came.
+func TestPanelTellsANodeFromTheNodeOfThatNumberBelowIt(t *testing.T) {
+	firstNode := 1
+	for _, tc := range []struct {
+		name  string
+		steps func(n *syncedNode)
+	}{
+		{"new", func(*syncedNode) {}},
+		{"stored by an older build", func(n *syncedNode) {
+			db := database.GetDB()
+			if err := db.Model(&model.Inbound{}).Where("remark = ?", "below").UpdateColumn("origin_node_guid", "node:1").Error; err != nil {
+				n.t.Fatal(err)
+			}
+			if err := db.Where("1 = 1").Delete(&model.NodeInboundLink{}).Error; err != nil {
+				n.t.Fatal(err)
+			}
+			n.sync()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			own := identityInbound("in-443-tcp", 443, "own", oursUUID, 700)
+			below := identityInbound("n1-in-443-tcp", 443, "below", heldUUID, 50)
+			below.NodeID, below.OriginNodeGuid = &firstNode, "node:1"
+			n := newSyncedNode(t, "all", nil, own, below)
+			if n.node.Id != firstNode {
+				t.Fatalf("the node is number %d here, want %d", n.node.Id, firstNode)
+			}
+			was := n.row("below").Id
+			tc.steps(n)
+			n.edit("own", func(ib *model.Inbound) { ib.Remark = "own2" })
+			n.sync()
+			if got, want := n.remote.state(), "1:in-443-tcp:443:own2:700 2:n1-in-443-tcp:443:below:50"; got != want {
+				t.Errorf("node holds  %q\nwant        %q", got, want)
+			}
+			if got, want := n.panel(), "443:own2:700 443:below:50"; got != want {
+				t.Errorf("panel holds %q\nwant        %q", got, want)
+			}
+			if now := n.row("below"); now.Id != was || now.OriginNodeGuid != "node:1/node:1" {
+				t.Errorf("the lower inbound is row %d on %q, want row %d on the lower server", now.Id, now.OriginNodeGuid, was)
+			}
+		})
+	}
+}

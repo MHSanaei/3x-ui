@@ -150,7 +150,9 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundO
 		}
 	}
 	held = make(map[string]heldInbound, len(list))
-	for _, ib := range list {
+	for i := range list {
+		list[i].OriginNodeGuid = r.node.ScopedKey(list[i].OriginNodeGuid)
+		ib := list[i]
 		if ib.Id <= 0 || ib.Tag == "" {
 			return nil, nil, errors.New("decode inbound list: entry missing a valid ID or tag")
 		}
@@ -194,6 +196,7 @@ func (r *Remote) FetchInbounds(ctx context.Context) (map[int]*model.Inbound, err
 	byID := make(map[int]*model.Inbound, len(list))
 	for _, ib := range list {
 		if ib != nil {
+			ib.OriginNodeGuid = r.node.ScopedKey(ib.OriginNodeGuid)
 			byID[ib.Id] = ib
 		}
 	}

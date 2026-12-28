@@ -1767,6 +1767,27 @@ func nodeEndpointUnsupported(err error) bool {
 		(status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
 }
 
+func (r *Remote) scopeServerKeys(snap *TrafficSnapshot) {
+	for _, ib := range snap.Inbounds {
+		if ib != nil {
+			ib.OriginNodeGuid = r.node.ScopedKey(ib.OriginNodeGuid)
+		}
+	}
+	snap.OnlineTree = scopedServerKeys(r.node, snap.OnlineTree)
+	snap.ActiveInboundTree = scopedServerKeys(r.node, snap.ActiveInboundTree)
+}
+
+func scopedServerKeys[V any](node *model.Node, byServer map[string]V) map[string]V {
+	if byServer == nil {
+		return nil
+	}
+	scoped := make(map[string]V, len(byServer))
+	for key, value := range byServer {
+		scoped[node.ScopedKey(key)] = value
+	}
+	return scoped
+}
+
 func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
 	snap := &TrafficSnapshot{LastOnlineMap: map[string]int64{}}
 
@@ -1832,6 +1853,7 @@ func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapsh
 		_ = decodeCappedValues(envActiveInbounds.Obj, &snap.ActiveInboundTree, maxNodeMapValues)
 	}
 
+	r.scopeServerKeys(snap)
 	return snap, nil
 }
 
@@ -2078,7 +2100,7 @@ func (r *Remote) FetchClientIpsByGuid(ctx context.Context) (map[string]map[strin
 	}
 	if env.pb != nil {
 		if m := env.pb.GetClientIpsByGuid(); m != nil {
-			return ClientIPsByGuidFromProto(m), nil
+			return scopedServerKeys(r.node, ClientIPsByGuidFromProto(m)), nil
 		}
 		return map[string]map[string][]model.ClientIpEntry{}, nil
 	}
@@ -2088,5 +2110,5 @@ func (r *Remote) FetchClientIpsByGuid(ctx context.Context) (map[string]map[strin
 			return nil, fmt.Errorf("decode client ips by guid: %w", err)
 		}
 	}
-	return out, nil
+	return scopedServerKeys(r.node, out), nil
 }

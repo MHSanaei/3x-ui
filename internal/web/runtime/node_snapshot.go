@@ -579,6 +579,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 	if paged {
 		snap.ObservedAt = manifestReceivedAt
 	}
+	r.scopeServerKeys(snap)
 	snap.StructuralRevision = fmt.Sprintf("%p/%d/%s", r, r.snapshotGeneration, wire.Revision)
 	identities := r.snapshotClients
 	if wire.Structure != nil {

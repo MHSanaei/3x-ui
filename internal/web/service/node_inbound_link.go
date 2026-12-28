@@ -19,6 +19,8 @@ type nodeInboundLinks struct {
 	prefix    string
 	byInbound map[int]model.NodeInboundLink
 	byRemote  map[int]model.NodeInboundLink
+	// ownKey is what an inbound of the node itself is stored under.
+	ownKey string
 }
 
 func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
@@ -39,7 +41,15 @@ func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
 			links.byRemote[row.RemoteId] = row
 		}
 	}
-	err := db.Model(&model.Node{}).Select("guid").Where("id = ?", nodeID).Limit(1).Scan(&links.node.Guid).Error
+	if err := db.Model(&model.Node{}).Select("guid").Where("id = ?", nodeID).Limit(1).Scan(&links.node.Guid).Error; err != nil {
+		return links, err
+	}
+	var panelGuid string
+	if err := db.Model(&model.Setting{}).Select("value").Where("key = ?", "panelGuid").Limit(1).Scan(&panelGuid).Error; err != nil {
+		return links, err
+	}
+	var err error
+	links.ownKey, err = effectiveNodeKeyWithDB(db, &links.node, panelGuid)
 	return links, err
 }
 
@@ -59,8 +69,11 @@ func (l nodeInboundLinks) sameTag(a, b string) bool {
 }
 
 // elsewhere reports that an inbound the node lists with origin cannot be ib: one of the two runs on the node
-// itself, the other on a server below it.
+// itself, the other on a server below it. An older build could store node:<id> for either.
 func (l nodeInboundLinks) elsewhere(ib *model.Inbound, origin string) bool {
+	if key := model.SyntheticNodeGuid(l.node.Id); ib.OriginNodeGuid == key && l.ownKey != key {
+		return false
+	}
 	_, possible := runtime.SameNodeServer(&l.node, ib.OriginNodeGuid, origin)
 	return origin != "" && !possible
 }

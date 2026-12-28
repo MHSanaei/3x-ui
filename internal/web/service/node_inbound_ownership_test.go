@@ -85,6 +85,9 @@ func (n *syncedNode) sync() {
 			stats[ib.Remark] = xray.ClientTraffic{Enable: true, Up: ib.Up, Down: ib.Down}
 		}
 		snap := n.remote.snapshot(stats)
+		for _, ib := range snap.Inbounds {
+			ib.OriginNodeGuid = row.ScopedKey(ib.OriginNodeGuid)
+		}
 		authority, err := n.fence.Capture(n.t.Context(), row)
 		if err != nil {
 			n.t.Fatal(err)
