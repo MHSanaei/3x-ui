@@ -2149,7 +2149,7 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		var stored model.Inbound
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "node_id", "origin_node_guid", "tag", "port", "protocol", "listen", "settings", "stream_settings").
+			Select("id", "node_id", "origin_node_guid", "tag", "port", "protocol", "listen", "settings", "stream_settings", "node_delivered_fp").
 			Where("id = ?", id).Find(&stored).Error; err != nil {
 			return err
 		}
@@ -2164,6 +2164,9 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 				return err
 			}
 			ib.RemoteId = stored.RemoteId
+			if err := unselectUntakenTagTx(tx, &stored); err != nil {
+				return err
+			}
 		}
 		if err := s.deleteInboundRow(tx, id); err != nil {
 			return err
@@ -3134,6 +3137,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				return err
 			}
 			if running.Tag != oldInbound.Tag {
+				if err := unselectUntakenTagTx(tx, &running); err != nil {
+					return err
+				}
 				if err := keepNodeInboundTagTx(tx, &running); err != nil {
 					return err
 				}

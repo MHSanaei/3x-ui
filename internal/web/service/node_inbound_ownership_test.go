@@ -300,8 +300,7 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.sync()
 				n.remove("held")
 			},
-			// Adding the inbound here selected its tag, so the node's own one is imported now.
-			wantNode: untouched, wantPanel: "443:a:700 444:private:5",
+			wantNode: untouched, wantPanel: "443:a:700",
 		},
 		{
 			name: "a refused inbound is switched off", rows: []model.Inbound{a, own}, selected: selected,
@@ -321,7 +320,28 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.sync()
 				n.movePort("held", 555)
 			},
-			wantNode: untouched + " 3:in-555-tcp:555:held:0", wantPanel: "443:a:700 555:held:0 444:private:5",
+			wantNode: untouched + " 3:in-555-tcp:555:held:0", wantPanel: "443:a:700 555:held:0",
+		},
+		{
+			name: "a port the node uses for its own is tried and taken back", rows: []model.Inbound{a, own}, selected: selected,
+			steps: func(n *syncedNode) {
+				n.movePort("a", 444)
+				n.sync()
+				n.movePort("a", 443)
+			},
+			wantNode: untouched, wantPanel: "443:a:700",
+		},
+		{
+			name: "an inbound leaves a port the panel also manages an inbound on", rows: []model.Inbound{a, b}, selected: []string{"in-443-tcp", "in-444-tcp"},
+			steps: func(n *syncedNode) {
+				n.setStatus("offline")
+				n.movePort("b", 555)
+				n.movePort("a", 444)
+				n.movePort("a", 443)
+				n.movePort("b", 444)
+				n.setStatus("online")
+			},
+			wantNode: "1:in-443-tcp:443:a:700 2:in-444-tcp:444:b:5", wantPanel: "443:a:700 444:b:5",
 		},
 		{
 			name: "an inbound switched off here never takes over the node's own one", rows: []model.Inbound{a, own}, selected: selected,

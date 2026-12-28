@@ -491,11 +491,8 @@ func TestNodeBulk_LargeDeleteFoldsToDirty(t *testing.T) {
 func TestDelInbound_NodeSelectedModeDeletesRemoteImmediately(t *testing.T) {
 	setupBulkDB(t)
 	nodeID, fake := setupNodeRuntime(t)
-	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", nodeID).
-		Updates(map[string]any{
-			"inbound_sync_mode": "selected",
-			"inbound_tags":      []string{"other-tag"},
-		}).Error; err != nil {
+	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", nodeID).Select("InboundSyncMode", "InboundTags").
+		Updates(&model.Node{InboundSyncMode: "selected", InboundTags: []string{"other-tag"}}).Error; err != nil {
 		t.Fatalf("set selected mode: %v", err)
 	}
 	ib := nodeInbound(t, nodeID, 30004, makeNodeClients(1))

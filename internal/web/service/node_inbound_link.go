@@ -218,6 +218,43 @@ func keepNodeInboundTagTx(tx *gorm.DB, ib *model.Inbound) error {
 		Create(&model.NodeInboundLink{InboundId: ib.Id, NodeId: *ib.NodeID, Tag: ib.Tag}).Error
 }
 
+// unselectUntakenTagTx takes the tag ib gives up out of its node's selection again if the node never had an
+// inbound of the panel under it: an inbound of the node's own with that tag would be taken over otherwise.
+func unselectUntakenTagTx(tx *gorm.DB, ib *model.Inbound) error {
+	if ib.NodeID == nil {
+		return nil
+	}
+	var node model.Node
+	if err := tx.Select("id", "guid", "inbound_sync_mode", "inbound_tags").Take(&node, *ib.NodeID).Error; err != nil {
+		return err
+	}
+	tag := node.TagThere(ib.Tag)
+	if node.InboundSyncMode != "selected" || !slices.Contains(node.InboundTags, tag) {
+		return nil
+	}
+	links, err := loadNodeInboundLinks(tx, node.Id)
+	if err != nil {
+		return err
+	}
+	_, linked := links.byInbound[ib.Id]
+	inUse := !linked && ib.KnownToNode()
+	for _, link := range links.byInbound {
+		// The link of one the node never confirmed only says what the panel called it.
+		called := node.TagThere(link.Tag) == tag && (link.InboundId != ib.Id || ib.KnownToNode())
+		inUse = inUse || called || link.RemoteTag == tag
+	}
+	var others int64
+	if err := tx.Model(&model.Inbound{}).Where("node_id = ? AND id <> ? AND tag IN ?", node.Id, ib.Id, []string{tag, links.prefix + tag}).
+		Count(&others).Error; err != nil {
+		return err
+	}
+	if inUse || others > 0 {
+		return nil
+	}
+	node.InboundTags = slices.DeleteFunc(node.InboundTags, func(selected string) bool { return selected == tag })
+	return tx.Model(&node).Select("InboundTags").Updates(&node).Error
+}
+
 // nodeHoldsTag reports that the inbound's tag names its copy on the node. Before that a push resolved by
 // tag could change an inbound the node runs for itself, or add a second copy; the reconcile goes by id.
 func nodeHoldsTag(db *gorm.DB, inboundID int) (bool, error) {
