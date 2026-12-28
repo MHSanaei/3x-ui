@@ -1523,6 +1523,23 @@ func decodeClientDeleteOutcome(env *envelope, requireTyped bool) (ClientApplyRes
 	return ClientApplyResult{}, errors.New("invalid node client deletion outcome")
 }
 
+// pushedClient names the fields a plain client leaves out when blank: to the node a missing one means
+// "as it was", so what the panel took from the client would stay there and come back with the next poll.
+type pushedClient struct {
+	model.Client
+	Flow    string               `json:"flow"`
+	Reverse *model.ClientReverse `json:"reverse"`
+	Group   string               `json:"group"`
+	AdTag   string               `json:"adTag"`
+}
+
+func pushedClientToProto(c model.Client) *nodepb.Client {
+	out := ClientToProto(c)
+	out.Flow, out.Group, out.AdTag = ptrStr(c.Flow), ptrStr(c.Group), ptrStr(c.AdTag)
+	out.ReverseExplicitNull = c.Reverse == nil
+	return out
+}
+
 func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {
 	if oldEmail == "" {
 		oldEmail = payload.Email
@@ -1533,9 +1550,9 @@ func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail str
 	}
 	path := "panel/api/clients/update/" + url.PathEscape(oldEmail) +
 		"?inboundIds=" + strconv.Itoa(id)
-	var body any = payload
+	var body any = pushedClient{payload, payload.Flow, payload.Reverse, payload.Group, payload.AdTag}
 	if r.nodeSupportsProtobuf() {
-		body = &nodepb.ClientUpdateRequest{Client: ClientToProto(payload)}
+		body = &nodepb.ClientUpdateRequest{Client: pushedClientToProto(payload)}
 	}
 	env, err := r.do(ctx, http.MethodPost, path, body)
 	return remoteClientApplyResult(env, err)

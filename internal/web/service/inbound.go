@@ -2933,9 +2933,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				}
 			}
 
-			// Re-gate Vision now that the new stream/encryption is known. inbound.Settings
-			// still names the saved top-level keys: the steps above edit clients only.
-			if inboundCanEnableFlow && s.restoreVisionFlow(tx, clients) {
+			// Re-gate Vision now that the new stream/encryption is known; inbound.Settings still names the
+			// saved top-level keys. A master did this before its push: here it undoes a flow it took away.
+			if !s.FromNodeSync && inboundCanEnableFlow && s.restoreVisionFlow(tx, clients) {
 				changed = true
 			}
 
@@ -3176,6 +3176,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		}
 		clientSync := s.clientSyncService()
 		clientSync.retainedEmails = retained
+		if s.FromNodeSync {
+			clientSync.pushedOver = storedClients
+		}
 		if err := clientSync.SyncInbound(tx, oldInbound.Id, newClients); err != nil {
 			return err
 		}

@@ -109,6 +109,24 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 	}
 }
 
+// dropPushedAway clears what the merge keeps when it comes blank but the master took away. A blank
+// over a blank says nothing: the entry can lack what the record has from another inbound or panel.
+func dropPushedAway(row, before, now *model.ClientRecord) {
+	for _, field := range []struct {
+		row         *string
+		before, now string
+	}{
+		{&row.Reverse, before.Reverse, now.Reverse},
+		{&row.Group, before.Group, now.Group},
+		{&row.AdTag, before.AdTag, now.AdTag},
+		{&row.ForwardedPorts, before.ForwardedPorts, now.ForwardedPorts},
+	} {
+		if field.before != "" && field.now == "" {
+			*field.row = ""
+		}
+	}
+}
+
 // SyncInbound makes the inbound's client records and links match clients
 // exactly: links for clients no longer in the set are removed.
 func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.Client) error {
@@ -282,6 +300,11 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		}
 	}
 
+	pushedOver := make(map[string]*model.ClientRecord, len(s.pushedOver))
+	for i := range s.pushedOver {
+		pushedOver[strings.TrimSpace(s.pushedOver[i].Email)] = s.pushedOver[i].ToRecord()
+	}
+
 	owners, err := resolveTunnelClientOwners(tx, deltas, metaByInbound, existing, prune)
 	if err != nil {
 		return err
@@ -377,6 +400,9 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				incoming.Comment = beforeByEmail[email].Comment
 			}
 			applyClientRecordMerge(row, incoming)
+			if replaced := pushedOver[email]; replaced != nil {
+				dropPushedAway(row, replaced, incoming)
+			}
 			keepLinkOwnedFields(row, &stepBefore, ownsPeer, ownsDevices)
 			_, alreadyAttached := existingInboundLinks[inboundClientKey{inboundID: ibID, clientID: row.Id}]
 			transitionExistingClientProvenance(row, beforeByEmail[email], origin, s.MasterGuid, fromNodeSnapshot || retained, !prune, prune && !alreadyAttached)
