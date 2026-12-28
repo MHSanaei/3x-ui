@@ -28,7 +28,7 @@ type queuedClientCreate struct {
 }
 
 func (q *queuedClientCreate) prepare(turn *nodeConfigTurn, remote *runtime.Remote, previous, inbound *model.Inbound, client string, prunedOrphans bool) {
-	q.turn, q.remote, q.inboundID, q.nodeID, q.inbound, q.client = turn, remote, inbound.Id, turn.nodeID, &model.Inbound{Tag: inbound.Tag, OriginNodeGuid: inbound.OriginNodeGuid}, client
+	q.turn, q.remote, q.inboundID, q.nodeID, q.inbound, q.client = turn, remote, inbound.Id, turn.nodeID, &model.Inbound{Id: inbound.Id, Tag: inbound.Tag, OriginNodeGuid: inbound.OriginNodeGuid}, client
 	q.queuedAt = time.Now()
 	if !prunedOrphans {
 		q.prevFP = runtime.InboundWireFingerprint(previous, turn.nodeID)

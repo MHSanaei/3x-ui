@@ -15,8 +15,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// recordNodeInboundDeleteTx notes that ib's node must drop its copy, in the transaction that deletes the
-// row and before the link goes: absence alone cannot tell a deletion from an inbound never imported.
+// recordNodeInboundDeleteTx notes that ib's node must drop its copy, and in ib which one it is, in the
+// transaction that deletes the row and before the link goes: absence alone does not tell a deletion.
 func recordNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound) error {
 	if ib.NodeID == nil || ib.Tag == "" {
 		return nil
@@ -25,6 +25,7 @@ func recordNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound) error {
 	if err := tx.Where("inbound_id = ? AND node_id = ?", ib.Id, *ib.NodeID).Limit(1).Find(&link).Error; err != nil {
 		return err
 	}
+	ib.RemoteId = link.RemoteId
 	listener := listenerOf(ib)
 	row := model.NodePendingInboundDelete{
 		NodeId: *ib.NodeID, RemoteId: link.RemoteId, RemoteTag: link.RemoteTag, Tag: ib.Tag,

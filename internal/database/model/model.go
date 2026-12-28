@@ -99,6 +99,8 @@ type Inbound struct {
 	RemovedClients []string `json:"-" form:"removedClients" gorm:"-"`
 	// Highest removal row a push carries, which its delivery acknowledges.
 	RosterRemovalMark int64 `json:"-" form:"-" gorm:"-"`
+	// The id its node gave it, kept for the push that deletes the copy once the row and its record are gone.
+	RemoteId int `json:"-" form:"-" gorm:"-"`
 
 	DisableFlow bool `json:"disableFlow" form:"disableFlow" gorm:"column:disable_flow;default:false" example:"false"`
 

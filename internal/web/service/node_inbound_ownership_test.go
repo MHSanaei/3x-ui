@@ -199,14 +199,22 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 	// The node has a node of its own, whose inbounds it lists as well.
 	below := identityInbound("n7-in-443-tcp", 443, "below", heldUUID, 50)
 	below.NodeID, below.OriginNodeGuid = new(7), "below-guid"
-	// The node's admin moves a to another port and puts an inbound of their own on the old one.
-	nodeMoves := func(n *syncedNode) {
+	// The node's admin moves a to another port, and can put an inbound of their own on the old one.
+	nodeMovesOnly := func(n *syncedNode) {
 		n.remote.change(1, func(ib *model.Inbound) { ib.Port, ib.Tag = 445, "in-445-tcp" })
+	}
+	nodeMoves := func(n *syncedNode) {
+		nodeMovesOnly(n)
 		n.remote.mu.Lock()
 		defer n.remote.mu.Unlock()
 		private := identityInbound("in-443-tcp", 443, "private", privateUUID, 3)
 		private.Id = n.remote.nextID
 		n.remote.rows[private.Id], n.remote.nextID = &private, private.Id+1
+	}
+	disable := func(n *syncedNode) {
+		if _, err := n.svc.SetInboundEnable(n.row("a").Id, false); err != nil {
+			n.t.Fatal(err)
+		}
 	}
 	selected := []string{"in-443-tcp"}
 	const untouched = "1:in-443-tcp:443:a:700 2:in-444-tcp:444:private:5"
@@ -500,6 +508,26 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 		{
 			name: "the node moves an inbound and uses its tag itself", rows: []model.Inbound{a, b}, steps: nodeMoves,
 			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "445:a:700 444:b:5 443:private:3",
+		},
+		{
+			name: "switched off right after the node moved it", rows: []model.Inbound{a, b},
+			steps:    func(n *syncedNode) { nodeMovesOnly(n); disable(n) },
+			wantNode: "1:in-443-tcp:443:a:700:off 2:in-444-tcp:444:b:5", wantPanel: "443:a:700 444:b:5",
+		},
+		{
+			name: "switched off right after the node moved it and used its tag itself", rows: []model.Inbound{a, b},
+			steps:    func(n *syncedNode) { nodeMoves(n); disable(n) },
+			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "443:a:700 444:b:5", wantDirty: true,
+		},
+		{
+			name: "deleted right after the node moved it", rows: []model.Inbound{a, b},
+			steps:    func(n *syncedNode) { nodeMovesOnly(n); n.remove("a") },
+			wantNode: "2:in-444-tcp:444:b:5", wantPanel: "444:b:5",
+		},
+		{
+			name: "deleted right after the node moved it and used its tag itself", rows: []model.Inbound{a, b},
+			steps:    func(n *syncedNode) { nodeMoves(n); n.remove("a") },
+			wantNode: "2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "444:b:5 443:private:3",
 		},
 		{
 			name: "an edit waits while the node goes back to a backup from before the inbound took another's port", rows: []model.Inbound{a, b},

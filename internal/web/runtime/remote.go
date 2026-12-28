@@ -69,6 +69,7 @@ var errRemoteResponseTooLarge = errors.New("remote response exceeds size limit")
 
 var (
 	errRemoteInboundNotFound    = errors.New("remote inbound not found")
+	errRemoteInboundMoved       = errors.New("the node has changed this inbound since the last sync")
 	errLegacyDeleteNeedsUpgrade = errors.New("legacy node reports client missing from storage; upgrade the node to verify runtime deletion")
 )
 
@@ -836,17 +837,42 @@ func (r *snapshotBodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// resolveRemoteID finds the node's id of ib by its tag. The node can have moved ib and given its tag to an
+// inbound of its own, so what the tag leads to has to be the one on record.
 func (r *Remote) resolveRemoteID(ctx context.Context, ib *model.Inbound) (int, error) {
-	if id, ok := r.InboundID(ib); ok {
-		return id, nil
+	id, found := r.InboundID(ib)
+	if !found {
+		if _, err := r.loadInboundCatalog(ctx, ib); err != nil {
+			return 0, err
+		}
+		id, found = r.InboundID(ib)
 	}
-	if _, err := r.loadInboundCatalog(ctx, ib); err != nil {
+	return r.confirmRemoteID(ctx, ib, id, found)
+}
+
+// confirmRemoteID checks what ib's tag led to against the record.
+func (r *Remote) confirmRemoteID(ctx context.Context, ib *model.Inbound, id int, found bool) (int, error) {
+	recorded, err := recordedRemoteID(ctx, ib)
+	switch {
+	case err != nil:
 		return 0, err
+	case recorded != 0 && recorded != id:
+		return 0, fmt.Errorf("%w: tag %q on node %s", errRemoteInboundMoved, ib.Tag, r.node.Name)
+	case !found:
+		return 0, fmt.Errorf("%w: tag %q on node %s", errRemoteInboundNotFound, ib.Tag, r.node.Name)
 	}
-	if id, ok := r.InboundID(ib); ok {
-		return id, nil
+	return id, nil
+}
+
+// recordedRemoteID is the id the node last reported for the panel's inbound, 0 when it has not told one.
+func recordedRemoteID(ctx context.Context, ib *model.Inbound) (int, error) {
+	db := database.GetDB()
+	if ib.RemoteId > 0 || ib.Id <= 0 || db == nil {
+		return ib.RemoteId, nil
 	}
-	return 0, fmt.Errorf("%w: tag %q on node %s", errRemoteInboundNotFound, ib.Tag, r.node.Name)
+	var link model.NodeInboundLink
+	err := db.WithContext(ctx).Select("remote_id").Where("inbound_id = ?", ib.Id).Limit(1).Find(&link).Error
+	return link.RemoteId, err
 }
 
 // nodeInboundTagPrefix is the central-panel alias for an inbound on nodeID.
@@ -1242,9 +1268,10 @@ func (r *Remote) AddClientGroup(ctx context.Context, inbounds []*model.Inbound, 
 	seen := make(map[int]struct{}, len(inbounds))
 	var missing []error
 	for i, ib := range inbounds {
-		id, ok := r.InboundID(ib)
-		if !ok || id <= 0 {
-			missing = append(missing, fmt.Errorf("%w: tag %q on node %s", errRemoteInboundNotFound, ib.Tag, r.node.Name))
+		held, ok := r.InboundID(ib)
+		id, err := r.confirmRemoteID(ctx, ib, held, ok && held > 0)
+		if err != nil {
+			missing = append(missing, err)
 			continue
 		}
 		acknowledged[i] = true

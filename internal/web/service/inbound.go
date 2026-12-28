@@ -2157,6 +2157,7 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 			if err := recordNodeInboundDeleteTx(tx, &stored); err != nil {
 				return err
 			}
+			ib.RemoteId = stored.RemoteId
 		}
 		if err := s.deleteInboundRow(tx, id); err != nil {
 			return err
