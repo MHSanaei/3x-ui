@@ -48,9 +48,12 @@ type snapshotRevisionEntry struct {
 
 func inboundSnapshotRevisionEntry() snapshotRevisionEntry {
 	return snapshotRevisionEntry{
-		value:       &model.Inbound{},
-		table:       "inbounds",
-		ignore:      map[string]bool{"up": true, "down": true, "node_delivered_fp": true},
+		value: &model.Inbound{},
+		table: "inbounds",
+		ignore: map[string]bool{
+			"up": true, "down": true, "node_delivered_fp": true, "counter_epoch": true,
+			"node_counter_up": true, "node_counter_down": true, "node_counter_epoch": true,
+		},
 		scopeUpdate: true,
 	}
 }

@@ -427,9 +427,10 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 		out.InboundTraffic = make([]*nodepb.NodeInboundTraffic, len(s.InboundTraffic))
 		for i, row := range s.InboundTraffic {
 			backing[i] = nodepb.NodeInboundTraffic{
-				Id:   int64(row.ID),
-				Up:   row.Up,
-				Down: row.Down,
+				Id:           int64(row.ID),
+				Up:           row.Up,
+				Down:         row.Down,
+				CounterEpoch: row.CounterEpoch,
 			}
 			out.InboundTraffic[i] = &backing[i]
 		}
@@ -453,6 +454,7 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 				ResetWeekday: int32(c.ResetWeekday),
 				ResetMax:     int32(c.ResetMax),
 				ResetCount:   int32(c.ResetCount),
+				CounterEpoch: c.CounterEpoch,
 				LastOnline:   c.LastOnline,
 			}
 			out.Clients[i] = &backing[i]
@@ -511,9 +513,10 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 		for i, row := range pb.InboundTraffic {
 			if row != nil {
 				out.InboundTraffic[i] = NodeInboundTraffic{
-					ID:   int(row.Id),
-					Up:   row.Up,
-					Down: row.Down,
+					ID:           int(row.Id),
+					Up:           row.Up,
+					Down:         row.Down,
+					CounterEpoch: row.CounterEpoch,
 				}
 			}
 		}
@@ -536,6 +539,7 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 					ResetWeekday: int(c.ResetWeekday),
 					ResetMax:     int(c.ResetMax),
 					ResetCount:   int(c.ResetCount),
+					CounterEpoch: c.CounterEpoch,
 					LastOnline:   c.LastOnline,
 				}
 			}

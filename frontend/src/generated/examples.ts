@@ -1605,6 +1605,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "xrayVersion": "25.10.31"
   },
   "NodeClientTraffic": {
+    "counterEpoch": 1,
     "down": 2097152,
     "email": "user1",
     "enable": true,
@@ -1630,6 +1631,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "onlineCount": 20
   },
   "NodeInboundTraffic": {
+    "counterEpoch": 1,
     "down": 0,
     "id": 1,
     "up": 0
@@ -1802,6 +1804,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "activeInboundTree": {},
     "clients": [
       {
+        "counterEpoch": 1,
         "down": 2097152,
         "email": "user1",
         "enable": true,
@@ -1821,6 +1824,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "configSequence": 42,
     "inboundTraffic": [
       {
+        "counterEpoch": 1,
         "down": 0,
         "id": 1,
         "up": 0

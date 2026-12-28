@@ -159,13 +159,13 @@ func TestNodePBTrafficSnapshotParity(t *testing.T) {
 			},
 		},
 		InboundTraffic: []NodeInboundTraffic{
-			{ID: 1, Up: 1000, Down: 2000},
+			{ID: 1, Up: 1000, Down: 2000, CounterEpoch: 4},
 		},
 		Clients: []NodeClientTraffic{
 			{
 				ID: 10, InboundID: 1, Email: "u1@example.com", Enable: true,
 				Up: 300, Down: 700, Total: 10000, ExpiryTime: 1800000000000,
-				Reset: 30, ResetDay: 1, ResetWeekday: 0, ResetMax: 5, ResetCount: 2,
+				Reset: 30, ResetDay: 1, ResetWeekday: 0, ResetMax: 5, ResetCount: 2, CounterEpoch: 3,
 				LastOnline: 1700000000000,
 			},
 		},

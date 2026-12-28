@@ -5904,6 +5904,12 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "NodeClientTraffic": {
     "properties": {
+      "counterEpoch": {
+        "description": "CounterEpoch changes when the counters start again from zero.",
+        "example": 1,
+        "format": "int64",
+        "type": "integer"
+      },
       "down": {
         "example": 2097152,
         "format": "int64",
@@ -6022,6 +6028,12 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "NodeInboundTraffic": {
     "properties": {
+      "counterEpoch": {
+        "description": "CounterEpoch changes when the counters start again from zero.",
+        "example": 1,
+        "format": "int64",
+        "type": "integer"
+      },
       "down": {
         "format": "int64",
         "type": "integer"

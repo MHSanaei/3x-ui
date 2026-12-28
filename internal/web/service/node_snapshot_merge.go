@@ -143,10 +143,13 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 		ID                 int
 		SnapshotRevision   string
 		Up, Down           int64
+		NodeCounterUp      int64
+		NodeCounterDown    int64
+		NodeCounterEpoch   int64
 		MembershipRevision string
 	}
 	if err := db.Table("inbounds ib").
-		Select("ib.id, ib.snapshot_revision, ib.up, ib.down, COALESCE(m.revision, '') AS membership_revision").
+		Select("ib.id, ib.snapshot_revision, ib.up, ib.down, ib.node_counter_up, ib.node_counter_down, ib.node_counter_epoch, COALESCE(m.revision, '') AS membership_revision").
 		Joins("LEFT JOIN inbound_membership_revisions m ON m.inbound_id = ib.id").
 		Where("ib.node_id = ?", nodeID).Order("ib.id").Scan(&inboundRows).Error; err != nil {
 		return "", nil, false, err
@@ -155,7 +158,10 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 	var membershipTokens []string
 	valid := true
 	for _, row := range inboundRows {
-		versions = append(versions, snapshotInboundVersion{ID: row.ID, SnapshotRevision: row.SnapshotRevision, Up: row.Up, Down: row.Down})
+		versions = append(versions, snapshotInboundVersion{
+			ID: row.ID, SnapshotRevision: row.SnapshotRevision, Up: row.Up, Down: row.Down,
+			NodeCounterUp: row.NodeCounterUp, NodeCounterDown: row.NodeCounterDown, NodeCounterEpoch: row.NodeCounterEpoch,
+		})
 		membershipTokens = append(membershipTokens, row.MembershipRevision)
 		if token, err := hex.DecodeString(row.MembershipRevision); err != nil || len(token) != 16 {
 			valid = false
@@ -187,8 +193,7 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 	}
 	structural := append([]snapshotInboundVersion(nil), versions...)
 	for i := range structural {
-		structural[i].Up = 0
-		structural[i].Down = 0
+		structural[i] = snapshotInboundVersion{ID: structural[i].ID, SnapshotRevision: structural[i].SnapshotRevision}
 	}
 	aliases := append([]string(nil), snap.ManagedAliases...)
 	slices.Sort(aliases)

@@ -235,7 +235,7 @@ func TestNodeResetBatchSettlementPreservesRequeuedRows(t *testing.T) {
 		UpdateColumn("queued_at", rows[1].QueuedAt).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := settleNodeResets(db, rows); err != nil {
+	if err := settleNodeResets(db, 7, rows); err != nil {
 		t.Fatal(err)
 	}
 	if left := pendingResetEmails(t, 7); !slices.Equal(left, []string{"requeued"}) {

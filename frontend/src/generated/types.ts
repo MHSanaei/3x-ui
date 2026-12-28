@@ -1367,6 +1367,7 @@ export interface Node {
 }
 
 export interface NodeClientTraffic {
+  counterEpoch?: number;
   down: number;
   email: string;
   enable: boolean;
@@ -1394,6 +1395,7 @@ export interface NodeFleetCounts {
 }
 
 export interface NodeInboundTraffic {
+  counterEpoch?: number;
   down: number;
   id: number;
   up: number;

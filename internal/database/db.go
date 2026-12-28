@@ -172,21 +172,36 @@ func migrateNodeClientTrafficDippedWhileFrozenColumn(tx *gorm.DB) error {
 	return migrator.AddColumn(&model.NodeClientTraffic{}, "DippedWhileFrozen")
 }
 
-func migrateNodeRenewalColumns(tx *gorm.DB) error {
+// migrateNodeCounterColumns adds what tells a node's counters that began a new period from ones that went on.
+func migrateNodeCounterColumns(tx *gorm.DB) error {
 	migrator := tx.Migrator()
-	if migrator.HasTable(&model.NodeClientTraffic{}) && !migrator.HasColumn(&model.NodeClientTraffic{}, "reset_count") {
-		if err := migrator.AddColumn(&model.NodeClientTraffic{}, "ResetCount"); err != nil {
-			return err
-		}
-	}
-	if !migrator.HasTable(&model.NodePendingReset{}) {
-		return nil
-	}
-	for _, field := range []string{"AfterRenewal", "OnSchedule", "NodeSeen", "NodeUp", "NodeDown", "NodeResetCount"} {
-		if migrator.HasColumn(&model.NodePendingReset{}, field) {
+	for _, added := range []struct {
+		table  any
+		fields []string
+	}{
+		{&model.NodeClientTraffic{}, []string{"ResetCount", "CounterEpoch"}},
+		{&model.NodePendingReset{}, []string{"AfterRenewal", "OnSchedule", "NodeSeen", "NodeUp", "NodeDown", "NodeResetCount", "NodeCounterEpoch"}},
+		{&xray.ClientTraffic{}, []string{"CounterEpoch"}},
+		{&model.Inbound{}, []string{"CounterEpoch", "NodeCounterUp", "NodeCounterDown", "NodeCounterEpoch"}},
+	} {
+		if !migrator.HasTable(added.table) {
 			continue
 		}
-		if err := migrator.AddColumn(&model.NodePendingReset{}, field); err != nil {
+		for _, field := range added.fields {
+			if migrator.HasColumn(added.table, field) {
+				continue
+			}
+			if err := migrator.AddColumn(added.table, field); err != nil {
+				return err
+			}
+		}
+	}
+	// Rows copied out of an older database carry a 0, which says that this panel does not count epochs.
+	for _, table := range []string{"client_traffics", "inbounds"} {
+		if !migrator.HasTable(table) {
+			continue
+		}
+		if err := tx.Exec("UPDATE " + table + " SET counter_epoch = 1 WHERE counter_epoch = 0").Error; err != nil {
 			return err
 		}
 	}
@@ -256,7 +271,7 @@ func initModels() error {
 	if err := migrateNodeClientTrafficDippedWhileFrozenColumn(db); err != nil {
 		return err
 	}
-	if err := migrateNodeRenewalColumns(db); err != nil {
+	if err := migrateNodeCounterColumns(db); err != nil {
 		return err
 	}
 	if err := migrateNodeTelemetryColumn(db); err != nil {

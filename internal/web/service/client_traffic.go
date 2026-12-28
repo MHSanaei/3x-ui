@@ -349,7 +349,7 @@ func zeroClientTraffics(tx *gorm.DB, emails, keepOff []string) (int64, error) {
 		return 0, err
 	}
 	var affected int64
-	reset := map[string]any{"enable": true, "up": 0, "down": 0}
+	reset := map[string]any{"enable": true, "up": 0, "down": 0, "counter_epoch": gorm.Expr("counter_epoch + 1")}
 	if emails == nil {
 		res := tx.Model(&xray.ClientTraffic{}).Where("1 = 1").Updates(reset)
 		if res.Error != nil {

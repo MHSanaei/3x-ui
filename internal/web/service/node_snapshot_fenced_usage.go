@@ -88,6 +88,7 @@ type fencedUsageCounter struct {
 	all                          nodeTrafficCounter
 	membership                   uint64
 	lastOnline, storedLastOnline int64
+	epoch                        int64
 	reported, matched            int
 	divergent                    bool
 }
@@ -230,6 +231,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 			cur := clients[stat.Email]
 			cur.divergent = cur.divergent || cur.reported > 0 && cur.all != (nodeTrafficCounter{Up: stat.Up, Down: stat.Down})
 			cur.reported++
+			cur.epoch = stat.CounterEpoch
 			cur.all.Up, cur.all.Down = max(cur.all.Up, stat.Up), max(cur.all.Down, stat.Down)
 			if accepted[stat.Email] && stat.Up >= 0 && stat.Down >= 0 {
 				member := members[local.Id][stat.Email]
@@ -268,7 +270,12 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		}
 		sample.lastOnline = min(sample.lastOnline, now)
 		base, seen := prior[email]
-		dip := sample.all.Up < base.Up || sample.all.Down < base.Down
+		var from nodeTrafficCounter
+		var began bool
+		if seen {
+			from, began = countingFrom(nodeTrafficCounter{Up: base.Up, Down: base.Down}, base.CounterEpoch, sample.all, sample.epoch)
+		}
+		dip := began || (sample.epoch == 0 || base.CounterEpoch == 0) && (sample.all.Up < from.Up || sample.all.Down < from.Down)
 		complete := !sample.divergent && sample.matched == sample.reported && sample.matched == expected[email]
 		domain := authority.domains[email]
 		domain.membership = sample.membership
@@ -283,11 +290,11 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 			}
 			speedEmails[email] = struct{}{}
 			if seen {
-				up, down = max(0, sample.all.Up-base.Up), max(0, sample.all.Down-base.Down)
+				up, down = max(0, sample.all.Up-from.Up), max(0, sample.all.Down-from.Down)
 			}
-			if !seen || sample.all.Up != base.Up || sample.all.Down != base.Down {
+			if !seen || sample.all.Up != base.Up || sample.all.Down != base.Down || sample.epoch != base.CounterEpoch {
 				changes[email] = model.NodeClientTraffic{
-					NodeId: node.Id, Email: email, Up: sample.all.Up, Down: sample.all.Down,
+					NodeId: node.Id, Email: email, Up: sample.all.Up, Down: sample.all.Down, CounterEpoch: sample.epoch,
 					DippedWhileFrozen: base.DippedWhileFrozen || dip, ResetCount: base.ResetCount,
 				}
 			}
@@ -401,16 +408,14 @@ func filterFencedMetrics(snap *runtime.TrafficSnapshot, nodeID int, guid string,
 }
 
 func mergeFencedInboundCounters(tx *gorm.DB, local, remote *model.Inbound, now int64) error {
-	if remote.Up < 0 || remote.Down < 0 || remote.Up == local.Up && remote.Down == local.Down {
+	if remote.Up < 0 || remote.Down < 0 {
 		return nil
 	}
-	inGrace := inResetGrace(local.LastTrafficResetTime, now)
-	up, down := min(remote.Up, database.TrafficMax), min(remote.Down, database.TrafficMax)
-	if inGrace && uint64(up)+uint64(down) > uint64(local.Up)+uint64(local.Down) {
+	updates, _ := foldNodeInboundCounters(local, remote, nil, now)
+	if len(updates) == 0 {
 		return nil
 	}
-	return tx.Model(&model.Inbound{}).Where("id = ?", local.Id).
-		Updates(map[string]any{"up": up, "down": down}).Error
+	return tx.Model(&model.Inbound{}).Where("id = ?", local.Id).Updates(updates).Error
 }
 
 func persistFencedClientCounters(tx *gorm.DB, writes []nodeClientTrafficWrite) error {
@@ -457,7 +462,8 @@ type fencedInboundMatch struct {
 
 func fencedUsageInbounds(tx *gorm.DB, nodeID int, nodeGuid string, snap *runtime.TrafficSnapshot, fences nodeMoveFences) (map[int]fencedInboundMatch, error) {
 	var inbounds []model.Inbound
-	if err := tx.Select("id", "tag", "port", "protocol", "listen", "origin_node_guid", "node_delivered_fp", "up", "down", "last_traffic_reset_time").
+	if err := tx.Select("id", "tag", "port", "protocol", "listen", "origin_node_guid", "node_delivered_fp", "up", "down", "last_traffic_reset_time",
+		"node_counter_up", "node_counter_down", "node_counter_epoch").
 		Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
 		return nil, err
 	}

@@ -364,8 +364,8 @@ func upsertNodeBaselines(tx *gorm.DB, changes map[string]model.NodeClientTraffic
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"up", "down", "dipped_while_frozen", "reset_count"}),
-	}).CreateInBatches(rows, sqliteMaxVars/6).Error
+		DoUpdates: clause.AssignmentColumns([]string{"up", "down", "dipped_while_frozen", "reset_count", "counter_epoch"}),
+	}).CreateInBatches(rows, sqliteMaxVars/7).Error
 }
 
 type nodeClientTrafficWrite struct {
@@ -382,7 +382,7 @@ func (write nodeClientTrafficWrite) apply(tx *gorm.DB, now int64) error {
 		if err := tx.Exec(
 			fmt.Sprintf(
 				`UPDATE client_traffics
-				 SET up = ?, down = ?, enable = ?, total = ?,
+				 SET up = ?, down = ?, counter_epoch = counter_epoch + 1, enable = ?, total = ?,
 				     expiry_time = ?, reset = ?, reset_day = ?, reset_weekday = ?, reset_max = ?, reset_count = ?, last_online = %s
 				 WHERE email = ?`,
 				database.GreatestExpr("last_online", "?"),
@@ -1332,8 +1332,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			totals[v.ID] = v
 		}
 		for i := range central {
-			central[i].Up = totals[central[i].Id].Up
-			central[i].Down = totals[central[i].Id].Down
+			total := totals[central[i].Id]
+			central[i].Up, central[i].Down = total.Up, total.Down
+			central[i].NodeCounterUp, central[i].NodeCounterDown = total.NodeCounterUp, total.NodeCounterDown
+			central[i].NodeCounterEpoch = total.NodeCounterEpoch
 		}
 		var valid bool
 		cachedAliases, valid = cached.restoreInboundAliases(nodeID, snap, central)
@@ -1400,30 +1402,25 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err != nil {
 		return false, err
 	}
-	resetWithPanel, err := clientsResetOnSchedule(readDB, owedResets, snap.Inbounds)
-	if err != nil {
-		return false, err
-	}
 	var resetThere, resetPushed []int
-	adoptsCounters := func(c, reported *model.Inbound) bool {
-		if owed, owes := owedInboundResets[c.Id]; owes {
-			if !owed.OnSchedule {
-				return false
-			}
-			ranToo := reported.HasTrafficResetSchedule() && ranScheduleWith(reported, owed.QueuedAt)
-			if !ranToo && reported.Up >= owed.NodeUp && reported.Down >= owed.NodeDown {
-				resetPushed = append(resetPushed, c.Id)
-				return false
-			}
+	foldInboundCounters := func(c, reported *model.Inbound) map[string]any {
+		var owed *model.NodePendingInboundReset
+		if row, owes := owedInboundResets[c.Id]; owes {
+			owed = &row
+		}
+		updates, began := foldNodeInboundCounters(c, reported, owed, now)
+		switch {
+		case owed == nil || !owed.OnSchedule:
+		case began:
 			resetThere = append(resetThere, c.Id)
+		default:
+			resetPushed = append(resetPushed, c.Id)
 		}
-		if reported.Up == c.Up && reported.Down == c.Down {
-			return false
-		}
-		return !inResetGrace(c.LastTrafficResetTime, now) || reported.Up+reported.Down <= c.Up+c.Down
+		return updates
 	}
 
 	nodeBaselines := make(map[string]nodeTrafficCounter)
+	nodeCounterEpochs := make(map[string]int64)
 	nodeResetCounts := make(map[string]int)
 	dippedWhileFrozen := make(map[string]bool)
 	var baselineRows []model.NodeClientTraffic
@@ -1434,6 +1431,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 	for i := range baselineRows {
 		nodeBaselines[baselineRows[i].Email] = nodeTrafficCounter{Up: baselineRows[i].Up, Down: baselineRows[i].Down}
+		nodeCounterEpochs[baselineRows[i].Email] = baselineRows[i].CounterEpoch
 		nodeResetCounts[baselineRows[i].Email] = baselineRows[i].ResetCount
 		if baselineRows[i].DippedWhileFrozen {
 			dippedWhileFrozen[baselineRows[i].Email] = true
@@ -1803,6 +1801,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					ExpiryTime:            snapIb.ExpiryTime,
 					Up:                    snapIb.Up,
 					Down:                  snapIb.Down,
+					NodeCounterUp:         snapIb.Up,
+					NodeCounterDown:       snapIb.Down,
+					NodeCounterEpoch:      snapIb.CounterEpoch,
 					ShareAddrStrategy:     "node",
 					DisableFlow:           snapIb.DisableFlow,
 					PreserveClientTraffic: snapIb.PreserveClientTraffic,
@@ -1855,10 +1856,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			} else if !dirty && !protected {
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
 			}
-			if adoptsCounters(c, snapIb) {
-				updates["up"] = snapIb.Up
-				updates["down"] = snapIb.Down
-			}
+			maps.Copy(updates, foldInboundCounters(c, snapIb))
 			// Physical-home attribution is independent of config-dirty state, so
 			// keep it current even while the node has pending offline edits. Writes
 			// once to backfill an existing row, then stays equal (#4983).
@@ -2023,8 +2021,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if c == nil {
 				continue
 			}
-			if adoptsCounters(c, ib) {
-				if err := tx.Model(&model.Inbound{}).Where("id = ?", c.Id).Updates(map[string]any{"up": ib.Up, "down": ib.Down}).Error; err != nil {
+			if updates := foldInboundCounters(c, ib); len(updates) > 0 {
+				if err := tx.Model(&model.Inbound{}).Where("id = ?", c.Id).Updates(updates).Error; err != nil {
 					return false, err
 				}
 			}
@@ -2033,11 +2031,13 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 
 	baselineChanges := make(map[string]model.NodeClientTraffic)
 	var trafficWrites []nodeClientTrafficWrite
-	stageBaseline := func(email string, counter nodeTrafficCounter, resetCount int, dipped bool) {
+	stageBaseline := func(email string, counter nodeTrafficCounter, epoch int64, resetCount int, dipped bool) {
 		baselineChanges[email] = model.NodeClientTraffic{
-			NodeId: nodeID, Email: email, Up: counter.Up, Down: counter.Down, DippedWhileFrozen: dipped, ResetCount: resetCount,
+			NodeId: nodeID, Email: email, Up: counter.Up, Down: counter.Down, DippedWhileFrozen: dipped,
+			ResetCount: resetCount, CounterEpoch: epoch,
 		}
 		nodeBaselines[email] = counter
+		nodeCounterEpochs[email] = epoch
 		nodeResetCounts[email] = resetCount
 		if dipped {
 			dippedWhileFrozen[email] = true
@@ -2087,18 +2087,23 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			// Node-wide total, not this inbound's possibly-stale copy (#5274).
 			canon := nodeEmailTotals[cs.Email]
 			base, seen := nodeBaselines[cs.Email]
+			lastEpoch := nodeCounterEpochs[cs.Email]
 			owedReset, owes := owedResets[cs.Email]
 			mayHaveBegun := owes && (owedReset.AfterRenewal || owedReset.OnSchedule)
 			// known is a baseline to judge by; only a seen one may be counted from.
 			known := seen
 			if mayHaveBegun && !seen && owedReset.NodeSeen {
 				base = nodeTrafficCounter{Up: owedReset.NodeUp, Down: owedReset.NodeDown}
-				lastCount, known = owedReset.NodeResetCount, true
+				lastEpoch, lastCount, known = owedReset.NodeCounterEpoch, owedReset.NodeResetCount, true
 			}
-			dippedNow := known && (canon.Up < base.Up || canon.Down < base.Down)
+			var began bool
+			if known {
+				base, began = countingFrom(base, lastEpoch, canon, cs.CounterEpoch)
+			}
+			// Only of a node that does not tell is a lower count the sign of a reset.
+			dippedNow := began || known && (cs.CounterEpoch == 0 || lastEpoch == 0) && (canon.Up < base.Up || canon.Down < base.Down)
 			// A dip seen while frozen stays owed until an unfrozen tick judges it.
 			counterDipped := dippedWhileFrozen[cs.Email] || dippedNow
-			_, ranToo := resetWithPanel[cs.Email]
 			// fromZero: its counters started again, and none of that has been counted yet.
 			sameRenewal, fromZero := false, false
 			if master := statByEmail[cs.Email]; master != nil && mayHaveBegun {
@@ -2107,7 +2112,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					sameRenewal = true
 					fromZero = known && (dippedNow || cs.ResetCount > lastCount)
 					otherDeadline = otherDeadline || cs.ExpiryTime != master.ExpiryTime
-				case owedReset.OnSchedule && (ranToo || dippedNow):
+				case owedReset.OnSchedule && dippedNow:
 					fromZero = true
 				case owedReset.OnSchedule || cs.ExpiryTime <= 0 || cs.ExpiryTime >= master.ExpiryTime:
 					owedReset.AfterRenewal, owedReset.OnSchedule = false, false
@@ -2131,7 +2136,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			clientFrozen := lifecycleFrozen || owed || onlyUsage || protected || movingEmail || rejoined
 
 			var deltaUp, deltaDown int64
-			if seen || fromZero {
+			if known {
 				if deltaUp = canon.Up - base.Up; deltaUp < 0 {
 					deltaUp = 0
 				}
@@ -2183,7 +2188,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					activatedEmails[row.Email] = struct{}{}
 				}
 				structuralChange = true
-				stageBaseline(cs.Email, canon, nodeCount, false)
+				stageBaseline(cs.Email, canon, cs.CounterEpoch, nodeCount, false)
 				continue
 			}
 
@@ -2287,10 +2292,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if known && unjudged {
 				nodeCount = lastCount
 			}
-			if seen && nodeBaselines[cs.Email] == canon && lastCount == nodeCount && stillOwed == dippedWhileFrozen[cs.Email] {
+			if seen && nodeBaselines[cs.Email] == canon && lastEpoch == cs.CounterEpoch && lastCount == nodeCount && stillOwed == dippedWhileFrozen[cs.Email] {
 				continue
 			}
-			stageBaseline(cs.Email, canon, nodeCount, stillOwed)
+			stageBaseline(cs.Email, canon, cs.CounterEpoch, nodeCount, stillOwed)
 		}
 
 		if skipStructure || protected {

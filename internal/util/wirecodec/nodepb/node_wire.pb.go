@@ -1568,6 +1568,7 @@ type NodeInboundTraffic struct {
 	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	Up            int64                  `protobuf:"varint,2,opt,name=up,proto3" json:"up,omitempty"`
 	Down          int64                  `protobuf:"varint,3,opt,name=down,proto3" json:"down,omitempty"`
+	CounterEpoch  int64                  `protobuf:"varint,4,opt,name=counter_epoch,json=counterEpoch,proto3" json:"counter_epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1623,6 +1624,13 @@ func (x *NodeInboundTraffic) GetDown() int64 {
 	return 0
 }
 
+func (x *NodeInboundTraffic) GetCounterEpoch() int64 {
+	if x != nil {
+		return x.CounterEpoch
+	}
+	return 0
+}
+
 type NodeClientTraffic struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -1639,6 +1647,7 @@ type NodeClientTraffic struct {
 	ResetMax      int32                  `protobuf:"varint,12,opt,name=reset_max,json=resetMax,proto3" json:"reset_max,omitempty"`
 	ResetCount    int32                  `protobuf:"varint,13,opt,name=reset_count,json=resetCount,proto3" json:"reset_count,omitempty"`
 	LastOnline    int64                  `protobuf:"varint,14,opt,name=last_online,json=lastOnline,proto3" json:"last_online,omitempty"`
+	CounterEpoch  int64                  `protobuf:"varint,15,opt,name=counter_epoch,json=counterEpoch,proto3" json:"counter_epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1767,6 +1776,13 @@ func (x *NodeClientTraffic) GetResetCount() int32 {
 func (x *NodeClientTraffic) GetLastOnline() int64 {
 	if x != nil {
 		return x.LastOnline
+	}
+	return 0
+}
+
+func (x *NodeClientTraffic) GetCounterEpoch() int64 {
+	if x != nil {
+		return x.CounterEpoch
 	}
 	return 0
 }
@@ -6361,11 +6377,12 @@ const file_node_wire_proto_rawDesc = "" +
 	"\vattachments\x18\x03 \x03(\v2+.wirecodec.nodepb.v1.NodeSnapshotAttachmentR\vattachments\x12/\n" +
 	"\x13attachments_present\x18\x04 \x01(\bR\x12attachmentsPresent\x12N\n" +
 	"\finbound_refs\x18\x05 \x03(\v2+.wirecodec.nodepb.v1.NodeSnapshotInboundRefR\vinboundRefs\x120\n" +
-	"\x14inbound_refs_present\x18\x06 \x01(\bR\x12inboundRefsPresent\"H\n" +
+	"\x14inbound_refs_present\x18\x06 \x01(\bR\x12inboundRefsPresent\"m\n" +
 	"\x12NodeInboundTraffic\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x0e\n" +
 	"\x02up\x18\x02 \x01(\x03R\x02up\x12\x12\n" +
-	"\x04down\x18\x03 \x01(\x03R\x04down\"\x82\x03\n" +
+	"\x04down\x18\x03 \x01(\x03R\x04down\x12#\n" +
+	"\rcounter_epoch\x18\x04 \x01(\x03R\fcounterEpoch\"\xa7\x03\n" +
 	"\x11NodeClientTraffic\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1d\n" +
 	"\n" +
@@ -6385,7 +6402,8 @@ const file_node_wire_proto_rawDesc = "" +
 	"\vreset_count\x18\r \x01(\x05R\n" +
 	"resetCount\x12\x1f\n" +
 	"\vlast_online\x18\x0e \x01(\x03R\n" +
-	"lastOnline\"\x84\a\n" +
+	"lastOnline\x12#\n" +
+	"\rcounter_epoch\x18\x0f \x01(\x03R\fcounterEpoch\"\x84\a\n" +
 	"\x15NodeTrafficSnapshotV1\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\tR\brevision\x12-\n" +

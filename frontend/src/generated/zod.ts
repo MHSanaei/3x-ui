@@ -1483,6 +1483,7 @@ export const NodeSchema = z.object({
 export type Node = z.infer<typeof NodeSchema>;
 
 export const NodeClientTrafficSchema = z.object({
+  counterEpoch: z.number().int().optional(),
   down: z.number().int(),
   email: z.string(),
   enable: z.boolean(),
@@ -1512,6 +1513,7 @@ export const NodeFleetCountsSchema = z.object({
 export type NodeFleetCounts = z.infer<typeof NodeFleetCountsSchema>;
 
 export const NodeInboundTrafficSchema = z.object({
+  counterEpoch: z.number().int().optional(),
   down: z.number().int(),
   id: z.number().int(),
   up: z.number().int(),

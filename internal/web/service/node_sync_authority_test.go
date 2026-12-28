@@ -347,7 +347,8 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 				svc.BeginNodeOnlinePoll(node.Id), time.Now(), move, stamp, false, nil); !errors.Is(err, ErrStaleNodeAccountingSnapshot) {
 				t.Fatalf("sample predating reset delivery: %v", err)
 			}
-			assertCounters(10, 10, false)
+			// The node counts from zero since the delivery.
+			assertCounters(10, 0, false)
 
 			// A multi-device identity needs full reconciliation before its
 			// snapshot counters can be used again.
@@ -361,7 +362,7 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 					t.Errorf("published unverifiable multi-device identity: %+v", metrics)
 				}
 			})
-			assertCounters(10, 10, false)
+			assertCounters(10, 0, false)
 		})
 	}
 }

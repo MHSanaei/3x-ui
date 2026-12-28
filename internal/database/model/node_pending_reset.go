@@ -19,4 +19,6 @@ type NodePendingReset struct {
 	NodeUp         int64 `json:"nodeUp" gorm:"not null;default:0"`
 	NodeDown       int64 `json:"nodeDown" gorm:"not null;default:0"`
 	NodeResetCount int   `json:"nodeResetCount" gorm:"not null;default:0"`
+	// NodeCounterEpoch is what NodeClientTraffic.CounterEpoch held.
+	NodeCounterEpoch int64 `json:"nodeCounterEpoch" gorm:"not null;default:0"`
 }

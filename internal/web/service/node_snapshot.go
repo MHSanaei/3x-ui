@@ -36,6 +36,9 @@ type snapshotInboundVersion struct {
 	SnapshotRevision string
 	Up               int64
 	Down             int64
+	NodeCounterUp    int64
+	NodeCounterDown  int64
+	NodeCounterEpoch int64
 }
 
 type snapshotMembershipVersion struct {
@@ -214,10 +217,11 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			ID                 int
 			SnapshotRevision   string
 			Up, Down           int64
+			CounterEpoch       int64
 			MembershipRevision string
 		}
 		if err := tx.Table("inbounds ib").
-			Select("ib.id, ib.snapshot_revision, ib.up, ib.down, COALESCE(m.revision, '') AS membership_revision").
+			Select("ib.id, ib.snapshot_revision, ib.up, ib.down, ib.counter_epoch, COALESCE(m.revision, '') AS membership_revision").
 			Joins("LEFT JOIN inbound_membership_revisions m ON m.inbound_id = ib.id").
 			Where("ib.user_id = ?", userID).Order("ib.id").Scan(&inboundRows).Error; err != nil {
 			return err
@@ -238,7 +242,7 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			"c.email <> ? AND EXISTS (SELECT 1 FROM client_inbounds ci JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ? AND ci.client_id = c.id)",
 			"", userID,
 		)
-		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, last_online").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
+		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, counter_epoch, last_online").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
 			return err
 		}
 		var hashStarted time.Time
@@ -253,7 +257,7 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			}
 		}
 		for _, v := range inboundRows {
-			result.InboundTraffic = append(result.InboundTraffic, runtime.NodeInboundTraffic{ID: v.ID, Up: v.Up, Down: v.Down})
+			result.InboundTraffic = append(result.InboundTraffic, runtime.NodeInboundTraffic{ID: v.ID, Up: v.Up, Down: v.Down, CounterEpoch: v.CounterEpoch})
 			if err := encoder.Encode(snapshotInboundVersion{ID: v.ID, SnapshotRevision: v.SnapshotRevision}); err != nil {
 				return err
 			}

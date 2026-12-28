@@ -120,7 +120,7 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 	if err := db.Model(&destination).Update("guid", move.DestinationNodeGUID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("UPDATE inbounds SET node_delivered_fp = ? WHERE id = ?", strings.Repeat("d", 64), plan.InboundID).Error; err != nil {
+	if err := db.Exec("UPDATE inbounds SET node_delivered_fp = ?, node_counter_up = 500, node_counter_epoch = 7 WHERE id = ?", strings.Repeat("d", 64), plan.InboundID).Error; err != nil {
 		t.Fatal(err)
 	}
 	failed := failMoveUpdate(t, db, "inbound_move_jobs")
@@ -140,6 +140,10 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 	if err := db.First(&inbound, plan.InboundID).Error; err != nil || inbound.NodeID == nil ||
 		*inbound.NodeID != plan.DestinationNodeID || inbound.Tag != "move-source" || inbound.OriginNodeGuid != move.DestinationNodeGUID || inbound.NodeDeliveredFp != "" {
 		t.Fatalf("finalized inbound = %+v, %v", inbound, err)
+	}
+	// The new copy counts from zero in its first epoch: held against the old node's count, its usage went missing.
+	if inbound.NodeCounterUp != 0 || inbound.NodeCounterDown != 0 || inbound.NodeCounterEpoch != 1 {
+		t.Fatalf("counting on the destination goes on from %d/%d of epoch %d, want 0/0 of epoch 1", inbound.NodeCounterUp, inbound.NodeCounterDown, inbound.NodeCounterEpoch)
 	}
 	if err := db.First(&destination, plan.DestinationNodeID).Error; err != nil || len(destination.InboundTags) != 1 || destination.InboundTags[0] != inbound.Tag {
 		t.Fatalf("selected destination tags = %v, %v", destination.InboundTags, err)

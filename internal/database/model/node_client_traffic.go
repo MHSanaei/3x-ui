@@ -11,4 +11,6 @@ type NodeClientTraffic struct {
 	DippedWhileFrozen bool `json:"dippedWhileFrozen" gorm:"not null;default:false"`
 	// ResetCount is the node's own count of renewals, which can lag behind the master's.
 	ResetCount int `json:"resetCount" gorm:"not null;default:0"`
+	// CounterEpoch is the node's xray.ClientTraffic.CounterEpoch these counters belong to, 0 when unknown.
+	CounterEpoch int64 `json:"counterEpoch" gorm:"not null;default:0"`
 }

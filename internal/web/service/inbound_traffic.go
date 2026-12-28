@@ -680,6 +680,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			if renewals > 0 {
 				traffic.Down = 0
 				traffic.Up = 0
+				traffic.CounterEpoch++
 				renewedEmails = append(renewedEmails, email)
 			}
 			if _, restore := lifecycleDisabled[email]; restore {
@@ -980,6 +981,7 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string, on
 	if traffic != nil {
 		traffic.Up = 0
 		traffic.Down = 0
+		traffic.CounterEpoch++
 		traffic.Enable = !handDisabled
 	}
 
@@ -1086,6 +1088,7 @@ func resetAllTrafficsTx(tx *gorm.DB) error {
 		Updates(map[string]any{
 			"up":                      0,
 			"down":                    0,
+			"counter_epoch":           gorm.Expr("counter_epoch + 1"),
 			"last_traffic_reset_time": now,
 		}).Error
 }
@@ -1114,7 +1117,7 @@ func (s *InboundService) resetInboundTraffic(id int, onSchedule bool) (bool, err
 			return err
 		}
 		reset := tx.Model(model.Inbound{}).Where("id = ?", id).
-			Updates(map[string]any{"up": 0, "down": 0, "last_traffic_reset_time": now})
+			Updates(map[string]any{"up": 0, "down": 0, "counter_epoch": gorm.Expr("counter_epoch + 1"), "last_traffic_reset_time": now})
 		if reset.Error != nil {
 			return reset.Error
 		}

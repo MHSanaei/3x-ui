@@ -116,6 +116,55 @@ func deliverNodeInboundResets(ctx context.Context, rt runtime.Runtime, rows []mo
 	return failed
 }
 
+// countingFrom returns the count from which a sample's is new. began reports counters that started again
+// from zero. An epoch that went back is a node restored from a backup, all of whose count was added before.
+func countingFrom(last nodeTrafficCounter, lastEpoch int64, sample nodeTrafficCounter, epoch int64) (from nodeTrafficCounter, began bool) {
+	switch {
+	case lastEpoch <= 0 || epoch <= 0 || epoch == lastEpoch:
+		return last, false
+	case epoch > lastEpoch:
+		return nodeTrafficCounter{}, true
+	default:
+		return sample, false
+	}
+}
+
+// foldNodeInboundCounters returns what a sample changes in the panel's own count of a node inbound, which
+// it only adds to: a reset on either side costs nothing then. began reports a copy that started from zero.
+func foldNodeInboundCounters(c, reported *model.Inbound, owed *model.NodePendingInboundReset, now int64) (updates map[string]any, began bool) {
+	next := *c
+	if reported.CounterEpoch != 0 && c.NodeCounterEpoch != 0 {
+		from := nodeTrafficCounter{Up: c.NodeCounterUp, Down: c.NodeCounterDown}
+		sample := nodeTrafficCounter{Up: reported.Up, Down: reported.Down}
+		if c.NodeCounterEpoch == model.NodeCountersUnknown {
+			from = sample
+		} else {
+			from, began = countingFrom(from, c.NodeCounterEpoch, sample, reported.CounterEpoch)
+		}
+		next.Up = clampTrafficCounter(c.Up + max(sample.Up-from.Up, 0))
+		next.Down = clampTrafficCounter(c.Down + max(sample.Down-from.Down, 0))
+	} else {
+		// Nothing to add to: the node is too old to tell a restart, or this is its first sample.
+		began = owed != nil && (reported.Up < owed.NodeUp || reported.Down < owed.NodeDown)
+		if owed != nil && (!owed.OnSchedule || !began) {
+			return nil, began
+		}
+		next.Up, next.Down = clampTrafficCounter(reported.Up), clampTrafficCounter(reported.Down)
+		if inResetGrace(c.LastTrafficResetTime, now) && uint64(next.Up)+uint64(next.Down) > uint64(c.Up)+uint64(c.Down) {
+			return nil, began
+		}
+	}
+	updates = map[string]any{}
+	if next.Up != c.Up || next.Down != c.Down {
+		updates["up"], updates["down"] = next.Up, next.Down
+	}
+	if reported.CounterEpoch != c.NodeCounterEpoch || reported.CounterEpoch != 0 && (reported.Up != c.NodeCounterUp || reported.Down != c.NodeCounterDown) {
+		updates["node_counter_up"], updates["node_counter_down"] = reported.Up, reported.Down
+		updates["node_counter_epoch"] = reported.CounterEpoch
+	}
+	return updates, began
+}
+
 // inResetGrace holds back a snapshot taken before a reset that has just run. A stamp from a node whose
 // clock runs ahead must not hold its counters until then.
 func inResetGrace(resetAt, now int64) bool {

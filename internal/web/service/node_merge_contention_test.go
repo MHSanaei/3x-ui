@@ -804,9 +804,9 @@ func TestNodeMergeWarmNoopSQLAndCounters(t *testing.T) {
 		t.Fatalf("warm inbound totals=(%d,%d), want (400,600)", ib.Up, ib.Down)
 	}
 
-	// 3. Reset grace period on warm hit skips rising totals but writes lower-or-equal totals.
+	// 3. Reset grace on warm hit skips an old node's rising totals but writes lower-or-equal totals.
 	resetAt := time.Now().UnixMilli()
-	snap.Inbounds[0].LastTrafficResetTime = resetAt
+	snap.Inbounds[0].LastTrafficResetTime, snap.Inbounds[0].CounterEpoch = resetAt, 0
 	if err := db.Model(&model.Inbound{}).Where("id = ?", centralID).Update("last_traffic_reset_time", resetAt).Error; err != nil {
 		t.Fatal(err)
 	}

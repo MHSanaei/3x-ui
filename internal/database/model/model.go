@@ -86,6 +86,14 @@ type Inbound struct {
 	// Last confirmed wire payload SHA-256 on this inbound's node (#7762); empty means unknown.
 	NodeDeliveredFp string `json:"-" form:"-" gorm:"->;column:node_delivered_fp;not null;default:''"`
 
+	// CounterEpoch counts how often Up and Down started again from zero; 0 is a node that does not tell.
+	CounterEpoch int64 `json:"-" form:"-" gorm:"not null;default:1"`
+	// What the node's own counters held when they were last added here. Epoch 0 is none yet, when the
+	// panel's count is the node's, and NodeCountersUnknown another server's.
+	NodeCounterUp    int64 `json:"-" form:"-" gorm:"not null;default:0"`
+	NodeCounterDown  int64 `json:"-" form:"-" gorm:"not null;default:0"`
+	NodeCounterEpoch int64 `json:"-" form:"-" gorm:"not null;default:0"`
+
 	// Transport only: a scoped push keeps the node's clients it neither lists nor names as removed.
 	RosterScoped   bool     `json:"-" form:"rosterScoped" gorm:"-"`
 	RemovedClients []string `json:"-" form:"removedClients" gorm:"-"`
@@ -202,6 +210,10 @@ type ApiToken struct {
 	Scope     string `json:"scope" gorm:"not null;default:admin"`
 	ExpiresAt int64  `json:"expiresAt" gorm:"not null;default:0"`
 }
+
+// NodeCountersUnknown marks an inbound whose node was replaced. What the copy on the new server counts can be
+// what the old one did, so its first sample is where counting goes on.
+const NodeCountersUnknown = -1
 
 // KnownToNode reports that the inbound's node has reported it or accepted a push of it.
 func (i *Inbound) KnownToNode() bool {

@@ -56,6 +56,8 @@ type NodeInboundTraffic struct {
 	ID   int   `json:"id" example:"1"`
 	Up   int64 `json:"up"`
 	Down int64 `json:"down"`
+	// CounterEpoch changes when the counters start again from zero.
+	CounterEpoch int64 `json:"counterEpoch,omitempty" example:"1"`
 }
 
 type NodeClientTraffic struct {
@@ -72,11 +74,13 @@ type NodeClientTraffic struct {
 	ResetWeekday int    `json:"resetWeekday"`
 	ResetMax     int    `json:"resetMax"`
 	ResetCount   int    `json:"resetCount"`
-	LastOnline   int64  `json:"lastOnline" example:"1735680000000"`
+	// CounterEpoch changes when the counters start again from zero.
+	CounterEpoch int64 `json:"counterEpoch,omitempty" example:"1"`
+	LastOnline   int64 `json:"lastOnline" example:"1735680000000"`
 }
 
 func (c NodeClientTraffic) traffic() xray.ClientTraffic {
-	return xray.ClientTraffic{Id: c.ID, InboundId: c.InboundID, Email: c.Email, Enable: c.Enable, Up: c.Up, Down: c.Down, Total: c.Total, ExpiryTime: c.ExpiryTime, Reset: c.Reset, ResetDay: c.ResetDay, ResetWeekday: c.ResetWeekday, ResetMax: c.ResetMax, ResetCount: c.ResetCount, LastOnline: c.LastOnline}
+	return xray.ClientTraffic{Id: c.ID, InboundId: c.InboundID, Email: c.Email, Enable: c.Enable, Up: c.Up, Down: c.Down, Total: c.Total, ExpiryTime: c.ExpiryTime, Reset: c.Reset, ResetDay: c.ResetDay, ResetWeekday: c.ResetWeekday, ResetMax: c.ResetMax, ResetCount: c.ResetCount, CounterEpoch: c.CounterEpoch, LastOnline: c.LastOnline}
 }
 
 // NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.
@@ -807,6 +811,7 @@ func (w *NodeTrafficSnapshotV1) expand(ctx context.Context, structure *NodeSnaps
 		totals[counter.ID] = true
 		ib.Up = counter.Up
 		ib.Down = counter.Down
+		ib.CounterEpoch = counter.CounterEpoch
 	}
 	if len(totals) != len(byID) {
 		return nil, fmt.Errorf("missing snapshot inbound counters")

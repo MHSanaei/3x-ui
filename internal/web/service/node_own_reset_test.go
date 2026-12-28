@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,29 +11,128 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+
+	"gorm.io/gorm"
 )
 
 // countingNode keeps the counters of one inbound and its client, and zeroes them when told to.
 type countingNode struct {
 	fakeNodeRuntime
-	down            bool
-	client, inbound int64
+	down, clientFails, inboundFails bool
+	client, inbound                 int64
+	// How often each began again from zero. An old node has them too, but does not tell.
+	clientEpoch, inboundEpoch int64
+}
+
+func (n *countingNode) begin(client, inbound int64) {
+	n.client, n.inbound = client, inbound
+	n.clientEpoch++
+	n.inboundEpoch++
 }
 
 func (n *countingNode) ResetClientTraffic(context.Context, *model.Inbound, string) error {
-	if n.down {
+	if n.down || n.clientFails {
 		return errors.New("node unreachable")
 	}
 	n.client = 0
+	n.clientEpoch++
 	return nil
 }
 
 func (n *countingNode) ResetInboundTraffic(context.Context, *model.Inbound) error {
-	if n.down {
+	if n.down || n.inboundFails {
 		return errors.New("node unreachable")
 	}
 	n.inbound = 0
+	n.inboundEpoch++
 	return nil
+}
+
+// cutOffPanel is a panel with one inbound on a countingNode, both of which reset it every day.
+type cutOffPanel struct {
+	*testing.T
+	rt    *countingNode
+	tells bool
+	// pending is a node that still has to take the panel's config, of which only usage is read.
+	pending bool
+	node    *model.Node
+	ib      model.Inbound
+	svc     *InboundService
+	stamp   int64
+}
+
+func newCutOffPanel(t *testing.T, tells bool, used int64) *cutOffPanel {
+	t.Helper()
+	setupConflictDB(t)
+	mgr := useTestRuntimeManager(t)
+	p := &cutOffPanel{
+		T: t, tells: tells, svc: &InboundService{},
+		rt:   &countingNode{client: used, inbound: used, clientEpoch: 1, inboundEpoch: 1},
+		node: &model.Node{Name: "n", Address: "192.0.2.1", Port: 2053, Enable: true, Status: "online", Guid: "g", InboundSyncMode: "all"},
+	}
+	if err := database.GetDB().Create(p.node).Error; err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetRuntimeOverride(p.node.Id, p.rt)
+	p.tick()
+	return p
+}
+
+func (p *cutOffPanel) tick() {
+	p.Helper()
+	if err := p.svc.DeliverNodeResets(p.Context(), p.node.Id, p.rt); err != nil && !p.rt.clientFails && !p.rt.inboundFails {
+		p.Fatal(err)
+	}
+	ib := identityInbound("in-443-tcp", 443, "a", oursUUID, p.rt.inbound)
+	ib.Id, ib.TrafficReset, ib.LastTrafficResetTime = 7, "daily", p.stamp
+	ib.ClientStats = []xray.ClientTraffic{{Email: "a", Enable: true, Up: p.rt.client, Total: 5000}}
+	if p.tells {
+		ib.CounterEpoch, ib.ClientStats[0].CounterEpoch = p.rt.inboundEpoch, p.rt.clientEpoch
+	}
+	snap := &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{&ib}}
+	if p.tells {
+		snap.StructuralRevision = fmt.Sprintf("reset-at-%d", p.stamp)
+	}
+	if p.pending {
+		pollNode(p.T, p.svc, p.node.Id, snap, false)
+	} else if _, err := p.svc.SetRemoteTraffic(p.node.Id, snap, false, false); err != nil {
+		p.Fatal(err)
+	}
+	if err := database.GetDB().Where("node_id = ?", p.node.Id).Take(&p.ib).Error; err != nil {
+		p.Fatal(err)
+	}
+}
+
+func (p *cutOffPanel) resetOnSchedule() {
+	p.Helper()
+	if _, err := p.svc.ResetInboundTrafficOnSchedule(p.ib.Id); err != nil {
+		p.Fatal(err)
+	}
+	if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(p.svc, p.ib.Id); err != nil {
+		p.Fatal(err)
+	}
+}
+
+// hoursLater puts the resets of this panel into the past.
+func (p *cutOffPanel) hoursLater() time.Time {
+	p.Helper()
+	db, past := database.GetDB(), time.Now().Add(-6*time.Hour)
+	for _, table := range []string{"node_pending_resets", "node_pending_inbound_resets"} {
+		if err := db.Table(table).Where("1 = 1").UpdateColumn("queued_at", past.UnixNano()).Error; err != nil {
+			p.Fatal(err)
+		}
+	}
+	if err := db.Model(&model.Inbound{}).Where("id = ?", p.ib.Id).UpdateColumn("last_traffic_reset_time", past.UnixMilli()).Error; err != nil {
+		p.Fatal(err)
+	}
+	return past
+}
+
+func (p *cutOffPanel) wants(client, inbound int64) {
+	p.Helper()
+	if got := readClientTraffic(p.T, "a").Up; got != client || p.ib.Up != inbound {
+		p.Fatalf("panel counts %d for the client and %d for the inbound, want %d and %d", got, p.ib.Up, client, inbound)
+	}
 }
 
 // Both panels run a reset schedule. When the node was cut off at that moment, it did its own part, and
@@ -44,84 +141,78 @@ func TestScheduledResetOnANodeThatWasCutOff(t *testing.T) {
 	const before = 900
 	for _, tc := range []struct {
 		name string
-		// nights is how many scheduled resets the outage spans.
-		nights int
-		// atMidnight and since are what the node had and used after the last reset.
-		atMidnight, since int64
-		// ran is whether the node reports a reset of its own from that moment.
-		ran  bool
-		want int64
+		// tells is whether the node counts how often its counters began again.
+		tells bool
+		// nights is how many scheduled resets the outage spans, and ownResets how many the node made.
+		nights, ownResets int
+		since             int64
+		client, inbound   int64
 	}{
-		{"the node reset itself", 1, 0, 600, false, 650},
-		{"it used more since than before", 1, 0, 1500, true, 1550},
-		{"the outage spans two resets", 2, 0, 600, true, 650},
-		{"the node was down and still counts the old period", 1, before, 20, false, 50},
+		{"the node reset itself", true, 1, 1, 600, 650, 650},
+		{"it used more since than before", true, 1, 1, 1500, 1550, 1550},
+		{"the outage spans two resets", true, 2, 2, 600, 650, 650},
+		{"the node was down and still counts the old period", true, 1, 0, 20, 70, 70},
+		{"an old node reset itself", false, 1, 1, 600, 650, 650},
+		{"an old node was down and still counts the old period", false, 1, 0, 20, 70, 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setupConflictDB(t)
-			db := database.GetDB()
-			mgr := useTestRuntimeManager(t)
-			node := &model.Node{Name: "n", Address: "192.0.2.1", Port: 2053, Enable: true, Status: "online", Guid: "g", InboundSyncMode: "all"}
-			if err := db.Create(node).Error; err != nil {
-				t.Fatal(err)
-			}
-			rt := &countingNode{client: before, inbound: before}
-			var lastReset int64
-			mgr.SetRuntimeOverride(node.Id, rt)
-			svc, clients := &InboundService{}, &ClientService{}
-			tick := func() {
-				t.Helper()
-				if err := svc.DeliverNodeResets(t.Context(), node.Id, rt); err != nil {
-					t.Fatal(err)
-				}
-				ib := identityInbound("in-443-tcp", 443, "a", oursUUID, rt.inbound)
-				ib.Id, ib.TrafficReset, ib.LastTrafficResetTime = 7, "daily", lastReset
-				ib.ClientStats = []xray.ClientTraffic{{Email: "a", Enable: true, Up: rt.client, Total: 5000}}
-				if _, err := svc.SetRemoteTraffic(node.Id, &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{&ib}}, false, false); err != nil {
-					t.Fatal(err)
-				}
-			}
-			tick()
-			var ib model.Inbound
-			if err := db.Where("node_id = ?", node.Id).Take(&ib).Error; err != nil {
-				t.Fatal(err)
-			}
-
-			rt.down = true
+			p := newCutOffPanel(t, tc.tells, before)
+			p.rt.down = true
 			for range tc.nights {
-				if _, err := svc.ResetInboundTrafficOnSchedule(ib.Id); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := clients.ResetAllClientTrafficsOnSchedule(svc, ib.Id); err != nil {
-					t.Fatal(err)
-				}
+				p.resetOnSchedule()
 			}
-			// Hours go by before the node is back.
-			long := time.Now().Add(-6 * time.Hour)
-			for table, stamp := range map[string]any{"node_pending_resets": long.UnixNano(), "node_pending_inbound_resets": long.UnixNano()} {
-				if err := db.Table(table).Where("1 = 1").UpdateColumn("queued_at", stamp).Error; err != nil {
-					t.Fatal(err)
-				}
+			p.hoursLater()
+			for range tc.ownResets {
+				p.rt.begin(0, 0)
 			}
-			if err := db.Model(&model.Inbound{}).Where("id = ?", ib.Id).UpdateColumn("last_traffic_reset_time", long.UnixMilli()).Error; err != nil {
-				t.Fatal(err)
-			}
-			rt.client, rt.inbound = tc.atMidnight+tc.since, tc.atMidnight+tc.since
-			if tc.ran {
-				lastReset = long.Add(20 * time.Second).UnixMilli()
-			}
+			p.rt.client, p.rt.inbound = p.rt.client+tc.since, p.rt.inbound+tc.since
 
-			rt.down = false
-			tick()
-			tick()
-			rt.client, rt.inbound = rt.client+50, rt.inbound+50
-			tick()
-			if err := db.Take(&ib, ib.Id).Error; err != nil {
+			p.rt.down = false
+			p.tick()
+			p.tick()
+			p.rt.client, p.rt.inbound = p.rt.client+50, p.rt.inbound+50
+			p.tick()
+			p.wants(tc.client, tc.inbound)
+		})
+	}
+}
+
+// The link can break between the calls of one scheduled reset. The node stamps its inbound with every reset
+// it takes, and that said nothing about the client whose call failed: its old period was charged again.
+func TestScheduledResetThatReachedOnlyPartOfTheNode(t *testing.T) {
+	for _, tells := range []bool{true, false} {
+		for _, lost := range []string{"client", "inbound"} {
+			t.Run(fmt.Sprintf("tells=%t/%s call lost", tells, lost), func(t *testing.T) {
+				p := newCutOffPanel(t, tells, 900)
+				p.rt.clientFails, p.rt.inboundFails = lost == "client", lost == "inbound"
+				p.resetOnSchedule()
+				p.stamp = p.hoursLater().UnixMilli()
+				p.tick()
+				p.rt.clientFails, p.rt.inboundFails = false, false
+				p.tick()
+				p.tick()
+				p.wants(0, 0)
+				if p.rt.client != 0 || p.rt.inbound != 0 {
+					t.Fatalf("the node still counts %d and %d of the old period", p.rt.client, p.rt.inbound)
+				}
+			})
+		}
+	}
+}
+
+// The panel can lose the node right after it reset a client there: all the node counts from then on is new.
+func TestUsageRightAfterADeliveredReset(t *testing.T) {
+	for _, tells := range []bool{true, false} {
+		t.Run(fmt.Sprintf("tells=%t", tells), func(t *testing.T) {
+			p := newCutOffPanel(t, tells, 900)
+			if _, err := p.svc.ResetClientTraffic(p.ib.Id, "a"); err != nil {
 				t.Fatal(err)
 			}
-			if got := readClientTraffic(t, "a").Up; got != tc.want || ib.Up != tc.want {
-				t.Fatalf("panel counts %d for the client and %d for the inbound, want %d for both", got, ib.Up, tc.want)
-			}
+			p.rt.client += 600
+			p.tick()
+			p.rt.client += 50
+			p.tick()
+			p.wants(650, 900)
 		})
 	}
 }
@@ -169,45 +260,139 @@ func TestRenewalAfterAResetInOneOutage(t *testing.T) {
 	}
 }
 
-// Only a reset that covers the client proves its counter began again: its own cycle, or that of an inbound
-// which resets its clients.
-func TestScheduleStampThatCoversAClient(t *testing.T) {
-	setupConflictDB(t)
-	db := database.GetDB()
-	for _, rec := range []model.ClientRecord{{Email: "own", TrafficReset: "daily"}, {Email: "plain", TrafficReset: "never"}} {
-		if err := db.Create(&rec).Error; err != nil {
+// A node restored from a backup reports counts the panel has added long ago.
+func TestUsageOfARestoredNode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// resets is how many the node had made since its backup.
+		resets int
+	}{{"no reset since its backup", 0}, {"a reset since its backup", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCutOffPanel(t, true, 900)
+			for range tc.resets {
+				p.rt.begin(0, 0)
+				p.tick()
+			}
+			p.rt.client, p.rt.inbound, p.rt.clientEpoch, p.rt.inboundEpoch = 300, 300, 1, 1
+			p.tick()
+			p.rt.client, p.rt.inbound = 350, 350
+			p.tick()
+			p.wants(950, 950)
+		})
+	}
+}
+
+// A reset made on the node itself while the panel still has changes to push there: only usage is read then.
+func TestUsageAfterTheNodesOwnReset(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("config pending=%t", pending), func(t *testing.T) {
+			p := newCutOffPanel(t, true, 900)
+			if p.pending = pending; pending {
+				if err := (&NodeService{}).MarkNodeDirty(p.node.Id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.rt.begin(1500, 1500)
+			p.tick()
+			p.rt.client, p.rt.inbound, p.rt.clientEpoch, p.rt.inboundEpoch = 300, 300, 1, 1
+			p.tick()
+			p.wants(2400, 2400)
+		})
+	}
+}
+
+// Another server behind the same entry can hold a copy of the old one's database, or an inbound with a
+// history of its own. The panel's count of the inbound neither follows it nor takes that history over.
+func TestInboundUsageOnAReplacedNode(t *testing.T) {
+	p := newCutOffPanel(t, true, 900)
+	if err := database.GetDB().Transaction(func(tx *gorm.DB) error { return (&NodeService{}).forgetNodeServerTx(tx, p.node.Id) }); err != nil {
+		t.Fatal(err)
+	}
+	p.rt.client, p.rt.inbound, p.rt.clientEpoch, p.rt.inboundEpoch = 700, 700, 5, 5
+	p.tick()
+	p.rt.client, p.rt.inbound = 750, 750
+	p.tick()
+	p.wants(950, 950)
+}
+
+// All that starts a counter from zero must show in what the node reports, or its panel takes the new count
+// for more of the old one.
+func TestNodeTellsWhenItsCountersBegin(t *testing.T) {
+	ended := time.Now().Add(-time.Second).UnixMilli()
+	running := time.Now().Add(time.Hour).UnixMilli()
+	epochs := func(t *testing.T) (client, inbound int64) {
+		t.Helper()
+		snap, err := nodeTrafficSnapshot(database.GetDB(), 1, "", "serving", nodeSnapshotOptions{})
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	at := time.Now().Add(-time.Hour)
-	stats := []xray.ClientTraffic{{Email: "own"}, {Email: "plain"}}
-	scheduled := model.Inbound{TrafficReset: "daily", LastTrafficResetTime: at.UnixMilli(), ClientStats: stats}
-	preserving := scheduled
-	preserving.PreserveClientTraffic = new(true)
-	unscheduled := scheduled
-	unscheduled.TrafficReset = "never"
-	later := scheduled
-	later.LastTrafficResetTime = at.Add(30 * time.Minute).UnixMilli()
-	owed := map[string]model.NodePendingReset{
-		"own":   {Email: "own", OnSchedule: true, QueuedAt: at.UnixNano()},
-		"plain": {Email: "plain", OnSchedule: true, QueuedAt: at.UnixNano()},
+		if len(snap.Clients) != 1 || len(snap.InboundTraffic) != 1 {
+			t.Fatalf("snapshot holds %d clients and %d inbounds, want one of each", len(snap.Clients), len(snap.InboundTraffic))
+		}
+		return snap.Clients[0].CounterEpoch, snap.InboundTraffic[0].CounterEpoch
 	}
 	for name, tc := range map[string]struct {
-		reported model.Inbound
-		want     []string
+		expiry          int64
+		run             func(t *testing.T, svc *InboundService, inboundID int) error
+		client, inbound int64
 	}{
-		"inbound on schedule":            {scheduled, []string{"own", "plain"}},
-		"inbound that keeps its clients": {preserving, []string{"own"}},
-		"inbound without a schedule":     {unscheduled, []string{"own"}},
-		"stamp of another reset":         {later, nil},
+		"client reset": {running, func(_ *testing.T, svc *InboundService, id int) error {
+			_, err := svc.ResetClientTraffic(id, planEmail)
+			return err
+		}, 1, 0},
+		"bulk client reset": {running, func(_ *testing.T, svc *InboundService, _ int) error {
+			_, err := (&ClientService{}).BulkResetTraffic(svc, []string{planEmail})
+			return err
+		}, 1, 0},
+		"clients of an inbound": {running, func(_ *testing.T, svc *InboundService, id int) error {
+			_, err := (&ClientService{}).ResetAllClientTraffics(svc, id)
+			return err
+		}, 1, 0},
+		"all clients": {running, func(*testing.T, *InboundService, int) error {
+			_, err := (&ClientService{}).ResetAllTraffics()
+			return err
+		}, 1, 0},
+		"renewal": {ended, func(t *testing.T, svc *InboundService, _ int) error {
+			maintainPlans(t, svc)
+			return nil
+		}, 1, 0},
+		"inbound reset": {running, func(_ *testing.T, svc *InboundService, id int) error {
+			_, err := svc.ResetInboundTraffic(id)
+			return err
+		}, 0, 1},
+		"all inbounds": {running, func(_ *testing.T, svc *InboundService, _ int) error {
+			_, err := svc.ResetAllTraffics()
+			return err
+		}, 0, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			reset, err := clientsResetOnSchedule(db, owed, []*model.Inbound{&tc.reported})
+			db := initTrafficTestDB(t)
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(&coreReAddProbe{})
+			svc, plan := &InboundService{}, planPeriod{expiry: tc.expiry, total: 5000, used: 900}
+			ib := plan.inbound("in", 42001, nil)
+			if err := db.Create(&ib).Error; err != nil {
+				t.Fatal(err)
+			}
+			clients, err := svc.GetClients(&ib)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := slices.Sorted(maps.Keys(reset)); !slices.Equal(got, tc.want) {
-				t.Fatalf("clients known to be reset = %v, want %v", got, tc.want)
+			if err := (&ClientService{}).SyncInbound(db, ib.Id, clients); err != nil {
+				t.Fatal(err)
+			}
+			stats := plan.stats()
+			stats.InboundId = ib.Id
+			if err := db.Create(&stats).Error; err != nil {
+				t.Fatal(err)
+			}
+			clientBefore, inboundBefore := epochs(t)
+			if err := tc.run(t, svc, ib.Id); err != nil {
+				t.Fatal(err)
+			}
+			client, inbound := epochs(t)
+			if client != clientBefore+tc.client || inbound != inboundBefore+tc.inbound {
+				t.Fatalf("epochs went from %d to %d for the client and from %d to %d for the inbound, want %d and %d more",
+					clientBefore, client, inboundBefore, inbound, tc.client, tc.inbound)
 			}
 		})
 	}
