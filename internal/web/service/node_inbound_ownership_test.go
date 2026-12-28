@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -131,8 +133,8 @@ func (n *inboundNode) inbounds() []model.Inbound {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	rows := make([]model.Inbound, 0, len(n.rows))
-	for _, row := range n.rows {
-		rows = append(rows, *row)
+	for _, id := range slices.Sorted(maps.Keys(n.rows)) {
+		rows = append(rows, *n.rows[id])
 	}
 	return rows
 }

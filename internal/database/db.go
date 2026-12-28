@@ -1768,7 +1768,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved", "NodeSelectionOwnTags"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved", "NodeSelectionOwnTags", "NodeFallbacksOutOfSettings"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -2006,6 +2006,12 @@ func runSeeders(isUsersEmpty bool) error {
 		}
 	}
 
+	if !slices.Contains(seedersHistory, "NodeFallbacksOutOfSettings") {
+		if err := takeManagedFallbacksOutOfNodeSettings(); err != nil {
+			return err
+		}
+	}
+
 	if !slices.Contains(seedersHistory, "ClientGroupNameTrim") {
 		if err := trimClientGroupNames(); err != nil {
 			return err
@@ -2127,6 +2133,29 @@ func selectNodeInboundsByOwnTag() error {
 			}
 		}
 		return tx.Create(&model.HistoryOfSeeders{SeederName: "NodeSelectionOwnTags"}).Error
+	})
+}
+
+// takeManagedFallbacksOutOfNodeSettings drops the pushed list an older build adopted back from the node: the
+// rows are what the panel edits, and a copy in the settings outlives them.
+func takeManagedFallbacksOutOfNodeSettings() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var hosts []model.Inbound
+		if err := tx.Select("id", "settings").
+			Where("node_id IS NOT NULL AND id IN (?)", tx.Model(&model.InboundFallback{}).Select("master_id")).
+			Find(&hosts).Error; err != nil {
+			return err
+		}
+		for _, host := range hosts {
+			settings := model.SettingsWithoutFallbacks(host.Settings)
+			if settings == host.Settings {
+				continue
+			}
+			if err := tx.Model(&model.Inbound{}).Where("id = ?", host.Id).UpdateColumn("settings", settings).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(&model.HistoryOfSeeders{SeederName: "NodeFallbacksOutOfSettings"}).Error
 	})
 }
 

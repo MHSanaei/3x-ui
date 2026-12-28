@@ -1760,6 +1760,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		// Every pass below walks a central inbound's clients once per snapshot entry that
 		// resolves to it, so only the first such entry is merged; repeats are dropped.
 		mergedCentral := make(map[int]struct{}, len(central))
+		fallbackHosts, err := s.fallbackService.hostsOnNode(tx, nodeID)
+		if err != nil {
+			return false, err
+		}
 
 		var reportedLinks []model.NodeInboundLink
 		snapTags := make(map[string]struct{}, len(snap.Inbounds))
@@ -1968,6 +1972,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			}
 			if deduped, changed := dedupeSettingsClientsCached(adoptedSettings, &settingsCache); changed {
 				adoptedSettings = deduped
+			}
+			if _, managed := fallbackHosts[c.Id]; managed {
+				adoptedSettings = model.SettingsWithoutFallbacks(adoptedSettings)
 			}
 			updates := foldInboundCounters(c, snapIb)
 			if updates == nil {

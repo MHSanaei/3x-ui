@@ -141,6 +141,21 @@ func fallbackDest(child *model.Inbound) string {
 	return net.JoinHostPort(listen, strconv.Itoa(child.Port))
 }
 
+// hostsOnNode are the inbounds of the node whose fallbacks are kept in rows.
+func (s *FallbackService) hostsOnNode(tx *gorm.DB, nodeID int) (map[int]struct{}, error) {
+	var ids []int
+	if err := tx.Model(&model.InboundFallback{}).Distinct("master_id").
+		Where("master_id IN (?)", tx.Model(&model.Inbound{}).Select("id").Where("node_id = ?", nodeID)).
+		Pluck("master_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	hosts := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		hosts[id] = struct{}{}
+	}
+	return hosts, nil
+}
+
 func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[string]any, error) {
 	if tx == nil {
 		tx = database.GetDB()

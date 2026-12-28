@@ -1363,6 +1363,24 @@ type InboundFallback struct {
 
 func (InboundFallback) TableName() string { return "inbound_fallbacks" }
 
+// SettingsWithoutFallbacks is settings for an inbound whose fallbacks are rows of their own: those are added
+// to what the core and a node get, and a copy in the settings would outlive them.
+func SettingsWithoutFallbacks(settings string) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(settings), &fields) != nil {
+		return settings
+	}
+	if _, listed := fields["fallbacks"]; !listed {
+		return settings
+	}
+	delete(fields, "fallbacks")
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		return settings
+	}
+	return string(rest)
+}
+
 type Host struct {
 	Id                int      `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
 	GroupId           string   `json:"groupId" form:"groupId" gorm:"column:group_id;index"`
