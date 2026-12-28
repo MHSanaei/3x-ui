@@ -7,7 +7,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -81,9 +80,7 @@ func warnOnLinkConflict(n *model.Node, below []model.NodeSummary) {
 		warnedNodeLinks.Delete(n.Id)
 		return
 	}
-	if last, _ := warnedNodeLinks.Swap(n.Id, conflict.Error()); last != conflict.Error() {
-		logger.Warningf("node %d (%s): %v; remove one of the entries", n.Id, n.Name, conflict)
-	}
+	warnNodeOnce(&warnedNodeLinks, n, conflict)
 }
 
 // RefreshDescendants pulls a direct node's published sub-node summaries and

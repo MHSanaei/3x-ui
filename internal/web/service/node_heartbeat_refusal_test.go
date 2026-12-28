@@ -66,6 +66,42 @@ func TestARefusedServerTeachesTheNodeNothing(t *testing.T) {
 	}
 }
 
+// Two entries for one server could be saved before, and both worked: the update must not take one offline.
+// An entry whose address now leads to another entry's server is still refused.
+func TestHeartbeatOfASecondEntryForOneServer(t *testing.T) {
+	setupConflictDB(t)
+	var process string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(wirecodec.InstanceHeader, process)
+		_, _ = fmt.Fprint(w, `{"success":true,"obj":{"cpu":1,"mem":{"current":1,"total":2},"xray":{"version":"1","state":"running"},"panelVersion":"v3","panelGuid":"shared","uptime":7}}`)
+	}))
+	t.Cleanup(srv.Close)
+	first := reconcileTestNode(t, srv, "first", "all", nil)
+	nodeInstances.record(first.Id, "shared-process", time.Now())
+	t.Cleanup(func() { nodeInstances.forget(first.Id) })
+	for _, tc := range []struct {
+		name, process, stored, refusal string
+	}{
+		{"saved for this server", "shared-process", "shared", ""},
+		{"saved for another server", "shared-process", "its-own", "already connected as node"},
+		{"never reached before", "shared-process", "", "already connected as node"},
+		{"saved for the panel itself", global.PanelInstance, "shared", "this panel itself"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			process = tc.process
+			second := reconcileTestNode(t, srv, tc.name, "all", nil)
+			second.Guid = tc.stored
+			patch, err := (&NodeService{}).Probe(t.Context(), second)
+			if (err != nil) != (tc.refusal != "") || !strings.Contains(patch.LastError, tc.refusal) {
+				t.Fatalf("heartbeat = %v, want refusal %q", err, tc.refusal)
+			}
+			if learned := patch.Guid != "" || patch.Telemetry != nil; learned != (err == nil) {
+				t.Fatalf("the refused answer left guid %q and telemetry %v", patch.Guid, patch.Telemetry)
+			}
+		})
+	}
+}
+
 func TestHeartbeatsGoOnAfterTheClockIsSetBack(t *testing.T) {
 	setupConflictDB(t)
 	db := database.GetDB()

@@ -1938,12 +1938,8 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		return patch, errors.New(patch.LastError)
 	}
 
-	// Before anything is learned from the answer: it says nothing about the server this entry is for.
 	patch.instance = resp.Header.Get(wirecodec.InstanceHeader)
-	if err := nodeInstances.refuseOlderEntry(n.Id, patch.instance, time.Now()); err != nil {
-		patch.LastError = err.Error()
-		return patch, err
-	}
+	answered := patch
 
 	var (
 		sample             *model.NodeTelemetry
@@ -2054,6 +2050,11 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		xrayError = o.Xray.ErrorMsg
 		panelVersion = o.PanelVersion
 		panelGuid = o.PanelGuid
+	}
+	// Before anything is learned from the answer: it says nothing about the server this entry is for.
+	if err := nodeInstances.admitHeartbeat(n, patch.instance, panelGuid, time.Now()); err != nil {
+		answered.LastError = err.Error()
+		return answered, err
 	}
 	patch.UnavailableMetrics = unavailableMetrics
 	patch.Telemetry = sample

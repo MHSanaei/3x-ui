@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
@@ -56,10 +58,17 @@ func (r *nodeInstanceRegistry) forget(nodeID int) {
 	delete(r.seen, nodeID)
 }
 
-// refuseOlderEntry rejects a server that is this panel, or that an older entry already holds. Of two
-// saved entries for one server the older keeps it: they would import each other's inbounds and usage.
-func (r *nodeInstanceRegistry) refuseOlderEntry(nodeID int, instance string, now time.Time) error {
-	return r.refuse(instance, now, func(other int) bool { return nodeID <= 0 || other < nodeID })
+var warnedDuplicateNodes sync.Map
+
+// admitHeartbeat rejects a server that is this panel, or one an older entry holds and n has not used before:
+// its address leads elsewhere now. Two entries saved for one server before that was refused both go on.
+func (r *nodeInstanceRegistry) admitHeartbeat(n *model.Node, instance, guid string, now time.Time) error {
+	conflict := r.refuse(instance, now, func(other int) bool { return n.Id <= 0 || other < n.Id })
+	if conflict == nil || errors.Is(conflict, ErrNodeIsThisPanel) || guid == "" || guid != n.Guid {
+		return conflict
+	}
+	warnNodeOnce(&warnedDuplicateNodes, n, conflict)
+	return nil
 }
 
 // refuseAnyEntry rejects a server that is this panel or that any other entry holds: a save or a switch
@@ -83,6 +92,13 @@ func (r *nodeInstanceRegistry) refuse(instance string, now time.Time, wins func(
 		}
 	}
 	return nil
+}
+
+// warnNodeOnce logs a conflict of a running node when it is new to seen, so a standing one is logged once.
+func warnNodeOnce(seen *sync.Map, n *model.Node, conflict error) {
+	if last, _ := seen.Swap(n.Id, conflict.Error()); last != conflict.Error() {
+		logger.Warningf("node %d (%s): %v; remove one of the entries", n.Id, n.Name, conflict)
+	}
 }
 
 // nodeConflict says why the server that answered patch may not be used through n. A node too old to
