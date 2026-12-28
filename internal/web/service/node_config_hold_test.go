@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -25,6 +27,14 @@ func (n *inboundNode) snapshot(stats map[string]xray.ClientTraffic) *runtime.Tra
 		snap.Inbounds = append(snap.Inbounds, ib)
 	}
 	slices.SortFunc(snap.Inbounds, func(a, b *model.Inbound) int { return a.Id - b.Id })
+	// A node names the state of its config, and the panel skips what it merged before under the same name.
+	config := make([]model.Inbound, len(snap.Inbounds))
+	for i, ib := range snap.Inbounds {
+		config[i] = *ib
+		config[i].Up, config[i].Down, config[i].ClientStats = 0, 0, nil
+	}
+	named, _ := json.Marshal(config)
+	snap.StructuralRevision = fmt.Sprintf("%x", sha256.Sum256(named))
 	return snap
 }
 

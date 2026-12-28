@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -18,6 +20,7 @@ import (
 // endpoint, which covers the Node1 -> Node2 -> Node3 case.
 func (s *NodeService) LocalDescendants() ([]model.NodeSummary, error) {
 	selfGuid, _ := (&SettingService{}).GetPanelGuid()
+	self := model.ServerRef{Guid: selfGuid, Instance: global.PanelInstance}
 	db := database.GetDB()
 	var nodes []*model.Node
 	if err := db.Model(model.Node{}).Order("id asc").Find(&nodes).Error; err != nil {
@@ -30,9 +33,9 @@ func (s *NodeService) LocalDescendants() ([]model.NodeSummary, error) {
 		if n.Guid == "" {
 			continue
 		}
-		var below []string
+		var below []model.ServerRef
 		if n.Enable {
-			below = serversBelow(nodeDescendantsCache[n.Id], selfGuid)
+			below = serversBelow(nodeDescendantsCache[n.Id], self)
 		}
 		out = append(out, model.NodeSummary{
 			Guid:          n.Guid,
@@ -51,6 +54,7 @@ func (s *NodeService) LocalDescendants() ([]model.NodeSummary, error) {
 			BasePath:      n.BasePath,
 			Enabled:       &n.Enable,
 			Telemetry:     liveNodeTelemetry(n, time.Now()),
+			Instance:      nodeInstances.current(n.Id, time.Now()),
 			Below:         below,
 		})
 	}
@@ -72,7 +76,7 @@ func warnOnLinkConflict(n *model.Node, below []model.NodeSummary) {
 		warnedNodeLinks.Delete(n.Id)
 		return
 	}
-	conflict, err := nodeLinkConflict(n, n.Guid, below)
+	conflict, err := nodeLinkConflict(n, model.ServerRef{Guid: n.Guid, Instance: nodeInstances.current(n.Id, time.Now())}, below)
 	if err != nil {
 		return
 	}
@@ -136,6 +140,11 @@ func unavailableDescendant(summary model.NodeSummary) model.NodeSummary {
 	summary.Telemetry = nil
 	summary.XrayState = ""
 	summary.XrayError = ""
+	summary.Instance = ""
+	summary.Below = slices.Clone(summary.Below)
+	for i := range summary.Below {
+		summary.Below[i].Instance = ""
+	}
 	return summary
 }
 

@@ -1065,8 +1065,21 @@ type NodeSummary struct {
 	Enabled   *bool          `json:"enabled,omitempty"`
 	BasePath  string         `json:"basePath,omitempty"`
 	Telemetry *NodeTelemetry `json:"telemetry,omitempty"`
-	// Below lists the GUIDs of the enabled servers under this node, however many levels down.
-	Below []string `json:"below,omitempty"`
+	// Instance is the process that answers as this node now, empty while that is not known.
+	Instance string `json:"instance,omitempty"`
+	// Below lists the enabled servers under this node, however many levels down.
+	Below []ServerRef `json:"below,omitempty"`
+}
+
+// ServerRef names a server in a chain of nodes. A server installed from a copy of another has the same
+// GUID, so two are the same one only when their processes do not say otherwise.
+type ServerRef struct {
+	Guid     string `json:"guid"`
+	Instance string `json:"instance,omitempty"`
+}
+
+func (r ServerRef) Same(other ServerRef) bool {
+	return r.Guid == other.Guid && (r.Instance == "" || other.Instance == "" || r.Instance == other.Instance)
 }
 
 type ClientReverse struct {

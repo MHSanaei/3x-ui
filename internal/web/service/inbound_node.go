@@ -1968,7 +1968,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if _, kept := paired[c.Id]; kept {
 				continue
 			}
-			if !selection.manages(&nodeRow, c.Tag, c.OriginNodeGuid) {
+			if !selection.manages(&nodeRow, c.Tag, c.OriginNodeGuid) || snap.HeldBackOrigin != "" && c.OriginNodeGuid == snap.HeldBackOrigin {
 				continue
 			}
 			// This drops the central inbound and its unreported clients' history, so say

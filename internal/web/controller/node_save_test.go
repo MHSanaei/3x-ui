@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -177,6 +178,9 @@ func TestAddNodeRefusesAPanelThatHasThisOneAsItsNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	started := global.PanelStarted
+	t.Cleanup(func() { global.PanelStarted = started })
+	global.PanelStarted = time.Now().Add(-time.Hour)
 	on, off := true, false
 	for _, tc := range []struct {
 		name  string
@@ -187,9 +191,12 @@ func TestAddNodeRefusesAPanelThatHasThisOneAsItsNode(t *testing.T) {
 		{"enabled there", "other", model.NodeSummary{Guid: own, Enabled: &on}, false},
 		{"reported by an older build", "older", model.NodeSummary{Guid: own}, false},
 		{"switched off there", "paused", model.NodeSummary{Guid: own, Enabled: &off}, true},
-		{"below one of its nodes", "ring", model.NodeSummary{Guid: "middle", Enabled: &on, Below: []string{"fourth", own}}, false},
-		{"below a node switched off there", "open ring", model.NodeSummary{Guid: "middle", Enabled: &off, Below: []string{own}}, true},
+		{"below one of its nodes", "ring", model.NodeSummary{Guid: "middle", Enabled: &on, Below: []model.ServerRef{{Guid: "fourth"}, {Guid: own}}}, false},
+		{"below a node switched off there", "open ring", model.NodeSummary{Guid: "middle", Enabled: &off, Below: []model.ServerRef{{Guid: own}}}, true},
 		{"another panel is its node", "chain", model.NodeSummary{Guid: "third", Enabled: &on}, true},
+		{"a clone of this panel is its node", "over a clone", model.NodeSummary{Guid: own, Instance: "clone", Enabled: &on}, true},
+		{"this panel beside a clone of it", "over both", model.NodeSummary{Guid: own, Instance: "clone", Enabled: &on, Below: []model.ServerRef{{Guid: own, Instance: global.PanelInstance}}}, false},
+		{"a clone that has this panel as its node", own, model.NodeSummary{Guid: own, Instance: global.PanelInstance, Enabled: &on}, false},
 		{"a clone that has this panel's GUID itself", own, model.NodeSummary{Guid: own, Enabled: &on}, true},
 	} {
 		host, port := nodeOwnerStub(t, "owner "+tc.name, tc.guid, tc.below)
@@ -209,7 +216,7 @@ func TestAddNodeRefusesAServerReachedOnASecondWay(t *testing.T) {
 	svc := &service.NodeService{}
 	t.Cleanup(func() { svc.PruneNodeDescendants(nil) })
 	on, off := true, false
-	host, port := nodeOwnerStub(t, "middle", "middle-guid", model.NodeSummary{Guid: "leaf", Enabled: &on, Below: []string{"deep"}}, model.NodeSummary{Guid: "idle", Enabled: &off})
+	host, port := nodeOwnerStub(t, "middle", "middle-guid", model.NodeSummary{Guid: "leaf", Enabled: &on, Below: []model.ServerRef{{Guid: "deep"}}}, model.NodeSummary{Guid: "idle", Enabled: &off})
 	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "middle", "address": host, "port": port}); !ok {
 		t.Fatalf("add: %s", msg)
 	}

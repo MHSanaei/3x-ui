@@ -1257,7 +1257,10 @@ func NodeSummaryListToProto(list []model.NodeSummary) *nodepb.NodeSummaryList {
 			XrayError:     n.XrayError,
 			BasePath:      n.BasePath,
 			Telemetry:     NodeTelemetryToProto(n.Telemetry),
-			Below:         n.Below,
+			Instance:      n.Instance,
+		}
+		for _, server := range n.Below {
+			item.Below = append(item.Below, &nodepb.ServerRef{Guid: server.Guid, Instance: server.Instance})
 		}
 		if n.Enabled != nil {
 			v := *n.Enabled
@@ -1293,7 +1296,10 @@ func NodeSummaryListFromProto(pb *nodepb.NodeSummaryList) []model.NodeSummary {
 			XrayError:     n.XrayError,
 			BasePath:      n.BasePath,
 			Telemetry:     NodeTelemetryFromProto(n.Telemetry),
-			Below:         n.Below,
+			Instance:      n.Instance,
+		}
+		for _, server := range n.Below {
+			item.Below = append(item.Below, model.ServerRef{Guid: server.GetGuid(), Instance: server.GetInstance()})
 		}
 		if n.Enabled != nil {
 			v := *n.Enabled

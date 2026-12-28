@@ -780,25 +780,13 @@ func (s nodeSelection) manages(n *model.Node, tag, origin string) bool {
 // guessing would merge one inbound's clients into the other's row.
 var ErrAmbiguousNodeRename = errors.New("several inbounds outside the node's selection hold the port of a selected inbound it no longer reports")
 
-// dropOwnInbounds takes out the inbounds this panel serves itself, which a node reports when it has this
-// panel among its own nodes: importing them would feed their usage back into itself.
-func dropOwnInbounds(n *model.Node, snap *runtime.TrafficSnapshot) error {
-	own, err := (&SettingService{}).GetPanelGuid()
-	// A cloned node carries this panel's GUID on inbounds of its own.
-	if err != nil || own == "" || n.Guid == "" || n.Guid == own {
-		return err
-	}
-	snap.Inbounds = slices.DeleteFunc(snap.Inbounds, func(ib *model.Inbound) bool { return ib != nil && ib.OriginNodeGuid == own })
-	return nil
-}
-
 // ScopeNodeSnapshot leaves a "selected" node's snapshot with what the master manages there. The
 // stored rows say what the node serves under another tag: the runtime forgets it on a restart.
 func ScopeNodeSnapshot(ctx context.Context, n *model.Node, snap *runtime.TrafficSnapshot) error {
 	if n == nil || snap == nil {
 		return nil
 	}
-	if err := dropOwnInbounds(n, snap); err != nil {
+	if err := holdBackOwnInbounds(n, snap); err != nil {
 		return err
 	}
 	if n.InboundSyncMode != "selected" {

@@ -489,7 +489,7 @@ func TestNodePBRemainingContractsParity(t *testing.T) {
 				SampledAt: 1700000000000, SampleAgeMillis: &age, ResourceScope: "host",
 				CpuPct: &cpu, PhysicalCores: &cores, MemUsedBytes: &memUsed, MemTotalBytes: &memTotal, UptimeSecs: &uptime,
 			},
-			Below: []string{"grandchild-1", "grandchild-2"},
+			Instance: "process-1", Below: []model.ServerRef{{Guid: "grandchild-1", Instance: "process-2"}, {Guid: "grandchild-2"}},
 		},
 	}
 	if got := NodeSummaryListFromProto(roundTripEnvelope(t, &nodepb.Envelope{

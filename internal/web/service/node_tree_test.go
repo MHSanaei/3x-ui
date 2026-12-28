@@ -119,10 +119,10 @@ func TestLocalDescendantsNameTheServersFurtherDown(t *testing.T) {
 	}
 	off := false
 	below := []model.NodeSummary{
-		{Guid: "third", Below: []string{"fourth", self}},
-		{Guid: "idle", Enabled: &off, Below: []string{"under-idle"}},
-		{Guid: self, Below: []string{"removed-long-ago"}},
-		{Guid: "fourth"},
+		{Guid: "third", Instance: "third-1", Below: []model.ServerRef{{Guid: "fourth"}, {Guid: "fifth"}, {Guid: self}, {Guid: self, Instance: "clone-1"}}},
+		{Guid: "idle", Enabled: &off, Below: []model.ServerRef{{Guid: "under-idle"}}},
+		{Guid: self, Below: []model.ServerRef{{Guid: "removed-long-ago"}}},
+		{Guid: "fourth", Instance: "fourth-1", Below: []model.ServerRef{{Guid: "fifth", Instance: "fifth-1"}}},
 	}
 	nodeDescendantsMu.Lock()
 	for id, enabled := range map[int]bool{1: true, 2: false} {
@@ -132,7 +132,13 @@ func TestLocalDescendantsNameTheServersFurtherDown(t *testing.T) {
 		}
 	}
 	nodeDescendantsMu.Unlock()
-	t.Cleanup(func() { (&NodeService{}).PruneNodeDescendants(nil) })
+	nodeInstances.record(1, "node-1", time.Now())
+	nodeInstances.record(2, "node-2", time.Now().Add(-nodeInstanceTTL))
+	t.Cleanup(func() {
+		(&NodeService{}).PruneNodeDescendants(nil)
+		nodeInstances.forget(1)
+		nodeInstances.forget(2)
+	})
 	if err := database.GetDB().Model(&model.Node{}).Where("id = 2").Update("enable", false).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +146,12 @@ func TestLocalDescendantsNameTheServersFurtherDown(t *testing.T) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("%d summaries, %v", len(got), err)
 	}
-	if !slices.Equal(got[0].Below, []string{"third", "fourth"}) || got[1].Below != nil {
-		t.Fatalf("below the running node %v, below the one switched off %v; want [third fourth] and none", got[0].Below, got[1].Below)
+	// A clone of this panel is a server of its own; an entry of unknown process with its GUID may be the panel.
+	want := []model.ServerRef{{Guid: "third", Instance: "third-1"}, {Guid: "fourth", Instance: "fourth-1"}, {Guid: "fifth", Instance: "fifth-1"}, {Guid: self, Instance: "clone-1"}}
+	if !slices.Equal(got[0].Below, want) || got[1].Below != nil {
+		t.Fatalf("below the running node %v, below the one switched off %v; want %v and none", got[0].Below, got[1].Below, want)
+	}
+	if got[0].Instance != "node-1" || got[1].Instance != "" {
+		t.Fatalf("processes of the nodes %q and %q, want node-1 and none", got[0].Instance, got[1].Instance)
 	}
 }

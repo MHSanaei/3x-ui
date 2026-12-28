@@ -197,7 +197,7 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 	}
 	aliases := append([]string(nil), snap.ManagedAliases...)
 	slices.Sort(aliases)
-	for _, v := range []any{snap.StructuralRevision, node.Guid, node.InboundSyncMode, node.InboundTags, selfKey, ids, aliases, structural, mode, memberships, clients} {
+	for _, v := range []any{snap.StructuralRevision, node.Guid, node.InboundSyncMode, node.InboundTags, selfKey, ids, aliases, snap.HeldBackOrigin, structural, mode, memberships, clients} {
 		if err := enc.Encode(v); err != nil {
 			return "", nil, false, err
 		}

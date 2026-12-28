@@ -52,6 +52,16 @@ func (r *nodeInstanceRegistry) record(nodeID int, instance string, now time.Time
 	r.seen[nodeID] = nodeInstance{id: instance, at: now}
 }
 
+// current is the process that answers for the node, or empty when it has not lately.
+func (r *nodeInstanceRegistry) current(nodeID int, now time.Time) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if seen := r.seen[nodeID]; now.Sub(seen.at) < nodeInstanceTTL {
+		return seen.id
+	}
+	return ""
+}
+
 func (r *nodeInstanceRegistry) forget(nodeID int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -117,68 +127,142 @@ func (s *NodeService) nodeConflict(ctx context.Context, n *model.Node, patch Hea
 	if err != nil {
 		return nil
 	}
-	conflict, err := nodeLinkConflict(n, patch.Guid, below)
+	conflict, err := nodeLinkConflict(n, model.ServerRef{Guid: patch.Guid, Instance: patch.instance}, below)
 	if err != nil {
 		return err
 	}
 	return conflict
 }
 
-// nodeLinkConflict says why the panel guid, with the servers below it, may not be n next to this panel's
+// nodeLinkConflict says why the server panel, with the servers below it, may not be n next to this panel's
 // other nodes: a server reached over two ways has its clients counted twice, and in a ring without end.
-func nodeLinkConflict(n *model.Node, guid string, below []model.NodeSummary) (conflict, err error) {
-	if managesThisPanel(guid, below) {
+func nodeLinkConflict(n *model.Node, panel model.ServerRef, below []model.NodeSummary) (conflict, err error) {
+	own, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return nil, err
+	}
+	brought := serversBelow(below, panel)
+	// A clone that is n itself shares this GUID with what may be this panel below it.
+	if match := matchThisPanel(brought, own); match == isThisPanel || match == mayBeThisPanel && panel.Guid != own {
 		return ErrNodeManagesThisPanel, nil
 	}
 	var others []model.Node
 	if err := database.GetDB().Select("id", "name", "guid").Where("enable = ? AND id <> ?", true, n.Id).Order("id").Find(&others).Error; err != nil {
 		return nil, err
 	}
-	brought := serversBelow(below, guid)
 	twice := func(format string, args ...any) error {
 		return &NodeConflictError{fmt.Sprintf(format, args...) + "; a client there would be counted twice"}
 	}
 	nodeDescendantsMu.RLock()
 	defer nodeDescendantsMu.RUnlock()
 	for _, other := range others {
-		if other.Guid != "" && slices.Contains(brought, other.Guid) {
+		server := model.ServerRef{Guid: other.Guid, Instance: nodeInstances.current(other.Id, time.Now())}
+		if other.Guid != "" && slices.ContainsFunc(brought, server.Same) {
 			return twice("that panel already has node %d (%s) below it", other.Id, other.Name), nil
 		}
-		held := serversBelow(nodeDescendantsCache[other.Id], other.Guid)
-		if guid != "" && slices.Contains(held, guid) {
+		held := serversBelow(nodeDescendantsCache[other.Id], server)
+		if panel.Guid != "" && slices.ContainsFunc(held, panel.Same) {
 			return twice("node %d (%s) already has that server below it", other.Id, other.Name), nil
 		}
-		if slices.ContainsFunc(brought, func(server string) bool { return slices.Contains(held, server) }) {
+		if slices.ContainsFunc(brought, func(server model.ServerRef) bool { return slices.ContainsFunc(held, server.Same) }) {
 			return twice("that panel and node %d (%s) have a server in common below them", other.Id, other.Name), nil
 		}
 	}
 	return nil, nil
 }
 
-// serversBelow lists the GUIDs of the enabled servers in below and under them. What is reported under the
-// panel at itself is left out: in a ring it would come around for as long as the ring stands.
-func serversBelow(below []model.NodeSummary, itself string) []string {
-	var guids []string
-	seen := map[string]bool{"": true, itself: true}
-	for _, node := range below {
-		if node.Guid == itself || node.Enabled != nil && !*node.Enabled {
-			continue
+// serversBelow lists the enabled servers in below and under them. What is reported under the panel at itself
+// is left out: in a ring it would come around for as long as the ring stands.
+func serversBelow(below []model.NodeSummary, itself model.ServerRef) []model.ServerRef {
+	var servers []model.ServerRef
+	add := func(server model.ServerRef) {
+		if server.Guid == "" || itself.Same(server) {
+			return
 		}
-		for _, guid := range append([]string{node.Guid}, node.Below...) {
-			if !seen[guid] {
-				seen[guid] = true
-				guids = append(guids, guid)
-			}
+		if at := slices.IndexFunc(servers, server.Same); at < 0 {
+			servers = append(servers, server)
+		} else if servers[at].Instance == "" {
+			servers[at] = server
 		}
 	}
-	return guids
+	reached := make([]model.NodeSummary, 0, len(below))
+	for _, node := range below {
+		server := model.ServerRef{Guid: node.Guid, Instance: node.Instance}
+		if !itself.Same(server) && (node.Enabled == nil || *node.Enabled) {
+			add(server)
+			reached = append(reached, node)
+		}
+	}
+	for _, node := range reached {
+		for _, server := range node.Below {
+			add(server)
+		}
+	}
+	return servers
 }
 
-// managesThisPanel reports that the panel guid has this one below it, at any depth.
-func managesThisPanel(guid string, below []model.NodeSummary) bool {
-	own, err := (&SettingService{}).GetPanelGuid()
-	if err != nil || own == "" || guid == own {
-		return false
+// panelMatch says whether servers with this panel's GUID are listed, and are all clones of it or it is among them.
+type panelMatch int
+
+const (
+	thisPanelNotListed panelMatch = iota
+	clonesOfThisPanel
+	mayBeThisPanel
+	isThisPanel
+)
+
+// ownInstanceSettled is how long after a start other panels can still name this panel's process before it.
+const ownInstanceSettled = 2 * nodeInstanceTTL
+
+func matchThisPanel(servers []model.ServerRef, own string) panelMatch {
+	match := thisPanelNotListed
+	for _, server := range servers {
+		switch {
+		case own == "" || server.Guid != own:
+		case server.Instance == global.PanelInstance:
+			return isThisPanel
+		case server.Instance == "" || time.Since(global.PanelStarted) < ownInstanceSettled:
+			match = mayBeThisPanel
+		default:
+			match = max(match, clonesOfThisPanel)
+		}
 	}
-	return slices.Contains(serversBelow(below, guid), own)
+	return match
+}
+
+// holdBackOwnInbounds takes out this panel's own inbounds, which a node with this panel below it reports: their
+// usage would come back as new. If they may be those of a clone, only what is here too is taken out.
+func holdBackOwnInbounds(n *model.Node, snap *runtime.TrafficSnapshot) error {
+	own, err := (&SettingService{}).GetPanelGuid()
+	// A cloned node carries this panel's GUID on inbounds of its own.
+	if err != nil || own == "" || n.Guid == "" || n.Guid == own ||
+		!slices.ContainsFunc(snap.Inbounds, func(ib *model.Inbound) bool { return ib != nil && ib.OriginNodeGuid == own }) {
+		return err
+	}
+	nodeDescendantsMu.RLock()
+	match := matchThisPanel(serversBelow(nodeDescendantsCache[n.Id], model.ServerRef{Guid: n.Guid}), own)
+	nodeDescendantsMu.RUnlock()
+	if match == clonesOfThisPanel {
+		return nil
+	}
+	var local []model.Inbound
+	if match != isThisPanel {
+		if err := database.GetDB().Where("node_id IS NULL").Find(&local).Error; err != nil {
+			return err
+		}
+	}
+	snap.Inbounds = slices.DeleteFunc(slices.Clone(snap.Inbounds), func(ib *model.Inbound) bool {
+		if ib == nil || ib.OriginNodeGuid != own {
+			return false
+		}
+		if match == isThisPanel {
+			return true
+		}
+		here := slices.ContainsFunc(local, func(mine model.Inbound) bool { return sharesInboundIdentity(&mine, ib) })
+		if here {
+			snap.HeldBackOrigin = own
+		}
+		return here
+	})
+	return nil
 }

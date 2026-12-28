@@ -198,6 +198,10 @@ func TestScopeDropsThisPanelsOwnInbounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	nodeDescendantsMu.Lock()
+	nodeDescendantsCache[1] = []model.NodeSummary{{Guid: own, Instance: global.PanelInstance}}
+	nodeDescendantsMu.Unlock()
+	t.Cleanup(func() { (&NodeService{}).PruneNodeDescendants(nil) })
 	for _, tc := range []struct {
 		name, guid, mode string
 		want             []string

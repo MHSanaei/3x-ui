@@ -466,7 +466,13 @@ message NodeSummary {
   optional bool enabled = 14;
   string base_path = 15;
   optional NodeTelemetry telemetry = 16;
-  repeated string below = 17;
+  repeated ServerRef below = 17;
+  string instance = 18;
+}
+
+message ServerRef {
+  string guid = 1;
+  string instance = 2;
 }
 
 message NodeSummaryList {

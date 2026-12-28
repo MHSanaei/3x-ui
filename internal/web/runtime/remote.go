@@ -1748,6 +1748,8 @@ type TrafficSnapshot struct {
 	Inbounds           []*model.Inbound
 	OnlineEmails       []string
 	ManagedAliases     []string
+	// HeldBackOrigin names the server some inbounds were left out of, so what the panel has of it stays.
+	HeldBackOrigin string
 	// OnlineTree is the node's GUID-keyed online subtree (its own clients under
 	// its panelGuid plus every descendant under theirs). Preferred over the flat
 	// OnlineEmails so the master can attribute deeply nested clients to the real
