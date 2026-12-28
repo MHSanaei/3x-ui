@@ -226,6 +226,7 @@ func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.Inbou
 		ShareAddrStrategy:     shareAddrStrategy,
 		ShareAddr:             ib.ShareAddr,
 		DisableFlow:           ib.DisableFlow,
+		TrafficResetZone:      ib.TrafficResetZone,
 		PreserveClientTraffic: &preserve,
 	}
 	if ib.TrafficReset != "" {
@@ -235,9 +236,6 @@ func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.Inbou
 	if ib.TrafficResetDay > 0 {
 		v := int32(ib.TrafficResetDay)
 		req.TrafficResetDay = &v
-	}
-	if ib.HasTrafficResetSchedule() {
-		req.TrafficResetZone = ib.TrafficResetZone
 	}
 	return req
 }
