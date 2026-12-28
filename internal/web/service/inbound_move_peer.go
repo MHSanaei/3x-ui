@@ -127,11 +127,7 @@ func ServeInboundMovePeer(ctx context.Context, mode string, req runtime.InboundM
 		echo.Step, echo.RequestDigest = req.Step, req.RequestDigest
 		return echo, CheckInboundMoveParticipant(ctx, p, payload, req.RequestDigest)
 	case MovePeerReserve:
-		if req.KeepDisabled {
-			receipt, err = ReserveInboundMoveParticipant(ctx, p)
-		} else {
-			receipt, err = inboundmove.ReserveParticipant(ctx, db, p)
-		}
+		receipt, err = ReserveInboundMoveParticipant(ctx, p)
 	case MovePeerApply:
 		receipt, action, err = ApplyInboundMoveParticipant(ctx, intent, payload, req.RecoverRuntime)
 	case MovePeerStatus:
