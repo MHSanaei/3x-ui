@@ -12,8 +12,8 @@ import (
 
 const configSequenceName = "node_config_sequence"
 
-// configDataSetting names the data of this database. Every restore gives it another name.
-const configDataSetting = "configDataId"
+// ConfigDataSetting names the data of this database. Every restore gives it another name.
+const ConfigDataSetting = "configDataId"
 
 // configRun is the time since this process opened its database, and the name of the data in it.
 type configRun struct {
@@ -64,7 +64,7 @@ func beginConfigRun(tx *gorm.DB) {
 
 func configDataName(tx *gorm.DB) (string, error) {
 	var stored model.Setting
-	err := tx.Where("key = ?", configDataSetting).Limit(1).Find(&stored).Error
+	err := tx.Where("key = ?", ConfigDataSetting).Limit(1).Find(&stored).Error
 	return stored.Value, err
 }
 
@@ -76,7 +76,7 @@ func nameConfigData(tx *gorm.DB) error {
 	}
 	if name == "" {
 		name = uuid.NewString()
-		if err := tx.Create(&model.Setting{Key: configDataSetting, Value: name}).Error; err != nil {
+		if err := tx.Create(&model.Setting{Key: ConfigDataSetting, Value: name}).Error; err != nil {
 			return err
 		}
 	}
@@ -88,7 +88,7 @@ func nameConfigData(tx *gorm.DB) error {
 
 // RenameConfigData marks this data as restored, also for a master that asks only after the next restart.
 func RenameConfigData(tx *gorm.DB) error {
-	if err := tx.Where("key = ?", configDataSetting).Delete(&model.Setting{}).Error; err != nil {
+	if err := tx.Where("key = ?", ConfigDataSetting).Delete(&model.Setting{}).Error; err != nil {
 		return err
 	}
 	return nameConfigData(tx)

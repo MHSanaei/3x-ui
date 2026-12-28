@@ -478,10 +478,19 @@ func getEnv(key, fallback string) string {
 	return val
 }
 
+// settingsNobodyChose are kept by a reset: what nodes and masters know this panel by, and how far its own
+// bookkeeping has come. None has a default to go back to.
+var settingsNobodyChose = []string{
+	"panelGuid",
+	settingNodeMtlsCaCert, settingNodeMtlsCaKey, settingNodeMtlsClientCert, settingNodeMtlsClientKey,
+	settingNodeMtlsClientPin, settingNodeMtlsClientCA,
+	database.ConfigDataSetting, resetZoneSetting, resetsRunSetting, resetsOwedSetting,
+}
+
 func (s *SettingService) ResetSettings() error {
 	db := database.GetDB()
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("1 = 1").Delete(model.Setting{}).Error; err != nil {
+		if err := tx.Where("key NOT IN ?", settingsNobodyChose).Delete(model.Setting{}).Error; err != nil {
 			return err
 		}
 		paths := []model.Setting{
