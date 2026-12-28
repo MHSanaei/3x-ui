@@ -311,7 +311,7 @@
     },
     "inbounds": {
       "tsubasa": {
-        "warning": "Požiadavky na server: Linux, rozhranie TUN a dôveryhodný spustiteľný súbor Tsubasa. Kompatibilní klienti sa môžu pripojiť z Windowsu, macOS alebo iných podporovaných systémov. Podporuje sa jedno prichádzajúce pripojenie na serveri panela; vzdialené uzly nie sú podporované. Zapnutie tunela môže zmeniť smerovanie a NAT servera.",
+        "warning": "Požiadavky na server: Linux, rozhranie TUN a dôveryhodný spustiteľný súbor Tsubasa. Kompatibilní klienti sa môžu pripojiť z Windowsu, macOS alebo iných podporovaných systémov. V režime proxy nie je TUN na strane klienta potrebný. Podporuje sa jedno prichádzajúce pripojenie na serveri panela; vzdialené uzly nie sú podporované. Zapnutie tunela môže zmeniť smerovanie a NAT servera.",
         "limits": "Meranie prenosu dát, kvóty, obmedzenia IP, pravidelné vynulovanie ani platnosť od prvého použitia nie sú podporované.",
         "tunnelAddress": "Súkromná adresa IPv4 tunela (/16 až /30)",
         "fixedAddress": "Jedinečná adresa IPv4 klienta v tejto podsieti",

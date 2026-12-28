@@ -311,7 +311,7 @@
     },
     "inbounds": {
       "tsubasa": {
-        "warning": "伺服器端需求：Linux、TUN 介面及受信任的 Tsubasa 執行檔。支援此協定的 Windows、macOS 等用戶端均可連線。面板所在伺服器支援一個入站，暫不支援遠端節點。啟用通道可能變更伺服器路由和 NAT。",
+        "warning": "伺服器端需求：Linux、TUN 介面及受信任的 Tsubasa 執行檔。支援此協定的 Windows、macOS 等用戶端均可連線。用戶端使用代理模式時無須啟用 TUN。面板所在伺服器支援一個入站，暫不支援遠端節點。啟用通道可能變更伺服器路由和 NAT。",
         "limits": "不支援流量統計、流量配額、IP 數量限制、定期重設和首次使用後開始計時。",
         "tunnelAddress": "通道私有 IPv4（/16 至 /30）",
         "fixedAddress": "子網路內唯一的用戶端 IPv4",

@@ -311,7 +311,7 @@
     },
     "inbounds": {
       "tsubasa": {
-        "warning": "Server requirements: Linux, a TUN interface and a trusted Tsubasa executable. Compatible clients can connect from Windows, macOS or other supported systems. One inbound on the panel server is supported; remote nodes are not supported. Enabling the tunnel may change server routes and NAT.",
+        "warning": "Server requirements: Linux, a TUN interface and a trusted Tsubasa executable. Compatible clients can connect from Windows, macOS or other supported systems. Client-side TUN is not required in proxy mode. One inbound on the panel server is supported; remote nodes are not supported. Enabling the tunnel may change server routes and NAT.",
         "limits": "Traffic accounting, quotas, IP limits, recurring resets and expiry from first use are unavailable.",
         "tunnelAddress": "Private tunnel IPv4 (/16 to /30)",
         "fixedAddress": "Unique client IPv4 in this subnet",

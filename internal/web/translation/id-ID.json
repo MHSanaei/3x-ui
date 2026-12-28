@@ -311,7 +311,7 @@
     },
     "inbounds": {
       "tsubasa": {
-        "warning": "Persyaratan server: Linux, antarmuka TUN, dan berkas biner Tsubasa tepercaya. Klien yang kompatibel dapat terhubung dari Windows, macOS, atau sistem lain yang didukung. Satu inbound pada server panel didukung; node jarak jauh tidak didukung. Mengaktifkan terowongan dapat mengubah rute dan NAT server.",
+        "warning": "Persyaratan server: Linux, antarmuka TUN, dan berkas biner Tsubasa tepercaya. Klien yang kompatibel dapat terhubung dari Windows, macOS, atau sistem lain yang didukung. TUN di sisi klien tidak diperlukan dalam mode proksi. Satu inbound pada server panel didukung; node jarak jauh tidak didukung. Mengaktifkan terowongan dapat mengubah rute dan NAT server.",
         "limits": "Penghitungan trafik, kuota, batas IP, pengaturan ulang berkala, dan masa berlaku sejak pemakaian pertama tidak didukung.",
         "tunnelAddress": "IPv4 privat terowongan (/16 hingga /30)",
         "fixedAddress": "IPv4 klien yang unik di subnet ini",

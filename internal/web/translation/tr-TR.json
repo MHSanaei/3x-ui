@@ -311,7 +311,7 @@
     },
     "inbounds": {
       "tsubasa": {
-        "warning": "Sunucu gereksinimleri: Linux, TUN arayüzü ve güvenilir bir Tsubasa yürütülebilir dosyası. Uyumlu istemciler Windows, macOS veya diğer desteklenen sistemlerden bağlanabilir. Panel sunucusunda bir gelen bağlantı desteklenir; uzak düğümler desteklenmez. Tüneli etkinleştirmek sunucunun yönlendirme ve NAT ayarlarını değiştirebilir.",
+        "warning": "Sunucu gereksinimleri: Linux, TUN arayüzü ve güvenilir bir Tsubasa yürütülebilir dosyası. Uyumlu istemciler Windows, macOS veya diğer desteklenen sistemlerden bağlanabilir. Proxy modunda istemci tarafında TUN gerekmez. Panel sunucusunda bir gelen bağlantı desteklenir; uzak düğümler desteklenmez. Tüneli etkinleştirmek sunucunun yönlendirme ve NAT ayarlarını değiştirebilir.",
         "limits": "Trafik ölçümü, kotalar, IP sınırları, düzenli sıfırlama ve ilk kullanımda başlayan süre desteklenmez.",
         "tunnelAddress": "Tünelin özel IPv4 adresi (/16 ile /30 arası)",
         "fixedAddress": "Bu alt ağdaki benzersiz istemci IPv4 adresi",

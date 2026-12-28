@@ -311,7 +311,7 @@
     },
     "inbounds": {
       "tsubasa": {
-        "warning": "Requisitos do servidor: Linux, uma interface TUN e um executável Tsubasa confiável. Clientes compatíveis podem se conectar pelo Windows, macOS ou outros sistemas suportados. Uma entrada no servidor do painel é permitida; nós remotos não são suportados. Ativar o túnel pode alterar as rotas e o NAT do servidor.",
+        "warning": "Requisitos do servidor: Linux, uma interface TUN e um executável Tsubasa confiável. Clientes compatíveis podem se conectar pelo Windows, macOS ou outros sistemas suportados. No modo proxy, não é necessário ativar TUN no cliente. Uma entrada no servidor do painel é permitida; nós remotos não são suportados. Ativar o túnel pode alterar as rotas e o NAT do servidor.",
         "limits": "Não há suporte para medição de tráfego, cotas, limites de IP, redefinições periódicas ou validade a partir do primeiro uso.",
         "tunnelAddress": "IPv4 privado do túnel (/16 a /30)",
         "fixedAddress": "IPv4 exclusivo do cliente nesta sub-rede",
