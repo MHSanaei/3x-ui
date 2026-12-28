@@ -415,6 +415,8 @@ func encodeDisabledMoveSnapshot(snapshot *inboundMoveSnapshot) (json.RawMessage,
 }
 
 func encodeDisabledMoveStage(row model.Inbound, clients []model.Client) (json.RawMessage, string, error) {
+	// The zone may change while the inbound moves; a node that lacks it is sent it as soon as the inbound is adopted there.
+	row.TrafficResetZone = ""
 	row.Id, row.UserId, row.Up, row.Down = 0, 0, 0, 0
 	row.Enable, row.NodeID, row.ClientStats, row.OriginNodeGuid = false, nil, nil, ""
 	body, err := json.Marshal(MoveStagePayload{Inbound: row, Clients: clients})

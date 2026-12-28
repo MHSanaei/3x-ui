@@ -4736,7 +4736,6 @@
           "total",
           "trafficReset",
           "trafficResetDay",
-          "trafficResetZone",
           "up"
         ],
         "type": "object"
@@ -8649,7 +8648,6 @@
           "total",
           "trafficReset",
           "trafficResetDay",
-          "trafficResetZone",
           "up"
         ],
         "type": "object"

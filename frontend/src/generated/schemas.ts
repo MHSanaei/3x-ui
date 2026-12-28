@@ -4710,7 +4710,6 @@ export const SCHEMAS: Record<string, unknown> = {
       "total",
       "trafficReset",
       "trafficResetDay",
-      "trafficResetZone",
       "up"
     ],
     "type": "object"

@@ -66,7 +66,7 @@ type Inbound struct {
 	TrafficReset     string `json:"trafficReset" form:"trafficReset" gorm:"default:never;index:idx_enable_traffic_reset,priority:2" validate:"omitempty,oneof=never hourly daily weekly monthly"` // Traffic reset schedule
 	TrafficResetDay  int    `json:"trafficResetDay" form:"trafficResetDay" gorm:"default:1" validate:"omitempty,gte=1,lte=31" example:"1"`                                                        // Day of month for monthly traffic resets
 	// TrafficResetZone is the time zone of the panel that manages this inbound; empty is this panel's own.
-	TrafficResetZone     string               `json:"trafficResetZone" form:"trafficResetZone" gorm:"not null;default:''" validate:"omitempty,max=64" example:"Europe/Berlin"`
+	TrafficResetZone     string               `json:"trafficResetZone,omitempty" form:"trafficResetZone" gorm:"not null;default:''" validate:"omitempty,max=64" example:"Europe/Berlin"`
 	LastTrafficResetTime int64                `json:"lastTrafficResetTime" form:"lastTrafficResetTime" gorm:"default:0"`        // Last traffic reset timestamp
 	ClientStats          []xray.ClientTraffic `gorm:"foreignKey:InboundId;references:Id" json:"clientStats" form:"clientStats"` // Client traffic statistics
 

@@ -1167,7 +1167,7 @@ export const InboundSchema = z.object({
   total: z.number().int(),
   trafficReset: z.enum(['never', 'hourly', 'daily', 'weekly', 'monthly']),
   trafficResetDay: z.number().int().min(1).max(31),
-  trafficResetZone: z.string().max(64),
+  trafficResetZone: z.string().max(64).optional(),
   up: z.number().int(),
 });
 export type Inbound = z.infer<typeof InboundSchema>;

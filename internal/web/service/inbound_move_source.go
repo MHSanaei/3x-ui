@@ -18,7 +18,7 @@ import (
 func moveSourceConfigDigest(row model.Inbound, clients []model.Client) (string, error) {
 	row.Id, row.UserId, row.Up, row.Down, row.LastTrafficResetTime = 0, 0, 0, 0, 0
 	row.Enable, row.NodeID, row.ClientStats, row.OriginNodeGuid, row.Tag = false, nil, nil, "", ""
-	row.FallbackParent = nil
+	row.FallbackParent, row.TrafficResetZone = nil, ""
 	preserve := row.PreservesClientTraffic()
 	row.PreserveClientTraffic = &preserve
 	for _, field := range []*string{&row.Settings, &row.StreamSettings, &row.Sniffing} {
