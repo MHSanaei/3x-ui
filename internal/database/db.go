@@ -339,6 +339,9 @@ func initModels() error {
 	if err := pruneOrphanedHosts(); err != nil {
 		return err
 	}
+	if err := pruneOrphanedFallbacks(); err != nil {
+		return err
+	}
 	if err := normalizeInboundSubSortIndex(); err != nil {
 		return err
 	}
@@ -1334,6 +1337,23 @@ func DeleteHosts(tx *gorm.DB, query any, args ...any) (int64, error) {
 	}
 	res := tx.Where(query, args...).Delete(&model.Host{})
 	return res.RowsAffected, res.Error
+}
+
+func pruneOrphanedFallbacks() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		return ForgetFallbacksTx(tx, "NOT IN (SELECT id FROM inbounds)")
+	})
+}
+
+// ForgetFallbacksTx drops the rules that deleted inbounds host or that lead to them; gone completes a condition
+// on their id. A rule with a destination of its own only loses the link.
+func ForgetFallbacksTx(tx *gorm.DB, gone string, args ...any) error {
+	both := append(slices.Clone(args), args...)
+	if err := tx.Where("master_id "+gone+" OR child_id > 0 AND TRIM(dest) = '' AND child_id "+gone, both...).
+		Delete(&model.InboundFallback{}).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.InboundFallback{}).Where("child_id > 0 AND child_id "+gone, args...).Update("child_id", 0).Error
 }
 
 func pruneOrphanedClientInbounds() error {

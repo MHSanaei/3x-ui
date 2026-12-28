@@ -2102,7 +2102,7 @@ func (s *InboundService) DelInbound(id int) (bool, error) {
 func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	db := database.GetDB()
 
-	needRestart := false
+	needRestart, fallbackLost := false, false
 	var postCommitApply, nodePush func()
 	var ib model.Inbound
 	loadErr := db.Model(model.Inbound{}).Where("id = ?", id).First(&ib).Error
@@ -2168,11 +2168,19 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 				return err
 			}
 		}
-		if err := s.deleteInboundRow(tx, id); err != nil {
+		fallbackServers, err := s.deleteInboundRow(tx, id)
+		if err != nil {
 			return err
 		}
 		if loadErr == nil && ib.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *ib.NodeID)
+			fallbackServers = append(fallbackServers, *ib.NodeID)
+		}
+		for _, server := range uniqueInts(fallbackServers) {
+			if server == 0 {
+				fallbackLost = true
+			} else if err := (&NodeService{}).MarkNodeDirtyTx(tx, server); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
@@ -2207,35 +2215,39 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 		}
 	}
 	// Drop the egress SOCKS bridge a routed mtproto inbound left in the config.
-	if mtprotoRoutesThroughXray(&ib) {
+	if mtprotoRoutesThroughXray(&ib) || fallbackLost {
 		needRestart = true
 	}
 	return needRestart, nodePush, nil
 }
 
-// deleteInboundRow removes an inbound and every row keyed by its id; SQLite
-// hands a freed id out again, so anything left behind binds to the next inbound.
-func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) error {
+// deleteInboundRow removes an inbound and every row keyed by its id, which SQLite hands out again. It returns
+// the servers whose inbounds fell back to it, as forgetInboundTx does.
+func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) ([]int, error) {
 	if err := s.clientService.DetachInbound(tx, id); err != nil {
-		return err
+		return nil, err
+	}
+	fallbackServers, err := s.fallbackService.forgetInboundTx(tx, id)
+	if err != nil {
+		return nil, err
 	}
 	if err := tx.Delete(model.Inbound{}, id).Error; err != nil {
-		return err
+		return nil, err
 	}
 	if err := database.ForgetNodeInboundTx(tx, id); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := database.DeleteHosts(tx, "inbound_id = ?", id); err != nil {
-		return err
+		return nil, err
 	}
 	if err := database.PruneHostGroupClientGroupsTx(tx); err != nil {
-		return err
+		return nil, err
 	}
 	// Drop the deleted inbound from any sub-balancer that selects it; a
 	// dangling id would emit a member no subscriber can resolve (#5648).
 	var balancers []model.SubBalancer
 	if err := tx.Find(&balancers).Error; err != nil {
-		return err
+		return nil, err
 	}
 	for i := range balancers {
 		before := balancers[i].InboundIds
@@ -2244,10 +2256,10 @@ func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) error {
 			continue
 		}
 		if err := tx.Save(&balancers[i]).Error; err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return fallbackServers, nil
 }
 
 type BulkDelInboundResult struct {

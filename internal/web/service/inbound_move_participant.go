@@ -182,7 +182,8 @@ func moveParticipantDatabaseStep(tx *gorm.DB, receipt *model.InboundMoveParticip
 		if row.Enable {
 			return inboundmove.ErrInvalidPhase
 		}
-		return (&InboundService{}).deleteInboundRow(tx, row.Id)
+		_, err := (&InboundService{}).deleteInboundRow(tx, row.Id)
+		return err
 	case inboundmove.ValidateDestination, inboundmove.VerifyDestination, inboundmove.ReleaseDestination:
 		if row.Enable {
 			return inboundmove.ErrInvalidPhase

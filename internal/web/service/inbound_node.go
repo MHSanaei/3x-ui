@@ -1773,7 +1773,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	var renewedExpiries []model.ClientChangeLog
 	var cutOff map[string]struct{}
 	var cutOffHere, begunThere, pushedThere []string
-	// owesConfig: the node has a deadline or a time zone of its own where it needs the panel's.
+	// owesConfig: the node needs something of the panel's, as a deadline, a time zone or where a fallback leads.
 	owesConfig := false
 	coreChanges := newTrafficMutationBatch()
 	lifecycleLifted := false
@@ -2028,6 +2028,13 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
 				owesConfig = owesConfig || missesResetZone(c, snapIb, snap) || missesFlags(c, snapIb)
+				if fallbackTargetChanged(c, snapIb) {
+					linked, err := s.fallbackService.HasDerivedFallbackTo(tx, c.Id)
+					if err != nil {
+						return false, err
+					}
+					owesConfig = owesConfig || linked
+				}
 			}
 			// Physical-home attribution is independent of config-dirty state, so
 			// keep it current even while the node has pending offline edits. Writes
@@ -2162,9 +2169,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if err := tx.Model(&model.ClientInbound{}).Where("inbound_id = ?", c.Id).Pluck("client_id", &left).Error; err != nil {
 				return false, err
 			}
-			if err := s.deleteInboundRow(tx, c.Id); err != nil {
+			fallbackServers, err := s.deleteInboundRow(tx, c.Id)
+			if err != nil {
 				return false, err
 			}
+			owesConfig = owesConfig || slices.Contains(fallbackServers, nodeID)
 			if err := noteClientsLeftByNode(tx, left, nodeID); err != nil {
 				return false, err
 			}

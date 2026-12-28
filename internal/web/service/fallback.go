@@ -220,6 +220,18 @@ func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[s
 	return out, nil
 }
 
+// forgetInboundTx drops the rules of an inbound that is deleted. It returns where inbounds fell back to it and
+// have to be built again: node ids, 0 for this panel.
+func (s *FallbackService) forgetInboundTx(tx *gorm.DB, id int) ([]int, error) {
+	var servers []int
+	if err := tx.Model(&model.Inbound{}).Distinct("COALESCE(node_id, 0)").
+		Where("id <> ? AND id IN (?)", id, tx.Model(&model.InboundFallback{}).Select("master_id").Where("child_id = ? AND TRIM(dest) = ''", id)).
+		Pluck("COALESCE(node_id, 0)", &servers).Error; err != nil {
+		return nil, err
+	}
+	return servers, database.ForgetFallbacksTx(tx, "= ?", id)
+}
+
 // HasDerivedFallbackTo reports whether a master's fallback takes its dest and xver from childId.
 func (s *FallbackService) HasDerivedFallbackTo(tx *gorm.DB, childId int) (bool, error) {
 	var n int64
