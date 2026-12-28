@@ -154,15 +154,16 @@ func (p *Process) NodeOnlineReport(guid string, now time.Time, graceMs int64) No
 			Active:   liveOnlineKeys(p.localActiveInbounds, p.localInboundLastActive, p.localInboundMinAt, ms, graceMs),
 		}
 	} else if tags := recentOnlineObservations(p.localSidecarInboundLastActive, ms, graceMs); len(tags) > 0 {
-		oldest := ms
+		// As with an Xray sample, the age is that of the last look, not of the first who left since.
+		var last int64
 		for _, tag := range tags {
-			oldest = min(oldest, p.localSidecarInboundLastActive[tag])
+			last = max(last, p.localSidecarInboundLastActive[tag])
 		}
 		emails := recentOnlineObservations(p.localSidecarLastOnline, ms, graceMs)
 		for _, email := range emails {
-			oldest = min(oldest, p.localSidecarLastOnline[email])
+			last = max(last, p.localSidecarLastOnline[email])
 		}
-		hosts[guid] = NodeOnlineHost{AgeMs: max(0, ms-oldest), Emails: emails, Coverage: true, Active: append(tags, PartialInboundActivityTag)}
+		hosts[guid] = NodeOnlineHost{AgeMs: max(0, ms-last), Emails: emails, Coverage: true, Active: append(tags, PartialInboundActivityTag)}
 	}
 	return NodeOnlineReport{Hosts: hosts}
 }
