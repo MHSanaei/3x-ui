@@ -192,6 +192,9 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 		}
 		n.setStatus("online")
 	}
+	// The node has a node of its own, whose inbounds it lists as well.
+	below := identityInbound("n7-in-443-tcp", 443, "below", heldUUID, 50)
+	below.NodeID, below.OriginNodeGuid = new(7), "below-guid"
 	selected := []string{"in-443-tcp"}
 	const untouched = "1:in-443-tcp:443:a:700 2:in-444-tcp:444:private:5"
 	for _, tc := range []struct {
@@ -518,6 +521,30 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.setStatus("online")
 			},
 			wantNode: "2:beta:443:b:5", wantPanel: "443:b:5",
+		},
+		{
+			name: "an inbound shares its port with one below the node", rows: []model.Inbound{below, a},
+			steps: func(n *syncedNode) {
+				n.edit("a", func(ib *model.Inbound) { ib.Remark = "edited" })
+				n.edit("below", func(ib *model.Inbound) { ib.Remark = "edited below" })
+			},
+			wantNode: "1:n7-in-443-tcp:443:edited below:50 2:in-443-tcp:443:edited:700", wantPanel: "443:edited below:50 443:edited:700",
+		},
+		{
+			name: "an inbound is added on a port that one below the node has", rows: []model.Inbound{below},
+			steps:    func(n *syncedNode) { n.add("fresh", 443, oursUUID) },
+			wantNode: "1:n7-in-443-tcp:443:below:50 2:in-443-tcp:443:fresh:0", wantPanel: "443:below:50 443:fresh:0",
+		},
+		{
+			name: "an inbound is added on a port that one below the node has, which this panel does not manage",
+			rows: []model.Inbound{below}, selected: []string{},
+			steps:    func(n *syncedNode) { n.add("fresh", 443, oursUUID) },
+			wantNode: "1:n7-in-443-tcp:443:below:50 2:in-443-tcp:443:fresh:0", wantPanel: "443:fresh:0",
+		},
+		{
+			name: "an inbound moves to a port that one below the node has", rows: []model.Inbound{below, b},
+			steps:    func(n *syncedNode) { n.movePort("b", 443) },
+			wantNode: "1:n7-in-443-tcp:443:below:50 2:in-443-tcp:443:b:5", wantPanel: "443:below:50 443:b:5",
 		},
 		{
 			name: "the node gives a deleted inbound's id to one of its own", rows: []model.Inbound{a, b}, selected: []string{"in-443-tcp", "in-444-tcp"},

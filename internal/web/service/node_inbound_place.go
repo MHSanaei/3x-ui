@@ -72,7 +72,18 @@ func (v *nodeInboundView) wantsListenerOf(ctx context.Context, ib *model.Inbound
 		return false, nil
 	}
 	copied, err := v.content(ctx, held.Id)
-	return err == nil && copied != nil && sharedTransports(ib, copied) != 0, err
+	return err == nil && copied != nil && v.onServerOf(ib, copied) && sharedTransports(ib, copied) != 0, err
+}
+
+// onServerOf reports that the node's inbound shares its ports with ib, not with an inbound of a node below.
+func (v *nodeInboundView) onServerOf(ib, held *model.Inbound) bool {
+	server := serverBelow(v.node, held.OriginNodeGuid)
+	if held.NodeID == nil {
+		server = ""
+	} else if server == "" {
+		return false
+	}
+	return server == serverBelow(v.node, ib.OriginNodeGuid)
 }
 
 // nodeInboundStep delivers an inbound, or with a ring sets it aside so that the ring's others can move.

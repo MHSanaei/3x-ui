@@ -1986,7 +1986,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					if ib.Protocol == model.AmneziaWG {
 						if !hasNilPortCtx {
 							var pErr error
-							nilPortCtx, pErr = inboundSvc.loadPortConflictContext(tx, nil)
+							nilPortCtx, pErr = inboundSvc.loadPortConflictContext(tx, nil, 0)
 							if pErr != nil {
 								failClient(pErr)
 								clientOK = false

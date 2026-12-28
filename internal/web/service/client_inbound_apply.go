@@ -774,7 +774,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 
 	var portCtx portConflictContext
 	if oldInbound.Protocol == model.AmneziaWG {
-		portCtx, err = inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID)
+		portCtx, err = inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID, oldInbound.Id)
 		if err != nil {
 			return false, err
 		}
@@ -848,7 +848,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 			}
 		}
 		if oldInbound.Protocol == model.AmneziaWG {
-			txPortCtx, pErr := inboundSvc.loadPortConflictContext(tx, oldInbound.NodeID)
+			txPortCtx, pErr := inboundSvc.loadPortConflictContext(tx, oldInbound.NodeID, oldInbound.Id)
 			if pErr != nil {
 				return pErr
 			}
@@ -1167,7 +1167,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		return false, err
 	}
 	if oldInbound.Protocol == model.AmneziaWG {
-		portCtx, err := inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID)
+		portCtx, err := inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID, oldInbound.Id)
 		if err != nil {
 			return false, err
 		}
@@ -1328,7 +1328,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 		}
 		if oldInbound.Protocol == model.AmneziaWG {
-			txPortCtx, pErr := inboundSvc.loadPortConflictContext(tx, oldInbound.NodeID)
+			txPortCtx, pErr := inboundSvc.loadPortConflictContext(tx, oldInbound.NodeID, oldInbound.Id)
 			if pErr != nil {
 				return pErr
 			}

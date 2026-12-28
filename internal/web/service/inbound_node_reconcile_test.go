@@ -280,9 +280,11 @@ func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *tes
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/panel/api/inbounds/catalog", func(w http.ResponseWriter, _ *http.Request) {
-		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
-	})
+	for _, read := range []string{"catalog", "list"} {
+		mux.HandleFunc("/panel/api/inbounds/"+read, func(w http.ResponseWriter, _ *http.Request) {
+			writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
+		})
+	}
 	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		mutations++
@@ -330,9 +332,11 @@ func TestReconcileNode_PushesMasterEditToAdoptedAlias(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/panel/api/inbounds/catalog", func(w http.ResponseWriter, _ *http.Request) {
-		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
-	})
+	for _, read := range []string{"catalog", "list"} {
+		mux.HandleFunc("/panel/api/inbounds/"+read, func(w http.ResponseWriter, _ *http.Request) {
+			writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
+		})
+	}
 	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad form", http.StatusBadRequest)
@@ -733,7 +737,7 @@ func TestReconcileNodePreparationDeadlineProtectsUnadoptedAliases(t *testing.T) 
 	catalog := `{"success":true,"obj":[{"id":41,"tag":"deployed-first","port":18443,"protocol":"vless"},{"id":42,"tag":"deployed-next","port":18444,"protocol":"vless"},{"id":43,"tag":"obsolete"}]}`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
-		case "/panel/api/inbounds/catalog":
+		case "/panel/api/inbounds/catalog", "/panel/api/inbounds/list":
 			fmt.Fprint(w, catalog)
 		case "/panel/api/inbounds/del/43":
 			deletes.Add(1)

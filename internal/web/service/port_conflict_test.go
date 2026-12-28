@@ -70,7 +70,7 @@ func seedInboundConflictNode(t *testing.T, tag, listen string, port int, protoco
 		NodeID:         nodeID,
 	}
 	if nodeID != nil {
-		in.OriginNodeGuid = "reported-by-node"
+		in.OriginNodeGuid = synthNodeGuid(*nodeID)
 	}
 	if err := database.GetDB().Create(in).Error; err != nil {
 		t.Fatalf("seed inbound %s: %v", tag, err)

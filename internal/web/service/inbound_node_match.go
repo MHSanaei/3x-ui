@@ -152,12 +152,22 @@ func (v *nodeInboundView) match(ctx context.Context, desired []*model.Inbound) m
 			continue
 		}
 		var alike []*runtime.RemoteInboundOption
+		var unread error
 		for i := range v.remote {
-			if held := &v.remote[i]; claimed[held.Id] == nil && refOfOption(*held).nodeMoveListener == listenerOf(ib) {
+			held := &v.remote[i]
+			if claimed[held.Id] != nil || refOfOption(*held).nodeMoveListener != listenerOf(ib) {
+				continue
+			}
+			copied, err := v.content(ctx, held.Id)
+			if err != nil {
+				unread = err
+			} else if copied != nil && v.onServerOf(ib, copied) {
 				alike = append(alike, held)
 			}
 		}
-		if len(alike) > 1 {
+		if unread != nil {
+			matches[ib.Id] = nodeInboundMatch{err: unread}
+		} else if len(alike) > 1 {
 			matches[ib.Id] = nodeInboundMatch{err: errAmbiguousNodeInbound}
 		} else if len(alike) == 1 && try(ib, alike[0], v.recognises) && open(ib) {
 			matches[ib.Id] = nodeInboundMatch{blocked: alike[0]}

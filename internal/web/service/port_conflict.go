@@ -413,12 +413,16 @@ func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*po
 	if ignoreId > 0 {
 		q = q.Where("id != ?", ignoreId)
 	}
-	if err := q.Find(&candidates).Error; err != nil {
+	if err := q.Find(&candidates).Error; err != nil || len(candidates) == 0 {
+		return nil, err
+	}
+	onServer, err := inboundsOnServer(db, inbound.NodeID, ignoreId)
+	if err != nil {
 		return nil, err
 	}
 
 	for _, c := range candidates {
-		if !sameNode(c.NodeID, inbound.NodeID) {
+		if !onServer(c) {
 			continue
 		}
 		shared := sharedTransports(c, inbound)
@@ -445,11 +449,15 @@ func amneziawgForwardedPortOwner(db *gorm.DB, inbound *model.Inbound, ignoreId i
 	if ignoreId > 0 {
 		q = q.Where("id != ?", ignoreId)
 	}
-	if err := q.Find(&rows).Error; err != nil {
+	if err := q.Find(&rows).Error; err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	onServer, err := inboundsOnServer(db, inbound.NodeID, ignoreId)
+	if err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		if !sameNode(row.NodeID, inbound.NodeID) {
+		if !onServer(row) {
 			continue
 		}
 		if amneziawgKernelMode(row) {
@@ -683,16 +691,6 @@ func checkTuicRelayReverseConflict(db *gorm.DB, id int) (*portConflictDetail, er
 		}, nil
 	}
 	return relayPortForwardOwner(db, relayPort, id)
-}
-
-func sameNode(a, b *int) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
 }
 
 func baseInboundTag(port int) string {

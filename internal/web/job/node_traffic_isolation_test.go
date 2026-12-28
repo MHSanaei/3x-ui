@@ -811,7 +811,7 @@ func TestNodeTrafficSyncKeepsConfigDirtyAfterInboundPreparationFailure(t *testin
 	var updates, deletes, unexpectedWrites atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/panel/api/inbounds/catalog":
+		case "/panel/api/inbounds/catalog", "/panel/api/inbounds/list":
 			fmt.Fprint(w, `{"success":true,"obj":[{"id":41,"tag":"current"},{"id":42,"tag":"deployed-alias","port":18444,"protocol":"vless"},{"id":43,"tag":"obsolete"}]}`)
 		case "/panel/api/inbounds/update/41":
 			updates.Add(1)

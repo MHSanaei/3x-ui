@@ -56,12 +56,13 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			return nil, fmt.Errorf("refused %s", next.Tag)
 		}
 		for _, other := range n.rows {
-			if other.Id != id && (other.Port == next.Port || other.Tag == next.Tag) {
+			sameHost := (other.NodeID == nil) == (n.rows[id] == nil || n.rows[id].NodeID == nil)
+			if other.Id != id && (other.Port == next.Port && sameHost || other.Tag == next.Tag) {
 				return nil, fmt.Errorf("port %d or tag %s is taken by %d", next.Port, next.Tag, other.Id)
 			}
 		}
 		if old := n.rows[id]; old != nil {
-			next.Up, next.Down = old.Up, old.Down
+			next.Up, next.Down, next.NodeID, next.OriginNodeGuid = old.Up, old.Down, old.NodeID, old.OriginNodeGuid
 		}
 		n.rows[id] = next
 		if n.lose != nil && n.lose(next) {
