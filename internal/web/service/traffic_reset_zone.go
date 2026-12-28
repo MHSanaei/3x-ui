@@ -107,22 +107,19 @@ func (s *InboundService) AlignResetZones() error {
 	if err := database.GetDB().Where("key = ?", resetZoneSetting).Limit(1).Find(&stored).Error; err != nil {
 		return err
 	}
-	last := stored.Value
-	behind := func(tx *gorm.DB) *gorm.DB {
-		return tx.Model(&model.Inbound{}).
-			Where("node_id IS NOT NULL AND traffic_reset_zone IN ? AND traffic_reset_zone <> ?", []string{"", last}, own)
-	}
-	var count int64
-	if err := behind(database.GetDB()).Count(&count).Error; err != nil || count == 0 && last == own {
+	behind, _, err := inboundsBehindResetZone(database.GetDB(), stored.Value, own)
+	if err != nil || len(behind) == 0 && stored.Value == own {
 		return err
 	}
 	return runSerializedTx(func(tx *gorm.DB) error {
-		var nodeIDs []int
-		if err := behind(tx).Distinct().Order("node_id").Pluck("node_id", &nodeIDs).Error; err != nil {
+		behind, nodeIDs, err := inboundsBehindResetZone(tx, stored.Value, own)
+		if err != nil {
 			return err
 		}
-		if err := behind(tx).Update("traffic_reset_zone", own).Error; err != nil {
-			return err
+		for _, batch := range chunkInts(behind, sqlInChunk) {
+			if err := tx.Model(&model.Inbound{}).Where("id IN ?", batch).Update("traffic_reset_zone", own).Error; err != nil {
+				return err
+			}
 		}
 		for _, id := range nodeIDs {
 			if err := (&NodeService{}).MarkNodeDirtyTx(tx, id); err != nil {
@@ -131,4 +128,33 @@ func (s *InboundService) AlignResetZones() error {
 		}
 		return saveSettingOn(tx, resetZoneSetting, own)
 	})
+}
+
+// inboundsBehindResetZone lists the inbounds of this panel's nodes that do not follow its clock yet, and the
+// nodes. One that runs further down follows the panel in between, which may have been in the same zone.
+func inboundsBehindResetZone(db *gorm.DB, last, own string) (ids, nodeIDs []int, err error) {
+	var rows []model.Inbound
+	if err := db.Select("id", "node_id", "origin_node_guid").
+		Where("node_id IS NOT NULL AND traffic_reset_zone IN ? AND traffic_reset_zone <> ?", []string{"", last}, own).
+		Order("node_id, id").Find(&rows).Error; err != nil || len(rows) == 0 {
+		return nil, nil, err
+	}
+	var nodes []model.Node
+	if err := db.Select("id", "guid").Find(&nodes).Error; err != nil {
+		return nil, nil, err
+	}
+	hosts := make(map[int]*model.Node, len(nodes))
+	for i := range nodes {
+		hosts[nodes[i].Id] = &nodes[i]
+	}
+	for _, row := range rows {
+		if node := hosts[*row.NodeID]; node == nil || node.ServerBelow(row.OriginNodeGuid) != "" {
+			continue
+		}
+		ids = append(ids, row.Id)
+		if len(nodeIDs) == 0 || nodeIDs[len(nodeIDs)-1] != *row.NodeID {
+			nodeIDs = append(nodeIDs, *row.NodeID)
+		}
+	}
+	return ids, nodeIDs, nil
 }

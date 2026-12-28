@@ -119,6 +119,14 @@ func TestNodeRunsResetSchedulesByThePanelsClock(t *testing.T) {
 		n.sync()
 		zones(t, n, "America/Chicago", "America/Chicago")
 	})
+	t.Run("one of a server below the node, whose panel had this panel's zone", func(t *testing.T) {
+		below := scheduled
+		below.OriginNodeGuid, below.TrafficResetZone = "guid-below", "Asia/Tehran"
+		n := newSyncedNode(t, "all", nil, below)
+		setZone(t, n, "Asia/Tehran")
+		setZone(t, n, "Europe/Berlin")
+		zones(t, n, "Asia/Tehran", "Asia/Tehran")
+	})
 	for _, schedule := range []string{"daily", "never"} {
 		t.Run("a node that is upgraded later, schedule "+schedule, func(t *testing.T) {
 			theirs := scheduled
