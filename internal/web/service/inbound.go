@@ -1707,6 +1707,8 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
 	inbound.Id = 0
+	// An export names the server the inbound ran on. The new one has none until its node takes it.
+	inbound.OriginNodeGuid = ""
 	canonicalizeSettingsUsers(inbound)
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err

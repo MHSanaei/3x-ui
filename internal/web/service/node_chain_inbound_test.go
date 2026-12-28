@@ -496,3 +496,31 @@ func TestPanelNamesTheServerOfAnInboundItsNodeHasNotTaken(t *testing.T) {
 		})
 	}
 }
+
+// An exported inbound names the server it ran on. Imported, it is a new one that its node does not have yet.
+func TestImportedInboundIsNewToItsNode(t *testing.T) {
+	for _, tc := range []struct{ name, ranOn string }{
+		{"exported from this panel", "this-panel"},
+		{"exported from this node", "owner-guid"},
+		{"exported from a server below a node", "below-guid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil, identityInbound("in-443-tcp", 443, "own", oursUUID, 700))
+			n.setStatus("offline")
+			imported := identityInbound("", 9443, "imported", heldUUID, 0)
+			imported.Enable, imported.NodeID, imported.OriginNodeGuid = true, &n.node.Id, tc.ranOn
+			if _, _, err := n.svc.AddInbound(&imported); err != nil {
+				t.Fatal(err)
+			}
+			n.setStatus("online")
+			n.sync()
+			n.sync()
+			if got, want := n.remote.state(), "1:in-443-tcp:443:own:700 2:in-9443-tcp:9443:imported:0"; got != want {
+				t.Errorf("node holds  %q\nwant        %q", got, want)
+			}
+			if got, want := n.panel(), "443:own:700 9443:imported:0"; got != want {
+				t.Errorf("panel holds %q\nwant        %q", got, want)
+			}
+		})
+	}
+}
