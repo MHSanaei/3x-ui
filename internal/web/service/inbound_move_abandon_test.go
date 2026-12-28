@@ -41,6 +41,16 @@ func (n *syncedNode) holdForMove(fencedID int) (held *atomic.Bool) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/inboundMovePeer/identity"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": peer})
+		case strings.HasSuffix(r.URL.Path, "/inboundMovePeer/preflight"):
+			var req runtime.InboundMovePeerRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !n.vouches(req) {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": runtime.InboundMovePeerStatus{
+				Peer: peer, InboundID: req.InboundID, Role: req.Role, Resource: req.Resource,
+				SnapshotDigest: req.SnapshotDigest, KeepDisabled: true, Step: req.Step, RequestDigest: req.RequestDigest,
+			}})
 		case strings.HasSuffix(r.URL.Path, "/inboundMovePeer/apply"):
 			if code := n.releaseAnswer.Load(); code != 0 {
 				w.WriteHeader(int(code))

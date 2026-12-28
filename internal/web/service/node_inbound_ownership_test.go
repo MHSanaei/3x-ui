@@ -44,6 +44,8 @@ type syncedNode struct {
 	// later is how far the clock of the polls is ahead.
 	later time.Duration
 	// releaseAnswer is the status the node refuses to let go of a given-up move with; 0 is that it does.
+	// vouches answers the check of a move before it begins.
+	vouches       func(runtime.InboundMovePeerRequest) bool
 	releaseAnswer atomic.Int32
 }
 

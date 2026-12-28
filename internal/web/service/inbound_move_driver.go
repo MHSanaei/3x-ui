@@ -91,6 +91,10 @@ func (s *InboundService) previewDisabledMove(ctx context.Context, userID, inboun
 	if err != nil {
 		return preview, plan, err
 	}
+	configDigests, err := moveSourceConfigDigests(row, clients)
+	if err != nil {
+		return preview, plan, err
+	}
 	preview = InboundMovePreview{
 		InboundID: inboundID, SourceNodeID: plan.SourceNodeID, TargetNodeID: destinationID, SourceName: "Master", TargetName: "Master",
 		Port: row.Port, ClientCount: len(clients), SnapshotDigest: digest, WasEnabled: row.Enable,
@@ -134,37 +138,35 @@ func (s *InboundService) previewDisabledMove(ctx context.Context, userID, inboun
 		if err != nil {
 			return preview, plan, err
 		}
-		binding.Incarnation, binding.Resource = peer.Incarnation, "tag:"+row.Tag
+		binding.Incarnation, binding.Resource, binding.ConfigDigest = peer.Incarnation, "tag:"+row.Tag, configDigests[0]
 		request := runtime.InboundMovePeerRequest{
 			Peer: peer, CoordinatorGUID: guid, CoordinatorIncarnation: plan.CoordinatorIncarnation, Role: role,
 			InboundID: inboundID, SnapshotDigest: digest, KeepDisabled: true,
 		}
+		var refused error
 		if role == inboundmove.Source {
 			option, err := remote.ResolveInboundMoveSource(ctx, &row)
 			if err != nil {
 				return preview, plan, err
 			}
 			binding.InboundID, binding.Resource = option.Id, "tag:"+option.Tag
-			binding.ConfigDigest, err = moveSourceConfigDigest(row, clients)
-			if err != nil {
-				return preview, plan, err
-			}
-			request.Step, request.RequestDigest = string(inboundmove.CaptureSource), binding.ConfigDigest
-			request.ExpectedLocalID = option.Id
+			request.Step, request.Resource, request.ExpectedLocalID = string(inboundmove.CaptureSource), binding.Resource, option.Id
 			preview.SourceName, preview.SourceAddress = node.Name, node.Address
+			// A node on an older build knows only the second one.
+			for _, binding.ConfigDigest = range configDigests {
+				request.RequestDigest = binding.ConfigDigest
+				if refused = remote.CheckInboundMovePeer(ctx, request); !errors.Is(refused, inboundmove.ErrSourceStateChanged) {
+					break
+				}
+			}
 		} else {
 			preview.TargetName, preview.TargetAddress = node.Name, node.Address
 			request.Step, request.RequestDigest, request.Stage = string(inboundmove.StageDestination), digest, body
+			request.Resource = binding.Resource
+			refused = remote.CheckInboundMovePeer(ctx, request)
 		}
-		if role == inboundmove.Destination {
-			binding.ConfigDigest, err = moveSourceConfigDigest(row, clients)
-			if err != nil {
-				return preview, plan, err
-			}
-		}
-		request.Resource = binding.Resource
-		if err := remote.CheckInboundMovePeer(ctx, request); err != nil {
-			return preview, plan, err
+		if refused != nil {
+			return preview, plan, refused
 		}
 	}
 	return preview, plan, nil
