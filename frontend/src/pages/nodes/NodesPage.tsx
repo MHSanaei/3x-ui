@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Button,
@@ -17,6 +16,7 @@ import {
 } from 'antd';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useLatestPanelVersion } from '@/api/queries/useLatestPanelVersion';
 import { useNodeOverviewQuery } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { useNodeMutations } from '@/api/queries/useNodeMutations';
@@ -28,9 +28,7 @@ import NodeFormModal from './NodeFormModal';
 import NodeMtlsModal from './NodeMtlsModal';
 import SharedRoutingModal from './SharedRoutingModal';
 import { setMessageInstance } from '@/utils/messageBus';
-import { HttpUtil } from '@/utils';
 import { detectPanelChannel, supportsExplicitUpdateChannel } from '@/lib/panel-version';
-import type { PanelUpdateInfo } from '../index/PanelUpdateModal';
 
 // Confirm-dialog body that preserves each node's installed channel by default
 // while keeping explicit channel switching as a separate operator choice.
@@ -123,31 +121,8 @@ export default function NodesPage() {
     return { needStable: stable, needDev: dev };
   }, [nodes]);
 
-  const { data: latestStableVersion = '' } = useQuery({
-    queryKey: ['nodes', 'panelUpdateInfo', 'stable'],
-    enabled: needStable,
-    queryFn: async () => {
-      const msg = await HttpUtil.get<PanelUpdateInfo>(
-        '/panel/api/server/getPanelUpdateInfo?channel=stable',
-      );
-      if (!msg?.success || msg.obj?.channel !== 'stable') return '';
-      return msg.obj.latestVersion || '';
-    },
-    staleTime: 5 * 60 * 1000,
-  });
-
-  const { data: latestDevVersion = '' } = useQuery({
-    queryKey: ['nodes', 'panelUpdateInfo', 'dev'],
-    enabled: needDev,
-    queryFn: async () => {
-      const msg = await HttpUtil.get<PanelUpdateInfo>(
-        '/panel/api/server/getPanelUpdateInfo?channel=dev',
-      );
-      if (!msg?.success || msg.obj?.channel !== 'dev') return '';
-      return msg.obj.latestVersion || '';
-    },
-    staleTime: 5 * 60 * 1000,
-  });
+  const latestStableVersion = useLatestPanelVersion('stable', needStable);
+  const latestDevVersion = useLatestPanelVersion('dev', needDev);
 
   const latestVersions = useMemo(
     () => ({ stable: latestStableVersion, dev: latestDevVersion }),
