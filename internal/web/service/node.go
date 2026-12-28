@@ -71,6 +71,8 @@ type HeartbeatPatch struct {
 	protoRejected     bool
 	configLimitHeader string
 	instance          string
+	// apart are the enabled nodes with this Guid that are known to be another server, a clone.
+	apart []int
 }
 
 type NodeService struct{}
@@ -970,15 +972,28 @@ func nodeEndpointChanged(a, b *model.Node) bool {
 	return a.Scheme != b.Scheme || !strings.EqualFold(a.Address, b.Address) || a.Port != b.Port || a.BasePath != b.BasePath
 }
 
+// SetEnable switches a node on or off without asking its server. One that is switched on is waited for, unless
+// another enabled entry has its server.
 func (s *NodeService) SetEnable(id int, enable bool) error {
+	return s.setEnable(id, enable, nil)
+}
+
+// SwitchOnAnswering switches on a node whose server gave answer to ProbeCandidate.
+func (s *NodeService) SwitchOnAnswering(id int, answer HeartbeatPatch) error {
+	return s.setEnable(id, true, &answer)
+}
+
+func (s *NodeService) setEnable(id int, enable bool, answer *HeartbeatPatch) error {
 	var changed bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
 		var err error
-		changed, err = updateNodeEnable(tx, id, enable)
-		return err
+		if changed, err = updateNodeEnable(tx, id, enable); err != nil || !changed || !enable {
+			return err
+		}
+		return refuseServerInUse(tx, id, answer)
 	}); err != nil {
 		return err
 	}
@@ -986,11 +1001,34 @@ func (s *NodeService) SetEnable(id int, enable bool) error {
 		invalidateNodeHealthEnrollment(id)
 		xrayState.noteConfigChange()
 	}
+	if !enable {
+		nodeInstances.forget(id)
+	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
 	invalidateNodeOnlinePolls(id)
 	return nil
+}
+
+// refuseServerInUse undoes switching on an entry whose server another enabled one has, as far as answer, or the
+// last one that was stored, can tell.
+func refuseServerInUse(tx *gorm.DB, id int, answer *HeartbeatPatch) error {
+	var holders []model.Node
+	var err error
+	if answer != nil {
+		holders, err = otherEntriesOf(tx, id, model.ServerRef{Guid: answer.Guid, Instance: answer.instance}, answer.apart)
+	} else {
+		var guid string
+		if err := tx.Model(&model.Node{}).Where("id = ?", id).Pluck("guid", &guid).Error; err != nil || guid == "" {
+			return err
+		}
+		holders, err = enabledEntriesOf(tx, id, guid, nil)
+	}
+	if err != nil || len(holders) == 0 {
+		return err
+	}
+	return mayBeTheServerOf(&holders[0])
 }
 
 func updateNodeEnable(tx *gorm.DB, id int, enable bool) (bool, error) {
@@ -1362,10 +1400,17 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, sampled *model.Node, 
 			return false, nil
 		}
 		// CAS the preceding transition fields so side effects compare against the exact predecessor.
-		peerSwapped := old.Guid != "" && p.Guid != "" && old.Guid != p.Guid
-		if peerSwapped {
+		if p.Guid != "" && old.Guid != p.Guid {
 			var rows int64
+			taken := false
 			err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+				if old.Enable {
+					// Another entry may have got the server since this one was asked. The next heartbeat says so.
+					holders, err := otherEntriesOf(tx, id, model.ServerRef{Guid: p.Guid, Instance: p.instance}, p.apart)
+					if taken = len(holders) != 0; err != nil || taken {
+						return err
+					}
+				}
 				q := nodeBindingWhere(tx, old, storedToken).Where(
 					"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
 					old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
@@ -1378,12 +1423,12 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, sampled *model.Node, 
 					return res.Error
 				}
 				rows = res.RowsAffected
-				if rows == 0 {
+				if rows == 0 || old.Guid == "" {
 					return nil
 				}
 				return s.forgetNodeServerTx(tx, id, old.Guid)
 			}, nil)
-			if err != nil {
+			if err != nil || taken {
 				return false, err
 			}
 			if rows != 0 {
@@ -1645,16 +1690,20 @@ func (s *NodeService) ProbePresence(ctx context.Context, n *model.Node) (Heartbe
 }
 
 func (s *NodeService) probeWithEgress(ctx context.Context, n *model.Node, online bool) (HeartbeatPatch, error) {
-	proxyURL := ""
-	if n.OutboundTag != "" {
-		if mgr := runtime.GetManager(); mgr != nil {
-			var err error
-			if proxyURL, err = mgr.NodeEgressProxyURL(n.Id, n.OutboundTag); err != nil {
-				return HeartbeatPatch{ProbedAt: time.Now().Unix(), LastError: err.Error()}, err
-			}
-		}
+	proxyURL, err := nodeEgressProxy(n)
+	if err != nil {
+		return HeartbeatPatch{ProbedAt: time.Now().Unix(), LastError: err.Error()}, err
 	}
 	return s.probe(ctx, n, proxyURL, online)
+}
+
+// nodeEgressProxy is the bridge that leads to a node over its outbound, or empty when it is reached directly.
+func nodeEgressProxy(n *model.Node) (string, error) {
+	mgr := runtime.GetManager()
+	if n.OutboundTag == "" || mgr == nil {
+		return "", nil
+	}
+	return mgr.NodeEgressProxyURL(n.Id, n.OutboundTag)
 }
 
 // ProbeCandidate checks a server before the panel saves an entry for it or switches one on: it must
@@ -1825,7 +1874,22 @@ const maxProbeBodyBytes = 1 << 20 // 1 MiB
 // value is copied into every inbound row and indexed columns.
 const maxPanelGuidLen = 64
 
+// probe asks a node for its status, and refuses an answer of a server that is not the node's to have. Such a
+// one says nothing about the server the entry is for, so nothing is learned from it.
 func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
+	patch, err := s.askNode(ctx, n, proxyURL, online)
+	if err != nil {
+		return patch, err
+	}
+	apart, err := s.admitServer(ctx, n, model.ServerRef{Guid: patch.Guid, Instance: patch.instance}, proxyURL)
+	if err != nil {
+		return HeartbeatPatch{ProbedAt: patch.ProbedAt, LatencyMs: patch.LatencyMs, instance: patch.instance, LastError: err.Error()}, err
+	}
+	patch.apart = apart
+	return patch, nil
+}
+
+func (s *NodeService) askNode(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
 	patch := HeartbeatPatch{ProbedAt: time.Now().Unix()}
 
 	addr, err := netsafe.NormalizeHost(n.Address)
@@ -1906,7 +1970,6 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	}
 
 	patch.instance = resp.Header.Get(wirecodec.InstanceHeader)
-	answered := patch
 
 	var (
 		sample             *model.NodeTelemetry
@@ -2017,11 +2080,6 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		xrayError = o.Xray.ErrorMsg
 		panelVersion = o.PanelVersion
 		panelGuid = o.PanelGuid
-	}
-	// Before anything is learned from the answer: it says nothing about the server this entry is for.
-	if err := nodeInstances.admitHeartbeat(n, patch.instance, panelGuid, time.Now()); err != nil {
-		answered.LastError = err.Error()
-		return answered, err
 	}
 	patch.UnavailableMetrics = unavailableMetrics
 	patch.Telemetry = sample

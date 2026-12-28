@@ -453,3 +453,35 @@ func TestARunningEntryKeepsTheServerItShares(t *testing.T) {
 		t.Fatalf("the entry is at %s, server %s, enabled=%t; want localhost, share-guid, false", stored.Address, stored.Guid, stored.Enable)
 	}
 }
+
+// While the server is down nothing tells whether two entries lead to one. The one that was off has its place
+// in line behind the one that is on.
+func TestSwitchingOnTheOldEntryOfAServerThatIsDown(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	host, port := panelStub(t, "twin-1", "twin-guid", nil)
+	otherHost, otherPort := panelStub(t, "twin-2", "twin-guid", nil)
+	for _, body := range []map[string]any{{"name": "old", "address": host, "port": port}, {"name": "clone", "address": otherHost, "port": otherPort}} {
+		if ok, msg := postNode(t, engine, "/add", body); !ok {
+			t.Fatal(msg)
+		}
+	}
+	switchTo := func(on bool) (bool, string) { return postNode(t, engine, "/setEnable/1", map[string]any{"enable": on}) }
+	if ok, msg := switchTo(false); !ok {
+		t.Fatal(msg)
+	}
+	if ok, msg := switchTo(true); !ok {
+		t.Fatalf("a clone that answers was not switched on: %s", msg)
+	}
+	if ok, msg := switchTo(false); !ok {
+		t.Fatal(msg)
+	}
+	if err := database.GetDB().Model(&model.Node{}).Where("id = 1").Update("port", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, msg := switchTo(true); ok || !strings.Contains(msg, "node 2 (clone)") {
+		t.Fatalf("switched on without an answer: ok=%t %q, want a refusal that names node 2", ok, msg)
+	}
+	if storedNodes(t)[0].Enable {
+		t.Fatal("the refused entry is on")
+	}
+}
