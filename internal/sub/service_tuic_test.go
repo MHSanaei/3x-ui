@@ -49,6 +49,9 @@ func TestGenTuicLinkBasic(t *testing.T) {
 	if q.Get("allow_insecure") != "0" {
 		t.Fatalf("allow_insecure = %q, want 0", q.Get("allow_insecure"))
 	}
+	if q.Get("zero_rtt_handshake") != "1" {
+		t.Fatalf("zero_rtt_handshake = %q, want 1 (default on)", q.Get("zero_rtt_handshake"))
+	}
 	if q.Get("alpn") != "h3,spdy/3.1" {
 		t.Fatalf("alpn = %q, want h3,spdy/3.1", q.Get("alpn"))
 	}
@@ -66,7 +69,7 @@ func TestGenTuicLinkExplicitParams(t *testing.T) {
 		Port:     8443,
 		Protocol: model.TUIC,
 		Remark:   "tuic-test",
-		Settings: `{"server":{"certificate":"/path/cert","private_key":"/path/key","congestion_control":"cubic","alpn":["h3"],"sni":"tuic.example.com","udp_relay_mode":"quic"},"clients":[{"uuid":"11111111-1111-1111-1111-111111111111","password":"testpassword","email":"user@test"}]}`,
+		Settings: `{"server":{"certificate":"/path/cert","private_key":"/path/key","congestion_control":"cubic","alpn":["h3"],"sni":"tuic.example.com","udp_relay_mode":"quic","zero_rtt_handshake":false},"clients":[{"uuid":"11111111-1111-1111-1111-111111111111","password":"testpassword","email":"user@test"}]}`,
 	}
 
 	s := &SubService{}
@@ -88,6 +91,9 @@ func TestGenTuicLinkExplicitParams(t *testing.T) {
 	}
 	if q.Get("udp_relay_mode") != "quic" {
 		t.Fatalf("udp_relay_mode = %q, want quic", q.Get("udp_relay_mode"))
+	}
+	if q.Get("zero_rtt_handshake") != "0" {
+		t.Fatalf("zero_rtt_handshake = %q, want 0", q.Get("zero_rtt_handshake"))
 	}
 }
 
