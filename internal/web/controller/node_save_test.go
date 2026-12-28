@@ -342,3 +342,54 @@ func TestCertificateIsReadBeforeItsPinIsKnown(t *testing.T) {
 		t.Fatalf("read the certificate: %s", msg)
 	}
 }
+
+// An entry that shares its server with another one keeps running, so its token and address can change too.
+// Another server, or an entry that is switched off, is a new claim.
+func TestARunningEntryKeepsTheServerItShares(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	process := fmt.Sprint("share ", time.Now().UnixNano())
+	host, port := panelStub(t, process, "share-guid", nil)
+	otherHost, otherPort := panelStub(t, process+" other", "share-other", nil)
+	for _, node := range []map[string]any{{"name": "first", "address": host, "port": port}, {"name": "other", "address": otherHost, "port": otherPort}} {
+		if ok, msg := postNode(t, engine, "/add", node); !ok {
+			t.Fatal(msg)
+		}
+	}
+	var second model.Node
+	if err := database.GetDB().Where("name = ?", "first").Take(&second).Error; err != nil {
+		t.Fatal(err)
+	}
+	second.Id, second.Name = 0, "second"
+	if err := database.GetDB().Create(&second).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := func(verb string) string { return fmt.Sprint("/", verb, "/", second.Id) }
+	at := func(host string, port int, token string) map[string]any {
+		return map[string]any{"name": "second", "address": host, "port": port, "apiToken": token}
+	}
+	for _, step := range []struct {
+		name, path string
+		body       map[string]any
+		ok         bool
+	}{
+		{"it is running", path("probe"), nil, true},
+		{"a new token", path("update"), at(host, port, "rotated"), true},
+		{"the server under another name", path("update"), at("localhost", port, "rotated"), true},
+		{"the server of a third entry", path("update"), at(otherHost, otherPort, "rotated"), false},
+		{"switched off", path("setEnable"), map[string]any{"enable": false}, true},
+		{"switched on again", path("setEnable"), map[string]any{"enable": true}, false},
+		{"switched on by a save", path("update"), map[string]any{"name": "second", "address": host, "port": port, "enable": true}, false},
+	} {
+		ok, msg := postNode(t, engine, step.path, step.body)
+		if ok != step.ok || !ok && !strings.Contains(msg, "already connected as node") {
+			t.Errorf("%s: accepted=%t %q, want accepted=%t", step.name, ok, msg, step.ok)
+		}
+	}
+	var stored model.Node
+	if err := database.GetDB().Take(&stored, second.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Address != "localhost" || stored.Guid != "share-guid" || stored.Enable {
+		t.Fatalf("the entry is at %s, server %s, enabled=%t; want localhost, share-guid, false", stored.Address, stored.Guid, stored.Enable)
+	}
+}

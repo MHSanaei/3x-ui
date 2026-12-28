@@ -1710,7 +1710,12 @@ func (s *NodeService) ProbeCandidate(ctx context.Context, n *model.Node) (Heartb
 			patch, err = s.probe(ctx, n, proxyURL, false)
 		}
 		if err == nil {
-			if err = s.nodeConflict(ctx, n, patch, proxyURL); err != nil {
+			err = s.nodeConflict(ctx, n, patch, proxyURL)
+			if conflict := (*NodeConflictError)(nil); errors.As(err, &conflict) && !errors.Is(err, ErrNodeIsThisPanel) &&
+				keepsItsServer(n.Id, model.ServerRef{Guid: patch.Guid, Instance: patch.instance}) {
+				err = nil
+			}
+			if err != nil {
 				patch = HeartbeatPatch{LastHeartbeat: patch.LastHeartbeat, LatencyMs: patch.LatencyMs, LastError: err.Error()}
 			}
 		}

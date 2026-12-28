@@ -74,7 +74,7 @@ var warnedDuplicateNodes sync.Map
 // its address leads elsewhere now. Two entries saved for one server before that was refused both go on.
 func (r *nodeInstanceRegistry) admitHeartbeat(n *model.Node, instance, guid string, now time.Time) error {
 	conflict := r.refuse(instance, now, func(other int) bool { return n.Id <= 0 || other < n.Id })
-	if conflict == nil || errors.Is(conflict, ErrNodeIsThisPanel) || guid == "" || guid != n.Guid {
+	if conflict == nil || errors.Is(conflict, ErrNodeIsThisPanel) || !keepsItsServer(n.Id, model.ServerRef{Guid: guid}) {
 		return conflict
 	}
 	warnNodeOnce(&warnedDuplicateNodes, n, conflict)
@@ -132,6 +132,16 @@ func (s *NodeService) nodeConflict(ctx context.Context, n *model.Node, patch Hea
 		return err
 	}
 	return conflict
+}
+
+// keepsItsServer reports that the entry is running on server already. A conflict it has there is logged and does
+// not stop it, so it must not keep the operator from changing its token or address either.
+func keepsItsServer(nodeID int, server model.ServerRef) bool {
+	var stored model.Node
+	if err := database.GetDB().Select("guid", "enable").Where("id = ?", nodeID).Take(&stored).Error; err != nil || !stored.Enable || stored.Guid == "" {
+		return false
+	}
+	return server.Same(model.ServerRef{Guid: stored.Guid, Instance: nodeInstances.current(nodeID, time.Now())})
 }
 
 // nodeLinkConflict says why the server panel, with the servers below it, may not be n next to this panel's

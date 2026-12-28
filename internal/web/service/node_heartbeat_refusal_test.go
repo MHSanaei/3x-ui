@@ -94,6 +94,9 @@ func TestHeartbeatOfASecondEntryForOneServer(t *testing.T) {
 			process = tc.process
 			second := reconcileTestNode(t, srv, tc.name, "all", nil)
 			second.Guid = tc.stored
+			if err := database.GetDB().Model(second).Update("guid", tc.stored).Error; err != nil {
+				t.Fatal(err)
+			}
 			patch, err := (&NodeService{}).Probe(t.Context(), second)
 			if (err != nil) != (tc.refusal != "") || !strings.Contains(patch.LastError, tc.refusal) {
 				t.Fatalf("heartbeat = %v, want refusal %q", err, tc.refusal)
