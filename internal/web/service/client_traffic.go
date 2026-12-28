@@ -86,6 +86,15 @@ func (s *ClientService) BulkResetTraffic(inboundSvc *InboundService, emails []st
 }
 
 func (s *ClientService) BulkResetTrafficWithRestart(inboundSvc *InboundService, emails []string) (int, bool, error) {
+	return s.bulkResetTraffic(inboundSvc, emails, false)
+}
+
+// BulkResetTrafficOnSchedule is BulkResetTrafficWithRestart for a reset cycle, which the clients' nodes run too.
+func (s *ClientService) BulkResetTrafficOnSchedule(inboundSvc *InboundService, emails []string) (int, bool, error) {
+	return s.bulkResetTraffic(inboundSvc, emails, true)
+}
+
+func (s *ClientService) bulkResetTraffic(inboundSvc *InboundService, emails []string, onSchedule bool) (int, bool, error) {
 	if len(emails) == 0 {
 		return 0, false, nil
 	}
@@ -121,7 +130,7 @@ func (s *ClientService) BulkResetTrafficWithRestart(inboundSvc *InboundService, 
 			if err := clearGlobalTraffic(tx, cleanEmails...); err != nil {
 				return err
 			}
-			if resetNodes, err = queueNodeResets(tx, cleanEmails, false); err != nil {
+			if resetNodes, err = queueNodeResets(tx, cleanEmails, onSchedule); err != nil {
 				return err
 			}
 			for _, batch := range chunkStrings(cleanEmails, sqlInChunk) {

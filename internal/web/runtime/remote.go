@@ -593,6 +593,9 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	if guid := currentMasterGuid(); guid != "" {
 		req.Header.Set(wirecodec.MasterGuidHeader, guid)
 	}
+	if IsScheduledReset(ctx) {
+		req.Header.Set(wirecodec.ScheduledResetHeader, "1")
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -1716,6 +1719,15 @@ func (r *Remote) GetDescendants(ctx context.Context) ([]model.NodeSummary, error
 	}
 	return out, nil
 }
+
+type scheduledResetKey struct{}
+
+// WithScheduledReset has the resets made with ctx tell the node that they belong to the reset cycle.
+func WithScheduledReset(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scheduledResetKey{}, true)
+}
+
+func IsScheduledReset(ctx context.Context) bool { return ctx.Value(scheduledResetKey{}) != nil }
 
 func (r *Remote) ResetClientTraffic(ctx context.Context, _ *model.Inbound, email string) error {
 	_, err := r.do(ctx, http.MethodPost,

@@ -41,6 +41,9 @@ const (
 	MasterPushHeader = "X-3x-Master-Push"
 	// MasterGuidHeader identifies the pushing master panel's stable panelGuid.
 	MasterGuidHeader = "X-3x-Master-Guid"
+	// ScheduledResetHeader marks a traffic reset as the one of the reset cycle, which every server below the
+	// node makes by itself too.
+	ScheduledResetHeader = "X-3x-Scheduled-Reset"
 	// EncodingZstd is the Content-Encoding value for a zstd-compressed body.
 	EncodingZstd = "zstd"
 	// MediaTypeProtobuf is the Content-Type / Accept value for negotiated Protobuf bodies.

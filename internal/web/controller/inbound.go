@@ -559,6 +559,12 @@ func (a *InboundController) setInboundEnable(c *gin.Context) {
 	websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 }
 
+// isScheduledReset reports a reset of the cycle that a master passes on: the nodes of this panel make it by
+// themselves too, so one that was away must not have it repeated over what it counted since.
+func isScheduledReset(c *gin.Context) bool {
+	return c.GetHeader(wirecodec.ScheduledResetHeader) == "1"
+}
+
 // resetInboundTraffic resets traffic counters for a specific inbound.
 func (a *InboundController) resetInboundTraffic(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -567,7 +573,11 @@ func (a *InboundController) resetInboundTraffic(c *gin.Context) {
 		return
 	}
 
-	needRestart, err := a.inboundService.ResetInboundTraffic(id)
+	reset := a.inboundService.ResetInboundTraffic
+	if isScheduledReset(c) {
+		reset = a.inboundService.ResetInboundTrafficOnSchedule
+	}
+	needRestart, err := reset(id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return

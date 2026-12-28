@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +24,15 @@ type countingNode struct {
 	client, inbound                 int64
 	// How often each began again from zero. An old node has them too, but does not tell.
 	clientEpoch, inboundEpoch int64
+	// told is what each reset it took said about itself.
+	told []string
+}
+
+func (n *countingNode) tell(ctx context.Context, what string) {
+	if runtime.IsScheduledReset(ctx) {
+		what += " on schedule"
+	}
+	n.told = append(n.told, what)
 }
 
 func (n *countingNode) begin(client, inbound int64) {
@@ -30,19 +41,21 @@ func (n *countingNode) begin(client, inbound int64) {
 	n.inboundEpoch++
 }
 
-func (n *countingNode) ResetClientTraffic(context.Context, *model.Inbound, string) error {
+func (n *countingNode) ResetClientTraffic(ctx context.Context, _ *model.Inbound, email string) error {
 	if n.down || n.clientFails {
 		return errors.New("node unreachable")
 	}
+	n.tell(ctx, email)
 	n.client = 0
 	n.clientEpoch++
 	return nil
 }
 
-func (n *countingNode) ResetInboundTraffic(context.Context, *model.Inbound) error {
+func (n *countingNode) ResetInboundTraffic(ctx context.Context, _ *model.Inbound) error {
 	if n.down || n.inboundFails {
 		return errors.New("node unreachable")
 	}
+	n.tell(ctx, "inbound")
 	n.inbound = 0
 	n.inboundEpoch++
 	return nil
@@ -202,6 +215,48 @@ func TestScheduledResetThatReachedOnlyPartOfTheNode(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A node with nodes of its own passes the reset on, and has to know whether they make it by themselves.
+func TestAResetTellsTheNodeWhetherItIsOfTheCycle(t *testing.T) {
+	p := newCutOffPanel(t, true, 900)
+	p.resetOnSchedule()
+	if _, err := p.svc.ResetInboundTraffic(p.ib.Id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.svc.ResetClientTraffic(p.ib.Id, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(p.rt.told, ", "), "inbound on schedule, a on schedule, inbound, a"; got != want {
+		t.Fatalf("the node was told %q, want %q", got, want)
+	}
+}
+
+// Resets of both kinds that waited for the node go out together.
+func TestWaitingResetsKeepTheirKind(t *testing.T) {
+	setupBulkDB(t)
+	node := &model.Node{Name: "n", Address: "192.0.2.1", Port: 2053, Enable: true, Status: "online"}
+	if err := database.GetDB().Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	rt := &countingNode{down: true}
+	useTestRuntimeManager(t).SetRuntimeOverride(node.Id, rt)
+	svc := &InboundService{}
+	one := nodeInbound(t, node.Id, 41911, []model.Client{{Email: "one", ID: oursUUID, SubID: "s1", Enable: true}})
+	two := nodeInbound(t, node.Id, 41912, []model.Client{{Email: "two", ID: heldUUID, SubID: "s2", Enable: true}})
+	if _, err := svc.ResetClientTraffic(one.Id, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(svc, two.Id); err != nil {
+		t.Fatal(err)
+	}
+	rt.down = false
+	if err := svc.DeliverNodeResets(t.Context(), node.Id, rt); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(slices.Sorted(slices.Values(rt.told)), ", "), "one, two on schedule"; got != want {
+		t.Fatalf("the node was told %q, want %q", got, want)
 	}
 }
 

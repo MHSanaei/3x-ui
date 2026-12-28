@@ -221,8 +221,8 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		return failed
 	}
 	bulk, canBulk := rt.(nodeBulkResetter)
-	for start := 0; start < len(rows); start += sqlInChunk {
-		batch := rows[start:min(start+sqlInChunk, len(rows))]
+	for _, batch := range resetBatches(rows) {
+		ctx := resetContext(ctx, batch[0].OnSchedule)
 		emails := make([]string, len(batch))
 		for i := range batch {
 			emails[i] = batch[i].Email
@@ -256,6 +256,26 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		}
 	}
 	return failed
+}
+
+// resetContext tells a node that passes the reset on which kind it is.
+func resetContext(ctx context.Context, onSchedule bool) context.Context {
+	if onSchedule {
+		return runtime.WithScheduledReset(ctx)
+	}
+	return ctx
+}
+
+// resetBatches splits the queue, in its order, into calls that each hold resets of one kind.
+func resetBatches(rows []model.NodePendingReset) [][]model.NodePendingReset {
+	var batches [][]model.NodePendingReset
+	for start, end := 0, 1; start < len(rows); end++ {
+		if end == len(rows) || end-start == sqlInChunk || rows[end].OnSchedule != rows[start].OnSchedule {
+			batches = append(batches, rows[start:end])
+			start = end
+		}
+	}
+	return batches
 }
 
 // dropUnhostedNodeResets forgets resets of clients the node does not host: deleted or moved since, or on an

@@ -88,7 +88,7 @@ func deliverNodeInboundResets(ctx context.Context, rt runtime.Runtime, rows []mo
 			} else if !held {
 				continue
 			}
-			err := rt.ResetInboundTraffic(ctx, &ib)
+			err := rt.ResetInboundTraffic(resetContext(ctx, row.OnSchedule), &ib)
 			if runtime.IsInboundNotOnNode(err) {
 				// With config still owed the node may be about to get it back; otherwise it has nothing to zero.
 				_, _, owesConfig, _, stateErr := (&NodeService{}).NodeSyncStateContext(ctx, row.NodeId)
