@@ -121,6 +121,19 @@ func (c *Codec) EncryptBound(bound []byte, plaintext string) (string, error) {
 		}
 		return plaintext, nil
 	}
+	return c.sealBound(bound, plaintext)
+}
+
+// EncryptPlaintextBound encrypts a freshly supplied plaintext secret with bound AAD,
+// even if the literal secret starts with the ciphertext prefix "enc:".
+func (c *Codec) EncryptPlaintextBound(bound []byte, plaintext string) (string, error) {
+	if c.mode == ModeOff || plaintext == "" {
+		return plaintext, nil
+	}
+	return c.sealBound(bound, plaintext)
+}
+
+func (c *Codec) sealBound(bound []byte, plaintext string) (string, error) {
 	key, err := c.ring.active()
 	if err != nil {
 		return "", err
@@ -247,6 +260,10 @@ func Encrypt(nodeID int, plaintext string) (string, error) { return get().Encryp
 func Decrypt(nodeID int, stored string) (string, error)    { return get().Decrypt(nodeID, stored) }
 func EncryptBound(bound []byte, plaintext string) (string, error) {
 	return get().EncryptBound(bound, plaintext)
+}
+
+func EncryptPlaintextBound(bound []byte, plaintext string) (string, error) {
+	return get().EncryptPlaintextBound(bound, plaintext)
 }
 
 func DecryptBound(bound []byte, stored string) (string, error) {

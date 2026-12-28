@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 // applyBarrierRuntime holds every armed node push until fanout of them are
@@ -60,12 +61,12 @@ func (b *applyBarrierRuntime) wait() {
 	b.inFlight.Add(-1)
 }
 
-func (b *applyBarrierRuntime) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, c model.Client) error {
+func (b *applyBarrierRuntime) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, c model.Client) (runtime.ClientApplyResult, error) {
 	b.wait()
 	return b.fakeNodeRuntime.UpdateUser(ctx, ib, oldEmail, c)
 }
 
-func (b *applyBarrierRuntime) AddClient(ctx context.Context, ib *model.Inbound, c model.Client) error {
+func (b *applyBarrierRuntime) AddClient(ctx context.Context, ib *model.Inbound, c model.Client) (runtime.ClientApplyResult, error) {
 	b.wait()
 	return b.fakeNodeRuntime.AddClient(ctx, ib, c)
 }
@@ -75,12 +76,12 @@ func (b *applyBarrierRuntime) ResetClientTraffic(ctx context.Context, ib *model.
 	return b.fakeNodeRuntime.ResetClientTraffic(ctx, ib, email)
 }
 
-func (b *applyBarrierRuntime) DeleteClient(ctx context.Context, email string) error {
+func (b *applyBarrierRuntime) DeleteClient(ctx context.Context, email string) (runtime.ClientApplyResult, error) {
 	b.wait()
 	return b.fakeNodeRuntime.DeleteClient(ctx, email)
 }
 
-func (b *applyBarrierRuntime) DeleteUser(ctx context.Context, ib *model.Inbound, email string) error {
+func (b *applyBarrierRuntime) DeleteUser(ctx context.Context, ib *model.Inbound, email string) (runtime.ClientApplyResult, error) {
 	b.wait()
 	return b.fakeNodeRuntime.DeleteUser(ctx, ib, email)
 }

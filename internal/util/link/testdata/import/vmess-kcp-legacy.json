@@ -1,0 +1,43 @@
+{
+  "link": "vmess://eyJ2IjoiMiIsImFpZCI6IjAiLCJpZCI6IjIyMjIyMjIyLTMzMzMtNDQ0NC05NTU1LTY2NjY2NjY2NjY2NiIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsInBzIjoidm0ta2NwIiwibmV0Ijoia2NwIiwidHlwZSI6IndlY2hhdC12aWRlbyIsInBhdGgiOiJzZWVkMTIzIiwibXR1IjoxNDAwLCJ0dGkiOjUwLCJ0bHMiOiIifQ==",
+  "outbound": {
+    "protocol": "vmess",
+    "tag": "vm-kcp",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "security": "auto"
+    },
+    "streamSettings": {
+      "network": "kcp",
+      "security": "none",
+      "kcpSettings": {
+        "mtu": 1400,
+        "tti": 50,
+        "uplinkCapacity": 5,
+        "downlinkCapacity": 20,
+        "cwndMultiplier": 1,
+        "maxSendingWindow": 2097152
+      },
+      "finalmask": {
+        "udp": [
+          {
+            "type": "mkcp-legacy",
+            "settings": {
+              "header": "",
+              "value": "seed123"
+            }
+          },
+          {
+            "type": "mkcp-legacy",
+            "settings": {
+              "header": "wechat",
+              "value": ""
+            }
+          }
+        ]
+      }
+    }
+  }
+}

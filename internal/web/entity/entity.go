@@ -55,8 +55,10 @@ type AllSetting struct {
 	SubShowIdentityOnAllLinks  bool   `json:"subShowIdentityOnAllLinks" form:"subShowIdentityOnAllLinks"`
 	SubInfoNodeEnable          bool   `json:"subInfoNodeEnable" form:"subInfoNodeEnable"`
 	SubHwidRejectWithConfig    bool   `json:"subHwidRejectWithConfig" form:"subHwidRejectWithConfig"`
+	SubHwidManualImportOnPage  bool   `json:"subHwidManualImportOnPage" form:"subHwidManualImportOnPage"`
 	McpEnable                  bool   `json:"mcpEnable" form:"mcpEnable"`
 	SubHostSortMode            string `json:"subHostSortMode" form:"subHostSortMode" example:"inbound-first"`
+	InboundListOrder           string `json:"inboundListOrder" form:"inboundListOrder" example:"id"`
 	SubCalendarExpireInclusive bool   `json:"subCalendarExpireInclusive" form:"subCalendarExpireInclusive"`
 	SubExpiredTemplate         string `json:"subExpiredTemplate" form:"subExpiredTemplate"`
 	SubTrafficDepletedTemplate string `json:"subTrafficDepletedTemplate" form:"subTrafficDepletedTemplate"`
@@ -114,6 +116,10 @@ type AllSetting struct {
 
 	OutboundDownThreshold int `json:"outboundDownThreshold" form:"outboundDownThreshold" validate:"gte=1,lte=100"`
 	NodeDownThreshold     int `json:"nodeDownThreshold" form:"nodeDownThreshold" validate:"gte=1,lte=100"`
+
+	// A client is reported for using more than this many MB within this many minutes; 0 turns it off.
+	ClientTrafficAlertMB      int `json:"clientTrafficAlertMB" form:"clientTrafficAlertMB" validate:"gte=0,lte=104857600"`
+	ClientTrafficAlertMinutes int `json:"clientTrafficAlertMinutes" form:"clientTrafficAlertMinutes" validate:"gte=0,lte=1440"`
 
 	TimeLocation    string `json:"timeLocation" form:"timeLocation"`
 	TwoFactorEnable bool   `json:"twoFactorEnable" form:"twoFactorEnable"`
@@ -203,9 +209,12 @@ type AllSetting struct {
 	SubHappPerAppList          string `json:"subHappPerAppList" form:"subHappPerAppList"`
 	SubHappLocalProxyAuth      string `json:"subHappLocalProxyAuth" form:"subHappLocalProxyAuth"`
 
+	// When true, the Incy app-management headers are sent to subscribers whose
+	// User-Agent identifies the Incy app. When false, none of them are sent.
+	SubIncyAppAutoDetect bool `json:"subIncyAppAutoDetect" form:"subIncyAppAutoDetect"`
+
 	// Incy client customization settings (app-management). A "" value omits
 	// the header so the subscriber's own app setting is left alone.
-	SubIncyAppAutoDetect       bool   `json:"subIncyAppAutoDetect" form:"subIncyAppAutoDetect"`
 	SubIncyProfileDescription  string `json:"subIncyProfileDescription" form:"subIncyProfileDescription"`
 	SubIncySortOrder           string `json:"subIncySortOrder" form:"subIncySortOrder"`
 	SubIncySupportEmail        string `json:"subIncySupportEmail" form:"subIncySupportEmail"`
@@ -427,6 +436,9 @@ func (s *AllSetting) CheckValid() error {
 	if !strings.HasSuffix(s.SubClashPath, "/") {
 		s.SubClashPath += "/"
 	}
+	if err := s.checkSubPathsRoutable(); err != nil {
+		return err
+	}
 
 	for _, sched := range []struct{ name, spec string }{
 		{"tgRunTime", s.TgRunTime},
@@ -547,4 +559,36 @@ type HostGroup struct {
 	MihomoX25519           bool     `json:"mihomoX25519"`
 	ShuffleHost            bool     `json:"shuffleHost"`
 	RandomCount            int      `json:"randomCount" validate:"omitempty,min=1,max=100"`
+}
+
+// checkSubPathsRoutable refuses served subscription paths Gin would panic on at startup:
+// two formats on one path, or a path at or under a static asset catch-all.
+func (s *AllSetting) checkSubPathsRoutable() error {
+	if !s.SubEnable {
+		return nil
+	}
+	served := []struct{ name, path string }{{"subscription path", s.SubPath}}
+	if s.SubJsonEnable {
+		served = append(served, struct{ name, path string }{"subscription JSON path", s.SubJsonPath})
+	}
+	if s.SubClashEnable {
+		served = append(served, struct{ name, path string }{"subscription Clash path", s.SubClashPath})
+	}
+	subAssets := strings.Trim(strings.Trim(s.SubPath, "/")+"/assets", "/") // sub.go mounts assets here too
+	for i, p := range served {
+		trimmed := strings.Trim(p.path, "/")
+		if underPath(trimmed, "assets") || underPath(trimmed, subAssets) {
+			return common.NewErrorf("%s %s is reserved for the subscription page's assets", p.name, p.path)
+		}
+		for _, other := range served[:i] {
+			if strings.Trim(p.path, "/") == strings.Trim(other.path, "/") {
+				return common.NewErrorf("%s and %s are both %s; each subscription format needs its own path", other.name, p.name, p.path)
+			}
+		}
+	}
+	return nil
+}
+
+func underPath(path, mount string) bool {
+	return path == mount || strings.HasPrefix(path, mount+"/")
 }

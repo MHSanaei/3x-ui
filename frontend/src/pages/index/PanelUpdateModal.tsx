@@ -6,7 +6,7 @@ import { CloudDownloadOutlined, RollbackOutlined } from '@ant-design/icons';
 import { HttpUtil, PromiseUtil } from '@/utils';
 import { formatPanelVersion } from '@/lib/panel-version';
 import type { PanelUpdateStatus } from '@/generated/types';
-import './PanelUpdateModal.css';
+import './VersionModal.css';
 
 type UpdateOutcome = 'success' | 'failed' | 'timeout';
 
@@ -333,8 +333,8 @@ export default function PanelUpdateModal({ open, info, onClose, onBusy }: PanelU
           )
         ) : (
           <>
-            <div className="version-list">
-              <div className="version-list-item">
+            <div className="panel-update-version-list">
+              <div className="panel-update-version-list-item">
                 <span>{t('pages.index.branch')}</span>
                 <Select
                   aria-label={t('pages.index.branch')}
@@ -346,14 +346,14 @@ export default function PanelUpdateModal({ open, info, onClose, onBusy }: PanelU
                   onChange={(branch) => void changeBranch(branch)}
                 />
               </div>
-              <div className="version-list-item">
+              <div className="panel-update-version-list-item">
                 <span>{t('pages.index.currentBuild')}</span>
                 <Tag color="green">
                   {formatPanelVersion(repo.currentVersion)}
                   {repo.currentCommit ? ` · ${repo.currentCommit.slice(0, 7)}` : ''}
                 </Tag>
               </div>
-              <div className="version-list-item">
+              <div className="panel-update-version-list-item">
                 <span>{t('pages.index.backups')}</span>
                 <Tooltip title={repo.backupDir}>
                   <Tag>
@@ -361,7 +361,7 @@ export default function PanelUpdateModal({ open, info, onClose, onBusy }: PanelU
                   </Tag>
                 </Tooltip>
               </div>
-              <div className="version-list-item">
+              <div className="panel-update-version-list-item">
                 <span>{t('pages.index.backupDir', { dir: repo.backupDir })}</span>
               </div>
             </div>
@@ -397,7 +397,7 @@ export default function PanelUpdateModal({ open, info, onClose, onBusy }: PanelU
               )}
             </div>
 
-            <div className="actions-row">
+            <div className="panel-update-actions-row">
               <Button
                 disabled={!canInstallSelected}
                 onClick={() => selectedBuild && confirmUpdate(selectedBuild)}

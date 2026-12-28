@@ -255,7 +255,8 @@ func TestAcceptGlobalTrafficDropsAnOversizedMasterGuid(t *testing.T) {
 // bound variable per email overran SQLite's limit and stopped every expiry and quota check.
 func TestDisableInvalidClientsPastTheSQLVariableLimit(t *testing.T) {
 	db := initTrafficTestDB(t)
-	const n = 33000
+	lowerSQLVariableLimit(t, db)
+	const n = pastSQLVariableLimit
 	if err := db.Create(&model.Inbound{UserId: 1, Tag: "big", Port: 41100, Protocol: model.VLESS, Enable: true, Settings: `{"clients":[]}`}).Error; err != nil {
 		t.Fatalf("seed inbound: %v", err)
 	}
@@ -282,7 +283,8 @@ func TestDisableInvalidClientsPastTheSQLVariableLimit(t *testing.T) {
 // master could not even build Xray's config; nodes report inbounds into the same table.
 func TestGetAllInboundsPastTheSQLVariableLimit(t *testing.T) {
 	db := initTrafficTestDB(t)
-	const n = 33000
+	lowerSQLVariableLimit(t, db)
+	const n = pastSQLVariableLimit
 	if err := db.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
 		INSERT INTO inbounds (user_id, tag, port, protocol, enable, settings, stream_settings, sniffing, listen, remark)
 		SELECT 1, 'in-' || i, i, 'vless', true, '{}', '', '', '', '' FROM seq`, n).Error; err != nil {
@@ -302,7 +304,8 @@ func TestGetAllInboundsPastTheSQLVariableLimit(t *testing.T) {
 // overran SQLite's variable limit once enough inbounds held a client due for renewal.
 func TestAutoRenewClientsPastTheSQLVariableLimit(t *testing.T) {
 	db := initTrafficTestDB(t)
-	const n = 1400
+	lowerSQLVariableLimit(t, db)
+	const n = 400 // about 25 columns each, so one statement would bind 10,000 variables
 	for _, stmt := range []string{
 		`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
 		 INSERT INTO inbounds (user_id, tag, port, protocol, enable, settings, stream_settings, sniffing, listen, remark)
@@ -362,8 +365,9 @@ func TestDisableInvalidClientsSurvivesAnInboundWithBrokenSettings(t *testing.T) 
 // of them overran the bind limit and no client was counted until the core restarted.
 func TestAddTrafficPastTheSQLVariableLimit(t *testing.T) {
 	db := initTrafficTestDB(t)
+	lowerSQLVariableLimit(t, db)
 	seedClientRow(t, "alice", 1, 10, 20, 0)
-	const n = 33000
+	const n = pastSQLVariableLimit
 	report := make([]*xray.ClientTraffic, 0, n+1)
 	for i := range n {
 		report = append(report, &xray.ClientTraffic{Email: fmt.Sprintf("idle-%d", i)})
@@ -379,7 +383,8 @@ func TestAddTrafficPastTheSQLVariableLimit(t *testing.T) {
 // overran the bind limit and the inbound could no longer be built for the runtime.
 func TestTuicRuntimeInboundPastTheSQLVariableLimit(t *testing.T) {
 	db := initTrafficTestDB(t)
-	const n = 33000
+	lowerSQLVariableLimit(t, db)
+	const n = pastSQLVariableLimit
 	var settings strings.Builder
 	settings.WriteString(`{"clients":[`)
 	for i := 1; i <= n; i++ {
@@ -423,8 +428,9 @@ func TestTuicRuntimeInboundPastTheSQLVariableLimit(t *testing.T) {
 // overran the bind limit and the lookup that keeps the hub's comments was skipped.
 func TestNodeSnapshotKeepsCommentsPastTheSQLVariableLimit(t *testing.T) {
 	db := initTrafficTestDB(t)
+	lowerSQLVariableLimit(t, db)
 	seedNodeRow(t, db, &model.Node{Id: 1, Name: "n1", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true})
-	const n = 33000
+	const n = pastSQLVariableLimit
 	var central, reported strings.Builder
 	central.WriteString(`{"clients":[`)
 	reported.WriteString(`{"clients":[`)

@@ -482,6 +482,7 @@ html[data-theme='ultra-dark'] .command-palette-modal {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   width: calc(100% - 16px);
   height: 36px;
   box-sizing: border-box;

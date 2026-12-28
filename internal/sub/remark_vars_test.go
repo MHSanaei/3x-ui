@@ -104,6 +104,32 @@ func TestExpandRemarkVars_EdgeCases(t *testing.T) {
 	}
 }
 
+func TestDaysLeftLabelRoundsUp(t *testing.T) {
+	const now = int64(1_700_000_000)
+	cases := []struct {
+		name     string
+		expiryMs int64
+		want     string
+	}{
+		{"unlimited", 0, "∞"},
+		{"thirty days less a few seconds", (now + 30*86400 - 5) * 1000, "30"},
+		{"exactly thirty days", (now + 30*86400) * 1000, "30"},
+		{"a second past thirty days", (now + 30*86400 + 1) * 1000, "31"},
+		{"one day less a few seconds", (now + 86400 - 5) * 1000, "1"},
+		{"an hour left", (now + 3600) * 1000, "1"},
+		{"expired", (now - 10) * 1000, "0"},
+		{"delayed start of ten days", -864_000_000, "10"},
+		{"delayed start of 36 hours", -36 * 3_600_000, "2"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := daysLeftLabelAt(c.expiryMs, now); got != c.want {
+				t.Errorf("daysLeftLabelAt(%d, %d) = %q, want %q", c.expiryMs, now, got, c.want)
+			}
+		})
+	}
+}
+
 // defaultRemarkTemplate mirrors the panel's shipped remark template, the one an
 // inbound with no remark used to render with a leading hyphen.
 const defaultRemarkTemplate = "{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|⏳{{DAYS_LEFT}}D"

@@ -389,6 +389,11 @@ func (g *GatewayClient) handleMessage(ctx context.Context, msg MessageCreateData
 	if msg.Author.Bot {
 		return
 	}
+	end, ok := service.BeginDatabaseWork()
+	if !ok {
+		return
+	}
+	defer end()
 	channelID, err := g.settingService.GetDiscordChannelId()
 	if err != nil || strings.TrimSpace(channelID) == "" {
 		return

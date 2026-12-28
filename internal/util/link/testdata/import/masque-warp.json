@@ -1,0 +1,39 @@
+{
+  "link": "masque://cPriv+key/abc=@engage.example.com:443?publickey=sPub+key=&address=172.16.0.9%2F32%2C2606%3A4700%3A%3A1%2F128&dns=1.1.1.1%2C1.0.0.1&sni=engage.example.com#warp",
+  "outbound": {
+    "protocol": "masque",
+    "tag": "warp",
+    "settings": {
+      "address": "cPriv+key",
+      "port": 443,
+      "remoteDNS": [
+        "1.1.1.1",
+        "1.0.0.1"
+      ]
+    },
+    "streamSettings": {
+      "network": "masque",
+      "security": "tls",
+      "masqueSettings": {
+        "warp": {
+          "privateKey": "",
+          "publicKey": "sPub+key=",
+          "address": [
+            "172.16.0.9/32",
+            "2606:4700::1/128"
+          ]
+        }
+      },
+      "tlsSettings": {
+        "serverName": "engage.example.com",
+        "alpn": [
+          "h3"
+        ],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      }
+    }
+  }
+}

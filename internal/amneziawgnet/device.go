@@ -3,6 +3,7 @@ package amneziawgnet
 import (
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
@@ -39,21 +40,8 @@ type DeviceOptions struct {
 	RejectAfterTime        string
 	KeepaliveTimeout       string
 	MaxHandshakeAttempts   string
-	// RandomTrailers and DisableCookies are AmneziaWG 3.1's two device-wide
-	// bool toggles (confirmed against amneziawg-go v3.1.20260814's
-	// device/uapi.go: "random_trailers"/"disable_cookies", both
-	// strconv.ParseBool). Unlike the string fields above, buildUAPIConfig
-	// emits these unconditionally on every call -- a bool has no "absent"
-	// value to gate on, and always emitting both means the reconfigure-
-	// in-place diff correctly notices a true->false edit, not just
-	// false->true. RandomTrailers requires the peer to also run AmneziaWG
-	// 3.1+ with it enabled: amneziawg-go's own receive path only accepts
-	// an oversized (trailer-padded) packet when the RECEIVING side's own
-	// RandomTrailers is also true, so a one-sided setting makes that
-	// side's packets start getting silently dropped by the other.
-	// DisableCookies is purely local (no peer-side coordination needed)
-	// but trades away WireGuard's handshake-flood DoS-protection cookie
-	// replies for a less distinctive packet shape during a flood.
+	// RandomTrailers must match the peer (amneziawg-go drops trailer-padded packets otherwise);
+	// both bools are sent on every call so an in-place reconfigure also applies true->false.
 	RandomTrailers bool
 	DisableCookies bool
 	// Logger is passed to device.NewDevice as-is; nil uses a silent logger
@@ -179,12 +167,8 @@ func hostAddresses(addresses []string) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// buildUAPIConfig renders inst (plus opts' AWG 3.0 fields) as a WireGuard
-// UAPI "set" configuration string -- private_key/listen_port/jc.../s1-s4/
-// h1-h4/i1-i5 device lines, the AWG 3.0 device lines when opts asks for them,
-// then one public_key/preshared_key/allowed_ip block per peer. Field names
-// and format match amneziawg-go v3.0.3's device/uapi.go exactly (confirmed
-// against its real source during Phase 0 spiking, not just its docs).
+// buildUAPIConfig renders inst and opts as an amneziawg-go UAPI "set" string (device/uapi.go):
+// the device lines, then one public_key/preshared_key/allowed_ip block per peer.
 func buildUAPIConfig(inst amneziawg.Instance, opts DeviceOptions) (string, error) {
 	var b strings.Builder
 
@@ -198,55 +182,9 @@ func buildUAPIConfig(inst amneziawg.Instance, opts DeviceOptions) (string, error
 	// own Manager.Ensure semantics): peers no longer in inst.Peers are
 	// dropped instead of lingering from a previous IpcSet call.
 	b.WriteString("replace_peers=true\n")
-
-	// Rows saved before these bounds existed would allocate without limit per handshake.
-	if err := amneziawg.ValidateHandshakePreamble(inst.Obfuscation); err != nil {
+	if err := writeObfuscationLines(&b, inst.Obfuscation, opts); err != nil {
 		return "", err
 	}
-	o := inst.Obfuscation
-	fmt.Fprintf(&b, "jc=%d\njmin=%d\njmax=%d\n", o.Jc, o.Jmin, o.Jmax)
-	fmt.Fprintf(&b, "s1=%d\ns2=%d\ns3=%d\ns4=%d\n", o.S1, o.S2, o.S3, o.S4)
-	writeOptionalLine(&b, "h1", o.H1)
-	writeOptionalLine(&b, "h2", o.H2)
-	writeOptionalLine(&b, "h3", o.H3)
-	writeOptionalLine(&b, "h4", o.H4)
-	writeOptionalLine(&b, "i1", o.I1)
-	writeOptionalLine(&b, "i2", o.I2)
-	writeOptionalLine(&b, "i3", o.I3)
-	writeOptionalLine(&b, "i4", o.I4)
-	writeOptionalLine(&b, "i5", o.I5)
-
-	// An omitted line means "unchanged" to amneziawg-go, so a cleared key can
-	// only reach a live device as the all-zero one that disables the feature.
-	hpHex := strings.Repeat("0", 64)
-	if opts.HeaderProtectionKey != "" {
-		var err error
-		hpHex, err = wireguard.KeyToHex(opts.HeaderProtectionKey)
-		if err != nil {
-			return "", fmt.Errorf("invalid header protection key: %w", err)
-		}
-	}
-	fmt.Fprintf(&b, "header_protection_key=%s\n", hpHex)
-	if opts.ContentPaddingAddition != "" {
-		fmt.Fprintf(&b, "content_padding_addition=%s\n", opts.ContentPaddingAddition)
-	}
-	if opts.RekeyAfterTime != "" {
-		fmt.Fprintf(&b, "rekey_after_time=%s\n", opts.RekeyAfterTime)
-	}
-	if opts.RekeyTimeout != "" {
-		fmt.Fprintf(&b, "rekey_timeout=%s\n", opts.RekeyTimeout)
-	}
-	if opts.RejectAfterTime != "" {
-		fmt.Fprintf(&b, "reject_after_time=%s\n", opts.RejectAfterTime)
-	}
-	if opts.KeepaliveTimeout != "" {
-		fmt.Fprintf(&b, "keepalive_timeout=%s\n", opts.KeepaliveTimeout)
-	}
-	if opts.MaxHandshakeAttempts != "" {
-		fmt.Fprintf(&b, "max_handshake_attempts=%s\n", opts.MaxHandshakeAttempts)
-	}
-	fmt.Fprintf(&b, "random_trailers=%t\n", opts.RandomTrailers)
-	fmt.Fprintf(&b, "disable_cookies=%t\n", opts.DisableCookies)
 
 	for _, p := range inst.Peers {
 		pubHex, err := wireguard.KeyToHex(p.PublicKey)
@@ -269,13 +207,51 @@ func buildUAPIConfig(inst amneziawg.Instance, opts DeviceOptions) (string, error
 	return b.String(), nil
 }
 
-// writeOptionalLine writes a "name=v" UAPI line only when v is set -- used for
-// h1-h4 and i1-i5, whose empty value means "let amneziawg-go fall back to its
-// own default," mirroring how internal/amneziawg's generateServerConfig
-// treats the same optional fields.
-func writeOptionalLine(b *strings.Builder, name, v string) {
-	if v == "" {
-		return
+// writeObfuscationLines renders the AWG device lines of both the server and the client config.
+// Every line is always sent: amneziawg-go keeps the live value of any line left out.
+func writeObfuscationLines(b *strings.Builder, o amneziawg.Obfuscation31, opts DeviceOptions) error {
+	// Rows saved before these bounds existed would allocate without limit per handshake.
+	if err := amneziawg.ValidateHandshakePreamble(o); err != nil {
+		return err
 	}
-	fmt.Fprintf(b, "%s=%s\n", name, v)
+	fmt.Fprintf(b, "jc=%d\njmin=%d\njmax=%d\n", o.Jc, o.Jmin, o.Jmax)
+	fmt.Fprintf(b, "s1=%d\ns2=%d\ns3=%d\ns4=%d\n", o.S1, o.S2, o.S3, o.S4)
+	for i, h := range []string{o.H1, o.H2, o.H3, o.H4} {
+		if h == "" {
+			h = strconv.Itoa(i + 1) // a fresh device's header: WireGuard's own message type
+		}
+		fmt.Fprintf(b, "h%d=%s\n", i+1, h)
+	}
+	// An empty spec builds no chain, which clears the slot.
+	for i, spec := range []string{o.I1, o.I2, o.I3, o.I4, o.I5} {
+		fmt.Fprintf(b, "i%d=%s\n", i+1, spec)
+	}
+
+	// A cleared key can only reach a live device as the all-zero one that disables the feature.
+	hpHex := strings.Repeat("0", 64)
+	if opts.HeaderProtectionKey != "" {
+		var err error
+		hpHex, err = wireguard.KeyToHex(opts.HeaderProtectionKey)
+		if err != nil {
+			return fmt.Errorf("invalid header protection key: %w", err)
+		}
+	}
+	fmt.Fprintf(b, "header_protection_key=%s\n", hpHex)
+	// A zero range is what a fresh device holds: no padding addition and WireGuard's own timers.
+	for _, r := range []struct{ key, v string }{
+		{"content_padding_addition", opts.ContentPaddingAddition},
+		{"rekey_after_time", opts.RekeyAfterTime},
+		{"rekey_timeout", opts.RekeyTimeout},
+		{"reject_after_time", opts.RejectAfterTime},
+		{"keepalive_timeout", opts.KeepaliveTimeout},
+		{"max_handshake_attempts", opts.MaxHandshakeAttempts},
+	} {
+		if r.v == "" {
+			r.v = "0"
+		}
+		fmt.Fprintf(b, "%s=%s\n", r.key, r.v)
+	}
+	fmt.Fprintf(b, "random_trailers=%t\n", opts.RandomTrailers)
+	fmt.Fprintf(b, "disable_cookies=%t\n", opts.DisableCookies)
+	return nil
 }

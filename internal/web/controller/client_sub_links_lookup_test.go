@@ -1,0 +1,142 @@
+package controller
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
+)
+
+func TestClientSubLinkLookupLargeTunnelSelection(t *testing.T) {
+	router := groupTestRouter(t)
+	db := database.GetDB()
+	const peers = 5000
+	const selected = 998
+	records := make([]model.ClientRecord, peers)
+	clients := make([]model.Client, peers)
+	for i := range records {
+		email := fmt.Sprintf("tunnel-%05d@example.test", i)
+		subID := fmt.Sprintf("sub-%d", i)
+		records[i] = model.ClientRecord{Email: email, SubID: subID, Password: "unneeded"}
+		clients[i] = model.Client{Email: email, SubID: subID}
+	}
+	settings, err := json.Marshal(map[string]any{"clients": clients})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbound := model.Inbound{Tag: "large-tunnel", Protocol: model.WireGuard, Settings: string(settings)}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateInBatches(records, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	links := make([]model.ClientInbound, peers)
+	for i, record := range records {
+		links[i] = model.ClientInbound{ClientId: record.Id, InboundId: inbound.Id}
+	}
+	if err := db.CreateInBatches(links, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	var queries []string
+	const observer = "test:subLinkLookupProjection"
+	if err := db.Callback().Query().Before("gorm:query").Register(observer, func(tx *gorm.DB) {
+		queries = append(queries, tx.Statement.Table+":"+strings.Join(tx.Statement.Selects, ","))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(observer) })
+
+	emails := make([]string, 0, selected+2)
+	expected := make(map[string]model.ClientRecord, selected)
+	for _, record := range records[:selected] {
+		emails = append(emails, record.Email)
+		expected[record.Email] = record
+	}
+	emails = append(emails, emails[0], "missing@example.test")
+	raw, err := json.Marshal(map[string][]string{"emails": emails})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := groupAPIRequest(router, http.MethodPost, "/subLinks/lookup", string(raw))
+	var result struct {
+		Success bool
+		Obj     []map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &result); out.Code != http.StatusOK || err != nil || !result.Success || len(result.Obj) != selected {
+		t.Fatalf("lookup status %d, success=%t, rows=%d, decode=%v", out.Code, result.Success, len(result.Obj), err)
+	}
+	for _, row := range result.Obj {
+		var got struct {
+			ID    int
+			Email string
+			SubID string
+		}
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		record, ok := expected[got.Email]
+		if !ok || len(row) != 3 || got.ID != record.Id || got.SubID != record.SubID {
+			t.Fatalf("unexpected lookup row: %s", raw)
+		}
+		delete(expected, got.Email)
+	}
+	if !slices.Equal(queries, []string{"clients:id,email,sub_id", "clients:id,email,sub_id", "clients:id,email,sub_id"}) {
+		t.Fatalf("lookup must only read the client identity projection in batches: %v", queries)
+	}
+
+	queries = nil
+	emails = append(emails, "one-too-many@example.test")
+	raw, err = json.Marshal(map[string][]string{"emails": emails})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = groupAPIRequest(router, http.MethodPost, "/subLinks/lookup", string(raw))
+	result.Success = true
+	if err := json.Unmarshal(out.Body.Bytes(), &result); err != nil || result.Success || len(queries) != 0 {
+		t.Fatalf("oversized selection was not rejected before querying: %s, queries=%v", out.Body, queries)
+	}
+}
+
+func TestClientSubLinkLookupTokenScopes(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("client_sub_link_lookup_scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	router, auth := newAPIAuthTestEngine(t)
+	clients := router.Group("/panel/api/clients", auth.checkAPIAuth, auth.enforceTokenScope)
+	clients.POST("/subLinks/lookup", (&ClientController{}).lookupSubLinkIdentities)
+	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeMonitor, model.ApiScopeNodeSync, model.ApiScopeNodeAdmin} {
+		token := model.ApiToken{Name: scope, Token: crypto.HashTokenSHA256(scope), Scope: scope, Enabled: true}
+		if err := database.GetDB().Create(&token).Error; err != nil {
+			t.Fatal(err)
+		}
+		want := http.StatusForbidden
+		if scope == model.ApiScopeAdmin {
+			want = http.StatusOK
+		}
+		req := httptest.NewRequest(http.MethodPost, "/panel/api/clients/subLinks/lookup", strings.NewReader(`{"emails":["alice@example.test"]}`))
+		req.Header.Set("Authorization", "Bearer "+scope)
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != want {
+			t.Fatalf("scope %q got %d, want %d: %s", scope, out.Code, want, out.Body)
+		}
+	}
+}

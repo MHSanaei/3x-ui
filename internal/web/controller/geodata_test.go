@@ -213,6 +213,8 @@ func TestGeodataValidate(t *testing.T) {
 			wantTokens: []string{"ext:absent.dat:corp"},
 			wantReason: "fileMissing",
 		},
+		// The panel downloads this database itself when the config is applied.
+		{name: "a database fetched on first use is not reported", kind: "ip", tokens: "ext:geoip_IR.dat:ir"},
 		{
 			name:       "a geoip token in a domain field is reported",
 			kind:       "domain",

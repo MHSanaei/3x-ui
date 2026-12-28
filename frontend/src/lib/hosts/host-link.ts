@@ -67,25 +67,23 @@ function splitAdvertisedHost(value: string, inboundPort: number): [string, numbe
   if (host.split(':').length > 2 && !host.includes('[')) {
     return [host, inboundPort];
   }
+  let addr = host;
+  let port = 0;
   const lastColon = host.lastIndexOf(':');
   if (lastColon !== -1 && lastColon < host.length - 1) {
     const portStr = host.slice(lastColon + 1);
     if (/^\d+$/.test(portStr)) {
-      const port = Number(portStr);
-      if (port >= 0 && port <= 65535) {
-        let addr = host.slice(0, lastColon);
-        if (addr.startsWith('[') && addr.endsWith(']')) {
-          addr = addr.slice(1, -1);
-        }
-        return [addr, port];
+      const parsed = Number(portStr);
+      if (parsed >= 0 && parsed <= 65535) {
+        addr = host.slice(0, lastColon);
+        port = parsed;
       }
     }
   }
-  let addr = host;
   if (addr.startsWith('[') && addr.endsWith(']')) {
     addr = addr.slice(1, -1);
   }
-  return [addr, inboundPort];
+  return [addr, port === 0 ? inboundPort : port];
 }
 
 function randomSni(snis: string[]): string {
@@ -175,9 +173,9 @@ export function allHostsExcluded(
   return enabled.length > 0 && enabled.every((r) => r.excludeFromSubTypes?.includes(subType));
 }
 
-// Panel-built links of these protocols read Hosts; the rest still show the
-// inbound's own address on the inbounds page.
-const HOST_LINK_PROTOCOLS: ReadonlySet<string> = new Set(['mtproto', 'wireguard', 'amneziawg']);
+// The tunnel peer links the panel still builds itself; every other link arrives from
+// the backend with Hosts already applied.
+const HOST_LINK_PROTOCOLS: ReadonlySet<string> = new Set(['wireguard', 'amneziawg']);
 
 export function hostLinksClosed(
   inbound: Inbound,

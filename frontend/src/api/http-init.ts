@@ -3,6 +3,7 @@ const CSRF_TOKEN_PATH = '/csrf-token';
 
 let csrfToken: string | null = null;
 let csrfFetchPromise: Promise<string | null> | null = null;
+let metaTokenStale = false;
 let sessionExpired = false;
 let basePathPrefix = '';
 
@@ -25,6 +26,15 @@ export class HttpError extends Error {
   }
 }
 
+// The request never got an answer: the panel was unreachable or the timeout passed. fetch
+// words this differently in every browser, so callers show their own message instead.
+export class NetworkError extends Error {
+  constructor(cause: unknown) {
+    super('The panel could not be reached', { cause });
+    this.name = 'NetworkError';
+  }
+}
+
 export interface HttpRequestOptions {
   headers?: Record<string, string> | Headers;
   params?: unknown;
@@ -34,6 +44,11 @@ export interface HttpRequestOptions {
 
 function readMetaToken(): string | null {
   return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || null;
+}
+
+function updateMetaToken(token: string): void {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  if (meta && typeof meta.setAttribute === 'function') meta.setAttribute('content', token);
 }
 
 async function fetchCsrfToken(): Promise<string | null> {
@@ -51,18 +66,47 @@ async function fetchCsrfToken(): Promise<string | null> {
   }
 }
 
+async function coalesceCsrfFetch(): Promise<string | null> {
+  if (!csrfFetchPromise) {
+    csrfFetchPromise = fetchCsrfToken().finally(() => {
+      csrfFetchPromise = null;
+    });
+  }
+  const fetched = await csrfFetchPromise;
+  if (fetched) {
+    csrfToken = fetched;
+    metaTokenStale = false;
+    updateMetaToken(fetched);
+  }
+  return fetched;
+}
+
 async function ensureCsrfToken(): Promise<string | null> {
+  if (csrfFetchPromise) {
+    const fetched = await csrfFetchPromise;
+    return fetched ?? csrfToken;
+  }
   if (csrfToken) return csrfToken;
-  const meta = readMetaToken();
-  if (meta) {
-    csrfToken = meta;
+  if (!metaTokenStale) {
+    const meta = readMetaToken();
+    if (meta) {
+      csrfToken = meta;
+      return csrfToken;
+    }
+  }
+  return coalesceCsrfFetch();
+}
+
+async function refreshCsrfToken(rejectedToken: string | null): Promise<string | null> {
+  if (csrfFetchPromise) {
+    return csrfFetchPromise;
+  }
+  if (csrfToken && rejectedToken && csrfToken !== rejectedToken) {
     return csrfToken;
   }
-  if (!csrfFetchPromise) csrfFetchPromise = fetchCsrfToken();
-  const fetched = await csrfFetchPromise;
-  csrfFetchPromise = null;
-  if (fetched) csrfToken = fetched;
-  return csrfToken;
+  csrfToken = null;
+  metaTokenStale = true;
+  return coalesceCsrfFetch();
 }
 
 function encodeForm(data: unknown): string {
@@ -106,9 +150,10 @@ function requestSignal(options: HttpRequestOptions): AbortSignal | undefined {
   if (!options.signal) return timeout;
   if (typeof AbortSignal.any === 'function') return AbortSignal.any([options.signal, timeout]);
   const controller = new AbortController();
-  const abort = () => controller.abort();
-  options.signal.addEventListener('abort', abort, { once: true });
-  timeout.addEventListener('abort', abort, { once: true });
+  // Keep the reason, so a timeout still reads as a TimeoutError.
+  const follow = (source: AbortSignal) => () => controller.abort(source.reason);
+  options.signal.addEventListener('abort', follow(options.signal), { once: true });
+  timeout.addEventListener('abort', follow(timeout), { once: true });
   return controller.signal;
 }
 
@@ -117,7 +162,7 @@ async function performFetch(
   url: string,
   data: unknown,
   options: HttpRequestOptions,
-  csrfOverride?: string,
+  csrfOverride?: string | null,
 ): Promise<Response> {
   const upper = method.toUpperCase();
   const headers = new Headers(options.headers);
@@ -140,7 +185,7 @@ async function performFetch(
   }
 
   if (!SAFE_METHODS.has(upper)) {
-    const token = csrfOverride ?? (await ensureCsrfToken());
+    const token = csrfOverride !== undefined ? csrfOverride : await ensureCsrfToken();
     if (token) headers.set('X-CSRF-Token', token);
   }
 
@@ -148,12 +193,31 @@ async function performFetch(
   const fullUrl = basePathPrefix + appendQuery(url, query);
   const signal = requestSignal(options);
 
-  return fetch(fullUrl, { method: upper, headers, body, credentials: 'same-origin', signal });
+  try {
+    return await fetch(fullUrl, {
+      method: upper,
+      headers,
+      body,
+      credentials: 'same-origin',
+      signal,
+    });
+  } catch (error) {
+    throw asNetworkError(error);
+  }
+}
+
+// A caller's own abort stays an AbortError; only a failed or timed-out request is wrapped.
+function asNetworkError(error: unknown): unknown {
+  const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+  return error instanceof TypeError || timedOut ? new NetworkError(error) : error;
 }
 
 async function parseBody(res: Response): Promise<unknown> {
   if (res.status === 204 || res.status === 205) return '';
-  const text = await res.text();
+  // The body can still time out or drop after the headers arrived.
+  const text = await res.text().catch((error: unknown) => {
+    throw asNetworkError(error);
+  });
   if (text === '') return '';
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('application/json') || text[0] === '{' || text[0] === '[') {
@@ -172,13 +236,16 @@ export async function httpRequest(
   data?: unknown,
   options: HttpRequestOptions = {},
 ): Promise<HttpResponse> {
-  let res = await performFetch(method, url, data, options);
+  const upper = method.toUpperCase();
+  let sentToken: string | null = null;
+  if (!SAFE_METHODS.has(upper)) {
+    sentToken = await ensureCsrfToken();
+  }
+  let res = await performFetch(method, url, data, options, sentToken);
 
-  if (res.status === 403 && !SAFE_METHODS.has(method.toUpperCase())) {
-    csrfToken = null;
-    const fresh = await fetchCsrfToken();
+  if (res.status === 403 && !SAFE_METHODS.has(upper)) {
+    const fresh = await refreshCsrfToken(sentToken);
     if (fresh) {
-      csrfToken = fresh;
       res = await performFetch(method, url, data, options, fresh);
     }
   }
@@ -186,7 +253,8 @@ export async function httpRequest(
   if (res.status === 401) {
     if (!sessionExpired) {
       sessionExpired = true;
-      window.location.replace(window.X_UI_BASE_PATH || basePathPrefix || '/');
+      // The panel serves the login page at this URL, so the login returns here.
+      window.location.reload();
     }
     return new Promise<HttpResponse>(() => {});
   }
@@ -212,4 +280,6 @@ export function setupHttp(): void {
       : '';
 
   csrfToken = readMetaToken();
+  metaTokenStale = false;
+  csrfFetchPromise = null;
 }

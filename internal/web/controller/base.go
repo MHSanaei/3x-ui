@@ -15,19 +15,18 @@ import (
 // BaseController provides common functionality for all controllers, including authentication checks.
 type BaseController struct{}
 
-// checkLogin is a middleware that verifies user authentication and handles unauthorized access.
+// checkLogin aborts anonymous requests. A browser gets the login page at the URL it asked for,
+// so reloading after the login opens that page; a redirect would lose it.
 func (a *BaseController) checkLogin(c *gin.Context) {
-	if !session.IsLogin(c) {
-		if isAjax(c) {
-			pureJsonMsg(c, http.StatusUnauthorized, false, I18nWeb(c, "pages.login.loginAgain"))
-		} else {
-			c.Header("Cache-Control", "no-store")
-			c.Redirect(http.StatusTemporaryRedirect, c.GetString("base_path"))
-		}
-		c.Abort()
-	} else {
-		c.Next()
+	if session.IsLogin(c) {
+		return
 	}
+	if isAjax(c) {
+		pureJsonMsg(c, http.StatusUnauthorized, false, I18nWeb(c, "pages.login.loginAgain"))
+	} else {
+		serveDistPage(c, http.StatusUnauthorized, "login.html")
+	}
+	c.Abort()
 }
 
 // I18nWeb retrieves an internationalized message for the web interface based on the current locale.

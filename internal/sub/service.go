@@ -26,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -116,7 +117,12 @@ type SubService struct {
 	amneziaWGServerByInbound map[int]*amneziawg.ServerSettings
 	// linkRemarks maps a remark-less link (mtproto) to its remark; only the sub page
 	// sets it, so the Configs tab can name the row.
-	linkRemarks map[string]string
+	linkRemarks      map[string]string
+	fetchObservation *subscriptionFetchObservation
+	// linkFilter narrows the configs a sub page lists (nil lists all);
+	// omittedOwners keeps the emails of the configs that page leaves out.
+	linkFilter    *subLinkFilter
+	omittedOwners []string
 }
 
 // tuicLinkInstance indexes a decoded TUIC inbound's clients by email
@@ -187,6 +193,8 @@ func (s *SubService) PrepareForRequest(host string) {
 	s.hostGroupsByClientGroup = nil
 	s.clientGroupIndexLoaded = false
 	s.rendered = 0
+	s.linkFilter = nil
+	s.omittedOwners = nil
 	s.wireguardDeviceSelected = false
 	s.hostsFirst = settings.HostSortMode == "hosts-first"
 	s.loadNodes()
@@ -426,7 +434,18 @@ func listenIsInternalOnly(listen string) bool {
 // matchingClients selects normalized subId members (email-deduped, #5134).
 // WG/AWG copy this inbound's settings tunnel identity first so shared wg_* columns cannot leak (#6641).
 func (s *SubService) matchingClients(inbound *model.Inbound, subId string) []model.Client {
-	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId)
+	var observe func(model.Client, service.SubscriptionFetchIdentity)
+	if s.fetchObservation != nil {
+		observe = func(client model.Client, identity service.SubscriptionFetchIdentity) {
+			if inbound.Protocol == model.WireGuard && s.wireguardDevice != "" && s.wireguardDevice != "primary" {
+				if _, err := selectWireguardDevice(client, s.wireguardDevice); err != nil {
+					return
+				}
+			}
+			s.fetchObservation.add(identity)
+		}
+	}
+	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId, observe)
 	if err != nil {
 		logger.Error("SubService - GetClientsBySubId: Unable to get clients from inbound")
 		return nil
@@ -463,6 +482,57 @@ func countHiddenClients(clients []model.Client, seenEmails map[string]struct{}) 
 		}
 	}
 	return anyEnabled
+}
+
+// subLinkFilter optionally restricts which inbounds and external links are emitted
+// on a subscription page while keeping omitted clients in usage, summary, and online state.
+type subLinkFilter struct {
+	allowInbound  func(*model.Inbound) bool
+	allowExternal bool
+}
+
+func (f *subLinkFilter) allowsInbound(inbound *model.Inbound) bool {
+	return f == nil || f.allowInbound == nil || f.allowInbound(inbound)
+}
+
+func (f *subLinkFilter) allowsExternal() bool {
+	return f == nil || f.allowExternal
+}
+
+func handImportLinkFilter() *subLinkFilter {
+	return &subLinkFilter{
+		allowInbound: func(inbound *model.Inbound) bool {
+			return importedByHand(inbound.Protocol)
+		},
+		allowExternal: false,
+	}
+}
+
+// importedByHand names the protocols whose configs people usually import by hand:
+// Telegram takes the MTProto link, WireGuard apps and routers take the .conf.
+func importedByHand(protocol model.Protocol) bool {
+	return protocol == model.MTProto || protocol == model.WireGuard || protocol == model.AmneziaWG
+}
+
+// omitOwner records, once, the owner of a config the page leaves out.
+func (s *SubService) omitOwner(email string) {
+	if !slices.Contains(s.omittedOwners, email) {
+		s.omittedOwners = append(s.omittedOwners, email)
+	}
+}
+
+// omitInboundClients keeps a filtered inbound's clients in usage/summary/online state
+// without emitting any config links for it.
+func (s *SubService) omitInboundClients(clients []model.Client, seenEmails map[string]struct{}, hasEnabled *bool, result *[]string) {
+	if countHiddenClients(clients, seenEmails) {
+		*hasEnabled = true
+	}
+	for _, client := range clients {
+		s.omitOwner(client.Email)
+	}
+	if *result == nil {
+		*result = []string{}
+	}
 }
 
 // overlayInboundTunnelIdentity copies per-inbound tunnel fields from settings.
@@ -504,16 +574,6 @@ func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, client
 		out = append(out, client)
 	}
 	return out, nil
-}
-
-// RecordSubscriptionFetch records a successful subscription response for all clients sharing subId.
-func (s *SubService) RecordSubscriptionFetch(subId string) error {
-	if strings.TrimSpace(subId) == "" {
-		return nil
-	}
-	return database.GetDB().Model(&xray.ClientTraffic{}).
-		Where("email IN (SELECT email FROM clients WHERE sub_id = ?)", subId).
-		Update("last_sub_fetch", time.Now().UnixMilli()).Error
 }
 
 // GetSubs retrieves subscription links for a given subscription ID and host.
@@ -629,6 +689,10 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 			}
 			continue
 		}
+		if !s.linkFilter.allowsInbound(inbound) {
+			s.omitInboundClients(clients, seenEmails, &hasEnabledClient, &result)
+			continue
+		}
 		s.projectThroughFallbackMaster(inbound)
 		// Host overrides apply AFTER fallback projection so a host's
 		// address/TLS wins over the projected master stream.
@@ -696,8 +760,11 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 		if ext.Enable {
 			hasEnabledClient = true
 		}
-		if !ext.Active {
+		if !ext.Active || !s.linkFilter.allowsExternal() {
 			seenEmails[ext.Email] = struct{}{}
+			if ext.Active {
+				s.omitOwner(ext.Email)
+			}
 			if result == nil {
 				result = []string{}
 			}
@@ -1089,6 +1156,8 @@ func (s *SubService) GetLink(inbound *model.Inbound, email string) string {
 		return s.genAmneziaWGLink(inbound, email)
 	case "tuic":
 		return s.genTuicLink(inbound, email)
+	case "masque":
+		return s.genMasqueLink(inbound, email)
 	}
 	return ""
 }
@@ -1302,7 +1371,12 @@ func amneziaWGConfigText(server *amneziawg.ServerSettings, client *model.Client,
 	if client.PreSharedKey != "" {
 		lines = append(lines, "PresharedKey = "+client.PreSharedKey)
 	}
-	lines = append(lines, "AllowedIPs = 0.0.0.0/0, ::/0", fmt.Sprintf("Endpoint = %s:%d", host, port))
+	allowedIPs := strings.TrimSpace(server.ClientAllowedIPs)
+	if allowedIPs == "" {
+		allowedIPs = "0.0.0.0/0, ::/0"
+	}
+	endpoint := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	lines = append(lines, "AllowedIPs = "+allowedIPs, "Endpoint = "+endpoint)
 	if client.KeepAlive != nil {
 		keepAlive := client.KeepAliveText()
 		if (strings.Contains(keepAlive, "-") && client.KeepAlive.Validate(true) == nil) || client.KeepAlive.Seconds() > 0 {
@@ -1408,6 +1482,14 @@ func (s *SubService) genVmessLink(inbound *model.Inbound, email string) string {
 	}
 	obj["id"] = client.ID
 	obj["scy"] = normalizeVmessSecurity(client.Security)
+	if security == "reality" {
+		params := make(map[string]string)
+		applyShareRealityParams(stream, params, subKey(client))
+		delete(params, "security")
+		for key, value := range params {
+			obj[key] = value
+		}
+	}
 
 	externalProxies, _ := stream["externalProxy"].([]any)
 
@@ -1460,7 +1542,7 @@ func vlessFlowAllowed(network, security string, settings map[string]any) bool {
 	if network == "xdrive" {
 		return false
 	}
-	if network == "tcp" && (security == "tls" || security == "reality") {
+	if common.IsTCPTransport(network) && (security == "tls" || security == "reality") {
 		return true
 	}
 	return vlessEncryptionEnabled(settings)
@@ -1587,8 +1669,8 @@ func encodeUserinfo(s string) string {
 	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
-// encodeLinkUserinfo escapes with the WHATWG userinfo set, as the panel's own links do through
-// the browser's URL parser, so a non-UUID id reads the same in a subscription and a QR.
+// encodeLinkUserinfo escapes with the WHATWG userinfo set the panel's browser-built links used,
+// so a non-UUID id imported from either kind of link reads the same.
 func encodeLinkUserinfo(s string) string {
 	const escaped = " \"#<>?`{}/:;=@[\\]^|"
 	var sb strings.Builder
@@ -1627,6 +1709,11 @@ func escapeLinkHost(host string) string {
 
 func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) string {
 	if inbound.Protocol != model.Shadowsocks {
+		return ""
+	}
+	// ONE classification per link; protected and ambiguous rows never emit a URI.
+	if state, err := service.ClassifyShadowsocksReality(inbound); err != nil ||
+		state != service.ShadowsocksRealityOrdinary {
 		return ""
 	}
 	address := s.resolveInboundAddress(inbound)
@@ -1988,6 +2075,7 @@ func unmarshalStreamSettings(streamSettings string) map[string]any {
 	var stream map[string]any
 	_ = json.Unmarshal([]byte(streamSettings), &stream)
 	model.NormalizeXhttpExtra(stream)
+	streamcompat.ReplaceRefusedValues(stream)
 	return stream
 }
 
@@ -2111,9 +2199,13 @@ func applyVmessNetworkParams(stream map[string]any, network string, obj map[stri
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
 		applyPathAndHostObj(xhttp, obj)
-		if mode, ok := xhttp["mode"].(string); ok {
-			obj["mode"] = mode
+		// VMess clients such as v2rayN read the XHTTP mode from "type" only, as the panel link writes it.
+		mode, _ := xhttp["mode"].(string)
+		if mode == "" {
+			mode = "auto"
 		}
+		obj["type"] = mode
+		obj["mode"] = mode
 		applyXhttpExtraObj(xhttp, obj)
 	}
 }
@@ -2321,7 +2413,7 @@ func subKey(c model.Client) string {
 }
 
 // deriveSpiderX maps the seed and a stable client key to a per-client "/path" plus the seed's
-// query, where xray reads its spider settings (#6693); frontend/src/lib/xray/spider-x.ts mirrors it.
+// query, where xray reads its spider settings (#6693).
 func deriveSpiderX(seed, clientKey string) string {
 	if seed == "" && clientKey == "" {
 		return "/" + random.Seq(15)
@@ -2354,10 +2446,21 @@ func buildVmessLink(obj map[string]any) string {
 
 func cloneVmessShareObj(baseObj map[string]any, newSecurity string) map[string]any {
 	newObj := map[string]any{}
+	stripReality := newSecurity != "same" && newSecurity != "reality" && baseObj["tls"] == "reality"
 	for key, value := range baseObj {
-		if newSecurity != "none" || (key != "alpn" && key != "sni" && key != "fp" && key != "pcs" && key != "cs") {
-			newObj[key] = value
+		if stripReality {
+			switch key {
+			case "sni", "fp", "pbk", "sid", "spx", "pqv":
+				continue
+			}
 		}
+		if newSecurity == "none" {
+			switch key {
+			case "alpn", "sni", "fp", "pcs", "cs":
+				continue
+			}
+		}
+		newObj[key] = value
 	}
 	return newObj
 }
@@ -3040,17 +3143,19 @@ var validFinalMaskUDPTypes = map[string]struct{}{
 	"realm":         {},
 	"udphop":        {},
 	"sudoku":        {},
+	"turn":          {},
 }
 
 var validFinalMaskTCPTypes = map[string]struct{}{
-	"header-custom": {},
-	"fragment":      {},
-	"sudoku":        {},
-	"xmc":           {},
+	"header-custom":  {},
+	"fragment":       {},
+	"sudoku":         {},
+	"xmc":            {},
+	"proxy-protocol": {},
 }
 
-// dropServerOnlyFinalMasks removes the inbound "filter" mask (xray-core 26.10.21, #7206): it only
-// screens the listener's source IPs, and a client core older than it refuses the unknown type.
+// dropServerOnlyFinalMasks removes an inbound's own "filter" and "proxy-protocol" masks: the first
+// screens source IPs, and the header the second demands comes from the balancer in front, not a client.
 func dropServerOnlyFinalMasks(finalmask any) {
 	fm, _ := finalmask.(map[string]any)
 	for _, layer := range []string{"tcp", "udp"} {
@@ -3061,13 +3166,25 @@ func dropServerOnlyFinalMasks(finalmask any) {
 		kept := slices.DeleteFunc(masks, func(entry any) bool {
 			mask, _ := entry.(map[string]any)
 			maskType, _ := mask["type"].(string)
-			return strings.EqualFold(maskType, "filter")
+			if strings.EqualFold(maskType, "xmc") {
+				dropXmcAllowList(mask["settings"])
+			}
+			return strings.EqualFold(maskType, "filter") || strings.EqualFold(maskType, "proxy-protocol")
 		})
 		if len(kept) == 0 {
 			delete(fm, layer)
 		} else {
 			fm[layer] = kept
 		}
+	}
+}
+
+// dropXmcAllowList keeps the listener's player whitelist (xray-core 26.12.22, #7593) from the clients:
+// it names every other player. The Yggdrasil account beside it stays, only a client logs in with it.
+func dropXmcAllowList(settings any) {
+	xmc, _ := settings.(map[string]any)
+	if yggdrasil, ok := xmc["yggdrasil"].(map[string]any); ok {
+		delete(yggdrasil, "allow")
 	}
 }
 
@@ -3203,15 +3320,17 @@ func setIntField(obj map[string]any, key string, value int) {
 	obj[key] = value
 }
 
-// applyFinalMaskParams exports the finalmask payload as the compact
+// applyFinalMaskParams exports an inbound's own finalmask as the compact
 // `fm=<json>` share-link field used by v2rayN-compatible clients.
 func applyFinalMaskParams(finalmask map[string]any, params map[string]string) {
+	dropServerOnlyFinalMasks(finalmask)
 	if fm, ok := marshalFinalMask(finalmask); ok {
 		params["fm"] = fm
 	}
 }
 
 func applyFinalMaskObj(finalmask map[string]any, obj map[string]any) {
+	dropServerOnlyFinalMasks(finalmask)
 	if fm, ok := marshalFinalMask(finalmask); ok {
 		obj["fm"] = fm
 	}
@@ -3219,7 +3338,7 @@ func applyFinalMaskObj(finalmask map[string]any, obj map[string]any) {
 
 func marshalFinalMask(finalmask map[string]any) (string, bool) {
 	normalized := withLegacyFragmentRanges(normalizeFinalMask(finalmask))
-	maskcompat.NormalizeUDPHop(normalized)
+	maskcompat.NormalizeSocketMask(normalized)
 	if !hasFinalMaskContent(normalized) {
 		return "", false
 	}
@@ -3616,13 +3735,19 @@ func (s *SubService) BuildPageData(subId string, hostHeader string, traffic xray
 			pageRemarks = append(pageRemarks, s.linkRemarks[link])
 		}
 	}
+	// Owners of left-out configs the listed links lack follow them, so emails[i] still owns links[i].
+	for _, owner := range s.omittedOwners {
+		if !slices.Contains(pageEmails, owner) {
+			pageEmails = append(pageEmails, owner)
+		}
+	}
 
 	return PageData{
 		Host:          hostHeader,
 		BasePath:      basePath,
 		SId:           subId,
 		Enabled:       traffic.Enable,
-		IsOnline:      subIsOnline(emails, s.inboundService.GetOnlineClients()),
+		IsOnline:      subIsOnline(append(slices.Clip(emails), s.omittedOwners...), s.inboundService.GetOnlineClients()),
 		Download:      download,
 		Upload:        upload,
 		Total:         total,

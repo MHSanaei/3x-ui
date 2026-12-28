@@ -1,8 +1,7 @@
 // Pure builders for Xray outbound objects, matching the wire shapes 3x-ui
 // emits (internal/util/link/outbound.go + the panel's outbound-defaults.ts):
-//   - VLESS uses the FLAT settings form {address,port,id,flow,encryption}.
-//   - VMess uses the vnext form {vnext:[{address,port,users:[...]}]}.
-//   - trojan/ss/socks/http use {servers:[...]}.
+//   - every proxy protocol uses the FLAT settings form {address,port,...};
+//     Xray-core 26.12.22 refuses the nested "vnext"/"servers" lists.
 //   - freedom/blackhole use empty settings.
 //   - wireguard/warp use {secretKey,address,peers:[...],mtu}.
 // No React/DOM imports — unit-tested in Node.
@@ -153,36 +152,28 @@ function buildSettings(o: OutboundInput): Record<string, unknown> {
       };
     case 'vmess':
       return {
-        vnext: [
-          {
-            address: s?.address ?? '',
-            port: toPort(s?.port),
-            users: [{ id: s?.id ?? '', security: s?.vmessSecurity || 'auto' }],
-          },
-        ],
+        address: s?.address ?? '',
+        port: toPort(s?.port),
+        id: s?.id ?? '',
+        security: s?.vmessSecurity || 'auto',
       };
     case 'trojan':
-      return {
-        servers: [
-          { address: s?.address ?? '', port: toPort(s?.port), password: s?.password ?? '' },
-        ],
-      };
+      return { address: s?.address ?? '', port: toPort(s?.port), password: s?.password ?? '' };
     case 'shadowsocks':
       return {
-        servers: [
-          {
-            address: s?.address ?? '',
-            port: toPort(s?.port),
-            password: s?.password ?? '',
-            method: s?.method || '2022-blake3-aes-128-gcm',
-          },
-        ],
+        address: s?.address ?? '',
+        port: toPort(s?.port),
+        password: s?.password ?? '',
+        method: s?.method || '2022-blake3-aes-128-gcm',
       };
     case 'socks':
     case 'http': {
       const server: Record<string, unknown> = { address: s?.address ?? '', port: toPort(s?.port) };
-      server.users = s?.username ? [{ user: s.username, pass: s.password ?? '' }] : [];
-      return { servers: [server] };
+      if (s?.username) {
+        server.user = s.username;
+        server.pass = s.password ?? '';
+      }
+      return server;
     }
     case 'wireguard':
     case 'warp':

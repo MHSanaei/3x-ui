@@ -35,6 +35,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
   height: 58px;
   padding: 0 16px 0 24px;
   border-bottom: 1px solid var(--ant-color-border-secondary);
@@ -154,6 +155,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   padding: 14px 16px;
   border-bottom: 1px solid var(--ant-color-border-secondary);
 }
@@ -188,7 +190,15 @@
   font-size: 16px;
 }
 
+.drawer-nav {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+}
+
 .drawer-utility {
+  flex: 0 0 auto;
   margin-top: auto;
   border-top: 1px solid var(--ant-color-border-secondary);
 }
@@ -322,6 +332,7 @@ body.dark .ant-drawer-body .drawer-menu .ant-menu-item-group-list {
   background-color: transparent;
 }
 
+.sider-nav.ant-menu-inline-collapsed > .ant-menu-submenu-selected > .ant-menu-submenu-title,
 .sider-nav .ant-menu-item-selected,
 .sider-utility .ant-menu-item-selected,
 .drawer-menu .ant-menu-item-selected {

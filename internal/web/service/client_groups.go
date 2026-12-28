@@ -340,129 +340,133 @@ func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
 	if len(emails) == 0 {
 		return 0, nil
 	}
-	db := database.GetDB()
-
-	if group != "" {
-		record, err := database.EnsureClientGroup(db, group)
-		if err != nil {
-			return 0, err
+	var affected int
+	err := runSerializedTx(func(tx *gorm.DB) error {
+		if group != "" {
+			record, err := database.EnsureClientGroup(tx, group)
+			if err != nil {
+				return err
+			}
+			group = record.Name
 		}
-		group = record.Name
-	}
+		var err error
+		affected, err = applyClientGroup(tx, emails, group)
+		return err
+	})
+	return affected, err
+}
 
-	var records []model.ClientRecord
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		var rows []model.ClientRecord
-		if err := db.Where("email IN ?", batch).
-			Where("group_name IS NULL OR group_name <> ?", group).
-			Find(&rows).Error; err != nil {
-			return 0, err
-		}
-		records = append(records, rows...)
-	}
-	if len(records) == 0 {
-		return 0, nil
-	}
-	affectedEmails := make([]string, 0, len(records))
-	for _, r := range records {
-		affectedEmails = append(affectedEmails, r.Email)
-	}
-
-	tx := db.Begin()
+func applyClientGroup(tx *gorm.DB, emails []string, group string) (int, error) {
+	var affectedEmails []string
 	var affected int64
-	for _, batch := range chunkStrings(affectedEmails, sqlInChunk) {
-		result := tx.Model(&model.ClientRecord{}).
-			Where("email IN ?", batch).
-			Where("group_name IS NULL OR group_name <> ?", group).
-			UpdateColumn("group_name", group)
+	inboundIDs := make(map[int]struct{})
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var changed []string
+		if err := tx.Model(&model.ClientRecord{}).
+			Where("email IN ? AND (group_name IS NULL OR group_name <> ?)", batch, group).
+			Pluck("email", &changed).Error; err != nil {
+			return 0, err
+		}
+		if len(changed) == 0 {
+			continue
+		}
+		result := tx.Model(&model.ClientRecord{}).Where("email IN ?", changed).UpdateColumn("group_name", group)
 		if result.Error != nil {
-			tx.Rollback()
 			return 0, result.Error
 		}
 		affected += result.RowsAffected
-	}
+		affectedEmails = append(affectedEmails, changed...)
 
-	var inboundIDs []int
-	inboundIDSeen := make(map[int]struct{})
-	for _, batch := range chunkStrings(affectedEmails, sqlInChunk) {
 		var ids []int
 		if err := tx.Table("client_inbounds").
 			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-			Where("clients.email IN ?", batch).
+			Where("clients.email IN ?", changed).
 			Distinct("client_inbounds.inbound_id").
 			Pluck("inbound_id", &ids).Error; err != nil {
-			tx.Rollback()
 			return 0, err
 		}
 		for _, id := range ids {
-			if _, ok := inboundIDSeen[id]; !ok {
-				inboundIDSeen[id] = struct{}{}
-				inboundIDs = append(inboundIDs, id)
-			}
+			inboundIDs[id] = struct{}{}
 		}
 	}
-
 	emailSet := make(map[string]struct{}, len(affectedEmails))
-	for _, e := range affectedEmails {
-		emailSet[e] = struct{}{}
+	for _, email := range affectedEmails {
+		emailSet[email] = struct{}{}
 	}
-
-	for _, ibID := range inboundIDs {
+	dirtyNodes := make(map[int]struct{})
+	for _, id := range sortedInboundIds(inboundIDs) {
 		var ib model.Inbound
-		if err := tx.First(&ib, ibID).Error; err != nil {
-			tx.Rollback()
+		if err := tx.Select("id", "settings", "node_id").First(&ib, id).Error; err != nil {
 			return 0, err
 		}
-		var settings map[string]any
-		if err := json.Unmarshal([]byte(ib.Settings), &settings); err != nil {
-			continue
+		settings, changed, err := patchInboundClientGroup(ib.Settings, emailSet, group)
+		if err != nil {
+			return 0, err
 		}
-		clients, ok := settings["clients"].([]any)
-		if !ok {
-			continue
-		}
-		modified := false
-		for i := range clients {
-			cm, ok := clients[i].(map[string]any)
-			if !ok {
-				continue
-			}
-			email, _ := cm["email"].(string)
-			if _, hit := emailSet[email]; !hit {
-				continue
-			}
-			if group == "" {
-				delete(cm, "group")
-			} else {
-				cm["group"] = group
-			}
-			clients[i] = cm
-			modified = true
-		}
-		if modified {
-			settings["clients"] = clients
-			newSettings, err := json.Marshal(settings)
-			if err != nil {
-				continue
-			}
-			ib.Settings = string(newSettings)
-			if err := tx.Save(&ib).Error; err != nil {
-				tx.Rollback()
+		if changed {
+			if err := tx.Model(&ib).UpdateColumn("settings", settings).Error; err != nil {
 				return 0, err
+			}
+			serializedTxOf(tx).markSettingsDirty(ib.Id)
+			if ib.NodeID != nil {
+				dirtyNodes[*ib.NodeID] = struct{}{}
 			}
 		}
 	}
-
-	if err := tx.Commit().Error; err != nil {
-		return 0, err
+	for _, id := range sortedInboundIds(dirtyNodes) {
+		if err := (&NodeService{}).MarkNodeDirtyTx(tx, id); err != nil {
+			return 0, err
+		}
 	}
 	return int(affected), nil
 }
 
+func patchInboundClientGroup(raw string, emails map[string]struct{}, group string) (string, bool, error) {
+	settings, entries, ok := splitSettingsClients(raw)
+	if !ok {
+		return "", false, common.NewError("invalid inbound client settings")
+	}
+	groupValue, err := json.Marshal(group)
+	if err != nil {
+		return "", false, err
+	}
+	changed := false
+	for i, entry := range entries {
+		client, ok := readSettingsClient(entry)
+		if !ok {
+			continue
+		}
+		if _, match := emails[client.Email]; !match {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(entry, &fields); err != nil {
+			return "", false, err
+		}
+		if group == "" {
+			delete(fields, "group")
+		} else {
+			fields["group"] = groupValue
+		}
+		entries[i], err = json.Marshal(fields)
+		if err != nil {
+			return "", false, err
+		}
+		changed = true
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	out, ok := joinSettingsClients(raw, settings, entries)
+	if !ok {
+		return "", false, common.NewError("invalid inbound client settings")
+	}
+	return out, true, nil
+}
+
 func (s *ClientService) replaceGroupValue(oldName, newName string, hostGroupIDs *[]string) (int, error) {
-	db := database.GetDB()
 	affected := 0
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err := runSerializedTx(func(tx *gorm.DB) error {
 		var hostGroupValues []string
 		if hostGroupIDs != nil {
 			hostGroupValues = normalizeHostGroupIDs(*hostGroupIDs)
@@ -588,6 +592,7 @@ func (s *ClientService) replaceGroupValue(oldName, newName string, hostGroupIDs 
 				if err := tx.Save(&ib).Error; err != nil {
 					return err
 				}
+				serializedTxOf(tx).markSettingsDirty(ib.Id)
 			}
 		}
 		return nil

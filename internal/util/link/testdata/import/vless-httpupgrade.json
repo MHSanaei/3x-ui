@@ -1,0 +1,31 @@
+{
+  "link": "vless://22222222-3333-4444-9555-666666666666@example.com:443?type=httpupgrade&host=hu.example.com&path=%2Fhu&security=tls&sni=hu.example.com#hu",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "hu",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "httpupgrade",
+      "security": "tls",
+      "httpupgradeSettings": {
+        "path": "/hu",
+        "host": "hu.example.com",
+        "headers": {}
+      },
+      "tlsSettings": {
+        "serverName": "hu.example.com",
+        "alpn": [],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      }
+    }
+  }
+}

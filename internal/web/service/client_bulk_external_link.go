@@ -20,6 +20,14 @@ type BulkExternalLinksResult struct {
 // BulkAppendExternalLinks appends panel-local subscription entries atomically.
 // Client row locks serialize concurrent appends; no runtime configuration changes.
 func (s *ClientService) BulkAppendExternalLinks(emails []string, inputs []ExternalLinkInput) (BulkAdjustResult, error) {
+	return s.bulkAppendExternalLinks(emails, nil, inputs)
+}
+
+func (s *ClientService) BulkAppendGroupExternalLinks(scope *GroupBulkScope, inputs []ExternalLinkInput) (BulkAdjustResult, error) {
+	return s.bulkAppendExternalLinks(scope.emails, scope, inputs)
+}
+
+func (s *ClientService) bulkAppendExternalLinks(emails []string, scope *GroupBulkScope, inputs []ExternalLinkInput) (BulkAdjustResult, error) {
 	result := BulkAdjustResult{ExternalLinks: &BulkExternalLinksResult{}}
 	rows, err := normalizeExternalLinks(inputs)
 	if err != nil {
@@ -33,8 +41,14 @@ func (s *ClientService) BulkAppendExternalLinks(emails []string, inputs []Extern
 		return result, common.NewError("client emails are required")
 	}
 	sort.Strings(cleanEmails)
-	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
-		records, err := clientRecordsByEmail(tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id ASC"), cleanEmails)
+	write := func(tx *gorm.DB) error {
+		var records map[string]*model.ClientRecord
+		var err error
+		if scope == nil {
+			records, err = clientRecordsByEmail(tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id ASC"), cleanEmails)
+		} else {
+			records, err = scope.records(tx, cleanEmails, true)
+		}
 		if err != nil {
 			return err
 		}
@@ -43,7 +57,7 @@ func (s *ClientService) BulkAppendExternalLinks(emails []string, inputs []Extern
 			if rec := records[email]; rec != nil {
 				ids = append(ids, rec.Id)
 			} else {
-				result.Skipped = append(result.Skipped, BulkAdjustReport{Email: email, Reason: "client not found"})
+				result.Skipped = append(result.Skipped, BulkAdjustReport{Email: email, Reason: scope.skipReason()})
 				result.ExternalLinks.Errors++
 			}
 		}
@@ -94,7 +108,12 @@ func (s *ClientService) BulkAppendExternalLinks(emails []string, inputs []Extern
 		}
 		result.ExternalLinks.Added = len(pending)
 		return nil
-	})
+	}
+	if scope == nil {
+		err = database.GetDB().Transaction(write)
+	} else {
+		err = runSerializedTx(write)
+	}
 	if err != nil {
 		return BulkAdjustResult{ExternalLinks: &BulkExternalLinksResult{}}, err
 	}

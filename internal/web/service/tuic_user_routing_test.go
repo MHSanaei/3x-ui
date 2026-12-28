@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strings"
 	"testing"
@@ -14,17 +15,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/quic-go/quic-go"
-	_ "github.com/xtls/xray-core/app/commander"
-	_ "github.com/xtls/xray-core/app/dispatcher"
-	_ "github.com/xtls/xray-core/app/proxyman/inbound"
-	_ "github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/infra/conf"
-	_ "github.com/xtls/xray-core/proxy/blackhole"
-	_ "github.com/xtls/xray-core/proxy/dokodemo"
-	_ "github.com/xtls/xray-core/proxy/freedom"
-	_ "github.com/xtls/xray-core/proxy/socks"
+	"golang.org/x/net/proxy"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -66,7 +60,7 @@ func TestTuicUserRoutingDoesNotDoubleCountTraffic(t *testing.T) {
 	outbounds := []any{map[string]any{"tag": "blocked", "protocol": "blackhole"}}
 	for _, tag := range []string{"specific", "user", "fallback"} {
 		addr := startTuicRouteMarker(t, tag)
-		outbounds = append(outbounds, map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"redirect": addr}})
+		outbounds = append(outbounds, map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"redirect": addr, "finalRules": []any{map[string]any{"action": "allow"}}}})
 	}
 	apiPort := freeLoopbackPort(t)
 	template := map[string]any{
@@ -76,8 +70,8 @@ func TestTuicUserRoutingDoesNotDoubleCountTraffic(t *testing.T) {
 		"outbounds": outbounds,
 		"policy": map[string]any{
 			"levels": map[string]any{
-				"0":          map[string]any{"statsUserUplink": true, "statsUserDownlink": true, "connIdle": 123},
-				"4294967295": map[string]any{"statsUserUplink": true, "statsUserDownlink": true},
+				"0":   map[string]any{"statsUserUplink": true, "statsUserDownlink": true, "connIdle": 123},
+				"255": map[string]any{"statsUserUplink": true, "statsUserDownlink": true},
 			},
 			"system": map[string]any{"statsInboundUplink": true, "statsInboundDownlink": true},
 		},
@@ -104,25 +98,24 @@ func TestTuicUserRoutingDoesNotDoubleCountTraffic(t *testing.T) {
 	if err := json.Unmarshal(mustJSON(t, cfg), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	var relaySettings struct {
-		UserLevel uint32 `json:"userLevel"`
-	}
 	var relayInbound xray.InboundConfig
 	for _, candidate := range cfg.InboundConfigs {
 		if candidate.Tag == ib.Tag {
 			relayInbound = candidate
 		}
 	}
-	if err := json.Unmarshal(relayInbound.Settings, &relaySettings); err != nil {
-		t.Fatal(err)
+	relayClients, err := tuicRelayClients(&relayInbound)
+	if err != nil || len(relayClients) != len(clients) {
+		t.Fatalf("relay clients = %+v, error %v", relayClients, err)
 	}
-	relayPolicy := parsed.Policy.Levels[relaySettings.UserLevel]
-	if relaySettings.UserLevel == 0 || relaySettings.UserLevel == ^uint32(0) || relayPolicy == nil ||
+	userLevel := relayClients[0].Level
+	relayPolicy := parsed.Policy.Levels[userLevel]
+	if userLevel == 0 || userLevel >= math.MaxUint8 || relayPolicy == nil ||
 		relayPolicy.ConnectionIdle == nil || *relayPolicy.ConnectionIdle != 123 ||
 		relayPolicy.StatsUserUplink || relayPolicy.StatsUserDownlink || relayPolicy.StatsUserOnline {
-		t.Fatalf("relay policy lost session limits, collided with a custom level, or enabled duplicate stats: level=%d policy=%+v", relaySettings.UserLevel, relayPolicy)
+		t.Fatalf("relay policy lost session limits, collided with a custom level, or enabled duplicate stats: level=%d policy=%+v", userLevel, relayPolicy)
 	}
-	if !parsed.Policy.Levels[0].StatsUserUplink || !parsed.Policy.Levels[^uint32(0)].StatsUserUplink {
+	if !parsed.Policy.Levels[0].StatsUserUplink || !parsed.Policy.Levels[math.MaxUint8].StatsUserUplink {
 		t.Fatal("TUIC relay altered existing Xray user policy levels")
 	}
 	built, err := parsed.Build()
@@ -140,14 +133,14 @@ func TestTuicUserRoutingDoesNotDoubleCountTraffic(t *testing.T) {
 	if err := publishTuicRelayReadiness(cfg); err != nil {
 		t.Fatal(err)
 	}
-	counters := x.GetFeature(stats.ManagerType()).(stats.Manager)
+	counters := x.Stats
 	instances, err := (&InboundService{}).DesiredTuicInstances()
 	if err != nil || len(instances) != 1 {
 		t.Fatalf("desired TUIC instances = %v, error %v", instances, err)
 	}
-	server, err := tuic.NewServer(instances[0], &tuic.SocksRelay{
-		Gate: tuic.ManagedRelayGate(tuic.SOCKSPortForInbound(ib.Id)), InboundID: ib.Id,
-		Addr: fmt.Sprintf("127.0.0.1:%d", tuic.SOCKSPortForInbound(ib.Id)), Password: tuic.SocksPassword(),
+	server, err := tuic.NewServer(instances[0], &tuic.Relay{
+		Gate: tuic.ManagedRelayGate(tuic.RelayPortForInbound(ib.Id)), InboundID: ib.Id,
+		Addr: fmt.Sprintf("127.0.0.1:%d", tuic.RelayPortForInbound(ib.Id)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -156,18 +149,7 @@ func TestTuicUserRoutingDoesNotDoubleCountTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = server.Close() })
-	for _, credentials := range []struct{ email, password string }{
-		{"unknown@test", tuic.SocksPassword()}, {clients[0].Email, "wrong-password"},
-	} {
-		relay := &tuic.SocksRelay{Addr: fmt.Sprintf("127.0.0.1:%d", tuic.SOCKSPortForInbound(ib.Id)), Password: credentials.password}
-		conn, err := relay.DialTCP(context.Background(), credentials.email, &tuic.Address{Type: tuic.AddrTypeIPv4, IP: net.IPv4(192, 0, 2, 1), Port: 6697})
-		if conn != nil {
-			_ = conn.Close()
-		}
-		if err == nil || err.Error() != "tuic socks: auth rejected (code 255)" {
-			t.Fatalf("invalid relay credentials were not rejected: %v", err)
-		}
-	}
+	assertRelayRefusesClient(t, tuic.RelayPortForInbound(ib.Id), "unknown@test")
 	for i, route := range []string{"specific", "user", "fallback"} {
 		t.Run(route, func(t *testing.T) {
 			client := connectTuicRoutingClient(t, instances[0], clients[i])
@@ -252,12 +234,7 @@ func TestTuicUserRoutingDoesNotDoubleCountTraffic(t *testing.T) {
 		priorOrdinary = counter.Value()
 	}
 
-	relay := &tuic.SocksRelay{Addr: fmt.Sprintf("127.0.0.1:%d", ordinaryPort), Password: "ordinary-password"}
-	conn, err := relay.DialTCP(context.Background(), clients[1].Email, &tuic.Address{Type: tuic.AddrTypeIPv4, IP: net.IPv4(192, 0, 2, 1), Port: 6697})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := dialOrdinarySocks(t, ordinaryPort, clients[1].Email)
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 	if _, err := conn.Write([]byte(tuicRoutingProbe)); err != nil {
 		t.Fatal(err)
@@ -329,7 +306,7 @@ func startTuicRouteMarker(t *testing.T, marker string) string {
 	return listener.Addr().String()
 }
 
-func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, inbound *model.Inbound, server *tuic.Server, clients []model.Client, counters stats.Manager) {
+func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, inbound *model.Inbound, server *tuic.Server, clients []model.Client, counters *stats.Instance) {
 	t.Helper()
 	svc := &XrayService{}
 	if err := (&SettingService{}).SetRestartXrayOnClientDisable(true); err != nil {
@@ -341,12 +318,7 @@ func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, i
 	}
 	defer api.Close()
 	ordinary := initial.InboundConfigs[len(initial.InboundConfigs)-1]
-	otherRelay := &tuic.SocksRelay{Addr: fmt.Sprintf("127.0.0.1:%d", ordinary.Port), Password: "ordinary-password"}
-	other, err := otherRelay.DialTCP(context.Background(), clients[1].Email, &tuic.Address{Type: tuic.AddrTypeIPv4, IP: net.IPv4(192, 0, 2, 1), Port: 6697})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
+	other := dialOrdinarySocks(t, ordinary.Port, clients[1].Email)
 	assertOtherSurvives := func() {
 		t.Helper()
 		_ = other.SetDeadline(time.Now().Add(3 * time.Second))
@@ -364,10 +336,19 @@ func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, i
 		t.Fatalf("missing native instance: %+v, %v", instances, err)
 	}
 	persistent := connectTuicRoutingClient(t, instances[0], clients[1])
+	tcpStream := openTuicStream(t, persistent)
 	assertNativeSurvives := func() {
 		t.Helper()
 		for _, mode := range []string{"native", "quic"} {
 			probeTuicRoute(t, persistent, mode, "user:"+tuicRoutingProbe)
+		}
+		_ = tcpStream.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := tcpStream.Write([]byte(tuicRoutingProbe)); err != nil {
+			t.Fatalf("another client's account edit closed this client's TCP connection: %v", err)
+		}
+		response := make([]byte, len("user:"+tuicRoutingProbe))
+		if _, err := io.ReadFull(tcpStream, response); err != nil || string(response) != "user:"+tuicRoutingProbe {
+			t.Fatalf("another client's account edit closed this client's TCP connection: %q, %v", response, err)
 		}
 	}
 	assertNativeSurvives()
@@ -383,10 +364,10 @@ func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, i
 		if err := json.Unmarshal(previous.Settings, &settings); err != nil {
 			t.Fatal(err)
 		}
-		settings["accounts"] = []relayAccount{{User: strings.Repeat("x", 256), Pass: "secret"}}
+		settings["clients"] = []tuic.RelayClient{{Email: strings.Repeat("x", 256), Password: "secret"}}
 		invalid.Settings = mustJSON(t, settings)
-		err := applyTuicRelayReplacements(api, []xray.InboundReplacement{{Previous: &previous, Next: &invalid}})
-		if err == nil || !strings.Contains(err.Error(), "credentials exceed SOCKS5 bounds") {
+		err := applyTuicRelayReplacements(nil, api, []xray.InboundReplacement{{Previous: &previous, Next: &invalid}})
+		if err == nil || !strings.Contains(err.Error(), "1 to 255 UTF-8 bytes") {
 			t.Fatalf("invalid replacement was not refused: %v", err)
 		}
 		assertOtherSurvives()
@@ -425,7 +406,7 @@ func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, i
 			}
 			after.InboundConfigs = append(after.InboundConfigs, ordinary)
 			diff, hot := xray.ComputeHotDiff(before, after)
-			if !hot || svc.restartToDropClients(diff) || applyTuicRelayReplacements(api, diff.TuicRelayChanges) != nil || applyXrayHotDiff(api, diff).step != "" {
+			if !hot || svc.restartToDropClients(diff) || applyTuicRelayReplacements(nil, api, diff.TuicRelayChanges) != nil || applyXrayHotDiff(api, diff).step != "" {
 				t.Fatalf("account update requires a core restart: hot=%t diff=%+v", hot, diff)
 			}
 			native, err := (&InboundService{}).DesiredTuicInstances()
@@ -451,6 +432,39 @@ func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, i
 			before = after
 		})
 	}
+}
+
+func dialOrdinarySocks(t *testing.T, port int, email string) net.Conn {
+	t.Helper()
+	dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: email, Password: "ordinary-password"}, &net.Dialer{Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := dialer.Dial("tcp", "192.0.2.1:6697")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+func openTuicStream(t *testing.T, client *quic.Conn) *quic.Stream {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := client.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request bytes.Buffer
+	request.Write([]byte{tuic.ProtocolVersion, tuic.CmdConnect})
+	if err := tuic.WriteAddress(&request, &tuic.Address{Type: tuic.AddrTypeIPv4, IP: net.IPv4(192, 0, 2, 1), Port: 6697}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write(request.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	return stream
 }
 
 func connectTuicRoutingClient(t *testing.T, inst tuic.Instance, user model.Client) *quic.Conn {

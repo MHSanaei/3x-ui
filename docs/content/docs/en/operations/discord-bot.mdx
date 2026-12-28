@@ -89,6 +89,7 @@ Alerts are sent as Discord Embeds with color coding and relevant diagnostics:
 | `outbound.up` | 🟢 Green | Outbound connectivity restored |
 | `node.down` | 🔴 Red | Remote sub-node offline or unreachable |
 | `node.up` | 🟢 Green | Remote sub-node reconnected and healthy |
+| `client.traffic.high` | 🟠 Orange | Clients that used more than the shared limit inside its window ([details](/docs/operations/telegram-bot#client-traffic-alert)) |
 | `cpu.high` | 🟠 Orange | Host CPU usage exceeded configured threshold (`discordCpu`) |
 | `memory.high` | 🟠 Orange | Host memory usage exceeded configured threshold (`discordMemory`) |
 | `login.attempt` | 🟢 / 🔴 | Web panel login attempt with username, IP, and status |

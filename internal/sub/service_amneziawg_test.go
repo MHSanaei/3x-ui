@@ -139,6 +139,71 @@ func TestGenAmneziaWGLink31Fields(t *testing.T) {
 	}
 }
 
+// The panel's 1.0 and 2.0 presets as they are saved: a client of that version refuses
+// any line newer than itself, so the exported config must leave those lines out.
+func TestGenAmneziaWGLinkOlderClientVersionSets(t *testing.T) {
+	serverPriv, serverPub, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("keypair: %v", err)
+	}
+	clientPriv, _, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("client keypair: %v", err)
+	}
+	v3Lines := []string{
+		"HeaderProtectionKey", "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
+		"RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers", "DisableCookies",
+	}
+	cases := map[string]struct {
+		obfuscation   string
+		want, without []string
+	}{
+		"1.0": {
+			obfuscation: `"jc":4,"jmin":45,"jmax":160,"s1":40,"s2":110,"s3":0,"s4":0,` +
+				`"h1":"123456789","h2":"623456789","h3":"1123456789","h4":"1623456789","i1":""`,
+			want:    []string{"S1 = 40", "S2 = 110", "H1 = 123456789", "H4 = 1623456789"},
+			without: append([]string{"S3 =", "S4 =", "I1 ="}, v3Lines...),
+		},
+		"2.0": {
+			obfuscation: `"jc":4,"jmin":45,"jmax":160,"s1":41,"s2":111,"s3":23,"s4":15,` +
+				`"h1":"100000000-150000000","h2":"700000000-750000000",` +
+				`"h3":"1200000000-1250000000","h4":"1800000000-1850000000","i1":"<r 64>"`,
+			want:    []string{"S3 = 23", "S4 = 15", "H1 = 100000000-150000000", "I1 = <r 64>"},
+			without: append([]string{"I2 ="}, v3Lines...),
+		},
+	}
+	for version, tc := range cases {
+		t.Run(version, func(t *testing.T) {
+			inbound := &model.Inbound{
+				Listen:   "203.0.113.7",
+				Port:     51820,
+				Protocol: model.AmneziaWG,
+				Settings: `{"server":{"privateKey":"` + serverPriv + `","publicKey":"` + serverPub + `",` + tc.obfuscation + `,` +
+					`"headerProtectionKey":"","contentPaddingAddition":"","rekeyAfterTime":"","rekeyTimeout":"",` +
+					`"rejectAfterTime":"","keepaliveTimeout":"","maxHandshakeAttempts":"",` +
+					`"randomTrailers":false,"disableCookies":false},` +
+					`"clients":[{"email":"user","privateKey":"` + clientPriv + `","allowedIPs":["10.8.1.2/32"]}]}`,
+			}
+			link := (&SubService{}).genAmneziaWGLink(inbound, "user")
+			raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(link, "vpn://"))
+			if err != nil {
+				t.Fatalf("link body does not decode as base64url: %v\n got: %s", err, link)
+			}
+			text := string(raw)
+			for _, line := range tc.want {
+				if !strings.Contains(text, line) {
+					t.Errorf("%s config missing %q\n got: %s", version, line, text)
+				}
+			}
+			for _, line := range tc.without {
+				if strings.Contains(text, line) {
+					t.Errorf("%s config must omit %q\n got: %s", version, line, text)
+				}
+			}
+		})
+	}
+}
+
 func TestGenAmneziaWGLinkWrongProtocol(t *testing.T) {
 	s := &SubService{}
 	vless := &model.Inbound{Protocol: model.VLESS, Settings: `{"clients":[{"email":"user"}]}`}
@@ -259,6 +324,29 @@ func TestAmneziaWGConfigTextPeerFieldOrder(t *testing.T) {
 	})
 }
 
+// #7072: the exported [Peer] AllowedIPs follows the inbound's list, while the
+// client's own allowedIPs stays its tunnel Address.
+func TestAmneziaWGConfigTextClientAllowedIPs(t *testing.T) {
+	client := &model.Client{PrivateKey: "clientPriv", AllowedIPs: []string{"10.8.1.2/32"}}
+	cases := []struct{ name, value, want string }{
+		{"blank keeps the full tunnel", "", "AllowedIPs = 0.0.0.0/0, ::/0\n"},
+		{"whitespace keeps the full tunnel", "  ", "AllowedIPs = 0.0.0.0/0, ::/0\n"},
+		{"split list", " 10.0.0.0/8, 172.16.0.0/12, ::/0 ", "AllowedIPs = 10.0.0.0/8, 172.16.0.0/12, ::/0\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &amneziawg.ServerSettings{PublicKey: "serverPub", ClientAllowedIPs: tc.value}
+			conf := amneziaWGConfigText(server, client, "203.0.113.7", 51820, "remark")
+			if !strings.Contains(conf, tc.want) {
+				t.Fatalf("want %q in config\n%s", tc.want, conf)
+			}
+			if !strings.Contains(conf, "Address = 10.8.1.2/32\n") {
+				t.Fatalf("tunnel address changed\n%s", conf)
+			}
+		})
+	}
+}
+
 // A value carrying a line break would add a line such as a root PostUp to the
 // subscriber's .conf; a node reports server fields that no save path validated.
 func TestAmneziaWGConfigTextRejectsLineBreakInAnyValue(t *testing.T) {
@@ -277,6 +365,48 @@ func TestAmneziaWGConfigTextRejectsLineBreakInAnyValue(t *testing.T) {
 	server.H1 = "140232109\nPostUp = touch /tmp/pwned"
 	if got := amneziaWGConfigText(server, client, "203.0.113.7", 51820, "peer-1"); got != "" {
 		t.Fatalf("H1 with a line break rendered a config:\n%s", got)
+	}
+}
+
+func TestAmneziaWGIPv6EndpointBracketing(t *testing.T) {
+	serverPriv, serverPub := mustWireguardKeypair(t)
+	clientPriv, _ := mustWireguardKeypair(t)
+	server := &amneziawg.ServerSettings{
+		PrivateKey: serverPriv,
+		PublicKey:  serverPub,
+		MTU:        1420,
+	}
+	client := &model.Client{
+		Email:      "ipv6-user",
+		PrivateKey: clientPriv,
+		AllowedIPs: []string{"10.8.1.2/32"},
+	}
+
+	for _, host := range []string{"2001:db8::1", "[2001:db8::1]"} {
+		conf := amneziaWGConfigText(server, client, host, 51820, "v6")
+		if !strings.Contains(conf, "Endpoint = [2001:db8::1]:51820") {
+			t.Fatalf("host %q did not bracket IPv6 endpoint:\n%s", host, conf)
+		}
+	}
+
+	if got := amneziaWGConfigText(server, client, "2001:db8::1\nPostUp = id", 51820, "v6"); got != "" {
+		t.Fatalf("host with newline must be rejected, got:\n%s", got)
+	}
+
+	inbound := &model.Inbound{
+		Listen:   "2001:db8::1",
+		Port:     51820,
+		Protocol: model.AmneziaWG,
+		Remark:   "awg-v6",
+		Settings: fmt.Sprintf(
+			`{"server":{"privateKey":%q,"publicKey":%q,"mtu":1420},"clients":[{"email":"ipv6-user","privateKey":%q,"allowedIPs":["10.8.1.2/32"]}]}`,
+			serverPriv, serverPub, clientPriv,
+		),
+	}
+	link := (&SubService{}).genAmneziaWGLink(inbound, "ipv6-user")
+	conf := decodeAmneziaWGSubLink(t, link)
+	if !strings.Contains(conf, "Endpoint = [2001:db8::1]:51820") {
+		t.Fatalf("genAmneziaWGLink did not bracket IPv6 endpoint:\n%s", conf)
 	}
 }
 

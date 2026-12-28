@@ -413,4 +413,241 @@ describe('PIA modal', () => {
     );
     expect(onAddOutbound).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      autoRenew: true,
+      encryptionEnabled: true,
+      status: 'Enabled (encrypted credentials)',
+      canDisable: true,
+    },
+    {
+      autoRenew: false,
+      encryptionEnabled: true,
+      status: 'Disabled (sign in again with automatic renewal checked to enable)',
+      canDisable: false,
+    },
+    {
+      autoRenew: false,
+      encryptionEnabled: false,
+      status: 'Unavailable (enable NODE_TOKEN_ENCRYPTION on the server)',
+      canDisable: false,
+    },
+  ])(
+    'shows automatic renewal as "$status" when autoRenew=$autoRenew encryptionEnabled=$encryptionEnabled',
+    async ({ autoRenew, encryptionEnabled, status, canDisable }) => {
+      vi.mocked(HttpUtil.post).mockImplementation(async (url: string) => {
+        if (url === '/panel/api/xray/pia/data') {
+          return new Msg(true, '', { ...ACCOUNT, autoRenew, encryptionEnabled });
+        }
+        if (url === '/panel/api/xray/pia/countries') return new Msg(true, '', []);
+        return new Msg(false, `Unexpected POST ${url}`, null);
+      });
+      renderWithProviders(
+        <PiaModal
+          open
+          templateSettings={{ outbounds: [] }}
+          onClose={vi.fn()}
+          onAddOutbound={vi.fn()}
+          onResetOutbound={vi.fn()}
+        />,
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId('pia-auto-renew').textContent).toContain(status),
+      );
+      expect(Boolean(screen.queryByTestId('pia-disable-renewal'))).toBe(canDisable);
+    },
+  );
+
+  it('defaults autoRenew unchecked on sign-in, sends explicit opt-in, and disables renewal without signing out', async () => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockImplementation(async (url: string, data?: unknown) => {
+      if (url === '/panel/api/xray/pia/data') return new Msg(true, '', null);
+      if (url === '/panel/api/xray/pia/reg') {
+        const body = data as { autoRenew?: boolean };
+        return new Msg(true, '', {
+          ...ACCOUNT,
+          autoRenew: Boolean(body.autoRenew),
+          encryptionEnabled: true,
+        });
+      }
+      if (url === '/panel/api/xray/pia/disableRenewal') {
+        return new Msg(true, '', { ...ACCOUNT, autoRenew: false, encryptionEnabled: true });
+      }
+      if (url === '/panel/api/xray/pia/countries') return new Msg(true, '', COUNTRIES);
+      return new Msg(false, `Unexpected POST ${url}`, null);
+    });
+
+    renderWithProviders(
+      <PiaModal
+        open
+        templateSettings={{ outbounds: [] }}
+        onClose={vi.fn()}
+        onAddOutbound={vi.fn()}
+        onResetOutbound={vi.fn()}
+      />,
+    );
+
+    const checkbox = (await screen.findByTestId('pia-auto-renew-checkbox')) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    fireEvent.change(screen.getByPlaceholderText('PIA username'), {
+      target: { value: 'p1234567' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('PIA password'), {
+      target: { value: 'secret-pw' },
+    });
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /Log In/i }));
+
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/xray/pia/reg', {
+        username: 'p1234567',
+        password: 'secret-pw',
+        autoRenew: true,
+      }),
+    );
+    const disableBtn = await screen.findByTestId('pia-disable-renewal');
+    fireEvent.click(disableBtn);
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/panel/api/xray/pia/disableRenewal'));
+    await waitFor(() =>
+      expect(screen.getByTestId('pia-auto-renew').textContent).toContain('Disabled'),
+    );
+    expect(screen.queryByTestId('pia-disable-renewal')).toBeNull();
+    expect(screen.getByText('p*****67')).toBeTruthy();
+  });
+
+  it('clears stale signed-in state when reopen renewal fails and ignores late responses from a prior session', async () => {
+    const post = vi.mocked(HttpUtil.post);
+    let dataCall = 0;
+    let resolveStale!: (msg: Msg<unknown>) => void;
+    post.mockImplementation((url: string) => {
+      if (url === '/panel/api/xray/pia/data') {
+        dataCall += 1;
+        if (dataCall === 1) {
+          return Promise.resolve(
+            new Msg(true, '', { ...ACCOUNT, autoRenew: true, encryptionEnabled: true }),
+          );
+        }
+        if (dataCall === 2) {
+          return Promise.resolve(new Msg(false, 'PIA renewal failed', null));
+        }
+        if (dataCall === 3) {
+          return new Promise((resolve) => {
+            resolveStale = resolve;
+          });
+        }
+        return Promise.resolve(new Msg(false, 'still failing', null));
+      }
+      if (url === '/panel/api/xray/pia/countries')
+        return Promise.resolve(new Msg(true, '', COUNTRIES));
+      return Promise.resolve(new Msg(false, `Unexpected POST ${url}`, null));
+    });
+
+    const onAddOutbound = vi.fn();
+    const onResetOutbound = vi.fn();
+    const modalProps = {
+      templateSettings: { outbounds: [{ tag: 'pia-us-east-useast1', piaHostname: 'useast1' }] },
+      onClose: vi.fn(),
+      onAddOutbound,
+      onResetOutbound,
+    };
+
+    const { rerender } = renderWithProviders(<PiaModal open {...modalProps} />);
+    await waitFor(() => expect(screen.getByText('p*****67')).toBeTruthy());
+
+    // Close and reopen with a failing renewal: stale signed-in state must clear to the sign-in form.
+    rerender(<PiaModal open={false} {...modalProps} />);
+    rerender(<PiaModal open {...modalProps} />);
+    await waitFor(() => expect(screen.getByPlaceholderText('PIA username')).toBeTruthy());
+    expect(screen.queryByText('p*****67')).toBeNull();
+    expect(post).not.toHaveBeenCalledWith('/panel/api/xray/pia/reg', expect.anything());
+
+    // Close and reopen with an in-flight /data, then reopen again; late response from session 3 must be ignored.
+    rerender(<PiaModal open={false} {...modalProps} />);
+    rerender(<PiaModal open {...modalProps} />);
+    await waitFor(() => expect(dataCall).toBe(3));
+    rerender(<PiaModal open={false} {...modalProps} />);
+    rerender(<PiaModal open {...modalProps} />);
+    await waitFor(() => expect(dataCall).toBe(4));
+
+    await act(async () => {
+      resolveStale(new Msg(true, '', { ...ACCOUNT, autoRenew: true, encryptionEnabled: true }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByText('p*****67')).toBeNull();
+    expect(screen.getByPlaceholderText('PIA username')).toBeTruthy();
+    expect(onAddOutbound).not.toHaveBeenCalled();
+    expect(onResetOutbound).not.toHaveBeenCalled();
+  });
+
+  it('does not mutate outbounds when Add or Reset fails', async () => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockImplementation(async (url: string, data?: unknown) => {
+      if (url === '/panel/api/xray/pia/addKey') {
+        return new Msg(false, 'PIA renewal failed', null);
+      }
+      return piaApiPost(url, data);
+    });
+    const onAddOutbound = vi.fn();
+    const onResetOutbound = vi.fn();
+
+    renderWithProviders(
+      <PiaModal
+        open
+        templateSettings={{ outbounds: [{ tag: 'pia-us-east-useast1', piaHostname: 'useast1' }] }}
+        onClose={vi.fn()}
+        onAddOutbound={onAddOutbound}
+        onResetOutbound={onResetOutbound}
+      />,
+    );
+
+    const resetBtn = await screen.findByTestId('pia-reset-0');
+    fireEvent.click(resetBtn);
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/xray/pia/addKey', { hostname: 'useast1' }),
+    );
+    expect(onResetOutbound).not.toHaveBeenCalled();
+    expect(onAddOutbound).not.toHaveBeenCalled();
+  });
+
+  it('clears saved PIA credentials only on explicit user action after a failed renewal and preserves outbounds', async () => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockImplementation(async (url: string) => {
+      if (url === '/panel/api/xray/pia/data') {
+        return new Msg(false, 'PIA renewal failed', null);
+      }
+      if (url === '/panel/api/xray/pia/del') {
+        return new Msg(true, '', null);
+      }
+      return new Msg(false, `Unexpected POST ${url}`, null);
+    });
+    const onAddOutbound = vi.fn();
+    const onResetOutbound = vi.fn();
+
+    renderWithProviders(
+      <PiaModal
+        open
+        templateSettings={{ outbounds: [{ tag: 'pia-us-east-useast1', piaHostname: 'useast1' }] }}
+        onClose={vi.fn()}
+        onAddOutbound={onAddOutbound}
+        onResetOutbound={onResetOutbound}
+      />,
+    );
+
+    const clearBtn = await screen.findByTestId('pia-clear-credentials');
+    expect(clearBtn.textContent).toContain('Clear saved PIA credentials');
+    // Failed renewal alone must never automatically delete saved credentials.
+    expect(post).toHaveBeenCalledWith('/panel/api/xray/pia/data');
+    expect(post).not.toHaveBeenCalledWith('/panel/api/xray/pia/del');
+
+    fireEvent.change(screen.getByPlaceholderText('PIA username'), { target: { value: 'draft' } });
+    fireEvent.click(clearBtn);
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/panel/api/xray/pia/del'));
+    await waitFor(() =>
+      expect((screen.getByPlaceholderText('PIA username') as HTMLInputElement).value).toBe(''),
+    );
+    expect(onAddOutbound).not.toHaveBeenCalled();
+    expect(onResetOutbound).not.toHaveBeenCalled();
+  });
 });

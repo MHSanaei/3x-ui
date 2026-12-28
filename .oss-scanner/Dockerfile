@@ -4,7 +4,7 @@
 
 FROM node:26-trixie-slim AS node
 
-FROM golang:1.27.4-trixie
+FROM golang:1.27.5-trixie
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CGO_ENABLED=1 \
@@ -41,8 +41,13 @@ RUN ./DockerInit.sh "$(dpkg --print-architecture)" \
     && ln -s "/src/build/bin/xray-linux-$(dpkg --print-architecture)" /usr/local/bin/xray \
     && xray version
 
-# Turns on the xray gRPC end-to-end tests (internal/xray, internal/amneziawgnet) against the real core.
-ENV XRAY_E2E_BINARY=/usr/local/bin/xray
+# The real-core tests get the core go.mod pins, built as `make xray-e2e` builds it in CI:
+# the release binary above lags whenever go.mod moves to an unreleased commit.
+RUN go build -o /usr/local/bin/xray-e2e github.com/xtls/xray-core/main \
+    && xray-e2e version
+
+# Turns on every test gated on XRAY_E2E_BINARY (internal/xray, internal/amneziawgnet, internal/web/service).
+ENV XRAY_E2E_BINARY=/usr/local/bin/xray-e2e
 
 # Baseline tests: also warms the build cache. A failure is logged, never fatal.
 RUN go test -count=1 -timeout 30m ./... > /src/.oss-scanner-go-test.log 2>&1 \

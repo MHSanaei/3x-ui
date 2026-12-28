@@ -7,6 +7,7 @@ import { HttpUtil, FileManager, PromiseUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { parseLogLine } from './logParse';
+import './log-viewer.css';
 import './LogModal.css';
 
 interface LogModalProps {
@@ -162,7 +163,7 @@ export default function LogModal({ open, onClose }: LogModalProps) {
         </Form.Item>
       </Form>
 
-      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`}>
+      <div className={`log-container panel-log ${isMobile ? 'log-container-mobile' : ''}`}>
         {parsedLogs.length === 0 ? (
           <div className="log-empty">No Record...</div>
         ) : isMobile ? (

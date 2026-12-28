@@ -1,0 +1,23 @@
+{
+  "link": "vless://id%3Awith%40special%2Fchars@example.com:443?type=tcp#esc",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "esc",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "id:with@special/chars",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      }
+    }
+  }
+}

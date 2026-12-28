@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OpenVPNOutboundSettingsSchema } from '../protocols/outbound/openvpn';
 
 import { PortSchema, SniffingSchema, type Sniffing } from '@/schemas/primitives';
 import { SSMethodSchema } from '@/schemas/protocols/shared/shadowsocks';
@@ -132,7 +133,7 @@ export const MasqueOutboundFormSettingsSchema = z.object({
 });
 export type MasqueOutboundFormSettings = z.infer<typeof MasqueOutboundFormSettingsSchema>;
 
-// FinalRule (freedom): the core refuses delay and logLevel on a rule whose
+// FinalRule (freedom): the core refuses delay, logLevel and reply on a rule whose
 // action is not 'block' (xray-core 26.11.9), so the adapter drops them there.
 export const FreedomFinalRuleFormSchema = z.object({
   action: FreedomFinalRuleActionSchema.default('block'),
@@ -141,6 +142,8 @@ export const FreedomFinalRuleFormSchema = z.object({
   ip: z.array(z.string()).default([]),
   delay: z.string().default(''),
   logLevel: z.string().default(''),
+  replyType: z.union([BlackholeResponseTypeSchema, z.literal('')]).default(''),
+  customResponseData: z.string().default(''),
 });
 export type FreedomFinalRuleForm = z.infer<typeof FreedomFinalRuleFormSchema>;
 
@@ -206,6 +209,7 @@ export const OutboundFormSettingsSchema = z.discriminatedUnion('protocol', [
   z.object({ protocol: z.literal('http'), settings: HttpOutboundFormSettingsSchema }),
   z.object({ protocol: z.literal('wireguard'), settings: WireguardOutboundFormSettingsSchema }),
   z.object({ protocol: z.literal('amneziawg'), settings: AmneziaWGOutboundFormSettingsSchema }),
+  z.object({ protocol: z.literal('openvpn'), settings: OpenVPNOutboundSettingsSchema }),
   z.object({ protocol: z.literal('hysteria'), settings: HysteriaOutboundFormSettingsSchema }),
   z.object({ protocol: z.literal('masque'), settings: MasqueOutboundFormSettingsSchema }),
   z.object({ protocol: z.literal('freedom'), settings: FreedomOutboundFormSettingsSchema }),
@@ -215,15 +219,16 @@ export const OutboundFormSettingsSchema = z.discriminatedUnion('protocol', [
 ]);
 export type OutboundFormSettings = z.infer<typeof OutboundFormSettingsSchema>;
 
-// Mux ride: only emitted when enabled. The adapter respects canEnableMux
-// (gated by protocol + flow + network).
-export const MuxFormSchema = z.object({
+// settings.multiplex of a VLESS or VMess outbound; `enabled` is form-only.
+export const MultiplexFormSchema = z.object({
   enabled: z.boolean().default(false),
-  concurrency: z.number().int().default(8),
-  xudpConcurrency: z.number().int().default(16),
+  maxInnerConns: z.number().int().min(0).default(8),
+  xudpMaxInnerConns: z.number().int().min(0).default(16),
   xudpProxyUDP443: z.enum(['reject', 'allow', 'skip']).default('reject'),
+  maxReuseTimes: z.number().int().min(0).nullish(),
+  xudpMaxReuseTimes: z.number().int().min(0).nullish(),
 });
-export type MuxForm = z.infer<typeof MuxFormSchema>;
+export type MultiplexForm = z.infer<typeof MultiplexFormSchema>;
 
 // Stream form mirrors the inbound side: NetworkSettings DU + SecuritySettings
 // DU + extras (sockopt). Hysteria gets a side-channel branch in the modal
@@ -234,17 +239,17 @@ export const OutboundStreamFormSchema =
 export type OutboundStreamFormValues = z.infer<typeof OutboundStreamFormSchema>;
 
 // Top-level form base: identity (tag, sendThrough, targetStrategy), then
-// the per-protocol settings DU, then the stream sub-form, then mux.
+// the per-protocol settings DU, then the stream sub-form, then multiplex.
 // targetStrategy '' means AsIs (omitted from wire).
 export const OutboundFormBaseSchema = z.object({
   tag: z.string().default(''),
   sendThrough: z.string().default(''),
   targetStrategy: z.union([OutboundDomainStrategySchema, z.literal('')]).default(''),
   streamSettings: OutboundStreamFormSchema.optional(),
-  mux: MuxFormSchema.default({
+  multiplex: MultiplexFormSchema.default({
     enabled: false,
-    concurrency: 8,
-    xudpConcurrency: 16,
+    maxInnerConns: 8,
+    xudpMaxInnerConns: 16,
     xudpProxyUDP443: 'reject',
   }),
 });

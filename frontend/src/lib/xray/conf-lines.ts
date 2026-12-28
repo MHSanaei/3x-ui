@@ -12,6 +12,11 @@ function hasControlChar(line: string): boolean {
   return false;
 }
 
+// The export-only [Peer] AllowedIPs (#7343, #7072); blank keeps the full tunnel.
+export function peerAllowedIPsLine(clientAllowedIPs: string | undefined): string {
+  return `AllowedIPs = ${clientAllowedIPs?.trim() || '0.0.0.0/0, ::/0'}`;
+}
+
 // wg-quick matches keys case-insensitively; no panel builder emits these hooks.
 const WG_QUICK_HOOK = /^\s*(?:pre|post)(?:up|down)\s*=/im;
 

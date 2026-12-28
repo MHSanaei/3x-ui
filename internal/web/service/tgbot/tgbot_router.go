@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
@@ -28,6 +29,11 @@ func runBotHandler(fn func()) {
 	messageWorkerPool <- struct{}{}
 	defer func() { <-messageWorkerPool }()
 	defer recoverBotPanic()
+	end, ok := service.BeginDatabaseWork()
+	if !ok {
+		return
+	}
+	defer end()
 	fn()
 }
 
@@ -94,6 +100,14 @@ func (t *Tgbot) OnReceive() {
 		registerTerminalCallbacks(cbHome, cbCatServer, cbCatClients, cbCatTraffic, cbCatMaintenance)
 
 		refuseGroups(h, t)
+		h.Use(func(ctx *th.Context, update telego.Update) error {
+			end, ok := service.BeginDatabaseWork()
+			if !ok {
+				return service.ErrDatabaseRestoring
+			}
+			defer end()
+			return ctx.Next(update)
+		})
 
 		// A picked inline item is the user's own message, caught before the wizard
 		// and broadcast handlers; the predicate must not match every ":" message.

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -10,19 +11,24 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -44,6 +50,10 @@ func filterOutboundsRejectedByCore(label string, outbounds []any) ([]any, []stri
 		raw, err := json.Marshal(ob)
 		if err == nil {
 			var buildErr error
+			if openvpn.IsOutbound(raw) {
+				dropped = append(dropped, "managed OpenVPN is only supported in the local panel template")
+				continue
+			}
 			if amneziawg.IsAmneziaWGOutbound(raw) {
 				buildErr = amneziawg.ValidateAmneziaWGOutbound("subscription", raw) // tags may be unassigned yet
 			} else if buildErr = xray.ValidateOutboundConfig(raw); buildErr != nil && shouldSkipLegacyUnencryptedOutboundRejection(coreVersion, raw, buildErr) {
@@ -374,33 +384,35 @@ func (s *OutboundSubscriptionService) Refresh(id int) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	outbounds, err := s.fetchAndStore(sub)
+	outbounds, _, err := s.fetchAndStore(sub)
 	return outbounds, err
 }
 
-// RefreshAllEnabled fetches every enabled subscription whose due time has passed
-// (lastUpdated + updateInterval <= now). It returns the number of subscriptions
-// that were actually refreshed.
-func (s *OutboundSubscriptionService) RefreshAllEnabled() (int, error) {
+// RefreshAllEnabled fetches due enabled subscriptions (lastUpdated + interval <= now),
+// returning how many were refreshed and how many carried changed content.
+func (s *OutboundSubscriptionService) RefreshAllEnabled() (refreshed, changed int, err error) {
 	db := database.GetDB()
 	var subs []*model.OutboundSubscription
 	if err := db.Where("enabled = ?", true).Find(&subs).Error; err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	now := time.Now().Unix()
-	refreshed := 0
+	refreshed, changed = 0, 0
 	for _, sub := range subs {
 		due := sub.LastUpdated + int64(sub.UpdateInterval)
 		if sub.LastUpdated == 0 || due <= now {
-			if _, err := s.fetchAndStore(sub); err != nil {
-				logger.Warningf("outbound sub %d (%s) refresh failed: %v", sub.Id, sub.Remark, err)
+			if _, contentChanged, ferr := s.fetchAndStore(sub); ferr != nil {
+				logger.Warningf("outbound sub %d (%s) refresh failed: %v", sub.Id, sub.Remark, ferr)
 				// continue with others
 			} else {
 				refreshed++
+				if contentChanged {
+					changed++
+				}
 			}
 		}
 	}
-	return refreshed, nil
+	return refreshed, changed, nil
 }
 
 // subscriptionFetchClient builds the HTTP client used to fetch a subscription.
@@ -441,33 +453,91 @@ type subscriptionFetch struct {
 	lastError  string
 }
 
-// fetchAndStore downloads a subscription and stores the result on its row.
-func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscription) ([]any, error) {
+// fetchAndStore downloads a subscription, stores the result on its row, and
+// reports whether the parsed outbounds differ from the stored column.
+func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscription) ([]any, bool, error) {
 	readURL := sub.Url
 	fetched, err := s.fetchOutbounds(sub)
 	if err != nil {
 		s.recordError(sub, err)
-		return nil, err
+		return nil, false, err
 	}
-	obsJSON, _ := json.Marshal(fetched.outbounds)
-	// Only the fetch's own columns, and only while the row still points where it was read:
-	// the download takes as long as the provider likes, and the admin may edit or delete meanwhile.
+	obsJSON, err := json.Marshal(fetched.outbounds)
+	if err != nil {
+		s.recordError(sub, err)
+		return nil, false, err
+	}
+	changed := !storedOutboundsUnchanged(sub.LastFetchedOutbounds, obsJSON)
+	updates := map[string]any{
+		"url":          fetched.url,
+		"last_updated": time.Now().Unix(),
+		"last_error":   common.TruncateStatusText(fetched.lastError),
+	}
+	// Config generation reads only last_fetched_outbounds, so an identical parse
+	// must not rewrite content or re-queue reconciliation.
+	if changed {
+		updates["last_fetched_outbounds"] = string(obsJSON)
+	}
+	// The identity map only drives tag stability: a link's identity can change while
+	// its outbound stays identical, and the next real change must still reuse its tag.
+	if changed || strings.TrimSpace(fetched.identities) != strings.TrimSpace(sub.LinkIdentities) {
+		updates["link_identities"] = fetched.identities
+	}
+	// Only the fetch's own columns, and only while the row still holds the snapshot
+	// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
 	res := database.GetDB().Model(&model.OutboundSubscription{}).
 		Where("id = ? AND url = ?", sub.Id, readURL).
-		Updates(map[string]any{
-			"url":                    fetched.url,
-			"last_fetched_outbounds": string(obsJSON),
-			"link_identities":        fetched.identities,
-			"last_updated":           time.Now().Unix(),
-			"last_error":             common.TruncateStatusText(fetched.lastError),
-		})
+		// COALESCE: legacy rows hold NULL until the first successful fetch stores them.
+		Where("COALESCE(last_fetched_outbounds,'') = ? AND COALESCE(link_identities,'') = ?", sub.LastFetchedOutbounds, sub.LinkIdentities).
+		Where("COALESCE(tag_prefix,'') = ? AND COALESCE(user_agent,'') = ?", sub.TagPrefix, sub.UserAgent).
+		Where("COALESCE(allow_private,false) = ? AND COALESCE(allow_insecure,false) = ?", sub.AllowPrivate, sub.AllowInsecure).
+		Updates(updates)
 	if res.Error != nil {
-		return nil, res.Error
+		return nil, false, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, common.NewError("subscription was deleted or pointed at another URL during the fetch")
+		return nil, false, common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
 	}
-	return fetched.outbounds, nil
+	return fetched.outbounds, changed, nil
+}
+
+// storedOutboundsUnchanged reports whether a fresh parse reproduces the stored column:
+// byte-equal canonical output wins; else both sides parse with UseNumber (""/"null"/"[]" empty).
+func storedOutboundsUnchanged(stored string, freshJSON []byte) bool {
+	// Both sides are this code's own deterministic json.Marshal output: equal bytes
+	// are equal documents, and only differing pairs need the canonical compare.
+	trimmed := strings.Trim(stored, " \t\r\n") // only JSON whitespace is ignorable; an NBSP-prefixed column is corrupt, not blank.
+	if bytes.Equal([]byte(trimmed), freshJSON) {
+		return true
+	}
+	var freshCanonical []any
+	freshDecoder := json.NewDecoder(bytes.NewReader(freshJSON))
+	freshDecoder.UseNumber()
+	if err := freshDecoder.Decode(&freshCanonical); err != nil {
+		return false
+	}
+	var trailing any
+	// A second decode must end in io.EOF: a stray ] or } after the document must
+	// not pose as the end and defeat the rewrite self-heal.
+	if err := freshDecoder.Decode(&trailing); err != io.EOF {
+		return false
+	}
+	var storedCanonical []any
+	if trimmed == "" {
+		storedCanonical = nil
+	} else {
+		storedDecoder := json.NewDecoder(strings.NewReader(trimmed))
+		storedDecoder.UseNumber()
+		if err := storedDecoder.Decode(&storedCanonical); err != nil {
+			return false
+		}
+		if err := storedDecoder.Decode(&trailing); err != io.EOF {
+			return false
+		}
+	}
+	return slices.EqualFunc(storedCanonical, freshCanonical, func(a, b any) bool {
+		return reflect.DeepEqual(a, b)
+	})
 }
 
 // Preview downloads and parses a subscription URL without storing anything.
@@ -757,14 +827,12 @@ func assignStableTagsWithExternal(parsed []link.Outbound, identities []string, p
 
 // templateOutboundTags is the set of tags the stored Xray template's own outbounds use.
 func (s *OutboundSubscriptionService) templateOutboundTags() map[string]bool {
+	tpl, _ := s.settingService.GetXrayConfigTemplate()
+	return templateOutboundTags(tpl)
+}
+
+func templateOutboundTags(tpl string) map[string]bool {
 	used := make(map[string]bool)
-	if database.GetDB() == nil {
-		return used
-	}
-	tpl, err := s.settingService.GetXrayConfigTemplate()
-	if err != nil || strings.TrimSpace(tpl) == "" {
-		return used
-	}
 	var cfg xray.Config
 	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil || len(cfg.OutboundConfigs) == 0 {
 		return used
@@ -893,22 +961,32 @@ func (s *OutboundSubscriptionService) ActiveAmneziaWGOutbounds() ([]json.RawMess
 // placed AFTER. Within each group, subscriptions are ordered by Priority (then id)
 // so the admin can control the merged order.
 func (s *OutboundSubscriptionService) activeOutboundsSplit() (prepend []any, appendList []any, err error) {
-	db := database.GetDB()
+	template, _ := s.settingService.GetXrayConfigTemplate()
+	return activeOutboundsSplitOn(database.GetDB(), template)
+}
+
+func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, appendList []any, err error) {
 	var subs []*model.OutboundSubscription
 	if err := db.Where("enabled = ?", true).Order("priority asc, id asc").Find(&subs).Error; err != nil {
 		return nil, nil, err
 	}
-	ownPorts := xrayOwnPorts()
+	ownPorts := xrayPortsFromTemplate(template)
 	for _, sub := range subs {
 		xmcBudget := maxSubscriptionXMCMasks
 		if strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
 			continue
 		}
+		// Heal legacy stored VLESS testseed entries on raw bytes before map decoding.
+		sanitized, healedTags := xray.SanitizeVLESSOutboundsTestseed([]byte(sub.LastFetchedOutbounds))
+		for _, tag := range healedTags {
+			logger.Warningf("outbound sub %d: dropping invalid VLESS testseed on stored outbound %q so Xray-core falls back to defaults", sub.Id, tag)
+		}
 		var arr []any
-		if err := json.Unmarshal([]byte(sub.LastFetchedOutbounds), &arr); err != nil {
+		if err := json.Unmarshal(sanitized, &arr); err != nil {
 			logger.Warningf("outbound sub %d has corrupt LastFetchedOutbounds: %v", sub.Id, err)
 			continue
 		}
+		outboundcompat.UpgradeAll(arr, outboundcompat.Upgrade)
 		// Rows stored before the fetch refused these, or while allowPrivate was on.
 		arr = slices.DeleteFunc(arr, func(ob any) bool {
 			reason := internalDialTarget(ob, sub.AllowPrivate, ownPorts)
@@ -930,7 +1008,7 @@ func (s *OutboundSubscriptionService) activeOutboundsSplit() (prepend []any, app
 			appendList = append(appendList, arr...)
 		}
 	}
-	usedTags := s.templateOutboundTags()
+	usedTags := templateOutboundTags(template)
 	prepend = dedupeSubscriptionOutboundList(prepend, usedTags)
 	appendList = dedupeSubscriptionOutboundList(appendList, usedTags)
 	return prepend, appendList, nil
@@ -1032,8 +1110,13 @@ outbounds are always injected at runtime in GetXrayConfig.
 // xrayOwnPorts lists the ports of Xray's gRPC API and metrics listeners, which ask
 // for no credentials: being reachable from loopback only is their whole protection.
 func xrayOwnPorts() []string {
-	ports := []string{strconv.Itoa(reservedAPIPort())}
-	metrics, _ := (&XrayMetricsService{}).discoverListen()
+	tmpl, _ := (&SettingService{}).GetXrayConfigTemplate()
+	return xrayPortsFromTemplate(tmpl)
+}
+
+func xrayPortsFromTemplate(tmpl string) []string {
+	ports := []string{strconv.Itoa(templateAPIPort(tmpl))}
+	metrics, _ := templateMetricsListen(tmpl)
 	if _, port, err := net.SplitHostPort(metrics); err == nil {
 		ports = append(ports, port)
 	}
@@ -1087,6 +1170,12 @@ func internalDialTarget(outbound any, allowPrivate bool, ownPorts []string) stri
 // its network once xray-core and Go's dialer have read it.
 func namesInternalHost(host string) bool {
 	host = strings.TrimSpace(host)
+	// Reject socket-like paths and abstract socket names as defense in depth,
+	// independent of which address forms the downstream dialer supports.
+	if host == "" || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") ||
+		strings.ContainsAny(host, "/\\") {
+		return true
+	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
@@ -1095,8 +1184,63 @@ func namesInternalHost(host string) bool {
 	if ip := net.ParseIP(host); ip != nil {
 		return isBlockedIP(ip)
 	}
+	// Classify legacy IPv4 forms used by libc resolvers as defense in depth
+	// (e.g. 127.1, 0177.0.0.1, 0x7f.0.0.1, 169.254.43518, 2130706433).
+	if ip, ok := parseLegacyIPv4(host); ok {
+		return isBlockedIP(ip)
+	}
 	// An empty host is the local system and a name without a dot comes from
 	// /etc/hosts or the search domain ("env:" has none either).
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	return !strings.Contains(host, ".") || host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+// parseLegacyIPv4 classifies shorthand, octal, hex and integer IPv4 forms
+// for defense-in-depth blocking of internal addresses.
+func parseLegacyIPv4(s string) (net.IP, bool) {
+	if s == "" || strings.Contains(s, "_") {
+		return nil, false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return nil, false
+	}
+	vals := make([]uint64, len(parts))
+	for i, p := range parts {
+		if p == "" || strings.HasPrefix(p, "+") || strings.HasPrefix(p, "-") {
+			return nil, false
+		}
+		base := 10
+		if strings.HasPrefix(p, "0x") || strings.HasPrefix(p, "0X") {
+			base, p = 16, p[2:]
+		} else if len(p) > 1 && p[0] == '0' {
+			base = 8
+		}
+		v, err := strconv.ParseUint(p, base, 32)
+		if err != nil {
+			return nil, false
+		}
+		vals[i] = v
+	}
+	var addr uint32
+	switch len(vals) {
+	case 1:
+		addr = uint32(vals[0])
+	case 2:
+		if vals[0] > 0xff || vals[1] > 0xffffff {
+			return nil, false
+		}
+		addr = uint32(vals[0]<<24 | vals[1])
+	case 3:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
+			return nil, false
+		}
+		addr = uint32(vals[0]<<24 | vals[1]<<16 | vals[2])
+	case 4:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xff || vals[3] > 0xff {
+			return nil, false
+		}
+		addr = uint32(vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3])
+	}
+	return net.IPv4(byte(addr>>24), byte(addr>>16), byte(addr>>8), byte(addr)), true
 }

@@ -69,6 +69,13 @@ func parseSubBalancerForm(c *gin.Context) (*model.SubBalancer, *bool, error) {
 		}
 		balancer.MemberWeights = weights
 	}
+	if raw, ok := c.GetPostForm("observatory"); ok && strings.TrimSpace(raw) != "" {
+		observatory := &model.SubBalancerObservatory{}
+		if err := json.Unmarshal([]byte(raw), observatory); err != nil {
+			return nil, nil, fmt.Errorf("invalid observatory %q: %w", raw, err)
+		}
+		balancer.Observatory = observatory
+	}
 	return balancer, enabled, nil
 }
 

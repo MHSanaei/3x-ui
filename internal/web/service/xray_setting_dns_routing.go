@@ -131,7 +131,7 @@ type dnsServerEndpoint struct {
 }
 
 // privateDnsServerEndpoint returns the private (ip, port) of a dns.servers string or object entry; an
-// object's "port" wins over the address's own except for remote DoH, which Xray dials from its URL.
+// object's "port" wins over the address's own except for a URL, which Xray dials as written.
 func privateDnsServerEndpoint(entry any) (dnsServerEndpoint, bool) {
 	var address string
 	explicitPort := 0
@@ -151,7 +151,7 @@ func privateDnsServerEndpoint(entry any) (dnsServerEndpoint, bool) {
 	if host == "" {
 		return dnsServerEndpoint{}, false
 	}
-	if explicitPort > 0 && !isRemoteDoh(address) {
+	if explicitPort > 0 && !strings.Contains(address, "://") {
 		port = explicitPort
 	}
 

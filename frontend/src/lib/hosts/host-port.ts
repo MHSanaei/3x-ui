@@ -1,18 +1,23 @@
-function addressOf(entry: string): string {
+// port is 0 when the entry carries none, as the backend's parseHostAndPort reads it.
+export function splitHostEntry(entry: string): { address: string; port: number } {
   const value = entry.trim();
   if (value.startsWith('[')) {
     const close = value.indexOf(']');
-    return close === -1 ? value : value.slice(1, close);
+    if (close === -1) return { address: value, port: 0 };
+    const port = /^:(\d+)$/.exec(value.slice(close + 1));
+    return { address: value.slice(1, close), port: port ? Number(port[1]) : 0 };
   }
-  if (value.split(':').length > 2) return value;
+  if (value.split(':').length > 2) return { address: value, port: 0 };
   const colon = value.lastIndexOf(':');
-  return colon !== -1 && /^\d+$/.test(value.slice(colon + 1)) ? value.slice(0, colon) : value;
+  return colon !== -1 && /^\d+$/.test(value.slice(colon + 1))
+    ? { address: value.slice(0, colon), port: Number(value.slice(colon + 1)) }
+    : { address: value, port: 0 };
 }
 
 // Port 0 means "inherit the inbound port", so it leaves the addresses bare.
 export function withHostPort(entries: string[], port: number): string[] {
   return entries.map((entry) => {
-    const address = addressOf(entry);
+    const { address } = splitHostEntry(entry);
     if (!port || port <= 0) return address;
     return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
   });

@@ -326,6 +326,48 @@ func runNodeSyncScenarios(t *testing.T, bin, scope string) {
 		}
 	})
 
+	t.Run("a client its node cut off is off everywhere until the renewal brings it back", func(t *testing.T) {
+		pr.t = t
+		const email, quota = "renewing", 1_000_000
+		deadline := time.Now().Add(75 * time.Second).UnixMilli()
+		master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+			"client":     map[string]any{"email": email, "enable": true, "totalGB": quota, "expiryTime": deadline, "reset": 1},
+			"inboundIds": []int{localIb.Id, adoptedID},
+		})
+		pr.waitNode("node gets the client", adoptedPort, func(ib inboundView) bool { return ib.client(email) != nil })
+		// The master takes the node's first count as its baseline, so only the node sees the quota spent.
+		node.call(http.MethodPost, "/panel/api/clients/updateTraffic/"+email, map[string]any{"upload": quota, "download": 0})
+
+		entries := func() (onMaster, onNode clientEntry) {
+			for _, ib := range master.inbounds() {
+				if ib.Id == localIb.Id {
+					onMaster = ib.client(email)
+				}
+			}
+			nib, _ := pr.nodeInbound(adoptedPort)
+			return onMaster, nib.client(email)
+		}
+		eventually(t, time.Until(time.UnixMilli(deadline)), "the cut-off reaches the master's own inbound", func() (bool, string) {
+			onMaster, onNode := entries()
+			return onMaster["enable"] == false && onNode["enable"] == false, fmt.Sprintf("master %v, node %v", onMaster, onNode)
+		})
+		renewed := func() (bool, string) {
+			onMaster, onNode := entries()
+			masterUp, _ := panelTraffic(t, master, email)
+			nodeUp, _ := panelTraffic(t, node, email)
+			expiry, _ := onMaster["expiryTime"].(float64)
+			ok := onMaster["enable"] == true && onNode["enable"] == true && int64(expiry) > deadline &&
+				onNode["expiryTime"] == onMaster["expiryTime"] && masterUp == 0 && nodeUp == 0
+			return ok, fmt.Sprintf("master %v usage %d, node %v usage %d", onMaster, masterUp, onNode, nodeUp)
+		}
+		eventually(t, time.Until(time.UnixMilli(deadline))+settleTimeout, "the renewal brings the client back", renewed)
+		for until := time.Now().Add(12 * time.Second); time.Now().Before(until); time.Sleep(500 * time.Millisecond) {
+			if ok, state := renewed(); !ok {
+				t.Fatalf("the renewed client did not stay on: %s", state)
+			}
+		}
+	})
+
 	t.Run("client IP union keeps maximum timestamps stable across sync and an offline node", func(t *testing.T) {
 		now := time.Now().Unix()
 		post := func(p *panel, ips any) {

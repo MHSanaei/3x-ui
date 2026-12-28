@@ -174,3 +174,90 @@ func TestCheckValidPublicIPOverride(t *testing.T) {
 		}
 	}
 }
+
+// Gin panics at startup on two subscription formats sharing a path, or on a path
+// its static asset routes own, so the panel never came back after such a save.
+func TestCheckValidSubscriptionPathsRoutable(t *testing.T) {
+	base := func() *AllSetting {
+		return &AllSetting{
+			WebPort: 2053, SubPort: 2096, SubEnable: true, SubJsonEnable: true, SubClashEnable: true,
+			SubPath: "/sub/", SubJsonPath: "/json/", SubClashPath: "/clash/",
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		set  func(*AllSetting)
+		want string
+	}{
+		{
+			"json on the raw path", func(s *AllSetting) { s.SubJsonPath = "/sub/" },
+			"subscription path and subscription JSON path are both /sub/; each subscription format needs its own path",
+		},
+		{
+			"clash on the raw path, unnormalised", func(s *AllSetting) { s.SubClashPath = "sub" },
+			"subscription path and subscription Clash path are both /sub/; each subscription format needs its own path",
+		},
+		{
+			"clash on the json path", func(s *AllSetting) { s.SubClashPath = "/json/" },
+			"subscription JSON path and subscription Clash path are both /json/; each subscription format needs its own path",
+		},
+		{
+			"raw path on assets", func(s *AllSetting) { s.SubPath = "/assets/" },
+			"subscription path /assets/ is reserved for the subscription page's assets",
+		},
+		{
+			"json path on assets", func(s *AllSetting) { s.SubJsonPath = "assets" },
+			"subscription JSON path /assets/ is reserved for the subscription page's assets",
+		},
+		{
+			"clash path on assets", func(s *AllSetting) { s.SubClashPath = "/assets/" },
+			"subscription Clash path /assets/ is reserved for the subscription page's assets",
+		},
+		{
+			"json path on the raw path's assets", func(s *AllSetting) { s.SubJsonPath = "/sub/assets/" },
+			"subscription JSON path /sub/assets/ is reserved for the subscription page's assets",
+		},
+		{
+			"json path under assets", func(s *AllSetting) { s.SubJsonPath = "/assets/feed/" },
+			"subscription JSON path /assets/feed/ is reserved for the subscription page's assets",
+		},
+		{
+			"raw path under assets", func(s *AllSetting) { s.SubPath = "/assets/feed/" },
+			"subscription path /assets/feed/ is reserved for the subscription page's assets",
+		},
+		{
+			"clash path under the raw path's assets", func(s *AllSetting) { s.SubClashPath = "/sub/assets/feed/" },
+			"subscription Clash path /sub/assets/feed/ is reserved for the subscription page's assets",
+		},
+	} {
+		s := base()
+		tc.set(s)
+		if err := s.CheckValid(); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: error = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+
+	// Only served paths matter: a stale value on a format that is off must not block saving.
+	for _, tc := range []struct {
+		name string
+		set  func(*AllSetting)
+	}{
+		{"distinct paths", func(*AllSetting) {}},
+		{"json off on the raw path", func(s *AllSetting) { s.SubJsonEnable = false; s.SubJsonPath = "/sub/" }},
+		{"clash off on assets", func(s *AllSetting) { s.SubClashEnable = false; s.SubClashPath = "/assets/" }},
+		{"subscription server off", func(s *AllSetting) { s.SubEnable = false; s.SubPath = "/assets/"; s.SubJsonPath = "/assets/" }},
+		{"assets only as a prefix", func(s *AllSetting) {
+			s.SubPath = "/assets-feed/"
+			s.SubJsonPath = "/x/assets/"
+			s.SubClashPath = "/sub/x/"
+		}},
+		{"assets only as a name prefix", func(s *AllSetting) { s.SubJsonPath = "/assetsx/"; s.SubClashPath = "/sub/assetsx/" }},
+		{"one served path nested in another", func(s *AllSetting) { s.SubJsonPath = "/sub/x/" }},
+	} {
+		s := base()
+		tc.set(s)
+		if err := s.CheckValid(); err != nil {
+			t.Errorf("%s: unexpected error %v", tc.name, err)
+		}
+	}
+}

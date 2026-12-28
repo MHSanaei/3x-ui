@@ -268,6 +268,7 @@ func TestNormalizeAmneziaWGSettings_CanonicalizesRangeValues(t *testing.T) {
 		Protocol: model.AmneziaWG,
 		Port:     51820,
 		Settings: `{"server":{"privateKey":"x","publicKey":"y","subnetIp":"10.8.1.0","subnetCidr":24,` +
+			`"h1":"100 - 800","h2":"900 ","h3":"   ",` +
 			`"rekeyAfterTime":"110 - 140","rejectAfterTime":"190-250","keepaliveTimeout":"   "},"clients":[]}`,
 	}
 	if err := svc.normalizeAmneziaWGSettings(inbound, nil); err != nil {
@@ -284,6 +285,67 @@ func TestNormalizeAmneziaWGSettings_CanonicalizesRangeValues(t *testing.T) {
 	// as a value the server emitter renders into an invalid blank line.
 	if parsed.Server.KeepaliveTimeout != "" {
 		t.Errorf("keepaliveTimeout = %q, want collapsed to empty", parsed.Server.KeepaliveTimeout)
+	}
+	// The embedded device sends H1-H4 to amneziawg-go, whose UAPI parser refuses "100 ".
+	gotH := [4]string{parsed.Server.H1, parsed.Server.H2, parsed.Server.H3, parsed.Server.H4}
+	if want := [4]string{"100-800", "900", "", ""}; gotH != want {
+		t.Errorf("H1-H4 = %q, want canonical %q", gotH, want)
+	}
+}
+
+// The panel's 1.0 and 2.0 presets save zero S3/S4 and blank newer fields; a save that
+// filled them back in would hand those clients config lines they refuse.
+func TestNormalizeAmneziaWGSettings_KeepsOlderClientVersionSets(t *testing.T) {
+	setupConflictDB(t)
+	cases := map[string]struct {
+		obfuscation string
+		want        amneziawg.ServerSettings
+	}{
+		"1.0": {
+			obfuscation: `"jc":4,"jmin":45,"jmax":160,"s1":40,"s2":110,"s3":0,"s4":0,` +
+				`"h1":"123456789","h2":"623456789","h3":"1123456789","h4":"1623456789",` +
+				`"i1":"","i2":"","i3":"","i4":"","i5":""`,
+			want: amneziawg.ServerSettings{
+				Jc: 4, Jmin: 45, Jmax: 160, S1: 40, S2: 110,
+				H1: "123456789", H2: "623456789", H3: "1123456789", H4: "1623456789",
+			},
+		},
+		"2.0": {
+			obfuscation: `"jc":4,"jmin":45,"jmax":160,"s1":41,"s2":111,"s3":23,"s4":15,` +
+				`"h1":"100000000-150000000","h2":"700000000-750000000",` +
+				`"h3":"1200000000-1250000000","h4":"1800000000-1850000000",` +
+				`"i1":"<r 64>","i2":"","i3":"","i4":"","i5":""`,
+			want: amneziawg.ServerSettings{
+				Jc: 4, Jmin: 45, Jmax: 160, S1: 41, S2: 111, S3: 23, S4: 15,
+				H1: "100000000-150000000", H2: "700000000-750000000",
+				H3: "1200000000-1250000000", H4: "1800000000-1850000000", I1: "<r 64>",
+			},
+		},
+	}
+	for version, tc := range cases {
+		t.Run(version, func(t *testing.T) {
+			inbound := &model.Inbound{
+				Protocol: model.AmneziaWG,
+				Port:     51820,
+				Settings: `{"server":{"privateKey":"` + awgTestPrivateKey + `","publicKey":"` + awgTestPublicKey + `",` +
+					`"subnetIp":"10.8.1.0","subnetCidr":24,` + tc.obfuscation + `,` +
+					`"headerProtectionKey":"","contentPaddingAddition":"","rekeyAfterTime":"","rekeyTimeout":"",` +
+					`"rejectAfterTime":"","keepaliveTimeout":"","maxHandshakeAttempts":"",` +
+					`"randomTrailers":false,"disableCookies":false},"clients":[]}`,
+			}
+			if err := (&InboundService{}).normalizeAmneziaWGSettings(inbound, nil); err != nil {
+				t.Fatalf("normalize: %v", err)
+			}
+			var parsed amneziawg.InboundSettings
+			if err := json.Unmarshal([]byte(inbound.Settings), &parsed); err != nil || parsed.Server == nil {
+				t.Fatalf("re-parse normalized settings (err=%v): %s", err, inbound.Settings)
+			}
+			got := *parsed.Server
+			got.PrivateKey, got.PublicKey, got.SubnetIP, got.SubnetCIDR = "", "", "", 0
+			if got != tc.want {
+				t.Fatalf("normalized %s set changed:\n got: %+v\nwant: %+v", version, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -449,8 +511,8 @@ func TestCheckForwardedPortsConflict_CollidesWithAmneziawgnetSocksPort(t *testin
 		t.Fatalf("loadPortConflictContext: %v", err)
 	}
 	hit := svc.checkForwardedPortsConflict(ctx, fmt.Sprintf("%d", relayPort))
-	if !strings.Contains(hit, "SOCKS5") {
-		t.Fatalf("expected a collision naming the AmneziaWG inbound's SOCKS5 relay port, got %q", hit)
+	if want := fmt.Sprintf("internal relay port (%d)", relayPort); !strings.Contains(hit, want) {
+		t.Fatalf("expected a collision naming the AmneziaWG inbound's %s, got %q", want, hit)
 	}
 }
 

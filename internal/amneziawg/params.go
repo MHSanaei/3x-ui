@@ -343,7 +343,18 @@ func validateObfChain(spec string) error {
 // CanonicalizeUintRange stores a pasted "110 - 140" as "110-140", and
 // collapses a whitespace-only value back to "feature off".
 func CanonicalizeUintRange(v string) string {
-	return strings.ReplaceAll(strings.TrimSpace(v), " ", "")
+	return strings.Join(strings.Fields(v), "")
+}
+
+// canonicalRanges strips the spaces amneziawg-go's UAPI parser refuses from every range field.
+func (o Obfuscation31) canonicalRanges() Obfuscation31 {
+	for _, f := range []*string{
+		&o.H1, &o.H2, &o.H3, &o.H4, &o.ContentPaddingAddition, &o.RekeyAfterTime,
+		&o.RekeyTimeout, &o.RejectAfterTime, &o.KeepaliveTimeout, &o.MaxHandshakeAttempts,
+	} {
+		*f = CanonicalizeUintRange(*f)
+	}
+	return o
 }
 
 // validateHeaderProtectionKey accepts blank (feature off) or a base64 32-byte
@@ -456,7 +467,7 @@ func validateUintRange(v string, minAllowed int64) error {
 }
 
 // validateHNoOverlap mirrors amneziawg-go's "headers must not overlap" (device/uapi.go).
-// A blank Hn is never sent, so the engine keeps its default: WireGuard's own type n.
+// A blank Hn is sent as WireGuard's own type n, the default a fresh device holds.
 func validateHNoOverlap(hs [4]string) error {
 	var lo, hi [4]int64
 	for i, h := range hs {

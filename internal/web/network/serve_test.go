@@ -63,7 +63,8 @@ func TestProductionHTTPServersUseServeHTTPWrapper(t *testing.T) {
 			return walkErr
 		}
 		if entry.IsDir() {
-			if entry.Name() == ".git" || entry.Name() == "vendor" || entry.Name() == "node_modules" || entry.Name() == "third_party" {
+			if entry.Name() == ".git" || entry.Name() == "vendor" || entry.Name() == "node_modules" || entry.Name() == "third_party" ||
+				entry.Name() == ".cache" || entry.Name() == ".local" || entry.Name() == ".tools" || entry.Name() == "release" {
 				return filepath.SkipDir
 			}
 			return nil

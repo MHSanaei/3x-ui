@@ -41,8 +41,7 @@ func reauditWantedSender(controller string) string {
 
 func TestAudit3ManagerEnsureActualSendersWithPersistentTraffic(t *testing.T) {
 	cert, key := generateTestCert(t)
-	_, cleanup := audit3StartSocksForManager(t, "reaudit@example.test", SocksPassword(), 99115)
-	defer cleanup()
+	startManagedFakeRelay(t, "reaudit@example.test", 99115)
 	userID := uuid.MustParse("a0000000-0000-0000-0000-000000000015")
 	inst := Instance{Id: 99115, Tag: "reaudit-cc", Listen: "127.0.0.1", Certificate: string(cert), PrivateKey: string(key), CongestionControl: "new_reno", AuthenticationTimeout: 3, MaxIdleTime: 30, Clients: []TuicClientSettings{{UUID: userID.String(), Password: "secret-reaudit", Email: "reaudit@example.test"}}}
 	manager := &Manager{servers: map[int]*managed{}, lastStartErr: map[int]string{}}
@@ -214,36 +213,13 @@ func TestAudit3ManagerEnsureActualSendersWithPersistentTraffic(t *testing.T) {
 	}
 }
 
-func audit3StartSocksForManager(t *testing.T, expectedUser, expectedPass string, inboundID int) (string, func()) {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", SOCKSPortForInbound(inboundID)))
-	if err != nil {
-		t.Fatalf("failed to listen: %v", err)
-	}
-
-	update, err := ManagedRelayGate(SOCKSPortForInbound(inboundID)).BeginUpdate(context.Background())
+func startManagedFakeRelay(t *testing.T, email string, inboundID int) {
+	t.Helper()
+	port := RelayPortForInbound(inboundID)
+	startFakeRelayOn(t, fmt.Sprintf("127.0.0.1:%d", port), email)
+	update, err := ManagedRelayGate(port).BeginUpdate(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	update.Finish(inboundID, []string{expectedUser}, true)
-	stop := make(chan struct{})
-
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				select {
-				case <-stop:
-					return
-				default:
-					return
-				}
-			}
-			go handleMockSocksConn(conn, expectedUser, expectedPass)
-		}
-	}()
-
-	return ln.Addr().String(), func() {
-		close(stop)
-		_ = ln.Close()
-	}
+	update.Finish(inboundID, []string{email}, true)
 }

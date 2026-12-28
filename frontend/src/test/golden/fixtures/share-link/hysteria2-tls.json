@@ -1,0 +1,32 @@
+{
+  "inbound": {
+    "protocol": "hysteria",
+    "port": 8443,
+    "remark": "golden",
+    "settings": {
+      "version": 2,
+      "clients": [{ "auth": "hy2-auth", "email": "alice@example.test" }]
+    },
+    "streamSettings": {
+      "network": "hysteria",
+      "security": "tls",
+      "hysteriaSettings": { "version": 2 },
+      "tlsSettings": {
+        "serverName": "sni.example.test",
+        "alpn": ["h3"],
+        "settings": { "fingerprint": "chrome" }
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "hysteria2",
+      "userinfo": "hy2-auth",
+      "host": "example.test",
+      "port": 8443,
+      "params": { "alpn": "h3", "fp": "chrome", "security": "tls", "sni": "sni.example.test" }
+    }
+  ]
+}

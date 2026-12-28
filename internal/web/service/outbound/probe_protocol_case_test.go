@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -173,5 +174,34 @@ func TestTestOutboundsTCPLaneReadsProtocolIDCaseInsensitively(t *testing.T) {
 	r := results[0]
 	if !r.Success || r.Mode != "tcp" || len(r.Endpoints) != 1 {
 		t.Errorf(`"SOCKS" outbound in tcp mode = %+v, want a successful tcp probe with one endpoint`, r)
+	}
+}
+
+func TestTestOutboundsOpenVPNUsesAuthenticatedHTTPProbeAndStaysFailClosed(t *testing.T) {
+	var captured *xray.Config
+	withStubProcess(t, func(cfg *xray.Config, configPath string) batchProcess {
+		captured = cfg
+		return &stubProcess{cfg: cfg, startErr: http.ErrServerClosed}
+	})
+	batch := mustJSON(t, []any{map[string]any{
+		"tag":      "ovpn",
+		"protocol": "OpenVPN",
+		"settings": map[string]any{"profile": "client\ndev tun\n", "username": "", "password": ""},
+	}})
+	results, err := (&OutboundService{}).TestOutbounds(batch, "http://127.0.0.1", "", "tcp", nil)
+	if err != nil {
+		t.Fatalf("TestOutbounds: %v", err)
+	}
+	if results[0].Mode != "http" || results[0].Success {
+		t.Fatalf("OpenVPN probe in tcp mode = %+v, want failed http probe", results[0])
+	}
+	if captured == nil || captured.OpenVPN == nil {
+		t.Fatal("probe did not attach an OpenVPN plan")
+	}
+	if !strings.Contains(string(captured.OutboundConfigs), `"protocol":"blackhole"`) {
+		t.Fatalf("unapplied OpenVPN outbound was not fail-closed: %s", captured.OutboundConfigs)
+	}
+	if len(captured.InboundConfigs) != 1 || !strings.Contains(string(captured.InboundConfigs[0].Settings), `"auth":"password"`) {
+		t.Fatalf("OpenVPN probe inbound lacked password auth: %+v", captured.InboundConfigs)
 	}
 }

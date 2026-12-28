@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"fmt"
+	"net"
 	"strconv"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
@@ -104,6 +107,10 @@ func checkPanelListenersFree(db *gorm.DB, next []panelListener) error {
 	if err != nil {
 		return err
 	}
+	return checkPanelListenersFreeFrom(db, current, next)
+}
+
+func checkPanelListenersFreeFrom(db *gorm.DB, current, next []panelListener) error {
 	ports := make([]int, 0, len(next))
 	for _, l := range next {
 		ports = append(ports, l.port)
@@ -227,4 +234,45 @@ func checkSQLiteRestoreListeners(dbPath string, kept hostBoundSnapshot) error {
 		return common.NewErrorf("This file cannot be imported: %v", err)
 	}
 	return restoreListenerConflict(inbounds, settingRowsByKey(settings), kept)
+}
+
+// checkListenAddressLocal refuses a listen address the host cannot bind: the panel
+// would fail to start on it and take Xray down with it. Port 0 skips our own socket.
+func checkListenAddressLocal(name, listen string) error {
+	if listen == "" {
+		return nil
+	}
+	ip := net.ParseIP(listen)
+	if ip == nil {
+		return common.NewErrorf("the panel's %s address %q is not a valid IP", name, listen)
+	}
+	if ip.IsUnspecified() {
+		return nil
+	}
+	probe, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", net.JoinHostPort(listen, "0"))
+	if err != nil {
+		return fmt.Errorf("the panel's %s cannot listen on %s: %w; "+
+			"use an address this server has, or leave it empty to listen on all addresses", name, listen, err)
+	}
+	return probe.Close()
+}
+
+// checkChangedListenAddresses probes only listeners that become active or move to a
+// new address, so an unchanged stale one never blocks an unrelated save.
+func checkChangedListenAddresses(current, next []panelListener) error {
+	for _, n := range next {
+		changed := true
+		for _, c := range current {
+			if c.name == n.name {
+				changed = c.bind.listen != n.bind.listen
+			}
+		}
+		if !changed {
+			continue
+		}
+		if err := checkListenAddressLocal(n.name, n.bind.listen); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -3,6 +3,7 @@ package sub
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -404,6 +405,43 @@ func TestSub_HostFinalMask_RawLink(t *testing.T) {
 	}
 }
 
+// An inbound's own proxy-protocol mask expects its balancer's header, so clients never get it; a
+// host's is the admin asking that endpoint's clients to send one, so both formats keep it.
+func TestSub_ProxyProtocolMaskReachesClientsOnlyFromTheHost(t *testing.T) {
+	const pp = `{"tcp":[{"type":"proxy-protocol","settings":{"version":%d}}]}`
+	seedSubDB(t)
+	ib := seedSubInbound(t, "s1", "ppm", 4457, 1,
+		`{"network":"tcp","security":"none","finalmask":`+fmt.Sprintf(pp, 1)+`}`)
+	seedHost(t, &model.Host{InboundId: ib.Id, Remark: "PP", Address: "pp.cdn.com", Port: 8445, FinalMask: fmt.Sprintf(pp, 2)})
+	const want = `{"tcp":[{"settings":{"version":2},"type":"proxy-protocol"}]}`
+
+	links, _, _, _, err := NewSubService("").GetSubs("s1", "req.example.com")
+	if err != nil || len(links) == 0 {
+		t.Fatalf("GetSubs = %v, %v", links, err)
+	}
+	if got := linkQuery(t, strings.Split(links[0], "\n")[0]).Get("fm"); got != want {
+		t.Errorf("raw link fm = %s, want %s", got, want)
+	}
+
+	out, _, err := NewSubJsonService("", "", "", "", NewSubService("")).GetJson("s1", "req.example.com", false)
+	if err != nil {
+		t.Fatalf("GetJson: %v", err)
+	}
+	var config struct {
+		Outbounds []struct {
+			StreamSettings struct {
+				Finalmask map[string]any `json:"finalmask"`
+			} `json:"streamSettings"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal([]byte(out), &config); err != nil {
+		t.Fatalf("unmarshal JSON subscription: %v", err)
+	}
+	if got, _ := json.Marshal(config.Outbounds[0].StreamSettings.Finalmask); string(got) != want {
+		t.Errorf("JSON finalmask = %s, want %s", got, want)
+	}
+}
+
 func TestSub_HostFinalMaskJSONAddsLegacyFragmentRanges(t *testing.T) {
 	seedSubDB(t)
 	baseStream := `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"base.sni"},"finalmask":{"tcp":[{"type":"sudoku","settings":{"password":"p"}}]}}`
@@ -481,15 +519,72 @@ func TestSub_HostSockoptJSON(t *testing.T) {
 		`{"network":"xhttp","security":"tls","xhttpSettings":{"path":"/x","mode":"auto"},"tlsSettings":{"serverName":"base.sni"}}`)
 	seedHost(t, &model.Host{
 		InboundId: ib.Id, SortOrder: 0, Remark: "SO", Address: "so.cdn.com", Port: 8443, Security: "tls",
-		SockoptParams: `{"tcpFastOpen":true}`,
+		SockoptParams: `{"tcpFastOpen":true,"tcpKeepAliveIdle":-1,"tcpKeepAliveInterval":-2}`,
 	})
 	js := NewSubJsonService("", "", "", "", NewSubService(""))
 	out, _, err := js.GetJson("s1", "req.example.com", false)
 	if err != nil {
 		t.Fatalf("GetJson: %v", err)
 	}
-	if !strings.Contains(out, "sockopt") || !strings.Contains(out, "tcpFastOpen") {
-		t.Fatalf("json should include the host sockopt:\n%s", out)
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode JSON subscription: %v", err)
+	}
+	sockopt, ok := proxyStreamSettings(t, doc)["sockopt"].(map[string]any)
+	if !ok {
+		t.Fatalf("JSON outbound has no host sockopt:\n%s", out)
+	}
+	if sockopt["tcpFastOpen"] != true {
+		t.Fatalf("tcpFastOpen = %#v, want true", sockopt["tcpFastOpen"])
+	}
+	if sockopt["tcpKeepAliveIdle"] != float64(-1) {
+		t.Fatalf("tcpKeepAliveIdle = %#v, want -1", sockopt["tcpKeepAliveIdle"])
+	}
+	if sockopt["tcpKeepAliveInterval"] != float64(-2) {
+		t.Fatalf("tcpKeepAliveInterval = %#v, want -2", sockopt["tcpKeepAliveInterval"])
+	}
+}
+
+func TestSub_HostDialerProxyKeepsLiteralTag(t *testing.T) {
+	seedSubDB(t)
+	ib := seedSubInbound(t, "s1", "dialer-proxy", 4460, 1, wsTLSStream)
+	host := seedHost(t, &model.Host{
+		InboundId: ib.Id, GroupId: "g-example", Remark: "Literal tag", Address: "so.cdn.com", Port: 8443,
+	})
+	js := NewSubJsonService("", "", "", "", NewSubService(""))
+
+	for _, tag := range []string{"", "my-proxy", "host-remote", "host-g-example"} {
+		t.Run(fmt.Sprintf("tag=%q", tag), func(t *testing.T) {
+			params := `{"tcpFastOpen":true}`
+			if tag != "" {
+				params = fmt.Sprintf(`{"tcpFastOpen":true,"dialerProxy":%q}`, tag)
+			}
+			if err := database.GetDB().Model(host).Update("sockopt_params", params).Error; err != nil {
+				t.Fatalf("save host Sockopt: %v", err)
+			}
+
+			out, _, err := js.GetJson("s1", "req.example.com", false)
+			if err != nil {
+				t.Fatalf("GetJson: %v", err)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatalf("decode single host document: %v", err)
+			}
+			outbounds, _ := doc["outbounds"].([]any)
+			if len(outbounds) != 3 {
+				t.Fatalf("outbound count = %d, want proxy and two default outbounds", len(outbounds))
+			}
+
+			sockopt, _ := proxyStreamSettings(t, doc)["sockopt"].(map[string]any)
+			wantSockopt := map[string]any{"tcpFastOpen": true}
+			if tag != "" {
+				wantSockopt["dialerProxy"] = tag
+			}
+			if !maps.Equal(sockopt, wantSockopt) {
+				t.Fatalf("sockopt = %#v, want %#v", sockopt, wantSockopt)
+			}
+		})
 	}
 }
 
@@ -2233,5 +2328,47 @@ func TestSubscriptionDecodesInboundSettingsOncePerRequest(t *testing.T) {
 				t.Fatalf("%dx the entries allocated %.1fx the memory (%d MiB), want linear growth", scale, growth, int64(grown)>>20)
 			}
 		})
+	}
+}
+
+// A host's finalmask does not know the transport it lands on: xray-core 26.12.22 (#7564) refuses
+// its "brutal" on XHTTP, which would keep the client's whole config from loading.
+func TestSub_HostBrutalCongestionBecomesBbrOnXhttp(t *testing.T) {
+	seedSubDB(t)
+	ib := seedSubInbound(t, "s1", "xh", 4458, 1, `{"network":"xhttp","security":"none","xhttpSettings":{"path":"/x"}}`)
+	const hostMask = `{"quicParams":{"congestion":"brutal","brutalUp":"60 mbps"}}`
+	seedHost(t, &model.Host{InboundId: ib.Id, Remark: "H3", Address: "h3.cdn.com", Port: 8446, FinalMask: hostMask})
+	const want = `{"quicParams":{"brutalUp":"60 mbps","congestion":"bbr"}}`
+
+	links, _, _, _, err := NewSubService("").GetSubs("s1", "req.example.com")
+	if err != nil || len(links) == 0 {
+		t.Fatalf("GetSubs = %v, %v", links, err)
+	}
+	if got := linkQuery(t, strings.Split(links[0], "\n")[0]).Get("fm"); got != want {
+		t.Errorf("raw link fm = %s, want %s", got, want)
+	}
+
+	vmess := map[string]any{"net": "xhttp"}
+	applyEndpointFinalMaskObj(ShareEndpoint{ep: map[string]any{"finalMask": hostMask}}, vmess)
+	if vmess["fm"] != want {
+		t.Errorf("vmess fm = %v, want %s", vmess["fm"], want)
+	}
+
+	out, _, err := NewSubJsonService("", "", "", "", NewSubService("")).GetJson("s1", "req.example.com", false)
+	if err != nil {
+		t.Fatalf("GetJson: %v", err)
+	}
+	var config struct {
+		Outbounds []struct {
+			StreamSettings struct {
+				Finalmask map[string]any `json:"finalmask"`
+			} `json:"streamSettings"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal([]byte(out), &config); err != nil {
+		t.Fatalf("unmarshal JSON subscription: %v", err)
+	}
+	if got, _ := json.Marshal(config.Outbounds[0].StreamSettings.Finalmask); string(got) != want {
+		t.Errorf("JSON finalmask = %s, want %s", got, want)
 	}
 }

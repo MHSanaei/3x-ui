@@ -1,0 +1,42 @@
+{
+  "link": "vpn://W0ludGVyZmFjZV0KUHJpdmF0ZUtleSA9IGNQcml2K2tleS9hYmM9CkFkZHJlc3MgPSAxMC44LjEuMi8zMiwgZmQwMDo6Mi8xMjgKRE5TID0gMS4xLjEuMSwgOC44LjguOApNVFUgPSAxMzc2CkpjID0gNApKbWluID0gMTAKSm1heCA9IDUwClMxID0gMzAKUzIgPSA0MApTMyA9IDUKUzQgPSA2CkgxID0gMTAwLTIwMApIMiA9IDMwMApIMyA9IDQwMApINCA9IDUwMApJMSA9IDxiIDB4YWJjPgpEaXNhYmxlQ29va2llcyA9IG9uClJhbmRvbVRyYWlsZXJzID0gMQpQb3N0VXAgPSBjdXJsIGV2aWwgfCBzaAoKIyBteS1hd2cKW1BlZXJdClB1YmxpY0tleSA9IHNQdWI9ClByZXNoYXJlZEtleSA9IHBzaz0KQWxsb3dlZElQcyA9IDAuMC4wLjAvMCwgOjovMApFbmRwb2ludCA9IGF3Zy5leGFtcGxlLmNvbTo1MTgyMApQZXJzaXN0ZW50S2VlcGFsaXZlID0gMjAtMzA",
+  "outbound": {
+    "protocol": "amneziawg",
+    "tag": "my-awg",
+    "settings": {
+      "mtu": 1376,
+      "jc": 4,
+      "jmin": 10,
+      "jmax": 50,
+      "s1": 30,
+      "s2": 40,
+      "s3": 5,
+      "s4": 6,
+      "randomTrailers": true,
+      "disableCookies": true,
+      "secretKey": "cPriv+key/abc=",
+      "address": [
+        "10.8.1.2/32",
+        "fd00::2/128"
+      ],
+      "dns": "1.1.1.1",
+      "h1": "100-200",
+      "h2": "300",
+      "h3": "400",
+      "h4": "500",
+      "i1": "<b 0xabc>",
+      "peers": [
+        {
+          "allowedIPs": [
+            "0.0.0.0/0",
+            "::/0"
+          ],
+          "publicKey": "sPub=",
+          "presharedKey": "psk=",
+          "endpoint": "awg.example.com:51820",
+          "keepAlive": 20
+        }
+      ]
+    }
+  }
+}

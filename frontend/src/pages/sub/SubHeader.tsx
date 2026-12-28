@@ -79,7 +79,7 @@ export default function SubHeader({ title, sId, email, lang, onLangChange }: Sub
           id="sub-theme-cycle"
           shape="circle"
           size="large"
-          className="toolbar-btn"
+          className="sub-toolbar-btn"
           aria-label={themeLabel}
           title={themeLabel}
           icon={themeIcon}
@@ -104,7 +104,7 @@ export default function SubHeader({ title, sId, email, lang, onLangChange }: Sub
           <Button
             shape="circle"
             size="large"
-            className="toolbar-btn"
+            className="sub-toolbar-btn"
             aria-label={t('pages.settings.language')}
             icon={<TranslationOutlined aria-hidden />}
           />

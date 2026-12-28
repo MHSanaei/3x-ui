@@ -1,0 +1,66 @@
+{
+  "inbound": {
+    "protocol": "vless",
+    "port": 443,
+    "remark": "golden",
+    "settings": {
+      "clients": [{ "id": "22222222-3333-4444-9555-666666666666", "email": "alice@example.test" }],
+      "decryption": "none",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "ws",
+      "security": "tls",
+      "wsSettings": { "path": "/ws?ed=2048", "host": "", "headers": { "Host": "ws.example.test" } },
+      "tlsSettings": {
+        "serverName": "sni.example.test",
+        "alpn": ["http/1.1"],
+        "settings": { "fingerprint": "chrome" }
+      },
+      "externalProxy": [
+        {
+          "forceTls": "tls",
+          "dest": "cdn.example.test",
+          "port": 8443,
+          "remark": "cdn",
+          "sni": "cdn.sni.test",
+          "fingerprint": "firefox"
+        },
+        { "forceTls": "none", "dest": "plain.example.test", "port": 80, "remark": "plain" }
+      ]
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "vless",
+      "userinfo": "22222222-3333-4444-9555-666666666666",
+      "host": "cdn.example.test",
+      "port": 8443,
+      "params": {
+        "alpn": "http/1.1",
+        "encryption": "none",
+        "fp": "firefox",
+        "host": "ws.example.test",
+        "path": "/ws?ed=2048",
+        "security": "tls",
+        "sni": "cdn.sni.test",
+        "type": "ws"
+      }
+    },
+    {
+      "scheme": "vless",
+      "userinfo": "22222222-3333-4444-9555-666666666666",
+      "host": "plain.example.test",
+      "port": 80,
+      "params": {
+        "encryption": "none",
+        "host": "ws.example.test",
+        "path": "/ws?ed=2048",
+        "security": "none",
+        "type": "ws"
+      }
+    }
+  ]
+}

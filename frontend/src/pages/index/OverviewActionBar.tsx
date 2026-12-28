@@ -18,6 +18,7 @@ import {
 
 import { formatPanelVersion } from '@/lib/panel-version';
 import type { Status } from '@/models/status';
+import OverviewRangeSelect, { type OverviewRange } from './OverviewRangeSelect';
 
 interface OverviewActionBarProps {
   status: Status;
@@ -26,6 +27,8 @@ interface OverviewActionBarProps {
   panelVersion: string;
   officialVersion: string;
   officialUpdateAvailable: boolean;
+  historyRange: OverviewRange;
+  onHistoryRangeChange: (range: OverviewRange) => void;
   onStopXray: () => void | Promise<void>;
   onRestartXray: () => void;
   onOpenLogs: () => void;
@@ -63,6 +66,8 @@ export default function OverviewActionBar({
   panelVersion,
   officialVersion,
   officialUpdateAvailable,
+  historyRange,
+  onHistoryRangeChange,
   onStopXray,
   onRestartXray,
   onOpenLogs,
@@ -157,12 +162,6 @@ export default function OverviewActionBar({
         text: t('pages.index.systemHistoryTitle'),
         onClick: onOpenSystemHistory,
       },
-      {
-        key: 'metrics',
-        icon: <ArrowUpOutlined aria-hidden />,
-        text: t('pages.index.xrayMetricsTitle'),
-        onClick: onOpenXrayMetrics,
-      },
     ],
   ];
 
@@ -253,6 +252,18 @@ export default function OverviewActionBar({
             ))}
           </Fragment>
         ))}
+        <div className="ov-bar-range">
+          <Button
+            type="text"
+            size={size}
+            icon={<ArrowUpOutlined aria-hidden />}
+            aria-label={t('pages.index.xrayMetricsTitle')}
+            onClick={onOpenXrayMetrics}
+          >
+            {isMobile ? undefined : t('pages.index.xrayMetricsTitle')}
+          </Button>
+          <OverviewRangeSelect value={historyRange} onChange={onHistoryRangeChange} />
+        </div>
       </div>
     </div>
   );

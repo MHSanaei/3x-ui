@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 func TestManagerRemoteForRefreshesChangedCredential(t *testing.T) {
@@ -68,6 +70,7 @@ func TestManagerRemoteForIdentityFields(t *testing.T) {
 		{"remark does not churn", func(n *model.Node) { n.Remark = "new remark" }, false},
 		{"status does not churn", func(n *model.Node) { n.Status = "offline" }, false},
 		{"metrics do not churn", func(n *model.Node) { n.InboundCount = 99 }, false},
+		{"observed panel GUID", func(n *model.Node) { n.Guid = "verified-panel" }, true},
 		{"scheme", func(n *model.Node) { n.Scheme = "http" }, true},
 		{"address", func(n *model.Node) { n.Address = "other.example.com" }, true},
 		{"port", func(n *model.Node) { n.Port = 8443 }, true},
@@ -118,5 +121,43 @@ func TestManagerRemoteForClonesInputNode(t *testing.T) {
 	n.ApiToken = "mutated-after-cache"
 	if got := rt.node.ApiToken; got != "original" {
 		t.Fatalf("cached Remote observed caller mutation: %q", got)
+	}
+}
+
+func TestManagerPublishesCapabilitiesOnlyToMatchingEnrollment(t *testing.T) {
+	manager := NewManager(LocalDeps{})
+	node := model.Node{Id: 1, Guid: "peer", Enable: true, CreatedAt: 2, ApiToken: "current-token"}
+	remote, err := manager.RemoteFor(&node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := make(http.Header)
+	header.Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*model.Node)
+	}{
+		{"disabled", func(n *model.Node) { n.Enable = false }},
+		{"previous enrollment", func(n *model.Node) { n.CreatedAt-- }},
+		{"other peer", func(n *model.Node) { n.Guid = "other" }},
+		{"old credential", func(n *model.Node) { n.ApiToken = "old-token" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stale := node
+			tc.mutate(&stale)
+			manager.RecordNodeCaps(&stale, header)
+			if remote.nodeSupportsProtobuf() {
+				t.Fatal("mismatched heartbeat enabled Protobuf")
+			}
+			manager.RecordNodeCaps(&node, header)
+			if !remote.nodeSupportsProtobuf() {
+				t.Fatal("matching heartbeat did not enable Protobuf")
+			}
+			manager.ClearNodeProtobufSupport(&stale)
+			if !remote.nodeSupportsProtobuf() {
+				t.Fatal("mismatched heartbeat cleared Protobuf")
+			}
+			manager.ClearNodeProtobufSupport(&node)
+		})
 	}
 }

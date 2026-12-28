@@ -1,0 +1,63 @@
+{
+  "inbound": {
+    "protocol": "vless",
+    "port": 443,
+    "remark": "golden",
+    "settings": {
+      "clients": [
+        {
+          "id": "22222222-3333-4444-9555-666666666666",
+          "email": "alice@example.test",
+          "subId": "alice-sub",
+          "flow": "xtls-rprx-vision"
+        }
+      ],
+      "decryption": "none",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "reality",
+      "tcpSettings": { "header": { "type": "none" } },
+      "realitySettings": {
+        "serverNames": ["yahoo.com"],
+        "shortIds": ["a3f1"],
+        "settings": {
+          "publicKey": "Tx5yj1bRcOPHkdvT2pIAQ2zh0gQ8m4OPdnzqXJxxV3o",
+          "fingerprint": "chrome",
+          "spiderX": "/"
+        }
+      },
+      "finalmask": {
+        "tcp": [{ "type": "fragment", "settings": { "packets": "tlshello", "length": "100-200" } }]
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "vless",
+      "userinfo": "22222222-3333-4444-9555-666666666666",
+      "host": "example.test",
+      "port": 443,
+      "params": {
+        "encryption": "none",
+        "flow": "xtls-rprx-vision",
+        "fm": {
+          "tcp": [
+            { "settings": { "length": "100-200", "packets": "tlshello" }, "type": "fragment" }
+          ]
+        },
+        "fp": "chrome",
+        "pbk": "Tx5yj1bRcOPHkdvT2pIAQ2zh0gQ8m4OPdnzqXJxxV3o",
+        "security": "reality",
+        "sid": "a3f1",
+        "sni": "yahoo.com",
+        "spx": "/163fd46b49e2757",
+        "support-x25519mlkem768": "true",
+        "type": "tcp"
+      }
+    }
+  ]
+}

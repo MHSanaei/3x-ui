@@ -1,8 +1,8 @@
 import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
 import type { HostEndpoint } from '@/lib/hosts/host-link';
 import { formatInboundLabel } from '@/lib/inbounds/label';
-import { joinConfLines } from '@/lib/xray/conf-lines';
-import { preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
+import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
+import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 
 export function isWireguardClient(client: ClientRecord | null | undefined): boolean {
@@ -37,7 +37,7 @@ export function buildWireguardClientConfig(
     hostEndpoint?.dest ||
     resolveShareHost(inbound ?? {}, inbound?.nodeAddress ?? '', preferPublicHost(host, publicHost));
   const address = addressOverride || client.allowedIPs || '10.0.0.2/32';
-  const endpoint = `${endpointHost}:${hostEndpoint?.port || inbound?.port || ''}`;
+  const endpoint = `${formatUrlHost(endpointHost)}:${hostEndpoint?.port || inbound?.port || ''}`;
   const inboundName = inbound ? formatInboundLabel(inbound.tag, inbound.remark) : '';
   const remark = [inboundName, hostEndpoint?.remark, client.email, client.comment]
     .filter(Boolean)
@@ -53,7 +53,7 @@ export function buildWireguardClientConfig(
   if (remark) lines.push(`# ${remark}`);
   lines.push('[Peer]', `PublicKey = ${inbound?.wgPublicKey || ''}`);
   if (client.preSharedKey) lines.push(`PresharedKey = ${client.preSharedKey}`);
-  lines.push('AllowedIPs = 0.0.0.0/0, ::/0', `Endpoint = ${endpoint}`);
+  lines.push(peerAllowedIPsLine(inbound?.wgClientAllowedIPs), `Endpoint = ${endpoint}`);
   if (typeof client.keepAlive === 'number' && client.keepAlive > 0)
     lines.push(`PersistentKeepalive = ${client.keepAlive}`);
   return joinConfLines(lines);

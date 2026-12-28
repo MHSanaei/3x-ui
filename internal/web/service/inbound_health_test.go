@@ -78,6 +78,9 @@ func (p healthTestProvider) LinksForClient(string, *model.Inbound, string) []str
 func (p healthTestProvider) LinksForInbounds(string, []*model.Inbound) []string {
 	return []string{p.link}
 }
+func (p healthTestProvider) HandImportSubLinksForSubId(string, string) ([]string, error) {
+	return nil, nil
+}
 
 func TestCheckInboundsUsesClientLink(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

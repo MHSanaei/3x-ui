@@ -9,11 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"github.com/gin-gonic/gin"
@@ -29,6 +35,17 @@ func TestImportDBSchedulesPanelRestart(t *testing.T) {
 	if err := database.InitDB(uploadPath); err != nil {
 		t.Fatalf("InitDB(upload): %v", err)
 	}
+	// A fresh database has no template row, so an UPDATE would leave the default API port
+	// 62789, which every package's stand-in core shares: create the row with an isolated one.
+	tpl, err := (&service.SettingService{}).GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatalf("read xray template: %v", err)
+	}
+	isolated := strings.Replace(tpl, "62789", strconv.Itoa(freeControllerTestPort(t)), 1)
+	if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: isolated}).Error; err != nil {
+		t.Fatalf("set isolated API port: %v", err)
+	}
+	service.InvalidateSettingKey("xrayTemplateConfig")
 	if err := database.CloseDB(); err != nil {
 		t.Fatalf("CloseDB(upload): %v", err)
 	}
@@ -41,7 +58,14 @@ func TestImportDBSchedulesPanelRestart(t *testing.T) {
 	binDir := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", binDir)
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
-	if err := os.WriteFile(filepath.Join(binDir, xray.GetBinaryName()), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	restoreCore := service.SetXrayProcessForTest(nil)
+	t.Cleanup(func() {
+		if process := service.XrayProcess(); process != nil {
+			_ = process.Stop()
+		}
+		restoreCore()
+	})
+	if err := os.WriteFile(filepath.Join(binDir, xray.GetBinaryName()), []byte(testxray.CoreScript("0.0.0", true)), 0o755); err != nil {
 		t.Fatalf("write stub xray: %v", err)
 	}
 
@@ -69,6 +93,7 @@ func TestImportDBSchedulesPanelRestart(t *testing.T) {
 
 	a := &ServerController{}
 	engine := gin.New()
+	engine.Use(middleware.DatabaseWork(service.BeginDatabaseWork))
 	engine.POST("/panel/api/server/importDB", a.importDB)
 	req := httptest.NewRequest(http.MethodPost, "/panel/api/server/importDB", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())

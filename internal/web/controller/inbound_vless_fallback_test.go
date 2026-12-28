@@ -18,6 +18,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -50,7 +51,7 @@ func TestVlessFallbackHTTPAndImportValidation(t *testing.T) {
 					if invalid {
 						raw = `[{"dest":8080}]`
 					}
-					inbound := &model.Inbound{Protocol: model.VLESS, Port: 32110, Settings: `{"clients":[],"decryption":"mlkem768x25519plus.native.600s.` + base64.RawURLEncoding.EncodeToString(make([]byte, 32)) + `","fallbacks":` + raw + `}`, StreamSettings: `{"network":"tcp","security":"none"}`}
+					inbound := &model.Inbound{Protocol: model.VLESS, Port: 32110, Settings: `{"clients":[],"decryption":"mlkem768x25519plus.native.600s.` + base64.RawURLEncoding.EncodeToString(make([]byte, 32)) + `","encryption":"private-link-key","fallbacks":` + raw + `}`, StreamSettings: `{"network":"tcp","security":"none"}`}
 					db := database.GetDB()
 					if err := db.Where("1 = 1").Delete(&model.Inbound{}).Error; err != nil {
 						t.Fatal(err)
@@ -76,13 +77,15 @@ func TestVlessFallbackHTTPAndImportValidation(t *testing.T) {
 					response := httptest.NewRecorder()
 					router.ServeHTTP(response, request)
 					var result struct {
-						Success bool   `json:"success"`
-						Msg     string `json:"msg"`
+						Success bool            `json:"success"`
+						Msg     string          `json:"msg"`
+						Code    string          `json:"code"`
+						Obj     json.RawMessage `json:"obj"`
 					}
 					if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 						t.Fatal(err)
 					}
-					if result.Success == invalid {
+					if response.Code != http.StatusOK || result.Success == invalid {
 						t.Fatalf("unexpected response: %s", response.Body)
 					}
 					var rows []model.Inbound
@@ -90,8 +93,14 @@ func TestVlessFallbackHTTPAndImportValidation(t *testing.T) {
 						t.Fatal(err)
 					}
 					if invalid {
-						if !strings.Contains(strings.ToLower(result.Msg), "fallback") {
-							t.Fatalf("missing error: %s", response.Body)
+						if scope == model.ApiScopeNodeSync {
+							if result.Code != string(wirecodec.InboundFallbackInvalid) || result.Msg != "receiver rejected VLESS fallback settings" ||
+								string(result.Obj) != "null" || strings.Contains(response.Body.String(), "private-link-key") ||
+								strings.Contains(response.Body.String(), "mlkem768x25519plus") || strings.Contains(response.Body.String(), "8080") {
+								t.Fatalf("expected safe typed fallback error: %s", response.Body)
+							}
+						} else if !strings.Contains(result.Msg, "remove fallback rules before enabling decryption") {
+							t.Fatalf("missing detailed admin error: %s", response.Body)
 						}
 						if route == "update" {
 							if len(rows) != 1 || rows[0].Settings != `{"clients":[],"decryption":"none"}` {

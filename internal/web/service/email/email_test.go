@@ -2,6 +2,7 @@ package email
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,12 +10,18 @@ import (
 	"net"
 	"net/mail"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	goi18n "github.com/nicksnyder/go-i18n/v2/i18n"
+	"golang.org/x/text/language"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -245,5 +252,69 @@ func TestClassifySMTPErrorReturnsUnprefixedKeys(t *testing.T) {
 				t.Fatalf("key %q carries the prefix the frontend adds, so it resolves to nothing", got)
 			}
 		})
+	}
+}
+
+// A client email is operator text inside an HTML body, so it must stay text.
+// The mail is rendered with the en-US file the panel ships.
+func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	bundle := goi18n.NewBundle(language.MustParse("en-US"))
+	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
+	if _, err := bundle.LoadMessageFile(filepath.Join("..", "..", "translation", "en-US.json")); err != nil {
+		t.Fatal(err)
+	}
+	orig := locale.SwapBotLocalizer(goi18n.NewLocalizer(bundle, "en-US"))
+	t.Cleanup(func() { locale.SwapBotLocalizer(orig) })
+
+	addr, recordedLines := startFakeSMTPServer(t)
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingService := service.SettingService{}
+	for name, err := range map[string]error{
+		"enable":     settingService.SetSmtpEnable(true),
+		"events":     settingService.SetSmtpEnabledEvents("client.traffic.high"),
+		"host":       settingService.SetSmtpHost(host),
+		"port":       settingService.SetSmtpPort(port),
+		"from":       settingService.SetSmtpFrom("panel@example.com"),
+		"to":         settingService.SetSmtpTo("admin@example.com"),
+		"encryption": settingService.SetSmtpEncryptionType("none"),
+	} {
+		if err != nil {
+			t.Fatalf("set %s: %v", name, err)
+		}
+	}
+
+	NewSubscriber(settingService, NewEmailService(settingService)).HandleEvent(eventbus.Event{
+		Type:   eventbus.EventClientTrafficHigh,
+		Source: "a<b>",
+		Data: &eventbus.ClientTrafficData{
+			Clients: []eventbus.ClientTrafficUsage{{Email: "a<b>", Bytes: 7 << 30}, {Email: "bob", Bytes: 5<<30 + 512<<20}},
+			More:    3, LimitMB: 5000, Minutes: 30,
+		},
+	})
+
+	lines := recordedLines()
+	var subject string
+	for _, line := range lines {
+		if rest, found := strings.CutPrefix(line, "Subject: "); found {
+			if subject, err = new(mime.WordDecoder).DecodeHeader(rest); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if want := " Client traffic over 5000 MB within 30 minutes"; !strings.HasSuffix(subject, want) {
+		t.Errorf("subject = %q, want it to end with %q", subject, want)
+	}
+	const body = `<p><b>Status:</b> <span style="color:orange">HIGH</span></p>` +
+		`<p><b>a&lt;b&gt;:</b> 7.00GB</p><p><b>bob:</b> 5.50GB</p><p>…and 3 more</p>`
+	if !slices.Contains(lines, body) {
+		t.Errorf("mail body has no line %q\ngot:\n%s", body, strings.Join(lines, "\n"))
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 )
 
 // allowLoopbackProvider lets a test serve its provider from httptest on 127.0.0.1, which
@@ -24,9 +25,16 @@ import (
 func allowLoopbackProvider(t *testing.T) {
 	t.Helper()
 	previous := subscriptionHTTPClient
-	transport := previous.Transport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{}).DialContext
-	subscriptionHTTPClient = &http.Client{Timeout: previous.Timeout, Transport: transport}
+	base := previous.Transport.(*ssrfAwareProxyTransport)
+	direct := base.direct.Clone()
+	direct.DialContext = (&net.Dialer{}).DialContext
+	subscriptionHTTPClient = &http.Client{
+		Timeout: previous.Timeout,
+		Transport: &ssrfAwareProxyTransport{
+			direct:  direct,
+			proxied: base.proxied.Clone(),
+		},
+	}
 	t.Cleanup(func() { subscriptionHTTPClient = previous })
 }
 
@@ -462,5 +470,61 @@ func TestDoFetchSubscriptionLinksUsesTheHostProxy(t *testing.T) {
 	}
 	if proxied.Load() != 1 {
 		t.Fatalf("proxy saw %d requests, want 1", proxied.Load())
+	}
+}
+
+// A proxied provider redirecting to an address excluded from the proxy (NO_PROXY or
+// HTTPS_PROXY-only) must still hit the SSRF-guarded direct transport on that hop.
+func TestDoFetchSubscriptionLinksGuardsUnproxiedRedirectFromProxiedHost(t *testing.T) {
+	var internalHits atomic.Int32
+	internalTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		internalHits.Add(1)
+		_, _ = w.Write([]byte("vless://uuid@example.com:443#leaked"))
+	}))
+	defer internalTarget.Close()
+
+	var proxyHits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		http.Redirect(w, r, internalTarget.URL+"/secret", http.StatusFound)
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	previous := subscriptionProxy
+	subscriptionProxy = func(r *http.Request) (*url.URL, error) {
+		if strings.EqualFold(r.URL.Hostname(), "provider.example") {
+			return proxyURL, nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { subscriptionProxy = previous })
+
+	links, err := doFetchSubscriptionLinks("http://provider.example/sub")
+	if !errors.Is(err, netsafe.ErrPrivateAddressBlocked) {
+		t.Fatalf("doFetchSubscriptionLinks = (%v, %v), want ErrPrivateAddressBlocked", links, err)
+	}
+	if proxyHits.Load() != 1 {
+		t.Fatalf("proxy hits = %d, want 1", proxyHits.Load())
+	}
+	if internalHits.Load() != 0 {
+		t.Fatalf("internal loopback target received %d request(s), want 0", internalHits.Load())
+	}
+}
+
+func TestDoFetchSubscriptionLinksFailsClosedOnProxyError(t *testing.T) {
+	proxyErr := errors.New("invalid proxy configuration")
+	previous := subscriptionProxy
+	subscriptionProxy = func(*http.Request) (*url.URL, error) {
+		return nil, proxyErr
+	}
+	t.Cleanup(func() { subscriptionProxy = previous })
+
+	links, err := doFetchSubscriptionLinks("http://provider.example/sub")
+	if !errors.Is(err, proxyErr) {
+		t.Fatalf("doFetchSubscriptionLinks = (%v, %v), want %v", links, err, proxyErr)
 	}
 }

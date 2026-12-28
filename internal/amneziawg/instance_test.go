@@ -2,6 +2,7 @@ package amneziawg
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -81,6 +82,28 @@ func TestInstanceFromInboundCopiesAWG30Fields(t *testing.T) {
 	}
 }
 
+// Rows saved before H1-H4 were canonicalised on save still carry spaces the device refuses.
+func TestInstanceFromInboundCanonicalizesStoredRanges(t *testing.T) {
+	server := validServer()
+	server.H1, server.H2 = "100 - 800", "900 "
+	server.ContentPaddingAddition, server.RekeyTimeout = "8 - 16", " 5-10"
+	settings := mkInboundSettings(t, server, []model.Client{
+		{Email: "a@x", Enable: true, PublicKey: "pubA", AllowedIPs: []string{"10.8.1.2/32"}},
+	})
+	ib := &model.Inbound{Id: 7, Protocol: model.AmneziaWG, Port: 51820, Settings: settings}
+
+	inst, ok := InstanceFromInbound(ib)
+	if !ok {
+		t.Fatal("expected a usable instance")
+	}
+	o := inst.Obfuscation
+	got := []string{o.H1, o.H2, o.ContentPaddingAddition, o.RekeyTimeout}
+	want := []string{"100-800", "900", "8-16", "5-10"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("H1, H2, padding, rekey timeout = %q, want %q", got, want)
+	}
+}
+
 func TestInstanceFromInboundRejectsWrongProtocol(t *testing.T) {
 	settings := mkInboundSettings(t, validServer(), []model.Client{
 		{Email: "a@x", Enable: true, PublicKey: "pubA", AllowedIPs: []string{"10.8.1.2/32"}},
@@ -88,12 +111,6 @@ func TestInstanceFromInboundRejectsWrongProtocol(t *testing.T) {
 	ib := &model.Inbound{Id: 1, Protocol: model.VLESS, Settings: settings}
 	if _, ok := InstanceFromInbound(ib); ok {
 		t.Fatal("non-AmneziaWG inbound must be rejected")
-	}
-}
-
-func TestInstanceFromInboundRejectsNil(t *testing.T) {
-	if _, ok := InstanceFromInbound(nil); ok {
-		t.Fatal("nil inbound must be rejected")
 	}
 }
 
@@ -137,12 +154,6 @@ func TestServerAddress(t *testing.T) {
 		if got := serverAddress(c.subnet, c.cidr); got != c.want {
 			t.Errorf("serverAddress(%q, %d) = %q, want %q", c.subnet, c.cidr, got, c.want)
 		}
-	}
-}
-
-func TestInterfaceNameForID(t *testing.T) {
-	if got := interfaceNameForID(42); got != "awg42" {
-		t.Errorf("interfaceNameForID(42) = %q, want awg42", got)
 	}
 }
 

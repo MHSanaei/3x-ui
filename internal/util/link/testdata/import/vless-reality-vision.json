@@ -1,0 +1,31 @@
+{
+  "link": "vless://22222222-3333-4444-9555-666666666666@example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&sni=r.example.com&fp=chrome&pbk=PUBKEY&sid=ab12&spx=%2Fx&pqv=MLDSA&encryption=none#vless%20reality",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "vless reality",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "flow": "xtls-rprx-vision",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "reality",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      },
+      "realitySettings": {
+        "publicKey": "PUBKEY",
+        "fingerprint": "chrome",
+        "serverName": "r.example.com",
+        "shortId": "ab12",
+        "spiderX": "/x",
+        "mldsa65Verify": "MLDSA"
+      }
+    }
+  }
+}

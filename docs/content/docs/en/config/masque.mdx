@@ -20,9 +20,13 @@ matching `masque` transport they both ride on.
 | **Security**     | Always TLS. The ALPN picks the listeners: `h3` serves HTTP/3 on UDP, `h2` serves HTTP/2 on TCP, and both together serve both. |
 
 <Callout type="info">
-  MASQUE has no share-link format, so MASQUE inbounds get no link, QR code or Clash
-  entry. Clients get a ready-to-import config from the **JSON subscription**: a `masque`
-  outbound that authenticates with the client's email and password.
+  Each client gets a `masque://` share link and QR code in the form v2rayNG imports:
+  `masque://<host>:<port>?type=masque&security=tls&alpn=h3&sni=…&path=…&headers=…#<remark>`.
+  That form keeps the userinfo for a WARP private key, so it stays empty and the client's
+  email and password travel in `headers` as a Basic `Authorization` header. The link names
+  the one ALPN the client dials: `h2` when the inbound serves HTTP/2 only, otherwise `h3`.
+  The **JSON subscription** delivers the same client as a `masque` outbound; there is no
+  Clash entry.
 </Callout>
 
 ## Outbound
@@ -37,6 +41,11 @@ Pick **masque** as the outbound protocol, then set:
 | **Username / Password** | HTTP Basic credentials — on a 3x-ui server, the client's email and password. |
 | **Headers**             | Extra request headers. |
 | **TLS**                 | Required. An ALPN of `h2` alone switches to HTTP/2 over TCP; otherwise HTTP/3 is used. |
+
+A `masque://` link fills these fields for you: paste it into the import box on the outbound
+form's **JSON** tab. Both shapes of v2rayNG's format are read — a WARP link (private key as
+the userinfo, plus `publickey`, `address` and `dns`) and a 3x-ui client link, whose login
+arrives as an `Authorization` header under **Headers**.
 
 ## WARP over MASQUE
 

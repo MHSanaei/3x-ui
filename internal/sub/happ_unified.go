@@ -59,7 +59,7 @@ func (a *SUBController) serveUnifiedHapp(c *gin.Context, subID, host string) boo
 	c.Header("Cache-Control", "no-store")
 	c.Header("Content-Disposition", `attachment; filename="happ-subscription.json"`)
 	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
-	a.recordSubscriptionFetch(c)
+	a.recordSubscriptionFetch(c, nil)
 	return true
 }
 
@@ -76,7 +76,7 @@ func (a *SUBController) serveHappStatusJSON(c *gin.Context, subID, host string, 
 	c.Header("Cache-Control", "no-store")
 	c.Header("Content-Disposition", `attachment; filename="happ-subscription.json"`)
 	c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(body))
-	a.recordSubscriptionFetch(c)
+	a.recordSubscriptionFetch(c, nil)
 }
 
 func happProfilesFromLinks(links []string) []json.RawMessage {

@@ -29,8 +29,15 @@ question it already answers.
   restart as the fallback on older binaries.
 - AmneziaWG inbounds run IN-PROCESS, not as a child: `internal/amneziawgnet/`
   drives an amneziawg-go device over a gVisor userspace netstack and relays into a
-  loopback SOCKS5 Xray inbound. `internal/amneziawg/` derives the instance and peers
-  from an inbound and generates + validates the 3.1 obfuscation parameters.
+  loopback SOCKS5 Xray inbound. An inbound can instead run on the Linux kernel
+  module (`internal/amneziawgkern/`), which does not pass through Xray.
+  `internal/amneziawg/` derives the instance and peers from an inbound and
+  generates + validates the 3.1 obfuscation parameters.
+- TUIC v5 inbounds also run in-process (`internal/tuic/`, on quic-go) and relay
+  into Xray over a loopback Trojan inbound. There is no `tuic-server` binary any more; the
+  install scripts only clean up an old one.
+- OpenVPN is an OUTBOUND only: `internal/openvpn/` runs a userspace client on
+  `github.com/hamedsanaei/openvpn-go` and hands its traffic to Xray.
 - Storage: SQLite by default (`/etc/x-ui/x-ui.db` on Linux, the executable
   directory on Windows) or PostgreSQL (`XUI_DB_TYPE` / `XUI_DB_DSN`). The SQLite
   driver is CGo, so `CGO_ENABLED=0` builds fail.
@@ -46,7 +53,9 @@ question it already answers.
 | schema, migrations | `internal/database/`, `internal/database/model/` |
 | Xray child process + config | `internal/xray/` |
 | MTProto inbounds | `internal/mtproto/` |
-| AmneziaWG shape + embedded runtime | `internal/amneziawg/`, `internal/amneziawgnet/` |
+| AmneziaWG shape, embedded and kernel runtimes | `internal/amneziawg/`, `internal/amneziawgnet/`, `internal/amneziawgkern/` |
+| TUIC inbounds | `internal/tuic/` |
+| OpenVPN outbounds | `internal/openvpn/` |
 | PIA WireGuard client | `internal/pia/` |
 | subscription server | `internal/sub/` |
 | HTTP handlers | `internal/web/controller/` |
@@ -72,7 +81,7 @@ question it already answers.
   a name cannot hold — an invariant, an issue number, a non-obvious constraint.
   Exempt, never flag: `//go:build`, `//go:generate`, `//nolint:`,
   `// Code generated ... DO NOT EDIT.`. HTML `<!-- -->` is fine.
-- **The route contract chain**, which breaks in four distinct places:
+- **The route contract chain**, four steps that CI checks separately:
   1. a new `g.POST`/`g.GET` in `internal/web/controller/` needs a matching entry
      in `frontend/src/pages/api-docs/endpoints.ts` — pinned BOTH ways by
      `TestRouteRegistryContract` in `internal/web/routes_contract_test.go`, so a
@@ -84,10 +93,9 @@ question it already answers.
      allowlist in `tools/openapigen/main.go`, or it is SILENTLY dropped from the
      schemas and `frontend/scripts/build-openapi.mjs` then fails — a guaranteed
      CI break, not a style nit;
-  4. the step NOTHING checks — `frontend/public/openapi.json` must be copied to
-     `docs/public/openapi.json` and the MDX regenerated with
-     `cd docs && pnpm gen:api`, because `docs-ci.yml` fires only on `docs/**`.
-     Step 4 is the one that reaches production wrong.
+  4. `frontend/public/openapi.json` must be copied to `docs/public/openapi.json`
+     and the MDX regenerated with `cd docs && pnpm gen:api`. The `codegen` job
+     fails on a stale copy and `docs-ci.yml` on stale MDX.
 - **i18n.** A new English key goes in EVERY locale JSON in
   `internal/web/translation/` (14 files) AND must be referenced from
   `frontend/src` or Go in the SAME change.
@@ -105,18 +113,23 @@ question it already answers.
   A test must FAIL without its fix; one that passes either way certifies
   nothing and then gets cited as proof the fix works.
 
-## The three link implementations
+## The link implementations
 
-Link and subscription generation is implemented three times, independently:
+Share links are rendered by the subscription engine in `internal/sub/`; the
+panel UI shows that output through `/panel/api/clients/subLinks/:subId`,
+`/panel/api/clients/links/:email` and `/panel/api/inbounds/allLinks`. What
+still exists more than once:
 
-| language | path | what it feeds |
+| language | path | what it does |
 | --- | --- | --- |
-| Go | `internal/util/link/`, `internal/sub/` | what the panel serves |
-| TS | `frontend/src/lib/xray/` | what the panel UI shows |
+| Go | `internal/sub/` | every share link and subscription the panel serves or shows |
+| TS | `frontend/src/lib/xray/inbound-link.ts` | WireGuard/AmneziaWG peer links and `.conf` files only |
+| Go | `internal/util/link/` | every link import, the outbound form's included |
 | TS | `docs/lib/xray/` | what the docs site shows |
 
-A change to share-link or subscription output that touches one and not the
-others is how they drift apart.
+A change that touches one side of a pair and not the other is how they drift
+apart. `frontend/src/test/golden/fixtures/share-link/` pins the Go output and
+the remaining TS WireGuard and AmneziaWG output to the same expected links.
 
 AmneziaWG's 3.1 obfuscation parameters are a second such pair: generated in Go by
 `GenerateObfuscation31` (`internal/amneziawg/params.go`) and in TS by
@@ -140,31 +153,36 @@ configs for the same inbound.
 
 ## What CI runs
 
-`.github/workflows/ci.yml`, on every pull request touching Go or frontend code.
-It is paths-filtered, so a docs-only or workflow-only change produces no run.
+`.github/workflows/ci.yml`, on every pull request touching Go, frontend, the
+install scripts or the CI files themselves. It is paths-filtered: a docs-only
+change runs only `docs-ci.yml`.
 
 | job | what it proves |
 | --- | --- |
-| `go-test` | `go test -shuffle=on -count=1` over every package except `frontend/node_modules` |
-| `race` | the same set under `-race -shuffle=on` |
-| `postgres-durable-first` | live PostgreSQL 16: the `PostgresCommitFailure` tests plus `TestHostAutoMigrateCreatesColumns_Postgres` and `TestMigrate_Postgres`. Both steps COUNT passes rather than assert on SKIP, so a renamed or deleted test fails the job |
-| `xray-e2e` | `make xray-e2e`: the `XRAY_E2E_BINARY` tests in `internal/xray/`, `internal/web/service/` and `internal/amneziawgnet/` against the core pinned in `go.mod`, run as a real child process. A skip naming the binary fails the job |
+| `go-test` | `go test -shuffle=on -count=1` over every package, on SQLite |
+| `race` | the same set under `-race`, split into `race-<shard>` jobs |
+| `postgres-durable-first` | live PostgreSQL 16 through `XUI_DB_TYPE`/`XUI_DB_DSN`: a NAMED list of tests, not the whole suite. The steps count passes, so a renamed or deleted test fails the job |
+| `postgres-migration` | live PostgreSQL 16 through `XUI_TEST_PG_DSN`: the named SQLite-to-PostgreSQL migration and import tests |
+| `node-e2e` | a real master and node panel (`internal/nodee2e/`), in `node-e2e-sqlite` and `node-e2e-postgres` shards. A skip fails the shard |
+| `xray-e2e` | `make xray-e2e`: every test that reads `XRAY_E2E_BINARY`, against the core pinned in `go.mod`, run as a real child process. A skip naming the binary fails the job |
 | `govulncheck` | known vulnerabilities |
 | `golangci` | `golangci-lint` |
+| `shell-lint` | actionlint, shellcheck and the installer and IP-certificate script tests |
 | `fuzz-smoke` | 30s each on `FuzzParseLink` and `FuzzDecodeCertPin` |
-| `codegen` | `npm run gen` then `git diff --exit-code` on the generated files |
+| `codegen` | `npm run gen` then `git diff --exit-code` on the generated files, and the docs copy of `openapi.json` |
 | `frontend` | lint, format:check, typecheck, `npm test` (Vitest + headless-Chromium Storybook), build, build-storybook, `npm audit` |
 
 **What CI does NOT prove.** These test families `t.Skip` unless an environment
-variable is set. CI sets the PostgreSQL ones in `postgres-durable-first` and
-`XRAY_E2E_BINARY` in `xray-e2e` only, so every other job still skips them:
+variable is set, and only the job named here sets it, so every other job skips
+them:
 
-| gate | covers |
-| --- | --- |
-| `XUI_TEST_PG_DSN` | PostgreSQL-specific paths |
-| `XUI_DB_TYPE` + `XUI_DB_DSN` | dialect-dependent behaviour |
-| `XRAY_E2E_BINARY` | the real-core tests: Xray gRPC API, hot apply, balancer overrides, the AmneziaWG relay |
-| `XUI_SCALE_TEST` | scale tests in `internal/sub/`, `internal/web/job/`, `internal/web/service/` |
+| gate | covers | set by |
+| --- | --- | --- |
+| `XUI_DB_TYPE` + `XUI_DB_DSN` | dialect-dependent behaviour | `postgres-durable-first` |
+| `XUI_TEST_PG_DSN` | PostgreSQL migration paths | `postgres-migration` |
+| `XUI_NODE_E2E_BINARY` | master and node sync | `node-e2e` |
+| `XRAY_E2E_BINARY` | the real-core tests: Xray gRPC API, hot apply, balancer overrides, the AmneziaWG relay | `xray-e2e` |
+| `XUI_SCALE_TEST` | scale tests in `internal/sub/`, `internal/web/controller/`, `internal/web/job/`, `internal/web/service/` | no job |
 
 Mutation testing (`mutation.yml`) runs nightly and never on a pull request, so a
 test that cannot fail is invisible to CI. `make verify` is the local gate.
@@ -175,7 +193,7 @@ test that cannot fail is invisible to CI. `make verify` is the local gate.
 - Install generates a RANDOM username, password and web base path — never
   admin/admin. The `x-ui` menu on the server shows or resets them.
 - The installer service environment file is DISTRO-DEPENDENT:
-  `/etc/default/x-ui` (Debian/Ubuntu), `/etc/conf.d/x-ui` (Arch),
+  `/etc/default/x-ui` (Debian/Ubuntu), `/etc/conf.d/x-ui` (Arch/Alpine),
   `/etc/sysconfig/x-ui` (RHEL/Fedora). Naming the wrong one means the reporter's
   edit is silently never read by systemd — a common cause of "I set the variable
   and nothing happened".

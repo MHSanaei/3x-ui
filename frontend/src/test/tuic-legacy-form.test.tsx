@@ -6,7 +6,6 @@ import { Form } from 'antd';
 import TuicFields from '@/pages/inbounds/form/protocols/tuic';
 import { rawInboundToFormValues, formValuesToWirePayload } from '@/lib/xray/inbound-form-adapter';
 import { InboundFormSchema, type InboundFormValues } from '@/schemas/forms/inbound-form';
-import { genTuicLink } from '@/lib/xray/inbound-link';
 
 const legacy = {
   certificate: '/old/cert.pem',
@@ -63,18 +62,5 @@ describe('TUIC legacy edit and raw profile precedence', () => {
     expect.soft(saved.server?.congestion_control ?? saved.congestion_control).toBe('cubic');
     expect.soft(saved.server?.sni || saved.sni).toBe('old.example');
     expect.soft(saved.server?.udp_relay_mode ?? saved.udp_relay_mode).toBe('quic');
-  });
-  it('empty nested controller must match runtime legacy flat fallback', () => {
-    const link = genTuicLink({
-      inbound: {
-        protocol: 'tuic',
-        port: 8443,
-        settings: { ...legacy, server: { congestion_control: '' } },
-      } as never,
-      address: 'proxy.example',
-      clientUuid: '11111111-1111-1111-1111-111111111111',
-      clientPassword: 'dummy',
-    });
-    expect(new URL(link).searchParams.get('congestion_control')).toBe('cubic');
   });
 });

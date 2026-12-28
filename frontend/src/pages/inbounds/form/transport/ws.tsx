@@ -2,7 +2,8 @@ import { useTranslation } from 'react-i18next';
 import { Input, InputNumber, Switch } from 'antd';
 
 import { HeaderMapEditor } from '@/components/form';
-import { FormField } from '@/components/form/rhf';
+import { FormField, RegeneratableInputField } from '@/components/form/rhf';
+import { RandomUtil } from '@/utils';
 
 export default function WsForm() {
   const { t } = useTranslation();
@@ -18,9 +19,12 @@ export default function WsForm() {
       <FormField name={['streamSettings', 'wsSettings', 'host']} label={t('host')}>
         <Input />
       </FormField>
-      <FormField name={['streamSettings', 'wsSettings', 'path']} label={t('path')}>
-        <Input />
-      </FormField>
+      <RegeneratableInputField
+        name={['streamSettings', 'wsSettings', 'path']}
+        label={t('path')}
+        regenerateTooltip={t('pages.inbounds.form.pathRegenerateHint')}
+        onGenerate={() => RandomUtil.randomURLPath()}
+      />
       <FormField
         name={['streamSettings', 'wsSettings', 'heartbeatPeriod']}
         label={t('pages.inbounds.form.heartbeatPeriod')}

@@ -19,7 +19,7 @@ import { RadarChartOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/
 import dayjs from 'dayjs';
 
 import { selectTagRender } from '@/components/form';
-import { FormField } from '@/components/form/rhf';
+import { FormField, RegeneratableInputField } from '@/components/form/rhf';
 import { UTLS_FINGERPRINT } from '@/schemas/primitives';
 import {
   validateRealityClientVer,
@@ -108,6 +108,12 @@ export default function RealityForm({
   };
   return (
     <>
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 12 }}
+        title={t('pages.inbounds.form.realityMlkemNote')}
+      />
       <FormField
         name={['streamSettings', 'realitySettings', 'show']}
         label={t('pages.inbounds.form.show')}
@@ -284,29 +290,12 @@ export default function RealityForm({
           />
         </Space.Compact>
       </Form.Item>
-      <Form.Item
-        htmlFor={`${uid}-spiderX`}
+      <RegeneratableInputField
+        name={['streamSettings', 'realitySettings', 'settings', 'spiderX']}
         label={t('pages.inbounds.form.spiderX')}
         tooltip={t('pages.inbounds.form.spiderXHint')}
-      >
-        <Space.Compact block style={{ display: 'flex' }}>
-          <FormField name={['streamSettings', 'realitySettings', 'settings', 'spiderX']} noStyle>
-            <Input
-              id={`${uid}-spiderX`}
-              aria-describedby={`${uid}-spiderX-hint`}
-              style={{ flex: 1 }}
-            />
-          </FormField>
-          <Button
-            aria-label={t('regenerate')}
-            icon={<ReloadOutlined aria-hidden />}
-            onClick={randomizeSpiderX}
-          />
-        </Space.Compact>
-        <span id={`${uid}-spiderX-hint`} hidden>
-          {t('pages.inbounds.form.spiderXHint')}
-        </span>
-      </Form.Item>
+        onRegenerate={randomizeSpiderX}
+      />
       <FormField
         name={['streamSettings', 'realitySettings', 'settings', 'publicKey']}
         label={t('pages.inbounds.publicKey')}

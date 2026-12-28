@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gorm.io/driver/postgres"
@@ -80,11 +81,25 @@ func TestSnapshotRevisionsDirectWritesAndRollback(t *testing.T) {
 			if got := read(); got != original {
 				t.Fatal("usage invalidated structure")
 			}
+			if err := db.Exec("UPDATE inbounds SET up = up + 5, down = down + 7 WHERE tag = ? AND node_id IS NULL", ib.Tag).Error; err != nil {
+				t.Fatal(err)
+			}
+			if got := read(); got != original {
+				t.Fatal("tag-scoped usage invalidated structure")
+			}
 			if err := db.Exec("UPDATE inbounds SET settings = settings WHERE id = ?", ib.Id).Error; err != nil {
 				t.Fatal(err)
 			}
 			if got := read(); got != original {
 				t.Fatal("no-op invalidated structure")
+			}
+			if dialect == "postgres" {
+				if err := db.Exec("UPDATE inbounds SET snapshot_revision = 'forged-token' WHERE id = ?", ib.Id).Error; err != nil {
+					t.Fatal(err)
+				}
+				if got := read(); got != original {
+					t.Fatalf("token-only write overwrote revision: got %q want %q", got, original)
+				}
 			}
 			sentinel := errors.New("rollback")
 			err = db.Transaction(func(tx *gorm.DB) error {
@@ -102,6 +117,37 @@ func TestSnapshotRevisionsDirectWritesAndRollback(t *testing.T) {
 			changed := read()
 			if changed == original {
 				t.Fatal("direct SQL settings edit missed")
+			}
+			// Same-length edit must still invalidate.
+			if err := db.Exec("UPDATE inbounds SET settings = ? WHERE id = ?", `{"clients":[{"email":"alt"}]}`, ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			sameLen := read()
+			if sameLen == changed {
+				t.Fatal("same-length settings edit missed")
+			}
+			// Mixed counter + structural write must still invalidate.
+			if err := db.Exec("UPDATE inbounds SET up = up + 1, remark = 'mixed' WHERE id = ?", ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			mixed := read()
+			if mixed == sameLen {
+				t.Fatal("mixed counter + structural edit missed")
+			}
+			// NULL <-> non-NULL transitions must invalidate.
+			if err := db.Exec("UPDATE inbounds SET node_id = ? WHERE id = ?", 7, ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			withNode := read()
+			if withNode == mixed {
+				t.Fatal("NULL -> non-NULL transition missed")
+			}
+			if err := db.Exec("UPDATE inbounds SET node_id = NULL WHERE id = ?", ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			changed = read()
+			if changed == withNode {
+				t.Fatal("non-NULL -> NULL transition missed")
 			}
 			if err := migrateSnapshotRevisions(db); err != nil {
 				t.Fatal(err)
@@ -136,6 +182,71 @@ func TestSnapshotRevisionsDirectWritesAndRollback(t *testing.T) {
 			}
 			if record.SnapshotRevision == before {
 				t.Fatal("automatic lifecycle write missed")
+			}
+		})
+	}
+}
+
+func TestSnapshotRevisionInboundsTriggerScopedColumns(t *testing.T) {
+	for _, dialect := range []string{DialectSQLite, DialectPostgres} {
+		t.Run(dialect, func(t *testing.T) {
+			db, _ := snapshotRevisionDDLDB(t, dialect)
+			var inboundsDef, clientsDef string
+			if dialect == DialectSQLite {
+				if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'snapshot_revision_inbounds_update'").Scan(&inboundsDef).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'snapshot_revision_clients_update'").Scan(&clientsDef).Error; err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := db.Raw("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'snapshot_revision_inbounds' AND tgrelid = 'inbounds'::regclass").Scan(&inboundsDef).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Raw("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'snapshot_revision_clients' AND tgrelid = 'clients'::regclass").Scan(&clientsDef).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			idxOf := strings.Index(inboundsDef, "UPDATE OF ")
+			idxOn := strings.Index(inboundsDef, " ON ")
+			if idxOf < 0 || idxOn <= idxOf {
+				t.Fatalf("expected scoped inbounds trigger, got: %s", inboundsDef)
+			}
+			if strings.Contains(clientsDef, "UPDATE OF ") {
+				t.Fatalf("clients trigger must remain unscoped, got: %s", clientsDef)
+			}
+			colPart := inboundsDef[idxOf+len("UPDATE OF ") : idxOn]
+			actualCols := make(map[string]bool)
+			for _, raw := range strings.Split(colPart, ",") {
+				col := strings.Trim(strings.TrimSpace(raw), `"`)
+				if col != "" {
+					actualCols[col] = true
+				}
+			}
+			stmt := &gorm.Statement{DB: db}
+			if err := stmt.Parse(&model.Inbound{}); err != nil {
+				t.Fatal(err)
+			}
+			expectedCols := make(map[string]bool)
+			for _, col := range stmt.Schema.DBNames {
+				if col == "up" || col == "down" {
+					continue
+				}
+				if col == "snapshot_revision" && dialect != DialectPostgres {
+					continue
+				}
+				expectedCols[col] = true
+			}
+			if len(actualCols) != len(expectedCols) {
+				t.Fatalf("scoped trigger columns mismatch: got %v want %v", actualCols, expectedCols)
+			}
+			for col := range expectedCols {
+				if !actualCols[col] {
+					t.Fatalf("missing expected trigger column %q in %q", col, colPart)
+				}
+			}
+			if actualCols["up"] || actualCols["down"] {
+				t.Fatalf("counter columns must not appear in trigger OF list: %q", colPart)
 			}
 		})
 	}

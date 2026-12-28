@@ -1,0 +1,42 @@
+{
+  "link": "hysteria2://auth@example.com:443?obfs=gecko&obfs-password=pw&minPacketSize=100&maxPacketSize=1200#gecko",
+  "outbound": {
+    "protocol": "hysteria",
+    "tag": "gecko",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "version": 2
+    },
+    "streamSettings": {
+      "network": "hysteria",
+      "security": "tls",
+      "hysteriaSettings": {
+        "version": 2,
+        "auth": "auth",
+        "udpIdleTimeout": 60
+      },
+      "tlsSettings": {
+        "serverName": "",
+        "alpn": [
+          "h3"
+        ],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      },
+      "finalmask": {
+        "udp": [
+          {
+            "type": "salamander",
+            "settings": {
+              "password": "pw",
+              "packetSize": "100-1200"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

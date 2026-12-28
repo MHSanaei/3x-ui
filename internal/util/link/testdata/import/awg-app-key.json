@@ -1,0 +1,33 @@
+{
+  "link": "vpn://AAAA63icRcsxb8IwEIbhv2LdDC4BISFLGTowVF2y5xA67CM6KTlHtoGWKP8dpQxdPn3v8EwQOPskY5Go4GBM8S6B0zowrMBHLSTKKYNrp_8EBzQoP4XW9OhgBcu6CXrK5eyjXqUDBxPC-yM4hPZLC6creT4hapPkToW_-dfUxi9VI-pnCIlzNrWpNvZgK7v72G0RtW2Y0x-7XXrxb5Wb22VBRw1jFC2mNvToLP_QMPZsfRzcvjpsNwgzzPNpfgHi11D3",
+  "outbound": {
+    "protocol": "amneziawg",
+    "tag": "provider-de",
+    "settings": {
+      "mtu": 0,
+      "jc": 0,
+      "jmin": 0,
+      "jmax": 0,
+      "s1": 0,
+      "s2": 0,
+      "s3": 0,
+      "s4": 0,
+      "randomTrailers": false,
+      "disableCookies": false,
+      "secretKey": "cPriv=",
+      "address": [
+        "10.8.1.3/32"
+      ],
+      "peers": [
+        {
+          "allowedIPs": [
+            "0.0.0.0/0",
+            "::/0"
+          ],
+          "publicKey": "sPub=",
+          "endpoint": "awg.example.com:51820"
+        }
+      ]
+    }
+  }
+}

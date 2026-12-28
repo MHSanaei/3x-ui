@@ -15,7 +15,9 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 type SubClashService struct {
@@ -32,15 +34,16 @@ func NewSubClashService(enableRouting bool, clashRules string, clashRemoteDNS bo
 }
 
 func (s *SubClashService) GetClash(subId string, host string) (string, string, error) {
-	return s.getClash(subId, host, false)
+	return s.getClash(subId, host, false, nil)
 }
 
 func (s *SubClashService) GetClashLegacy(subId string, host string) (string, string, error) {
-	return s.getClash(subId, host, true)
+	return s.getClash(subId, host, true, nil)
 }
 
-func (s *SubClashService) getClash(subId string, host string, legacy bool) (string, string, error) {
+func (s *SubClashService) getClash(subId string, host string, legacy bool, observation *subscriptionFetchObservation) (string, string, error) {
 	subReq := s.SubService.ForRequest(host)
+	subReq.fetchObservation = observation
 	subReq.subscriptionBody = true
 	inbounds, err := subReq.getInboundsBySubId(subId)
 	if err != nil {
@@ -249,6 +252,10 @@ func legacyClashProxy(proxy map[string]any) map[string]any {
 	if _, reality := proxy["reality-opts"]; reality {
 		return nil
 	}
+	// Legacy Clash would treat Mihomo's HTTPUpgrade options as ordinary WebSocket.
+	if opts, ok := proxy["ws-opts"].(map[string]any); ok && opts["v2ray-http-upgrade"] == true {
+		return nil
+	}
 
 	var fields []string
 	var cipher string
@@ -380,6 +387,14 @@ func fallbackProxyName(proxy map[string]any, idx int) string {
 }
 
 func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []map[string]any {
+	if inbound.Protocol == model.Shadowsocks {
+		// No supported Clash/Mihomo consumer imports Shadowsocks REALITY; reject
+		// ambiguous stored rows with the same one classification the JSON path uses.
+		state, err := service.ClassifyShadowsocksReality(inbound)
+		if err != nil || state != service.ShadowsocksRealityOrdinary {
+			return nil
+		}
+	}
 	stream := s.streamData(inbound.StreamSettings)
 	// For node-managed inbounds the Clash proxy "server" must be the
 	// node's address, not the request host. resolveInboundAddress handles
@@ -972,10 +987,15 @@ func buildXhttpClashOpts(xhttp map[string]any) map[string]any {
 }
 
 func xhttpClashDownload(down map[string]any) map[string]any {
+	port := down["port"]
+	// JSON decodes the port as float64, which the YAML encoder writes as 9443.0.
+	if n, ok := port.(float64); ok && n == float64(int(n)) {
+		port = int(n)
+	}
 	// Mihomo inherits omitted download values from the upload. Xray builds
 	// an independent stream, including certificate verification and REALITY.
 	ds := map[string]any{
-		"server": down["address"], "port": down["port"],
+		"server": down["address"], "port": port,
 		"reality-opts": map[string]any{"public-key": ""}, "skip-cert-verify": false,
 		"fingerprint": "", "servername": "", "client-fingerprint": "", "alpn": []string{},
 		"path": "/", "host": "", "headers": map[string]any{}, "reuse-settings": map[string]any{},
@@ -1158,10 +1178,12 @@ func xhttpClashRequestOpts(xhttp map[string]any) map[string]any {
 }
 
 func (s *SubClashService) applyTransport(proxy map[string]any, network string, stream map[string]any) bool {
-	switch network {
-	case "", "tcp":
+	if network == "" || common.IsTCPTransport(network) {
 		proxy["network"] = "tcp"
-		tcp, _ := stream["tcpSettings"].(map[string]any)
+		tcp, _ := stream["rawSettings"].(map[string]any)
+		if tcp == nil {
+			tcp, _ = stream["tcpSettings"].(map[string]any)
+		}
 		if tcp != nil {
 			header, _ := tcp["header"].(map[string]any)
 			if header != nil {
@@ -1185,10 +1207,15 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 			}
 		}
 		return true
-	case "ws":
+	}
+	switch network {
+	case "ws", "httpupgrade":
 		proxy["network"] = "ws"
-		ws, _ := stream["wsSettings"].(map[string]any)
+		ws, _ := stream[network+"Settings"].(map[string]any)
 		wsOpts := map[string]any{}
+		if network == "httpupgrade" {
+			wsOpts["v2ray-http-upgrade"] = true
+		}
 		if ws != nil {
 			if path, ok := ws["path"].(string); ok && path != "" {
 				wsOpts["path"] = path
@@ -1220,28 +1247,6 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 			proxy["grpc-opts"] = grpcOpts
 		}
 		return true
-	case "httpupgrade":
-		proxy["network"] = "httpupgrade"
-		hu, _ := stream["httpupgradeSettings"].(map[string]any)
-		opts := map[string]any{}
-		if hu != nil {
-			if path, ok := hu["path"].(string); ok && path != "" {
-				opts["path"] = path
-			}
-			host := ""
-			if v, ok := hu["host"].(string); ok && v != "" {
-				host = v
-			} else if headers, ok := hu["headers"].(map[string]any); ok {
-				host = searchHost(headers)
-			}
-			if host != "" {
-				opts["headers"] = map[string]any{"Host": host}
-			}
-		}
-		if len(opts) > 0 {
-			proxy["http-upgrade-opts"] = opts
-		}
-		return true
 	case "xhttp":
 		proxy["network"] = "xhttp"
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
@@ -1255,20 +1260,30 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 	}
 }
 
-// tcpHeaderAcceptsRootPath reports whether the inbound's HTTP header accepts "/"; xray-core
-// defaults an absent request path to "/".
+// tcpHeaderAcceptsRootPath reports whether the HTTP header accepts "/", which xray-core uses only for
+// an empty path list; a listed "" stays an exact path, as do the entries of a comma-separated string.
 func tcpHeaderAcceptsRootPath(header map[string]any) bool {
 	request, _ := header["request"].(map[string]any)
-	paths, _ := request["path"].([]any)
-	if len(paths) == 0 {
+	var paths []string
+	switch p := request["path"].(type) {
+	case nil:
 		return true
-	}
-	for _, p := range paths {
-		if p == "/" {
-			return true
+	case []string:
+		paths = p
+	case []any:
+		for _, item := range p {
+			s, ok := item.(string)
+			if !ok {
+				return false
+			}
+			paths = append(paths, s)
 		}
+	case string:
+		paths = strings.Split(p, ",")
+	default:
+		return false
 	}
-	return false
+	return len(paths) == 0 || slices.Contains(paths, "/")
 }
 
 func extractTCPHeaderHost(header map[string]any) string {
@@ -1340,6 +1355,9 @@ func (s *SubClashService) applySecurity(proxy map[string]any, security string, s
 		}
 		return true
 	case "reality":
+		if proxy["type"] == "ss" {
+			return false
+		}
 		proxy["tls"] = true
 		realitySettings, _ := stream["realitySettings"].(map[string]any)
 		if realitySettings == nil {

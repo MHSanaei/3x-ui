@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -173,12 +174,13 @@ func (t *Tgbot) screenClientLinks(chatID int64, email string) {
 		body += t.I18nBot("tgbot.messages.jsonURL", "URL=="+subJSON)
 	}
 	body += t.I18nBot("tgbot.messages.refreshedOn", "Time=="+time.Now().Format("2006-01-02 15:04:05"))
-	rows := [][]telego.InlineKeyboardButton{
-		tu.InlineKeyboardRow(t.btn("tgbot.buttons.individualLinks", t.encodeQuery("client_individual_links "+email))),
-		tu.InlineKeyboardRow(
-			t.btn("tgbot.buttons.getOneConfig", t.encodeQuery("client_one_link "+email)),
-			t.btn("tgbot.buttons.qrCode", t.encodeQuery("client_qr_links "+email)),
-		),
+	qrButton := t.btn("tgbot.buttons.qrCode", t.encodeQuery("client_qr_links "+email))
+	rows := [][]telego.InlineKeyboardButton{tu.InlineKeyboardRow(qrButton)}
+	if !t.configsWithheldFrom(chatID, email) {
+		rows = [][]telego.InlineKeyboardButton{
+			tu.InlineKeyboardRow(t.btn("tgbot.buttons.individualLinks", t.encodeQuery("client_individual_links "+email))),
+			tu.InlineKeyboardRow(t.btn("tgbot.buttons.getOneConfig", t.encodeQuery("client_one_link "+email)), qrButton),
+		}
 	}
 	// The client card is admin-only; a client's own usage is already above.
 	if own == nil {
@@ -197,7 +199,7 @@ func (t *Tgbot) screenIndividualLinks(chatID int64, email string) {
 		t.sendNotice(chatID, t.I18nBot("tgbot.answers.errorOperation"))
 		return
 	}
-	links, err := t.clientSubLinks(email, subURL)
+	links, err := t.clientSubLinks(chatID, email, subURL)
 	if err != nil || len(links) == 0 {
 		t.sendNotice(chatID, t.I18nBot("tgbot.noResult"))
 		return
@@ -227,13 +229,14 @@ func (t *Tgbot) screenClientQR(chatID int64, email string) {
 	}
 	body := t.clientScreenBody(email, t.I18nBot("tgbot.answers.qrCodeForClient", "Email=="+email))
 	body += t.I18nBot("tgbot.messages.subURL", "URL=="+subURL)
-	rows := [][]telego.InlineKeyboardButton{
-		tu.InlineKeyboardRow(t.btn("tgbot.buttons.individualLinks", t.encodeQuery("client_individual_links "+email))),
-		t.backRow(),
+	rows := [][]telego.InlineKeyboardButton{t.backRow()}
+	if !t.configsWithheldFrom(chatID, email) {
+		rows = slices.Insert(rows, 0,
+			tu.InlineKeyboardRow(t.btn("tgbot.buttons.individualLinks", t.encodeQuery("client_individual_links "+email))))
 	}
 	// One picture carrying every code the bot once sent as separate documents;
 	// tiles carry no text (they are scanned), so the caption legend numbers them.
-	codes := t.subscriptionQRCodes(email, subURL)
+	codes := t.subscriptionQRCodes(chatID, email, subURL)
 	if len(codes) == 0 {
 		t.sendNotice(chatID, t.I18nBot("tgbot.answers.errorOperation"))
 		return

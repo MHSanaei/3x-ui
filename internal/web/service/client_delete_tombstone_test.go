@@ -210,7 +210,7 @@ func TestFindInboundIdsByClientEmailTreatsTheEmailLiterally(t *testing.T) {
 	}
 	done := make(chan []int, 1)
 	go func() {
-		ids, _ := (&ClientService{}).findInboundIdsByClientEmail(strings.Repeat("a", 10000) + "b")
+		ids, _ := (&ClientService{}).findInboundIdsByClientEmail(database.GetDB(), strings.Repeat("a", 10000)+"b")
 		done <- ids
 	}()
 	select {
@@ -221,7 +221,7 @@ func TestFindInboundIdsByClientEmailTreatsTheEmailLiterally(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the email lookup is still running after 5 s")
 	}
-	if ids, err := (&ClientService{}).findInboundIdsByClientEmail("real@x"); err != nil || len(ids) != 1 {
+	if ids, err := (&ClientService{}).findInboundIdsByClientEmail(database.GetDB(), "real@x"); err != nil || len(ids) != 1 {
 		t.Fatalf("lookup of a real email = %v, %v", ids, err)
 	}
 }

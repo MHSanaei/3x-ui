@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,6 +30,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/reflect_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/totp"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray/dnsconf"
 )
@@ -95,8 +97,10 @@ var defaultValueMap = map[string]string{
 	"subShowIdentityOnAllLinks":   "false",
 	"subInfoNodeEnable":           "false",
 	"subHwidRejectWithConfig":     "false",
+	"subHwidManualImportOnPage":   "false",
 	"mcpEnable":                   "false",
 	"subHostSortMode":             "inbound-first",
+	"inboundListOrder":            "id",
 	"subCalendarExpireInclusive":  "false",
 	"subExpiredTemplate":          DefaultSubExpiredTemplate,
 	"subTrafficDepletedTemplate":  DefaultSubTrafficDepletedTemplate,
@@ -239,8 +243,9 @@ var defaultValueMap = map[string]string{
 
 	"restartXrayOnClientDisable": "true",
 
-	restartOnDepletedKey: "",
-	nodeFetchTimeoutKey:  "4",
+	restartOnDepletedKey:    "",
+	nodeFetchTimeoutKey:     "4",
+	sharedRoutingSettingKey: "[]",
 
 	"xrayOutboundTestUrl": "https://www.google.com/generate_204",
 	"panelOutbound":       "",
@@ -279,6 +284,9 @@ var defaultValueMap = map[string]string{
 	"outboundDownThreshold": "3",
 
 	"nodeDownThreshold": "1",
+
+	"clientTrafficAlertMB":      "5000",
+	"clientTrafficAlertMinutes": "30",
 
 	// Email (SMTP) notifications
 	"smtpEnable":         "false",
@@ -451,7 +459,7 @@ func getEnv(key, fallback string) string {
 
 func (s *SettingService) ResetSettings() error {
 	db := database.GetDB()
-	return db.Transaction(func(tx *gorm.DB) error {
+	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("1 = 1").Delete(model.Setting{}).Error; err != nil {
 			return err
 		}
@@ -461,7 +469,11 @@ func (s *SettingService) ResetSettings() error {
 			{Key: "subClashPath", Value: "/" + random.NumLower(16) + "/"},
 		}
 		return tx.Create(&paths).Error
-	})
+	}); err != nil {
+		return err
+	}
+	InvalidateSettingsCache()
+	return nil
 }
 
 func (s *SettingService) getSetting(key string) (*model.Setting, error) {
@@ -475,33 +487,61 @@ func (s *SettingService) getSetting(key string) (*model.Setting, error) {
 }
 
 func (s *SettingService) saveSetting(key string, value string) error {
-	setting, err := s.getSetting(key)
-	db := database.GetDB()
+	return saveSettingOn(database.GetDB(), key, value)
+}
+
+func saveSettingOn(db *gorm.DB, key string, value string) error {
+	var setting model.Setting
+	err := db.Where("key = ?", key).First(&setting).Error
 	if database.IsNotFound(err) {
-		return db.Create(&model.Setting{
+		if err := db.Create(&model.Setting{
 			Key:   key,
 			Value: value,
-		}).Error
+		}).Error; err != nil {
+			return err
+		}
+		InvalidateSettingKey(key)
+		noteXraySettingChange(key)
+		return nil
 	} else if err != nil {
 		return err
 	}
+	changed := setting.Value != value
 	setting.Key = key
 	setting.Value = value
-	return db.Save(setting).Error
+	if err := db.Save(&setting).Error; err != nil {
+		return err
+	}
+	InvalidateSettingKey(key)
+	if changed {
+		noteXraySettingChange(key)
+	}
+	return nil
+}
+
+func noteXraySettingChange(key string) {
+	if key == "xrayTemplateConfig" || key == "panelOutbound" || key == "warp" {
+		xrayState.noteConfigChange()
+	}
 }
 
 func (s *SettingService) getString(key string) (string, error) {
-	setting, err := s.getSetting(key)
-	if database.IsNotFound(err) {
+	return getStringSetting(database.GetDB(), key)
+}
+
+func getStringSetting(db *gorm.DB, key string) (string, error) {
+	val, found, err := settingsCache.get(db, key)
+	if err != nil {
+		return "", err
+	}
+	if !found {
 		value, ok := defaultValueMap[key]
 		if !ok {
 			return "", common.NewErrorf("key <%v> not in defaultValueMap", key)
 		}
 		return value, nil
-	} else if err != nil {
-		return "", err
 	}
-	return setting.Value, nil
+	return val, nil
 }
 
 func (s *SettingService) setString(key string, value string) error {
@@ -584,6 +624,9 @@ func (s *SettingService) GetListen() (string, error) {
 }
 
 func (s *SettingService) SetListen(ip string) error {
+	if err := checkListenAddressLocal(webListenerName, ip); err != nil {
+		return err
+	}
 	if err := s.checkListenerSetting("webListen", ip); err != nil {
 		return err
 	}
@@ -758,6 +801,23 @@ func (s *SettingService) SetTwoFactorToken(value string) error {
 	return s.setString("twoFactorToken", value)
 }
 
+// ResetTwoFactorOnCredentialUpdate applies the existing credential-change
+// 2FA policy within the same transaction as the authenticated user update.
+func (s *SettingService) ResetTwoFactorOnCredentialUpdate(tx *gorm.DB) error {
+	raw, err := getStringSetting(tx, "twoFactorEnable")
+	if err != nil {
+		return err
+	}
+	enabled, err := strconv.ParseBool(effectiveSettingValue("twoFactorEnable", raw))
+	if err != nil || !enabled {
+		return err
+	}
+	if err := saveSettingOn(tx, "twoFactorEnable", "false"); err != nil {
+		return err
+	}
+	return saveSettingOn(tx, "twoFactorToken", "")
+}
+
 func (s *SettingService) VerifyTwoFactorCode(code string) error {
 	enabled, err := s.GetTwoFactorEnable()
 	if err != nil {
@@ -790,6 +850,10 @@ func (s *SettingService) GetListenPort() (int, error) {
 }
 
 func (s *SettingService) SetPort(port int) error {
+	// The settings page enforces this range; the CLI reaches here without it.
+	if port < 1 || port > math.MaxUint16 {
+		return common.NewErrorf("web port %d is not a valid port: use 1-65535", port)
+	}
 	if err := s.checkListenerSetting("webPort", strconv.Itoa(port)); err != nil {
 		return err
 	}
@@ -882,12 +946,31 @@ func (s *SettingService) GetSubHwidRejectWithConfig() (bool, error) {
 	return s.getBool("subHwidRejectWithConfig")
 }
 
+func (s *SettingService) GetSubHwidManualImportOnPage() (bool, error) {
+	return s.getBool("subHwidManualImportOnPage")
+}
+
 func (s *SettingService) GetMcpEnable() (bool, error) {
 	return s.getBool("mcpEnable")
 }
 
 func (s *SettingService) GetSubHostSortMode() (string, error) {
 	return s.getString("subHostSortMode")
+}
+
+// GetInboundListOrder reads the panel's default inbound order, falling back
+// to id for unknown values so a stale setting cannot break the list.
+func (s *SettingService) GetInboundListOrder() (string, error) {
+	mode, err := s.getString("inboundListOrder")
+	if err != nil {
+		return "id", err
+	}
+	switch mode {
+	case "id", "remark", "port", "protocol", "subSortIndex":
+		return mode, nil
+	default:
+		return "id", nil
+	}
 }
 
 func (s *SettingService) GetSubCalendarExpireInclusive() (bool, error) {
@@ -924,22 +1007,70 @@ func (s *SettingService) GetSecret() ([]byte, error) {
 	return []byte(secret), err
 }
 
+func init() {
+	runtime.SetMasterGuidProvider(func() string {
+		guid, err := (&SettingService{}).GetPanelGuid()
+		if err != nil {
+			return ""
+		}
+		return guid
+	})
+}
+
 // GetPanelGuid returns this panel's stable self-identifier, persisting a
 // freshly generated UUID on first read. It is the globally stable node
 // identity used to attribute online clients and inbounds to the physical
 // node that hosts them across a chain of nodes (#4983), where per-panel
 // autoincrement node ids are meaningless one hop away.
 func (s *SettingService) GetPanelGuid() (string, error) {
-	guid, err := s.getString("panelGuid")
+	db := database.GetDB()
+	val, found, err := settingsCache.get(db, "panelGuid")
 	if err != nil {
 		return "", err
 	}
-	if guid == defaultValueMap["panelGuid"] {
-		if saveErr := s.saveSetting("panelGuid", guid); saveErr != nil {
-			logger.Warning("save panelGuid failed:", saveErr)
-		}
+	if found && strings.TrimSpace(val) != "" {
+		return strings.TrimSpace(val), nil
+	}
+	guid := defaultValueMap["panelGuid"]
+	if guid == "" {
+		guid = uuid.NewString()
+	}
+	if saveErr := s.saveSetting("panelGuid", guid); saveErr != nil {
+		logger.Warning("save panelGuid failed:", saveErr)
 	}
 	return guid, nil
+}
+
+// GetPanelGuidInTx reads or initializes panelGuid inside tx without caching
+// uncommitted state so a rolled-back transaction never poisons settingsCache.
+func (s *SettingService) GetPanelGuidInTx(tx *gorm.DB) (string, error) {
+	if db := database.GetDB(); db != nil {
+		if entry, _, ok := settingsCache.lookup(db, "panelGuid", time.Now()); ok && entry.found && strings.TrimSpace(entry.value) != "" {
+			return strings.TrimSpace(entry.value), nil
+		}
+	}
+	var setting model.Setting
+	err := tx.Select("id", "value").Where("key = ?", "panelGuid").Take(&setting).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+	if val := strings.TrimSpace(setting.Value); val != "" {
+		return val, nil
+	}
+	val := defaultValueMap["panelGuid"]
+	if val == "" {
+		val = uuid.NewString()
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := tx.Create(&model.Setting{Key: "panelGuid", Value: val}).Error; err != nil {
+			return "", err
+		}
+	} else {
+		if err := tx.Model(&model.Setting{}).Where("id = ?", setting.Id).Update("value", val).Error; err != nil {
+			return "", err
+		}
+	}
+	return val, nil
 }
 
 func (s *SettingService) SetBasePath(basePath string) error {
@@ -1842,6 +1973,13 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	default:
 		return errors.New("subscription host sort mode must be inbound-first or hosts-first")
 	}
+	switch allSetting.InboundListOrder {
+	case "":
+		allSetting.InboundListOrder = "id"
+	case "id", "remark", "port", "protocol", "subSortIndex":
+	default:
+		return errors.New("inbound list order must be id, remark, port, protocol, or subSortIndex")
+	}
 	switch allSetting.SubProfileMode {
 	case "", SubProfileModeNone, SubProfileModeBuiltin, SubProfileModeCustom:
 		allSetting.SubProfileMode = effectiveSubProfileMode(allSetting.SubProfileMode, allSetting.SubProfileUrl)
@@ -1885,7 +2023,14 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if err != nil {
 		return err
 	}
-	if err := checkPanelListenersFree(database.GetDB(), listeners); err != nil {
+	current, err := livePanelListeners()
+	if err != nil {
+		return err
+	}
+	if err := checkChangedListenAddresses(current, listeners); err != nil {
+		return err
+	}
+	if err := checkPanelListenersFreeFrom(database.GetDB(), current, listeners); err != nil {
 		return err
 	}
 
@@ -1894,7 +2039,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	fields := reflect_util.GetFields(t)
 
 	db := database.GetDB()
-	return db.Transaction(func(tx *gorm.DB) error {
+	if err := db.Transaction(func(tx *gorm.DB) error {
 		var existing []*model.Setting
 		if err := tx.Find(&existing).Error; err != nil {
 			return err
@@ -1945,7 +2090,11 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	InvalidateSettingsCache()
+	return nil
 }
 
 func validateSubUserAgentRegexes(allSetting *entity.AllSetting) error {
@@ -2178,6 +2327,42 @@ func (s *SettingService) BuildSubURIBase(host string) string {
 	return fmt.Sprintf("%s://%s:%d", scheme, subDomain, subPort)
 }
 
+type PanelSubscriptionLinks struct {
+	Enable     bool
+	JSONEnable bool
+	URI        string
+	JSONURI    string
+}
+
+func (s *SettingService) GetPanelSubscriptionLinks(host string) (PanelSubscriptionLinks, error) {
+	var links PanelSubscriptionLinks
+	var err error
+	if links.Enable, err = s.GetSubEnable(); err != nil {
+		return links, err
+	}
+	if links.JSONEnable, err = s.GetSubJsonEnable(); err != nil {
+		return links, err
+	}
+	if links.URI, err = s.GetSubURI(); err != nil {
+		return links, err
+	}
+	if links.JSONURI, err = s.GetSubJsonURI(); err != nil {
+		return links, err
+	}
+	if (links.Enable && links.URI == "") || (links.JSONEnable && links.JSONURI == "") {
+		base := s.BuildSubURIBase(host)
+		if links.Enable && links.URI == "" {
+			path, _ := s.GetSubPath()
+			links.URI = base + path
+		}
+		if links.JSONEnable && links.JSONURI == "" {
+			path, _ := s.GetSubJsonPath()
+			links.JSONURI = base + path
+		}
+	}
+	return links, nil
+}
+
 func (s *SettingService) GetDefaultSettings(host string) (any, error) {
 	type settingFunc func() (any, error)
 	settings := map[string]settingFunc{
@@ -2189,12 +2374,8 @@ func (s *SettingService) GetDefaultSettings(host string) (any, error) {
 		"tgBotEnable":      func() (any, error) { return s.GetTgbotEnabled() },
 		"subThemeDir":      func() (any, error) { return s.GetSubThemeDir() },
 		"happLinkEnable":   func() (any, error) { return s.GetHappLinkEnable() },
-		"subEnable":        func() (any, error) { return s.GetSubEnable() },
-		"subJsonEnable":    func() (any, error) { return s.GetSubJsonEnable() },
 		"subClashEnable":   func() (any, error) { return s.GetSubClashEnable() },
 		"subTitle":         func() (any, error) { return s.GetSubTitle() },
-		"subURI":           func() (any, error) { return s.GetSubURI() },
-		"subJsonURI":       func() (any, error) { return s.GetSubJsonURI() },
 		"subClashURI":      func() (any, error) { return s.GetSubClashURI() },
 		"datepicker":       func() (any, error) { return s.GetDatepicker() },
 		"ipLimitEnable":    func() (any, error) { return s.GetIpLimitEnable() },
@@ -2215,39 +2396,19 @@ func (s *SettingService) GetDefaultSettings(host string) (any, error) {
 		result[key] = value
 	}
 
-	subEnable := result["subEnable"].(bool)
-	subJsonEnable := false
-	if v, ok := result["subJsonEnable"]; ok {
-		if b, ok2 := v.(bool); ok2 {
-			subJsonEnable = b
-		}
+	links, err := s.GetPanelSubscriptionLinks(host)
+	if err != nil {
+		return "", err
 	}
-	subClashEnable := false
-	if v, ok := result["subClashEnable"]; ok {
-		if b, ok2 := v.(bool); ok2 {
-			subClashEnable = b
-		}
+	result["subEnable"] = links.Enable
+	result["subJsonEnable"] = links.JSONEnable
+	result["subURI"] = links.URI
+	result["subJsonURI"] = links.JSONURI
+	if result["subClashEnable"].(bool) && result["subClashURI"].(string) == "" {
+		path, _ := s.GetSubClashPath()
+		result["subClashURI"] = s.BuildSubURIBase(host) + path
 	}
-	if (subEnable && result["subURI"].(string) == "") || (subJsonEnable && result["subJsonURI"].(string) == "") || (subClashEnable && result["subClashURI"].(string) == "") {
-		subURI := s.BuildSubURIBase(host)
-		subTitle, _ := s.GetSubTitle()
-		subPath, _ := s.GetSubPath()
-		subJsonPath, _ := s.GetSubJsonPath()
-		subClashPath, _ := s.GetSubClashPath()
-		if subEnable && result["subURI"].(string) == "" {
-			result["subURI"] = subURI + subPath
-		}
-		if result["subTitle"].(string) == "" {
-			result["subTitle"] = subTitle
-		}
-		if subJsonEnable && result["subJsonURI"].(string) == "" {
-			result["subJsonURI"] = subURI + subJsonPath
-		}
-		if subClashEnable && result["subClashURI"].(string) == "" {
-			result["subClashURI"] = subURI + subClashPath
-		}
-	}
-	if subEnable {
+	if links.Enable {
 		// Happ JSON lives outside the panel's editable subscription paths, so the
 		// UI needs a copyable absolute URL derived from the configured sub host.
 		if u, err := url.Parse(result["subURI"].(string)); err == nil && u.Scheme != "" {
@@ -2261,7 +2422,6 @@ func (s *SettingService) GetDefaultSettings(host string) (any, error) {
 			result["subHappURI"] = u.String()
 		}
 	}
-
 	return result, nil
 }
 

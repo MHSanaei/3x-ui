@@ -17,7 +17,7 @@ type inboundIDInput struct {
 
 type saveInboundInput struct {
 	InboundID int            `json:"inbound_id,omitempty" jsonschema:"inbound ID to replace, e.g. 3; omit to create a new inbound"`
-	Inbound   map[string]any `json:"inbound" jsonschema:"inbound object as get_inbound returns it: protocol, port, remark, settings, streamSettings, sniffing (nested objects)"`
+	Inbound   map[string]any `json:"inbound" jsonschema:"inbound object as get_inbound returns it: protocol, port, remark, enable, settings, streamSettings, sniffing (nested objects); a new inbound stays disabled unless enable is true"`
 }
 
 type deleteInboundsInput struct {

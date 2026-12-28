@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -74,10 +75,11 @@ func onlyHost(t *testing.T, inboundId int) model.Host {
 // externalProxy kept handing out its port and security after the update.
 func TestUpdateInbound_ExternalProxyChangeRetargetsImportedHost(t *testing.T) {
 	setupConflictDB(t)
-	created := addExternalProxyInbound(t, "edge-tls", 2083, `{"network":"ws","security":"tls",
-		"tlsSettings":{"certificates":[{"certificateFile":"/etc/ssl/edge.pem","keyFile":"/etc/ssl/edge.key"}]},
+	cert, key := writeTestCertificate(t)
+	created := addExternalProxyInbound(t, "edge-tls", 2083, fmt.Sprintf(`{"network":"ws","security":"tls",
+		"tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]},
 		"wsSettings":{"path":"/ws"},
-		"externalProxy":[{"forceTls":"same","dest":"edge.example","port":2053}]}`)
+		"externalProxy":[{"forceTls":"same","dest":"edge.example","port":2053}]}`, cert, key))
 	before := onlyHost(t, created.Id)
 
 	updateStreamSettings(t, created, `{"network":"ws","security":"none","wsSettings":{"path":"/ws"},

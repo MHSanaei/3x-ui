@@ -71,6 +71,7 @@ export function NotificationGroup({
                 )}
               </Space>
             )}
+            {event.rule?.({ allSetting, updateSetting })}
           </NotificationEvent>
         ))}
       </Space>

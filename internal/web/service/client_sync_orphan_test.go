@@ -88,6 +88,13 @@ func TestSyncOrphanSurvivesMergeUntilGraceElapses(t *testing.T) {
 	if rec != 0 || traf != 0 {
 		t.Fatalf("after reap: clients=%d client_traffics=%d, want 0/0", rec, traf)
 	}
+
+	syncNodeWithSettings(t, svc, 1, "n1-in", bothSettings,
+		xray.ClientTraffic{Email: keep, Enable: true},
+		xray.ClientTraffic{Email: email, Up: 1, Enable: true})
+	if rec, traf := countClientRows(t, db, email); rec != 1 || traf != 1 || readOrphanMark(t, db, email) != 0 {
+		t.Fatalf("authoritative reappearance after reap: clients=%d client_traffics=%d", rec, traf)
+	}
 }
 
 // A client the node reports again (partial snapshot) was never gone: clearing the mark

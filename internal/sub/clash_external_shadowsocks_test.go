@@ -33,6 +33,13 @@ func TestClashExternalShadowsocksMatchesInboundPath(t *testing.T) {
 			wantDropped: false,
 		},
 		{
+			// simple-obfs always sends GET /, which a header without "/" refuses.
+			name:        "tcp http header on another path",
+			stream:      `{"network":"tcp","security":"none","tcpSettings":{"header":{"type":"http","request":{"path":["/foo"],"headers":{"Host":["test"]}}}}}`,
+			link:        "ss://" + userinfo + "@203.0.113.1:8443?type=tcp&headerType=http&host=test&path=%2Ffoo#ss",
+			wantDropped: true,
+		},
+		{
 			name:   "tls",
 			stream: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"ss.sni"}}`,
 			link:   "ss://" + userinfo + "@203.0.113.1:8443?type=tcp&security=tls&sni=ss.sni#ss",
@@ -69,6 +76,43 @@ func TestClashExternalShadowsocksMatchesInboundPath(t *testing.T) {
 			delete(fromLink, "name")
 			if !reflect.DeepEqual(fromInbound, fromLink) {
 				t.Fatalf("inbound %#v != link %#v", fromInbound, fromLink)
+			}
+		})
+	}
+}
+
+// xray-core falls back to "/" only for an empty path list, so an explicit "" entry
+// is a path of its own; a string splits on commas like its StringList.
+func TestTCPHeaderAcceptsRootPath(t *testing.T) {
+	tests := []struct {
+		name string
+		path any
+		want bool
+	}{
+		{"missing", nil, true},
+		{"empty []any", []any{}, true},
+		{"empty []string", []string{}, true},
+		{"root []any", []any{"/"}, true},
+		{"root []string", []string{"/"}, true},
+		{"other path", []any{"/foo"}, false},
+		{"mixed paths", []string{"/foo", "/"}, true},
+		{"explicit empty []any", []any{""}, false},
+		{"explicit empty []string", []string{""}, false},
+		{"scalar empty", "", false},
+		{"scalar root", "/", true},
+		{"scalar comma-separated", "/foo,/", true},
+		{"scalar other", "/foo,/bar", false},
+		{"non-string element", []any{"/", 1}, false},
+		{"unsupported shape", 1, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			request := map[string]any{}
+			if tc.path != nil {
+				request["path"] = tc.path
+			}
+			if got := tcpHeaderAcceptsRootPath(map[string]any{"request": request}); got != tc.want {
+				t.Fatalf("tcpHeaderAcceptsRootPath(%#v) = %v, want %v", tc.path, got, tc.want)
 			}
 		})
 	}

@@ -30,6 +30,8 @@ export function useClientWireguardDevices(email: string | undefined, active: boo
     }) => {
       const response = await httpRequest(method, path + suffix + emailQuery, body, {
         headers: { 'Content-Type': 'application/json' },
+      }).catch((error: unknown) => {
+        throw new Error(HttpUtil._errorToMsg(error).msg);
       });
       const msg = HttpUtil._respToMsg(response);
       HttpUtil._handleMsg(msg);

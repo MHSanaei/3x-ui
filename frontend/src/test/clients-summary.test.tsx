@@ -167,18 +167,28 @@ describe('client summary always reflects the server, never a client_stats recomp
     });
     expect(result.current.clientSpeed['shared@example.test']).toEqual({ up: 100, down: 200 });
 
+    // The next staggered publication contains both the fresh and retained node samples.
+    act(() => {
+      result.current.applyTrafficEvent({
+        clientTrafficSource: 'node',
+        clientTrafficIntervalMs: 5_000,
+        clientTraffics: [{ email: 'shared@example.test', up: 750, down: 1_250 }],
+      });
+    });
+    expect(result.current.clientSpeed['shared@example.test']).toEqual({ up: 150, down: 250 });
+
     // A local Xray poll with no movement must not wipe the node sample.
     act(() => {
       result.current.applyTrafficEvent({ clientTraffics: [] });
     });
-    expect(result.current.clientSpeed['shared@example.test']).toEqual({ up: 100, down: 200 });
+    expect(result.current.clientSpeed['shared@example.test']).toEqual({ up: 150, down: 250 });
 
     act(() => {
       result.current.applyTrafficEvent({
         clientTraffics: [{ email: 'shared@example.test', up: 50, down: 50 }],
       });
     });
-    expect(result.current.clientSpeed['shared@example.test']).toEqual({ up: 110, down: 210 });
+    expect(result.current.clientSpeed['shared@example.test']).toEqual({ up: 160, down: 260 });
 
     act(() => {
       result.current.applyTrafficEvent({

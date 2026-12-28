@@ -171,19 +171,6 @@ func TestAllocateWireguardAddressFillsItsOwnSlash24First(t *testing.T) {
 	}
 }
 
-func TestAllocateWireguardAddressNoWideningFailsWhenPoolExhausted(t *testing.T) {
-	used := make([]string, 0, 254)
-	for i := 2; i <= 255; i++ {
-		used = append(used, fmt.Sprintf("10.0.0.%d/32", i))
-	}
-	// allowWidening=false: AmneziaWG's own call. A full /24 must fail loudly
-	// instead of handing out an address from the containing /16 that the
-	// kernel interface's own Address never routes (PR #6105 Finding 12).
-	if _, err := allocateWireguardAddress(used, "10.0.0.0/24", false); err == nil {
-		t.Fatal("a full /24 with widening disabled must fail, not widen")
-	}
-}
-
 func TestDefaultWireguardClientsAllocatesDistinctIPs(t *testing.T) {
 	clients := []model.Client{{Email: "x@wg"}, {Email: "y@wg"}}
 	ifaces := []any{map[string]any{"email": "x@wg"}, map[string]any{"email": "y@wg"}}

@@ -2,7 +2,8 @@ import { useTranslation } from 'react-i18next';
 import { Input, Switch } from 'antd';
 
 import { HeaderMapEditor } from '@/components/form';
-import { FormField } from '@/components/form/rhf';
+import { FormField, RegeneratableInputField } from '@/components/form/rhf';
+import { RandomUtil } from '@/utils';
 
 export default function HttpUpgradeForm() {
   const { t } = useTranslation();
@@ -18,9 +19,12 @@ export default function HttpUpgradeForm() {
       <FormField name={['streamSettings', 'httpupgradeSettings', 'host']} label={t('host')}>
         <Input />
       </FormField>
-      <FormField name={['streamSettings', 'httpupgradeSettings', 'path']} label={t('path')}>
-        <Input />
-      </FormField>
+      <RegeneratableInputField
+        name={['streamSettings', 'httpupgradeSettings', 'path']}
+        label={t('path')}
+        regenerateTooltip={t('pages.inbounds.form.pathRegenerateHint')}
+        onGenerate={() => RandomUtil.randomURLPath()}
+      />
       <FormField
         label={t('pages.inbounds.form.headers')}
         name={['streamSettings', 'httpupgradeSettings', 'headers']}

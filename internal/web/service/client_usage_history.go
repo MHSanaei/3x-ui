@@ -303,10 +303,25 @@ func diffClientChanges(oldRec, newRec *model.ClientRecord, source string) []mode
 }
 
 // renameClientHistoryTx moves a renamed client's history to its new email and logs the
-// rename, so the history follows the client instead of being reaped with the old name.
-func renameClientHistoryTx(tx *gorm.DB, oldEmail, newEmail, source string) error {
-	if oldEmail == "" || oldEmail == newEmail {
+// rename; includeLocal also moves the local usage and IP rows no inbound fan-out renamed.
+func renameClientHistoryTx(tx *gorm.DB, oldEmail, newEmail, source string, includeLocal bool) error {
+	if oldEmail == "" || newEmail == "" || oldEmail == newEmail {
 		return nil
+	}
+	tables := []any{&model.NodeClientTraffic{}, &model.ClientGlobalTraffic{}, &model.NodeClientIp{}}
+	if includeLocal {
+		if err := (&InboundService{}).UpdateClientIPs(tx, oldEmail, newEmail); err != nil {
+			return err
+		}
+		tables = append(tables, &xray.ClientTraffic{})
+	}
+	for _, table := range tables {
+		if err := tx.Where("email = ?", newEmail).Delete(table).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(table).Where("email = ?", oldEmail).UpdateColumn("email", newEmail).Error; err != nil {
+			return err
+		}
 	}
 	if err := tx.Model(&model.ClientChangeLog{}).Where("email = ?", oldEmail).Update("email", newEmail).Error; err != nil {
 		return err

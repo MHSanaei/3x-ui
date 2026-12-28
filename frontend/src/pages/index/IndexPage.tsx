@@ -29,6 +29,7 @@ import ThroughputCard from './ThroughputCard';
 import ConnectionsCard from './ConnectionsCard';
 import SystemStrip from './SystemStrip';
 import { mean, peak, useOverviewHistory } from './useOverviewHistory';
+import { OVERVIEW_RANGES } from './OverviewRangeSelect';
 import type { OverviewRange } from './OverviewRangeSelect';
 import type { PanelUpdateInfo } from './PanelUpdateModal';
 const JsonEditor = lazy(() => import('@/components/form/JsonEditor'));
@@ -49,6 +50,15 @@ function metricFoot(label: string, value: string) {
       <bdi>{value}</bdi>
     </>
   );
+}
+
+function readHistoryRange(key: string): OverviewRange {
+  try {
+    const saved = localStorage.getItem(key);
+    return OVERVIEW_RANGES.find((range) => String(range) === saved) ?? 2;
+  } catch {
+    return 2;
+  }
 }
 
 export default function IndexPage() {
@@ -85,7 +95,16 @@ export default function IndexPage() {
   const [loading, setLoading] = useState(false);
   const [loadingTip, setLoadingTip] = useState(t('loading'));
 
-  const [historyRange, setHistoryRange] = useState<OverviewRange>(2);
+  const historyRangeKey = '3x-ui:overview-range:' + (basePath || '/');
+  const [historyRange, setHistoryRange] = useState(() => readHistoryRange(historyRangeKey));
+  const changeHistoryRange = (range: OverviewRange) => {
+    setHistoryRange(range);
+    try {
+      localStorage.setItem(historyRangeKey, String(range));
+    } catch {
+      // A blocked browser store should still allow changes for this visit.
+    }
+  };
   const history = useOverviewHistory(status, fetched && !fetchError, historyRange);
 
   useEffect(() => {
@@ -212,6 +231,8 @@ export default function IndexPage() {
                     officialUpdateAvailable={
                       panelUpdateInfo.officialUpdateAvailable ?? panelUpdateInfo.updateAvailable
                     }
+                    historyRange={historyRange}
+                    onHistoryRangeChange={changeHistoryRange}
                     onStopXray={stopXray}
                     onRestartXray={restartXray}
                     onOpenLogs={() => setLogsOpen(true)}
@@ -244,7 +265,11 @@ export default function IndexPage() {
                       detail={
                         status.resourceScope === 'container'
                           ? `${status.logicalPro} vCPU`
-                          : `${CPUFormatter.cpuCoreFormat(status.cpuCores)} / ${status.logicalPro}T · ${CPUFormatter.cpuSpeedFormat(status.cpuSpeedMhz)}`
+                          : CPUFormatter.cpuSpecFormat(
+                              status.cpuCores,
+                              status.logicalPro,
+                              status.cpuSpeedMhz,
+                            )
                       }
                       footLeft={metricFoot(
                         t('pages.index.avg'),
@@ -256,8 +281,6 @@ export default function IndexPage() {
                       )}
                       data={history.series.cpu}
                       isMobile={isMobile}
-                      range={historyRange}
-                      onRangeChange={setHistoryRange}
                     />
                     <VitalTile
                       icon={<DatabaseOutlined aria-hidden />}
@@ -275,8 +298,6 @@ export default function IndexPage() {
                       )}
                       data={history.series.mem}
                       isMobile={isMobile}
-                      range={historyRange}
-                      onRangeChange={setHistoryRange}
                     />
                     <VitalTile
                       icon={<SwapOutlined aria-hidden />}
@@ -295,8 +316,6 @@ export default function IndexPage() {
                       )}
                       data={history.series.swap}
                       isMobile={isMobile}
-                      range={historyRange}
-                      onRangeChange={setHistoryRange}
                     />
                     <VitalTile
                       icon={<HddOutlined aria-hidden />}
@@ -314,8 +333,6 @@ export default function IndexPage() {
                       )}
                       data={history.series.diskUsage}
                       isMobile={isMobile}
-                      range={historyRange}
-                      onRangeChange={setHistoryRange}
                     />
                   </div>
 
@@ -326,8 +343,6 @@ export default function IndexPage() {
                       down={history.series.netDown}
                       labels={history.labels}
                       isMobile={isMobile}
-                      range={historyRange}
-                      onRangeChange={setHistoryRange}
                     />
                     <ConnectionsCard
                       status={status}
@@ -335,8 +350,6 @@ export default function IndexPage() {
                       udp={history.series.udpCount}
                       labels={history.labels}
                       isMobile={isMobile}
-                      range={historyRange}
-                      onRangeChange={setHistoryRange}
                     />
                   </div>
 

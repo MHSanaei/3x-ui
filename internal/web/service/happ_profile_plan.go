@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 )
 
 // happProfileTagSeparator joins a profile's remark with the entity name it owns,
@@ -879,6 +880,7 @@ func happRewriteOutbound(spec happOutboundSpec, tag string) (json.RawMessage, st
 		return nil, "outbound is not an object"
 	}
 	outbound["tag"] = tag
+	outboundcompat.Upgrade(outbound)
 	raw, err := json.Marshal(outbound)
 	if err != nil {
 		return nil, "outbound cannot be re-encoded"

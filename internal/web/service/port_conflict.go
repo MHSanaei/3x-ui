@@ -261,10 +261,11 @@ const defaultXrayAPIPort = 62789
 // reservedAPIPort returns the port of the internal Xray API inbound declared
 // in the config template, falling back to defaultXrayAPIPort.
 func reservedAPIPort() int {
-	tmpl, err := (&SettingService{}).GetXrayConfigTemplate()
-	if err != nil || tmpl == "" {
-		return defaultXrayAPIPort
-	}
+	tmpl, _ := (&SettingService{}).GetXrayConfigTemplate()
+	return templateAPIPort(tmpl)
+}
+
+func templateAPIPort(tmpl string) int {
 	var parsed struct {
 		Inbounds []struct {
 			Port int    `json:"port"`
@@ -336,7 +337,7 @@ func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*po
 		if conflict != nil {
 			return conflict, nil
 		}
-		conflict, err = checkTuicSocksConflict(db, inbound, ignoreId, newBits)
+		conflict, err = checkTuicRelayConflict(db, inbound, ignoreId, newBits)
 		if err != nil {
 			return nil, err
 		}
@@ -378,17 +379,17 @@ func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*po
 		return forwardedBy, nil
 	}
 	if inbound.NodeID == nil && inbound.Protocol == model.TUIC && ignoreId > 0 {
-		if self := tuicSocksSelfConflict(inbound, ignoreId); self != "" {
+		if self := tuicRelaySelfConflict(inbound, ignoreId); self != "" {
 			return nil, common.NewError(self)
 		}
-		conflict, err := checkTuicSocksRelayCollision(db, ignoreId)
+		conflict, err := checkTuicRelayCollision(db, ignoreId)
 		if err != nil {
 			return nil, err
 		}
 		if conflict != nil {
 			return conflict, nil
 		}
-		conflict, err = checkTuicSocksReverseConflict(db, ignoreId)
+		conflict, err = checkTuicRelayReverseConflict(db, ignoreId)
 		if err != nil {
 			return nil, err
 		}
@@ -588,7 +589,7 @@ func relayPortForwardOwner(db *gorm.DB, relayPort, id int) (*portConflictDetail,
 	return owner, nil
 }
 
-func checkTuicSocksConflict(db *gorm.DB, inbound *model.Inbound, ignoreId int, newBits transportBits) (*portConflictDetail, error) {
+func checkTuicRelayConflict(db *gorm.DB, inbound *model.Inbound, ignoreId int, newBits transportBits) (*portConflictDetail, error) {
 	var candidates []*model.Inbound
 	q := db.Model(model.Inbound{}).Where("protocol = ? AND node_id IS NULL", model.TUIC)
 	if ignoreId > 0 {
@@ -601,7 +602,7 @@ func checkTuicSocksConflict(db *gorm.DB, inbound *model.Inbound, ignoreId int, n
 		if _, ok := tuic.InstanceFromInbound(c); !ok {
 			continue
 		}
-		if tuic.SOCKSPortForInbound(c.Id) != inbound.Port {
+		if tuic.RelayPortForInbound(c.Id) != inbound.Port {
 			continue
 		}
 		return &portConflictDetail{
@@ -616,8 +617,8 @@ func checkTuicSocksConflict(db *gorm.DB, inbound *model.Inbound, ignoreId int, n
 	return nil, nil
 }
 
-func checkTuicSocksRelayCollision(db *gorm.DB, id int) (*portConflictDetail, error) {
-	relayPort := tuic.SOCKSPortForInbound(id)
+func checkTuicRelayCollision(db *gorm.DB, id int) (*portConflictDetail, error) {
+	relayPort := tuic.RelayPortForInbound(id)
 	var candidates []*model.Inbound
 	if err := db.Model(model.Inbound{}).
 		Where("protocol = ? AND node_id IS NULL AND id != ?", model.TUIC, id).
@@ -625,7 +626,7 @@ func checkTuicSocksRelayCollision(db *gorm.DB, id int) (*portConflictDetail, err
 		return nil, err
 	}
 	for _, c := range candidates {
-		if tuic.SOCKSPortForInbound(c.Id) != relayPort {
+		if tuic.RelayPortForInbound(c.Id) != relayPort {
 			continue
 		}
 		return &portConflictDetail{
@@ -641,20 +642,20 @@ func checkTuicSocksRelayCollision(db *gorm.DB, id int) (*portConflictDetail, err
 	return nil, nil
 }
 
-func tuicSocksSelfConflict(inbound *model.Inbound, id int) string {
+func tuicRelaySelfConflict(inbound *model.Inbound, id int) string {
 	if id <= 0 || inbound.NodeID != nil || !listenOverlaps(loopbackBind, inboundBindAddr(inbound)) {
 		return ""
 	}
-	relayPort := tuic.SOCKSPortForInbound(id)
+	relayPort := tuic.RelayPortForInbound(id)
 	if inbound.Port != relayPort {
 		return ""
 	}
-	return fmt.Sprintf("TUIC port %d is inbound #%d's own SOCKS5 relay port on 127.0.0.1; choose a different TUIC port",
+	return fmt.Sprintf("TUIC port %d is inbound #%d's own internal relay port on 127.0.0.1; choose a different TUIC port",
 		relayPort, id)
 }
 
-func checkTuicSocksReverseConflict(db *gorm.DB, id int) (*portConflictDetail, error) {
-	relayPort := tuic.SOCKSPortForInbound(id)
+func checkTuicRelayReverseConflict(db *gorm.DB, id int) (*portConflictDetail, error) {
+	relayPort := tuic.RelayPortForInbound(id)
 	var candidates []*model.Inbound
 	if err := db.Model(model.Inbound{}).
 		Where("port = ? AND node_id IS NULL AND id != ?", relayPort, id).

@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -189,5 +191,57 @@ func TestTuicSpeedSampleIntervalUsesElapsedPollTime(t *testing.T) {
 	}
 	if got := tuicSpeedSampleInterval(time.Time{}, current); got != defaultTuicSpeedSampleInterval {
 		t.Fatalf("initial sample interval = %s, want %s", got, defaultTuicSpeedSampleInterval)
+	}
+}
+
+// Authenticated idle TUIC clients emit 0/0 rows via aggregateTuicClientTraffic and must convert delayed expiry (#7536).
+func TestTuicZeroDeltaOnlineClientConvertsDelayedStartExpiry(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dir)
+	dbtest.InitDB(t, filepath.Join(dir, "tuic-delayed.db"))
+	db := database.GetDB()
+
+	const sevenDays = int64(7 * 86400000)
+	ibSvc := &service.InboundService{}
+	active := model.Client{Email: "tuic-online@example.test", ID: "b0000000-0000-4000-8000-000000000001", Password: "pw1", Enable: true, ExpiryTime: -sevenDays}
+	unobserved := model.Client{Email: "tuic-idle@example.test", ID: "b0000000-0000-4000-8000-000000000002", Password: "pw2", Enable: true, ExpiryTime: -sevenDays}
+	ib := &model.Inbound{
+		UserId: 1, Tag: "tuic-delayed-in", Enable: true, Port: 45199, Protocol: model.TUIC,
+		Settings: fmt.Sprintf(`{"clients":[{"email":%q,"id":%q,"password":"pw1","enable":true,"expiryTime":%d},{"email":%q,"id":%q,"password":"pw2","enable":true,"expiryTime":%d}]}`,
+			active.Email, active.ID, -sevenDays, unobserved.Email, unobserved.ID, -sevenDays),
+	}
+	if err := db.Create(ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&service.ClientService{}).SyncInbound(db, ib.Id, []model.Client{active, unobserved}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []model.Client{active, unobserved} {
+		if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: c.Email, Enable: true, ExpiryTime: -sevenDays}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows := aggregateTuicClientTraffic(nil, []string{active.Email})
+	if len(rows) != 1 || rows[0].Email != active.Email || rows[0].Up != 0 || rows[0].Down != 0 {
+		t.Fatalf("aggregateTuicClientTraffic = %+v, want one 0/0 row for %s", rows, active.Email)
+	}
+	if _, _, err := ibSvc.AddTraffic(nil, rows); err != nil {
+		t.Fatalf("AddTraffic: %v", err)
+	}
+
+	var activeRow, unobservedRow xray.ClientTraffic
+	if err := db.Where("email = ?", active.Email).First(&activeRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if activeRow.ExpiryTime <= 0 || activeRow.Up != 0 || activeRow.Down != 0 {
+		t.Fatalf("active TUIC row = %+v, want converted positive expiry with 0/0 bytes", activeRow)
+	}
+	var activeRec model.ClientRecord
+	if err := db.Where("email = ?", active.Email).First(&activeRec).Error; err != nil || activeRec.ExpiryTime != activeRow.ExpiryTime {
+		t.Fatalf("active ClientRecord expiry = %d (%v), want %d", activeRec.ExpiryTime, err, activeRow.ExpiryTime)
+	}
+	if err := db.Where("email = ?", unobserved.Email).First(&unobservedRow).Error; err != nil || unobservedRow.ExpiryTime != -sevenDays {
+		t.Fatalf("unobserved TUIC row expiry = %d (%v), want %d", unobservedRow.ExpiryTime, err, -sevenDays)
 	}
 }

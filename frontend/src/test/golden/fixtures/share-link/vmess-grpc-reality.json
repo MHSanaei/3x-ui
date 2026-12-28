@@ -1,0 +1,55 @@
+{
+  "inbound": {
+    "protocol": "vmess",
+    "port": 443,
+    "remark": "golden",
+    "settings": {
+      "clients": [
+        {
+          "id": "11111111-2222-4333-8444-555555555555",
+          "email": "alice@example.test",
+          "subId": "alice-sub",
+          "security": "auto"
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "grpc",
+      "security": "reality",
+      "grpcSettings": { "serviceName": "vm-svc", "authority": "", "multiMode": true },
+      "realitySettings": {
+        "serverNames": ["yahoo.com"],
+        "shortIds": ["a3f1"],
+        "settings": {
+          "publicKey": "Tx5yj1bRcOPHkdvT2pIAQ2zh0gQ8m4OPdnzqXJxxV3o",
+          "fingerprint": "chrome",
+          "spiderX": "/"
+        }
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "vmess",
+      "json": {
+        "add": "example.test",
+        "authority": "",
+        "fp": "chrome",
+        "id": "11111111-2222-4333-8444-555555555555",
+        "net": "grpc",
+        "path": "vm-svc",
+        "pbk": "Tx5yj1bRcOPHkdvT2pIAQ2zh0gQ8m4OPdnzqXJxxV3o",
+        "port": 443,
+        "scy": "auto",
+        "sid": "a3f1",
+        "sni": "yahoo.com",
+        "spx": "/163fd46b49e2757",
+        "tls": "reality",
+        "type": "multi",
+        "v": "2"
+      }
+    }
+  ]
+}

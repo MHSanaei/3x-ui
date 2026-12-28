@@ -92,6 +92,7 @@ func TestManualDisableRestartsACoreThatLearnedTheClientOverTheAPI(t *testing.T) 
 
 	seedInboundConflict(t, "added-live", "127.0.0.1", freeLoopbackPort(t), model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`)
 	inbound := loadInboundByTag(t, "added-live")
+	useFreeXrayAPIPort(t)
 	before := startFakeCore(t)
 
 	inboundSvc, clientSvc, xraySvc := InboundService{}, ClientService{}, XrayService{}

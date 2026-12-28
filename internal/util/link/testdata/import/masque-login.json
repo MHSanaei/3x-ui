@@ -1,0 +1,32 @@
+{
+  "link": "masque://edge.example.com:443?host=edge.example.com&path=%2Fmasque&headers=%7B%22Authorization%22%3A%22Basic%20dTpw%22%7D&sni=edge.example.com#login",
+  "outbound": {
+    "protocol": "masque",
+    "tag": "login",
+    "settings": {
+      "address": "edge.example.com",
+      "port": 443
+    },
+    "streamSettings": {
+      "network": "masque",
+      "security": "tls",
+      "masqueSettings": {
+        "host": "edge.example.com",
+        "path": "/masque",
+        "headers": {
+          "Authorization": "Basic dTpw"
+        }
+      },
+      "tlsSettings": {
+        "serverName": "edge.example.com",
+        "alpn": [
+          "h3"
+        ],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      }
+    }
+  }
+}

@@ -269,7 +269,7 @@ func (s *HostService) GetHostsByInbound(inboundId int) ([]*entity.HostGroup, err
 		return nil, err
 	}
 	if len(groupIds) == 0 {
-		return nil, nil
+		return []*entity.HostGroup{}, nil
 	}
 	var hosts []*model.Host
 	if err := database.GetDB().Where("group_id IN ?", groupIds).Order("sort_order asc, id asc").Find(&hosts).Error; err != nil {

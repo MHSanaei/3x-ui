@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -150,6 +152,21 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 			return "", false
 		}
 		fields = append(fields, fmt.Sprintf("%s: %.2f%%; %s: %d%%", tr("usage"), data.Percent, tr("discord.fields.threshold"), threshold))
+	case eventbus.EventClientTrafficHigh:
+		data := eventData[eventbus.ClientTrafficData](event.Data)
+		if data == nil {
+			return "", false
+		}
+		title = tr("tgbot.messages.clientTrafficHigh",
+			"Limit=="+strconv.Itoa(data.LimitMB), "Minutes=="+strconv.Itoa(data.Minutes))
+		// The clients are the list itself, so the generic source line would repeat the first one.
+		fields = fields[:0]
+		for _, client := range data.Clients {
+			fields = append(fields, plain(client.Email)+" — "+common.FormatTraffic(client.Bytes))
+		}
+		if data.More > 0 {
+			fields = append(fields, tr("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)))
+		}
 	case eventbus.EventLoginAttempt:
 		title = tr("discord.alerts.loginFailed")
 		if data := eventData[eventbus.LoginEventData](event.Data); data != nil {

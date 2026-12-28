@@ -263,4 +263,17 @@ func TestApplyClientRecordMerge_MirrorsSyncInboundRules(t *testing.T) {
 	if row.Comment != "new-comment" {
 		t.Fatalf("incoming Comment is unconditional and should overwrite, got %q", row.Comment)
 	}
+
+	for _, tc := range []struct{ name, stored, incoming, want string }{
+		{"blank keeps the stored subId", "kept-sub", "", "kept-sub"},
+		{"whitespace keeps the stored subId", "kept-sub", "  ", "kept-sub"},
+		{"a different subId replaces it", "kept-sub", "new-sub", "new-sub"},
+		{"a subId fills a blank record", "", "new-sub", "new-sub"},
+	} {
+		row := &model.ClientRecord{SubID: tc.stored}
+		applyClientRecordMerge(row, &model.ClientRecord{SubID: tc.incoming})
+		if row.SubID != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, row.SubID, tc.want)
+		}
+	}
 }

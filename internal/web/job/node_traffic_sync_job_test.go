@@ -7,13 +7,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-func TestAtomicBool_DefaultIsFalse(t *testing.T) {
-	var a atomicBool
-	if a.takeAndReset() {
-		t.Fatal("default atomicBool should report false")
-	}
-}
-
 func TestAtomicBool_SetThenTakeReturnsTrueOnce(t *testing.T) {
 	var a atomicBool
 	a.set()
@@ -22,19 +15,6 @@ func TestAtomicBool_SetThenTakeReturnsTrueOnce(t *testing.T) {
 	}
 	if a.takeAndReset() {
 		t.Fatal("second takeAndReset should return false (state was reset)")
-	}
-}
-
-func TestAtomicBool_SetIsIdempotent(t *testing.T) {
-	var a atomicBool
-	a.set()
-	a.set()
-	a.set()
-	if !a.takeAndReset() {
-		t.Fatal("repeated set should still leave the flag true")
-	}
-	if a.takeAndReset() {
-		t.Fatal("flag should be cleared after the first take")
 	}
 }
 

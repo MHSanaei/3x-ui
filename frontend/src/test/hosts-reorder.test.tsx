@@ -6,6 +6,7 @@ import HostsPage from '@/pages/hosts/HostsPage';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 import { installPointerEvents, pointAt } from './pointer-events';
+import { withMatches } from './match-media';
 
 vi.mock('@/layouts/AppSidebar', () => ({ default: () => null }));
 vi.mock('@/pages/hosts/HostFormModal', () => ({ default: () => null }));
@@ -17,7 +18,7 @@ const initial = [
 ];
 
 function rowOrder() {
-  return [...document.querySelectorAll('tr[data-row-key]')].map((row) =>
+  return [...document.querySelectorAll('tr[data-row-key], .host-card[data-row-key]')].map((row) =>
     row.getAttribute('data-row-key'),
   );
 }
@@ -49,7 +50,10 @@ function drag(from: string, to: string, after = false, cancel = false) {
 }
 
 describe('Hosts page reordering', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
   beforeEach(() => {
     installPointerEvents();
     let stored = initial.map((h) => ({ ...h }));
@@ -107,15 +111,15 @@ describe('Hosts page reordering', () => {
     );
   });
 
-  it('persists a touch drag in the mobile RTL table', async () => {
+  it('persists a touch drag in the mobile RTL cards', async () => {
     const nativeMatchMedia = window.matchMedia;
-    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
-      ...nativeMatchMedia(query),
-      matches: query === '(max-width: 768px)',
-    }));
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+      withMatches(nativeMatchMedia(query), query === '(max-width: 768px)'),
+    );
     const { container } = await openHosts();
     container.dir = 'rtl';
-    pointAt(document.querySelector('tr[data-row-key="a"]'));
+    expect(document.querySelector('table')).toBeNull();
+    pointAt(document.querySelector('.host-card[data-row-key="a"]'));
     const event = { pointerId: 4, button: 0, pointerType: 'touch', clientX: 10, clientY: 32 };
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Drag to reorder Host B' }), {
       ...event,

@@ -3,7 +3,6 @@ package database
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -20,27 +19,11 @@ func BenchmarkSnapshotRevisionCatalogCounters(b *testing.B) {
 	}
 	for _, dialect := range []string{DialectSQLite, DialectPostgres} {
 		b.Run(dialect, func(b *testing.B) {
-			for _, mode := range []string{"scoped-baseline", "generic"} {
+			for _, mode := range []string{"scoped", "generic-baseline"} {
 				b.Run(mode, func(b *testing.B) {
 					db, _ := snapshotRevisionDDLDB(b, dialect)
-					if mode == "scoped-baseline" {
-						var definition string
-						query := "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'snapshot_revision_inbounds_update'"
-						drop := "DROP TRIGGER snapshot_revision_inbounds_update"
-						if dialect == DialectPostgres {
-							query = "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'snapshot_revision_inbounds' AND tgrelid = 'inbounds'::regclass"
-							drop = "DROP TRIGGER snapshot_revision_inbounds ON inbounds"
-						}
-						if err := db.Raw(query).Scan(&definition).Error; err != nil {
-							b.Fatal(err)
-						}
-						definition = strings.Replace(definition, "UPDATE ON", "UPDATE OF settings ON", 1)
-						if err := db.Exec(drop).Error; err != nil {
-							b.Fatal(err)
-						}
-						if err := db.Exec(definition).Error; err != nil {
-							b.Fatal(err)
-						}
+					if mode == "generic-baseline" {
+						replaceScopedInboundsTriggerWithGeneric(b, db, dialect)
 					}
 					for i := range 8 {
 						if err := db.Create(&model.Inbound{Tag: fmt.Sprintf("catalog-%d", i), Settings: string(settings)}).Error; err != nil {

@@ -26,17 +26,6 @@ export const TARGET_STRATEGY_OPTIONS = OutboundDomainStrategySchema.options.map(
   label: v,
 }));
 
-// canEnableMux mirrors the adapter's helper but lives here so the modal
-// can show/hide the Mux section without going through the adapter.
-export const MUX_PROTOCOLS = new Set<string>([
-  'vmess',
-  'vless',
-  'trojan',
-  'shadowsocks',
-  'http',
-  'socks',
-]);
-
 export const NETWORK_OPTIONS: { value: string; label: string }[] = [
   { value: 'tcp', label: 'RAW' },
   { value: 'kcp', label: 'mKCP' },

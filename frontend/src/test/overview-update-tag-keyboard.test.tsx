@@ -21,6 +21,8 @@ describe('OverviewActionBar official update notice', () => {
         panelVersion="v3.10.1"
         officialVersion="v3.10.2"
         officialUpdateAvailable
+        historyRange={2}
+        onHistoryRangeChange={() => undefined}
         onStopXray={noop}
         onRestartXray={noop}
         onOpenLogs={noop}

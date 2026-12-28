@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,7 +167,7 @@ func TestNewDeviceHandshakeForwarderAndIdentity(t *testing.T) {
 
 // TestBuildUAPIConfigHeaderProtectionAndContentPaddingLines is a cheap,
 // network-free companion to the real round-trip test below: confirms the 2
-// AWG 3.0 UAPI lines only appear when set, and that a malformed
+// AWG 3.0 UAPI lines carry what is set, and that a malformed
 // HeaderProtectionKey surfaces a clear, wrapped error instead of silently
 // producing a UAPI string amneziawg-go's own IpcSet would reject uselessly.
 func TestBuildUAPIConfigHeaderProtectionAndContentPaddingLines(t *testing.T) {
@@ -185,13 +186,9 @@ func TestBuildUAPIConfigHeaderProtectionAndContentPaddingLines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildUAPIConfig with empty options: %v", err)
 	}
-	// header_protection_key is the exception: an omitted line reads as
-	// "unchanged", so clearing the key has to be sent as the all-zero one.
+	// An omitted line reads as "unchanged", so clearing the key has to be sent as the all-zero one.
 	if !strings.Contains(conf, "header_protection_key="+strings.Repeat("0", 64)+"\n") {
 		t.Fatalf("an unset key must be emitted as the all-zero key, got:\n%s", conf)
-	}
-	if strings.Contains(conf, "content_padding_addition=") {
-		t.Fatalf("empty DeviceOptions must not emit AWG 3.0 lines, got:\n%s", conf)
 	}
 
 	key, err := wireguard.GenerateWireguardPSK()
@@ -685,5 +682,71 @@ func TestBuildUAPIConfigRefusesAStoredUnboundedPreamble(t *testing.T) {
 	inst := amneziawg.Instance{PrivateKey: priv, Obfuscation: amneziawg.Obfuscation31{Jc: 1 << 31, Jmin: 10, Jmax: 20}}
 	if _, err := buildUAPIConfig(inst, DeviceOptions{}); err == nil {
 		t.Fatal("a stored Jc of 2^31 reached the device")
+	}
+}
+
+// stateAfter applies each UAPI config to dev in turn and returns what the device then holds.
+// The netstack TUN brings the device up on its own, so the ephemeral listen_port is dropped.
+func stateAfter(t *testing.T, dev *Device, confs ...string) string {
+	t.Helper()
+	defer dev.Close()
+	for _, conf := range confs {
+		if err := dev.IpcSet(conf); err != nil {
+			t.Fatalf("IpcSet: %v", err)
+		}
+	}
+	state, err := dev.IpcGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := slices.DeleteFunc(strings.Split(state, "\n"), func(l string) bool {
+		return strings.HasPrefix(l, "listen_port=")
+	})
+	return strings.Join(lines, "\n")
+}
+
+// An edit reconfigures the running device in place, and amneziawg-go keeps whatever an absent
+// UAPI line names, so cleared H1-H4 kept the old headers while client configs carried 1-4.
+func TestBuildUAPIConfigClearedFieldsMatchAFreshDevice(t *testing.T) {
+	priv, pub, err := wireguard.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, peerPub, err := wireguard.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := amneziawg.Instance{
+		Id: 90, InterfaceName: "awgcleared", Listen: "127.0.0.1", PrivateKey: priv, PublicKey: pub,
+		Address: []string{"10.199.0.1/24"}, MTU: 1420,
+		Obfuscation: amneziawg.Obfuscation31{Jc: 4, Jmin: 40, Jmax: 70, S1: 20, S2: 30, S3: 20, S4: 20},
+		Peers:       []amneziawg.Peer{{Email: "c@example.com", PublicKey: peerPub, AllowedIPs: []string{"10.199.0.2/32"}}},
+	}
+	set := cleared
+	set.Obfuscation.H1, set.Obfuscation.H2, set.Obfuscation.H3, set.Obfuscation.H4 = "100-800", "900", "1000", "1100"
+	set.Obfuscation.I1, set.Obfuscation.I2, set.Obfuscation.I5 = "<r 32>", "<b 0xff00>", "<t>"
+	setOpts := DeviceOptions{
+		ContentPaddingAddition: "8-16", RekeyAfterTime: "110-140", RekeyTimeout: "5-7",
+		RejectAfterTime: "190-250", KeepaliveTimeout: "10-15", MaxHandshakeAttempts: "20-30",
+	}
+
+	render := func(inst amneziawg.Instance, opts DeviceOptions) string {
+		conf, err := buildUAPIConfig(inst, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conf
+	}
+	newDev := func() *Device {
+		dev, err := newUnconfiguredDevice(cleared, DeviceOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dev
+	}
+	edited := stateAfter(t, newDev(), render(set, setOpts), render(cleared, DeviceOptions{}))
+	fresh := stateAfter(t, newDev(), render(cleared, DeviceOptions{}))
+	if edited != fresh {
+		t.Fatalf("clearing the fields in place left the device at\n%s\nwhile a fresh device holds\n%s", edited, fresh)
 	}
 }

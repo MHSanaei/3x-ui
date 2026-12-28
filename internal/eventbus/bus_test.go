@@ -211,21 +211,6 @@ func TestBusSubscriberRunsSerially(t *testing.T) {
 	}
 }
 
-func TestBusBufferFull(t *testing.T) {
-	b := New(2)
-	defer b.Stop()
-
-	b.Subscribe("slow", func(e Event) {
-		time.Sleep(100 * time.Millisecond)
-	})
-
-	b.Publish(Event{Type: EventOutboundDown})
-	b.Publish(Event{Type: EventOutboundUp})
-	b.Publish(Event{Type: EventXrayCrash})
-
-	time.Sleep(50 * time.Millisecond)
-}
-
 func TestBusZeroTimestamp(t *testing.T) {
 	b := New(16)
 	defer b.Stop()

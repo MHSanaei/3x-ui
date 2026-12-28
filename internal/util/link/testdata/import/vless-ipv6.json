@@ -1,0 +1,23 @@
+{
+  "link": "vless://22222222-3333-4444-9555-666666666666@[2001:db8::1]:443?type=tcp&security=none#v6",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "v6",
+    "settings": {
+      "address": "2001:db8::1",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      }
+    }
+  }
+}

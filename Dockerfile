@@ -1,7 +1,7 @@
 # ========================================================
 # Stage: Frontend (Vite)
 # ========================================================
-FROM --platform=linux/amd64 node:26-alpine AS frontend
+FROM --platform=$BUILDPLATFORM node:26-alpine AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -12,8 +12,11 @@ RUN npm run build
 # ========================================================
 # Stage: Builder
 # ========================================================
-FROM --platform=linux/amd64 golang:1.27-alpine AS builder
+FROM golang:1.27-alpine AS builder
 WORKDIR /app
+ARG TARGETARCH
+ARG TARGETVARIANT
+
 RUN apk --no-cache --update add \
   build-base \
   gcc \
@@ -24,16 +27,14 @@ COPY . .
 COPY --from=frontend /src/internal/web/dist ./internal/web/dist
 
 ENV CGO_ENABLED=1
-ENV GOOS=linux
-ENV GOARCH=amd64
 ENV CGO_CFLAGS="-D_LARGEFILE64_SOURCE"
-RUN go build -ldflags "-w -s" -o build/x-ui main.go
-RUN ./DockerInit.sh
+RUN go build -ldflags "-w -s" -o build/x-ui .
+RUN ./DockerInit.sh "$TARGETARCH" "$TARGETVARIANT"
 
 # ========================================================
 # Stage: Final Image of 3x-ui
 # ========================================================
-FROM --platform=linux/amd64 alpine
+FROM alpine
 ENV TZ=Asia/Tehran
 WORKDIR /app
 
@@ -68,7 +69,7 @@ ENV XUI_MAIN_FOLDER="/app"
 ENV XUI_ENABLE_FAIL2BAN="true"
 ENV XUI_DB_TYPE=""
 ENV XUI_DB_DSN=""
-EXPOSE 2053 2096
+EXPOSE 2053
 VOLUME [ "/etc/x-ui" ]
 CMD [ "./x-ui" ]
 ENTRYPOINT [ "/app/DockerEntrypoint.sh" ]

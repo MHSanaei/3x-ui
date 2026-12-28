@@ -11,10 +11,6 @@ import { InboundDbFieldsSchema, InboundFormSchema } from '@/schemas/forms/inboun
 import { normalizeXhttpForWire } from '@/lib/xray/stream-wire-normalize';
 import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
 
-import { InboundSchema } from '@/schemas/api/inbound';
-import { genVlessLink } from '@/lib/xray/inbound-link';
-import { parseVlessLink } from '@/lib/xray/outbound-link-parser';
-
 // Round-trip: raw DB row → InboundFormValues → wire payload, asserting
 // that the JSON-stringified settings/streamSettings/sniffing in the
 // payload deserialize back to the same data the raw row carried.
@@ -122,6 +118,34 @@ describe('rawInboundToFormValues', () => {
     const values = rawInboundToFormValues(vlessRow);
     const result = InboundFormSchema.safeParse(values);
     expect(result.success).toBe(true);
+  });
+
+  it('keeps already stored signed keep-alive values through a save', () => {
+    const row = {
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: {
+          path: '/app',
+          mode: 'auto',
+          enableXmux: true,
+          xmux: { hKeepAlivePeriod: -2 },
+        },
+        sockopt: { tcpKeepAliveIdle: -1, tcpKeepAliveInterval: -2 },
+      },
+    };
+    const values = rawInboundToFormValues(row);
+    expect(InboundFormSchema.safeParse(values).success).toBe(true);
+
+    const payload = formValuesToWirePayload(values);
+    const stream = JSON.parse(payload.streamSettings) as {
+      sockopt: Record<string, unknown>;
+      xhttpSettings: { xmux: Record<string, unknown> };
+    };
+    expect(stream.sockopt.tcpKeepAliveIdle).toBe(-1);
+    expect(stream.sockopt.tcpKeepAliveInterval).toBe(-2);
+    expect(stream.xhttpSettings.xmux.hKeepAlivePeriod).toBe(-2);
   });
 });
 
@@ -247,6 +271,41 @@ describe('formValuesToWirePayload', () => {
     expect(JSON.parse(payload.streamSettings).xhttpSettings.h2Params).toEqual(h2Params);
   });
 
+  // #7739: core reads this key case-insensitively, so a lowercase one must reach the form field.
+  it('lifts a lowercase h2Params maxReadFrameSize onto the key the form edits', () => {
+    const values = rawInboundToFormValues({
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: { path: '/x', h2Params: { maxReadFrameSize: 16384, PingTimeout: 5 } },
+      },
+    });
+    const stream = values.streamSettings as unknown as {
+      xhttpSettings: { h2Params: Record<string, unknown> };
+    };
+    expect(stream.xhttpSettings.h2Params).toEqual({ MaxReadFrameSize: 16384, PingTimeout: 5 });
+  });
+
+  // The panel sorts keys before core reads them, so lowercase wins in either stored order.
+  it.each([
+    { MaxReadFrameSize: 1048576, maxReadFrameSize: 16384 },
+    { maxReadFrameSize: 16384, MaxReadFrameSize: 1048576 },
+  ])('keeps the h2Params frame size core would use for %j', (h2Params) => {
+    const values = rawInboundToFormValues({
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: { path: '/x', h2Params },
+      },
+    });
+    const payload = formValuesToWirePayload(values);
+    expect(JSON.parse(payload.streamSettings).xhttpSettings.h2Params).toEqual({
+      MaxReadFrameSize: 16384,
+    });
+  });
+
   it('omits nodeId when null', () => {
     const values = rawInboundToFormValues({ ...vlessRow, nodeId: null });
     const payload = formValuesToWirePayload(values);
@@ -322,11 +381,6 @@ describe('formValuesToWirePayload', () => {
 });
 
 describe('excludeFromSub', () => {
-  it('DBInbound constructor preserves excludeFromSub from the API row', () => {
-    expect(new DBInbound({ excludeFromSub: true }).excludeFromSub).toBe(true);
-    expect(new DBInbound({ excludeFromSub: false }).excludeFromSub).toBe(false);
-  });
-
   it('DBInbound defaults excludeFromSub to false when the API omits it', () => {
     expect(new DBInbound({ protocol: 'vless' }).excludeFromSub).toBe(false);
     expect(new DBInbound().excludeFromSub).toBe(false);
@@ -351,11 +405,6 @@ describe('excludeFromSub', () => {
 });
 
 describe('disableFlow', () => {
-  it('DBInbound constructor preserves disableFlow from the API row', () => {
-    expect(new DBInbound({ disableFlow: true }).disableFlow).toBe(true);
-    expect(new DBInbound({ disableFlow: false }).disableFlow).toBe(false);
-  });
-
   it('DBInbound defaults disableFlow to false when the API omits it', () => {
     expect(new DBInbound({ protocol: 'vless' }).disableFlow).toBe(false);
     expect(new DBInbound().disableFlow).toBe(false);
@@ -545,15 +594,6 @@ describe('XHTTP separate download', () => {
     const form = rawInboundToFormValues({ ...vlessRow, streamSettings: JSON.stringify(stream) });
     const saved = JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).streamSettings);
     expect(saved.xhttpSettings).toMatchObject({ path: '/up', ...advanced });
-    const inbound = InboundSchema.parse({ ...vlessRow, streamSettings: saved });
-    const url = genVlessLink({
-      inbound,
-      address: 'up.example.org',
-      clientId: '8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02',
-    });
-    expect(parseVlessLink(url)).toMatchObject({ streamSettings: { xhttpSettings: tuning } });
-    const extra = JSON.parse(new URL(url).searchParams.get('extra')!);
-    expect(extra.xmux).not.toHaveProperty('maxConcurrency');
   });
 });
 

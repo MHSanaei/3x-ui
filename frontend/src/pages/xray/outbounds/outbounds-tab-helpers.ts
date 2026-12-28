@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 
+import { flatServerSettings } from '@/lib/xray/flat-server';
 import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { isUdpOutbound } from '@/hooks/useXraySetting';
 import type {
@@ -26,25 +27,16 @@ export function originalOutboundIndex(rows: OutboundRow[], positionalIndex: numb
 export function outboundAddresses(o: OutboundRow): string[] {
   const settings = o.settings as Record<string, unknown> | undefined;
   switch (true) {
-    case isOutboundProtocol(o, Protocols.VMess): {
-      const serverObj = settings?.vnext as Array<{ address: string; port: number }> | undefined;
-      return serverObj ? serverObj.map((s) => `${s.address}:${s.port}`) : [];
-    }
+    case isOutboundProtocol(o, Protocols.VMess):
     case isOutboundProtocol(o, Protocols.VLESS):
-    case isOutboundProtocol(o, Protocols.Hysteria):
-    case isOutboundProtocol(o, Protocols.Masque): {
-      // A vless row carries either shape, and the probe reads both.
-      const vnext = settings?.vnext as Array<{ address?: string; port?: number }> | undefined;
-      const addr = vnext?.[0]?.address || (settings?.address as string | undefined);
-      const port = vnext?.[0]?.port || (settings?.port as string | number | undefined);
-      return addr || port ? [`${addr || ''}:${port || ''}`] : [];
-    }
     case isOutboundProtocol(o, Protocols.HTTP):
     case isOutboundProtocol(o, Protocols.Socks):
     case isOutboundProtocol(o, Protocols.Shadowsocks):
-    case isOutboundProtocol(o, Protocols.Trojan): {
-      const serverObj = settings?.servers as Array<{ address: string; port: number }> | undefined;
-      return serverObj ? serverObj.map((s) => `${s.address}:${s.port}`) : [];
+    case isOutboundProtocol(o, Protocols.Trojan):
+    case isOutboundProtocol(o, Protocols.Hysteria):
+    case isOutboundProtocol(o, Protocols.Masque): {
+      const { address, port } = flatServerSettings(settings ?? {});
+      return address || port ? [`${address || ''}:${port || ''}`] : [];
     }
     case isOutboundProtocol(o, Protocols.DNS): {
       const addr = (settings?.rewriteAddress as string) || (settings?.address as string) || '';
@@ -115,16 +107,10 @@ export function countryName(country?: string, locale?: string): string {
   }
 }
 
-export function isTesting<K extends string | number>(
-  states: Record<K, OutboundTestState>,
-  idx: K,
-): boolean {
-  return !!states?.[idx]?.testing;
+export function isTesting(states: Record<string, OutboundTestState>, testKey: string): boolean {
+  return !!states?.[testKey]?.testing;
 }
 
-export function testResult<K extends string | number>(
-  states: Record<K, OutboundTestState>,
-  idx: K,
-) {
-  return states?.[idx]?.result || null;
+export function testResult(states: Record<string, OutboundTestState>, testKey: string) {
+  return states?.[testKey]?.result || null;
 }

@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 func newNodeCredentialTestEngine(t *testing.T) *gin.Engine {
@@ -110,6 +113,148 @@ func TestNodeControllerProbeReportsHeartbeatPersistenceFailure(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), errInjected.Error()) {
 		t.Fatalf("probe response omitted persistence error: %s", w.Body.String())
+	}
+}
+
+func TestNodeControllerProbeRejectsStaleOrDeletedBindingAndAllowsDisabled(t *testing.T) {
+	t.Run("disabled_node_manual_probe_succeeds", func(t *testing.T) {
+		engine := newNodeCredentialTestEngine(t)
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"cpu":1,"mem":{"current":1,"total":2},"xray":{"version":"1","state":"running"},"panelVersion":"v3.6.0","panelGuid":"disabled-guid","uptime":7,"netIO":{"up":3,"down":4}}}`))
+		}))
+		defer remote.Close()
+		host, portString, err := net.SplitHostPort(strings.TrimPrefix(remote.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(portString)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node := &model.Node{Name: "disabled-probe", Scheme: "http", Address: host, Port: port, BasePath: "/", Enable: false, AllowPrivateAddress: true}
+		if err := database.GetDB().Create(node).Error; err != nil {
+			t.Fatal(err)
+		}
+		// Node.Enable has GORM default:true; disable explicitly after Create.
+		if err := database.GetDB().Model(&model.Node{}).Where("id = ?", node.Id).Update("enable", false).Error; err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/panel/api/nodes/probe/"+strconv.Itoa(node.Id), nil))
+		if !strings.Contains(w.Body.String(), `"success":true`) {
+			t.Fatalf("disabled node manual probe failed: %s", w.Body.String())
+		}
+		var got model.Node
+		if err := database.GetDB().Take(&got, node.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != "online" || got.Guid != "disabled-guid" || got.UptimeSecs != 7 || got.Enable {
+			t.Fatalf("unexpected disabled node state after probe: %+v", got)
+		}
+	})
+
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, db *gorm.DB, node *model.Node)
+		verify func(t *testing.T, db *gorm.DB, node *model.Node)
+	}{
+		{
+			name: "concurrent_edit",
+			mutate: func(t *testing.T, db *gorm.DB, node *model.Node) {
+				if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("address", "192.0.2.77").Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+			verify: func(t *testing.T, db *gorm.DB, node *model.Node) {
+				var got model.Node
+				if err := db.Take(&got, node.Id).Error; err != nil {
+					t.Fatal(err)
+				}
+				if got.Address != "192.0.2.77" || got.Guid == "stale-guid" {
+					t.Fatalf("edited node overwritten by stale manual probe: %+v", got)
+				}
+			},
+		},
+		{
+			name: "concurrent_delete",
+			mutate: func(t *testing.T, db *gorm.DB, node *model.Node) {
+				if err := db.Where("id = ?", node.Id).Delete(&model.Node{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+			verify: func(t *testing.T, db *gorm.DB, node *model.Node) {
+				var count int64
+				if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Count(&count).Error; err != nil || count != 0 {
+					t.Fatalf("deleted node count=%d err=%v", count, err)
+				}
+			},
+		},
+		{
+			name: "concurrent_newer_heartbeat",
+			mutate: func(t *testing.T, db *gorm.DB, node *model.Node) {
+				if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
+					"last_heartbeat": time.Now().Unix() + 60, "guid": "newer-guid", "uptime_secs": uint64(999),
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+			verify: func(t *testing.T, db *gorm.DB, node *model.Node) {
+				var got model.Node
+				if err := db.Take(&got, node.Id).Error; err != nil {
+					t.Fatal(err)
+				}
+				if got.Guid != "newer-guid" || got.UptimeSecs != 999 {
+					t.Fatalf("newer heartbeat overwritten by stale manual probe: %+v", got)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newNodeCredentialTestEngine(t)
+			inFlight, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(inFlight)
+				<-release
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"success":true,"obj":{"cpu":1,"mem":{"current":1,"total":2},"xray":{"version":"1","state":"running"},"panelVersion":"v3.6.0","panelGuid":"stale-guid","uptime":7,"netIO":{"up":3,"down":4}}}`))
+			}))
+			defer func() {
+				unblock()
+				remote.Close()
+			}()
+			host, portString, err := net.SplitHostPort(strings.TrimPrefix(remote.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := strconv.Atoi(portString)
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := &model.Node{Name: tc.name, Scheme: "http", Address: host, Port: port, BasePath: "/", Enable: true, AllowPrivateAddress: true}
+			if err := database.GetDB().Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			w := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/panel/api/nodes/probe/"+strconv.Itoa(node.Id), nil))
+			}()
+			<-inFlight
+			tc.mutate(t, database.GetDB(), node)
+			unblock()
+			<-done
+
+			if !strings.Contains(w.Body.String(), `"success":false`) || !strings.Contains(w.Body.String(), service.ErrStaleNodeHeartbeat.Error()) {
+				t.Fatalf("stale manual probe did not fail truthfully: %s", w.Body.String())
+			}
+			tc.verify(t, database.GetDB(), node)
+		})
 	}
 }
 

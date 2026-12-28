@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/proxyman/command"
+	statsService "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -100,14 +101,15 @@ func checkCommittedLocalDepletion(t *testing.T, restart bool) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	useFreeXrayAPIPort(t)
-	before := startFakeCore(t)
-	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", before.GetAPIPort()))
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	applied := make(chan bool, 4)
 	core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		if _, ok := req.(*statsService.SysStatsRequest); ok {
+			return &statsService.SysStatsResponse{}, nil
+		}
 		op, ok := req.(*command.AlterInboundRequest)
 		if !ok || op.Tag != inbound.Tag {
 			return nil, fmt.Errorf("unexpected gRPC request %T", req)
@@ -116,8 +118,12 @@ func checkCommittedLocalDepletion(t *testing.T, restart bool) {
 		return &command.AlterInboundResponse{}, nil
 	}))
 	command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+	statsService.RegisterStatsServiceServer(core, statsService.UnimplementedStatsServiceServer{})
 	go func() { _ = core.Serve(listener) }()
 	t.Cleanup(core.Stop)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+	useFreeXrayAPIPort(t)
+	before := startFakeCore(t)
 	oldManager := panelruntime.GetManager()
 	panelruntime.SetManager(panelruntime.NewManager(panelruntime.LocalDeps{APIPort: before.GetAPIPort}))
 	t.Cleanup(func() { panelruntime.SetManager(oldManager) })

@@ -169,6 +169,30 @@ func TestPipeBothWaysClosesWhenBothSidesFinish(t *testing.T) {
 	}
 }
 
+func TestPipeBothWaysHardErrorWakesSilentRead(t *testing.T) {
+	client, a := tcpPair(t)
+	b, server := tcpPair(t)
+	done := make(chan struct{})
+	go func() { defer close(done); pipeBothWays(a, b) }()
+	if _, err := client.Write([]byte("ready")); err != nil {
+		t.Fatal(err)
+	}
+	_ = server.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var marker [5]byte
+	if _, err := io.ReadFull(server, marker[:]); err != nil {
+		t.Fatal(err)
+	}
+	_ = server.SetReadDeadline(time.Time{})
+	_ = a.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		_ = b.Close()
+		<-done
+		t.Fatal("hard copy error left the other direction waiting for a silent peer")
+	}
+}
+
 // liveUDPSession returns a session whose udpConn is connected to the returned
 // peer, so a test can hand receive() one exact reply datagram.
 func liveUDPSession(t *testing.T) (*socks5UDPSession, *net.UDPConn) {

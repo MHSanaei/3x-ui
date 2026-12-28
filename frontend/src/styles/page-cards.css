@@ -1,11 +1,4 @@
-.index-page .ant-card,
-.clients-page .ant-card,
-.inbounds-page .ant-card,
-.xray-page .ant-card,
-.settings-page .ant-card,
-.nodes-page .ant-card,
-.groups-page .ant-card,
-.api-docs-page .ant-card {
+.content-shell .ant-card {
   border-radius: 12px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   transition:
@@ -14,121 +7,100 @@
     border-color 0.2s ease;
 }
 
-.index-page.is-dark .ant-card,
-.clients-page.is-dark .ant-card,
-.inbounds-page.is-dark .ant-card,
-.xray-page.is-dark .ant-card,
-.settings-page.is-dark .ant-card,
-.nodes-page.is-dark .ant-card,
-.groups-page.is-dark .ant-card,
-.api-docs-page.is-dark .ant-card {
+.is-dark .content-shell .ant-card {
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.4),
     inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }
 
-.index-page.is-dark.is-ultra .ant-card,
-.clients-page.is-dark.is-ultra .ant-card,
-.inbounds-page.is-dark.is-ultra .ant-card,
-.xray-page.is-dark.is-ultra .ant-card,
-.settings-page.is-dark.is-ultra .ant-card,
-.nodes-page.is-dark.is-ultra .ant-card,
-.groups-page.is-dark.is-ultra .ant-card,
-.api-docs-page.is-dark.is-ultra .ant-card {
+.is-dark.is-ultra .content-shell .ant-card {
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.6),
     inset 0 1px 0 rgba(255, 255, 255, 0.025);
 }
 
-.index-page .ant-card.ant-card-hoverable:hover,
-.clients-page .ant-card.ant-card-hoverable:hover,
-.inbounds-page .ant-card.ant-card-hoverable:hover,
-.xray-page .ant-card.ant-card-hoverable:hover,
-.settings-page .ant-card.ant-card-hoverable:hover,
-.nodes-page .ant-card.ant-card-hoverable:hover,
-.groups-page .ant-card.ant-card-hoverable:hover,
-.api-docs-page .ant-card.ant-card-hoverable:hover {
+/* antd's hoverable card also asks for a pointer cursor; these cards are not links. */
+.content-shell .ant-card.ant-card-hoverable:hover {
   cursor: default;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
 }
 
-.index-page.is-dark .ant-card.ant-card-hoverable:hover,
-.clients-page.is-dark .ant-card.ant-card-hoverable:hover,
-.inbounds-page.is-dark .ant-card.ant-card-hoverable:hover,
-.xray-page.is-dark .ant-card.ant-card-hoverable:hover,
-.settings-page.is-dark .ant-card.ant-card-hoverable:hover,
-.nodes-page.is-dark .ant-card.ant-card-hoverable:hover,
-.groups-page.is-dark .ant-card.ant-card-hoverable:hover,
-.api-docs-page.is-dark .ant-card.ant-card-hoverable:hover {
+.is-dark .content-shell .ant-card.ant-card-hoverable:hover {
   box-shadow:
     0 8px 24px rgba(0, 0, 0, 0.5),
     inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
-.index-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover,
-.clients-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover,
-.inbounds-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover,
-.xray-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover,
-.settings-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover,
-.nodes-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover,
-.groups-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover,
-.api-docs-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover {
+.is-dark.is-ultra .content-shell .ant-card.ant-card-hoverable:hover {
   box-shadow:
     0 8px 24px rgba(0, 0, 0, 0.75),
     inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }
 
-.index-page .ant-card .ant-card-actions,
-.clients-page .ant-card .ant-card-actions,
-.inbounds-page .ant-card .ant-card-actions,
-.xray-page .ant-card .ant-card-actions,
-.settings-page .ant-card .ant-card-actions,
-.nodes-page .ant-card .ant-card-actions,
-.groups-page .ant-card .ant-card-actions,
-.api-docs-page .ant-card .ant-card-actions {
+.content-shell .ant-card .ant-card-actions {
   background: transparent;
 }
 
-/* Hosts page shares the same card styling + hover shadows (without the default
-   antd hoverable pointer/blur), matching Clients/Inbounds/etc. */
-.hosts-page .ant-card {
-  border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.25s ease,
-    border-color 0.2s ease;
+/* Card-list classes shared by the list pages. Lazily loaded page stylesheets stay in
+   the document, so they restyle these only under a page-owned ancestor. */
+.card-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 0;
 }
 
-.hosts-page.is-dark .ant-card {
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.4),
-    inset 0 1px 0 rgba(255, 255, 255, 0.03);
+@media (min-width: 769px) and (max-width: 920px) {
+  .card-toolbar {
+    gap: 6px;
+  }
 }
 
-.hosts-page.is-dark.is-ultra .ant-card {
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.6),
-    inset 0 1px 0 rgba(255, 255, 255, 0.025);
+.card-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 8px;
 }
 
-.hosts-page .ant-card.ant-card-hoverable:hover {
-  cursor: default;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+.bulk-count {
+  font-size: 12px;
+  background: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
+  color: var(--ant-color-primary);
+  padding: 1px 8px;
+  border-radius: 10px;
 }
 
-.hosts-page.is-dark .ant-card.ant-card-hoverable:hover {
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.hosts-page.is-dark.is-ultra .ant-card.ant-card-hoverable:hover {
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.75),
-    inset 0 1px 0 rgba(255, 255, 255, 0.03);
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
-.hosts-page .ant-card .ant-card-actions {
-  background: transparent;
+.row-action-trigger {
+  cursor: pointer;
+}
+
+.tag-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-empty {
+  text-align: center;
+  color: var(--ant-color-text-secondary);
+  padding: 24px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
 }

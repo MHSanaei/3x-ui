@@ -1,0 +1,22 @@
+{
+  "link": "vmess://eyJ2IjoiMiIsInBzIjoidm0tbm9wb3J0IiwiaWQiOiIyMjIyMjIyMi0zMzMzLTQ0NDQtOTU1NS02NjY2NjY2NjY2NjYiLCJhZGQiOiJleGFtcGxlLmNvbSIsIm5ldCI6InRjcCJ9",
+  "outbound": {
+    "protocol": "vmess",
+    "tag": "vm-noport",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "security": "auto"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      }
+    }
+  }
+}

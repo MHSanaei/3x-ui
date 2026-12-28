@@ -25,6 +25,8 @@ function renderBar(
       panelVersion="v3.10.1"
       officialVersion="v3.10.1"
       officialUpdateAvailable={false}
+      historyRange={2}
+      onHistoryRangeChange={() => undefined}
       onStopXray={onStopXray}
       onRestartXray={onRestartXray}
       onOpenLogs={noop}

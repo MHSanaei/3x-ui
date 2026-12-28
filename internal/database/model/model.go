@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -53,7 +54,7 @@ type User struct {
 type Inbound struct {
 	SnapshotRevision     string               `json:"-" gorm:"->;not null;default:''"`
 	Id                   int                  `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`                                                                                                     // Unique identifier
-	UserId               int                  `json:"-"`                                                                                                                                                            // Associated user ID
+	UserId               int                  `json:"-" gorm:"index:idx_inbounds_user_id"`                                                                                                                          // Associated user ID
 	Up                   int64                `json:"up" form:"up"`                                                                                                                                                 // Upload traffic in bytes
 	Down                 int64                `json:"down" form:"down"`                                                                                                                                             // Download traffic in bytes
 	Total                int64                `json:"total" form:"total"`                                                                                                                                           // Total traffic limit in bytes
@@ -245,6 +246,18 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NormalizeInboundWireJSON applies the same raw JSON field semantics as a
+// marshaled and decoded Inbound, keeping number tokens and object order intact.
+func NormalizeInboundWireJSON(value string) string {
+	if value == "" {
+		return ""
+	}
+	// jsonStringFieldToRaw always returns valid JSON. Marshal applies the
+	// same compaction and HTML escaping as Inbound.MarshalJSON.
+	raw, _ := json.Marshal(jsonStringFieldToRaw(value))
+	return jsonStringFieldFromRaw(raw)
+}
+
 func jsonStringFieldToRaw(s string) json.RawMessage {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -411,6 +424,14 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 			settings = stripped
 		}
 	case VLESS:
+		// Sanitize testseed before StripVlessInboundEncryption so duplicate keys
+		// resolve in original document order rather than map-sorted order.
+		if sanitized, ok := SanitizeVlessInboundTestseed(settings); ok {
+			if i.Tag != "" {
+				logger.Warningf("Inbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", i.Tag)
+			}
+			settings = sanitized
+		}
 		if stripped, ok := StripVlessInboundEncryption(settings); ok {
 			settings = stripped
 		}
@@ -618,6 +639,19 @@ func StripVlessInboundEncryption(settings string) (string, bool) {
 		return settings, false
 	}
 	return string(out), true
+}
+
+// SanitizeVlessInboundTestseed strips invalid VLESS testseed entries from
+// legacy or hand-edited settings so Xray-core falls back to safe defaults (#7693).
+func SanitizeVlessInboundTestseed(settings string) (string, bool) {
+	if settings == "" {
+		return settings, false
+	}
+	sanitized, changed := xray.SanitizeVLESSInboundTestseed([]byte(settings))
+	if !changed {
+		return settings, false
+	}
+	return string(sanitized), true
 }
 
 // ReplaceRemovedShadowsocksCipher maps ciphers that xray-core v26.7.11
@@ -922,10 +956,11 @@ type Node struct {
 	MemPct        float64 `json:"memPct" example:"45.1"`
 	UptimeSecs    uint64  `json:"uptimeSecs" example:"86400"`
 	// Nil on legacy rows and responses: zero remains a valid measured value.
-	UnavailableMetrics []string `json:"unavailableMetrics,omitempty" gorm:"serializer:json;column:unavailable_metrics"`
-	NetUp              uint64   `json:"netUp" gorm:"column:net_up" example:"1048576"`
-	NetDown            uint64   `json:"netDown" gorm:"column:net_down" example:"2097152"`
-	LastError          string   `json:"lastError"`
+	UnavailableMetrics []string       `json:"unavailableMetrics,omitempty" gorm:"serializer:json;column:unavailable_metrics"`
+	Telemetry          *NodeTelemetry `json:"telemetry,omitempty" gorm:"serializer:json;type:text"`
+	NetUp              uint64         `json:"netUp" gorm:"column:net_up" example:"1048576"`
+	NetDown            uint64         `json:"netDown" gorm:"column:net_down" example:"2097152"`
+	LastError          string         `json:"lastError"`
 
 	// XrayState and XrayError are captured from the remote node's /panel/api/server/status
 	// during heartbeats. They let the central panel distinguish "panel API reachable"
@@ -935,6 +970,12 @@ type Node struct {
 
 	ConfigDirty   bool  `json:"configDirty" gorm:"default:false"`
 	ConfigDirtyAt int64 `json:"configDirtyAt"`
+
+	// SharedRouting is the operator's choice; RoutingHash is what the node last
+	// confirmed it holds, and RoutingError why the last delivery was refused.
+	SharedRouting bool   `json:"sharedRouting" gorm:"column:shared_routing;default:false"`
+	RoutingHash   string `json:"routingHash" gorm:"column:routing_hash"`
+	RoutingError  string `json:"routingError" gorm:"column:routing_error"`
 
 	// InboundsAdoptedAt is the clean sync that imported the node's inbounds; a
 	// save that grows the selection zeroes it so reconcile waits before sweeping.
@@ -946,10 +987,11 @@ type Node struct {
 	ClientCount  int `json:"clientCount" gorm:"-" example:"27"`
 	OnlineCount  int `json:"onlineCount" gorm:"-" example:"3"`
 	// OnlineTotalCount also counts clients on inbounds this panel does not sync.
-	OnlineTotalCount int `json:"onlineTotalCount" gorm:"-" example:"7"`
-	ActiveCount      int `json:"activeCount" gorm:"-" example:"23"`
-	DisabledCount    int `json:"disabledCount" gorm:"-" example:"3"`
-	DepletedCount    int `json:"depletedCount" gorm:"-" example:"1"`
+	OnlineTotalCount  int                         `json:"onlineTotalCount" gorm:"-" example:"7"`
+	OnlineObservation *xray.NodeOnlineObservation `json:"-" gorm:"-"`
+	ActiveCount       int                         `json:"activeCount" gorm:"-" example:"23"`
+	DisabledCount     int                         `json:"disabledCount" gorm:"-" example:"3"`
+	DepletedCount     int                         `json:"depletedCount" gorm:"-" example:"1"`
 
 	// ParentGuid + Transitive are set only when a node is surfaced as part of a
 	// node tree (#4983): direct nodes carry the master panel's own GUID, a
@@ -980,8 +1022,11 @@ type NodeSummary struct {
 	PanelVersion  string `json:"panelVersion"`
 	XrayVersion   string `json:"xrayVersion"`
 	// XrayState/XrayError forwarded so masters can surface xray failure on transitive sub-nodes too.
-	XrayState string `json:"xrayState"`
-	XrayError string `json:"xrayError,omitempty"`
+	XrayState string         `json:"xrayState"`
+	XrayError string         `json:"xrayError,omitempty"`
+	Enabled   *bool          `json:"enabled,omitempty"`
+	BasePath  string         `json:"basePath,omitempty"`
+	Telemetry *NodeTelemetry `json:"telemetry,omitempty"`
 }
 
 type ClientReverse struct {
@@ -1082,6 +1127,10 @@ type ClientRecord struct {
 	SyncOrphanedAt int64 `json:"-" gorm:"column:sync_orphaned_at;default:0"`
 	// The node whose merge orphaned the record: only that node may take it back.
 	SyncOrphanedBy int `json:"-" gorm:"column:sync_orphaned_by;default:0"`
+	// Receiver-side upstream ownership provenance for conditional replica retirement.
+	// Empty on all historical pre-upgrade rows and never backfilled by assumption.
+	ReplicaOwnerGuid  string `json:"-" gorm:"column:replica_owner_guid;not null;default:'';index:idx_clients_replica_owner"`
+	ReplicaProvenance string `json:"-" gorm:"column:replica_provenance;not null;default:''"`
 }
 
 func (ClientRecord) TableName() string { return "clients" }
@@ -1147,6 +1196,11 @@ type HostGroupClientGroup struct {
 
 func (HostGroupClientGroup) TableName() string { return "host_group_client_groups" }
 
+// ReverseJSON returns the reverse column encoded as raw JSON (or null).
+func (r ClientRecord) ReverseJSON() json.RawMessage {
+	return jsonStringFieldToRaw(r.Reverse)
+}
+
 // MarshalJSON emits the reverse column as a nested JSON object rather than an
 // escaped JSON-text string, matching the same convention Inbound uses for its
 // JSON-text columns. Empty storage renders as null.
@@ -1183,17 +1237,19 @@ type ClientInbound struct {
 	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index"`
 	FlowOverride string `json:"flowOverride" gorm:"column:flow_override"`
 	CreatedAt    int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
+	// Incarnation identifies a local membership across ordinary edits.
+	Incarnation string `json:"-" gorm:"->;not null;default:''"`
 }
 
 func (ClientInbound) TableName() string { return "client_inbounds" }
 
 type ClientHwid struct {
 	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	SubID       string `json:"subId" gorm:"column:sub_id;not null;index;uniqueIndex:idx_client_hwids_sub_hash,priority:1"`
+	SubID       string `json:"subId" gorm:"column:sub_id;not null;uniqueIndex:idx_client_hwids_sub_hash,priority:1"`
 	HwidHash    string `json:"-" gorm:"column:hwid_hash;size:64;not null;uniqueIndex:idx_client_hwids_sub_hash,priority:2"`
 	Blocked     bool   `json:"blocked" gorm:"not null;default:false"`
 	FirstSeen   int64  `json:"firstSeen" gorm:"column:first_seen;not null"`
-	LastSeen    int64  `json:"lastSeen" gorm:"column:last_seen;not null;index"`
+	LastSeen    int64  `json:"lastSeen" gorm:"column:last_seen;not null"`
 	UserAgent   string `json:"userAgent" gorm:"column:user_agent"`
 	DeviceOS    string `json:"deviceOs" gorm:"column:device_os"`
 	OsVersion   string `json:"osVersion" gorm:"column:os_version"`
@@ -1630,12 +1686,23 @@ type SubBalancer struct {
 	// inboundId -> leastLoad weight; absent entries mean 1.0. Only meaningful
 	// with Strategy "leastLoad" — xray ignores costs on every other strategy.
 	MemberWeights map[int]float64 `json:"memberWeights,omitempty" form:"memberWeights" gorm:"serializer:json;column:member_weights"`
-	SortOrder     int             `json:"sortOrder" form:"sortOrder" gorm:"column:sort_order" validate:"omitempty,gte=1" example:"1"`
+	// Per-balancer probe override for leastPing/leastLoad; nil uses the panel
+	// subJsonObservatory setting, and an empty member keeps the panel value.
+	Observatory *SubBalancerObservatory `json:"observatory,omitempty" form:"observatory" gorm:"serializer:json;column:observatory" validate:"omitempty" example:"{\"destination\":\"https://www.gstatic.com/generate_204\",\"interval\":\"2m\",\"sampling\":3}"`
+	SortOrder   int                     `json:"sortOrder" form:"sortOrder" gorm:"column:sort_order" validate:"omitempty,gte=1" example:"1"`
 	// No gorm default:true — a bool default makes an explicit false at insert
 	// collapse back to the column default (zero value is skipped).
 	Enabled   bool  `json:"enabled" form:"enabled" example:"true"`
 	CreatedAt int64 `json:"createdAt" gorm:"autoCreateTime:milli" example:"1710000000000"`
 	UpdatedAt int64 `json:"updatedAt" gorm:"autoUpdateTime:milli" example:"1710000000000"`
+}
+
+// SubBalancerObservatory overrides the burst observatory probe of one
+// leastPing/leastLoad balancer: interval >= 60s, sampling 1-1000, http(s) URL.
+type SubBalancerObservatory struct {
+	Destination string `json:"destination,omitempty" form:"destination" validate:"omitempty" example:"https://www.gstatic.com/generate_204"`
+	Interval    string `json:"interval,omitempty" form:"interval" validate:"omitempty" example:"2m"`
+	Sampling    int    `json:"sampling,omitempty" form:"sampling" validate:"omitempty,gte=1,lte=1000" example:"3"`
 }
 
 func MergeClientRecord(existing *ClientRecord, incoming *ClientRecord) []ClientMergeConflict {

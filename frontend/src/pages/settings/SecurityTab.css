@@ -104,3 +104,11 @@
   display: flex;
   align-items: center;
 }
+
+.mcp-auth-header {
+  display: block;
+  margin-top: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  opacity: 0.65;
+}

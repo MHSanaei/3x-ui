@@ -158,6 +158,105 @@ func TestSubBalancerProblemsHealthyIsEmpty(t *testing.T) {
 	}
 }
 
+// Stored observatory override fields are diagnosed even though the renderer
+// ignores them; fixing or clearing the override clears the advisories.
+func TestSubBalancerProblemsStoredObservatoryOverride(t *testing.T) {
+	setupSubBalancerDB(t)
+	seedDiagInbound(t, 1, model.VLESS, true)
+	svc := &SubBalancerService{}
+	bal, err := svc.Create(&model.SubBalancer{
+		Remark: "probe", Strategy: "leastPing", InboundIds: []int{1}, SortOrder: 1, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	db := database.GetDB()
+	setOverride := func(o *model.SubBalancerObservatory) {
+		t.Helper()
+		bal.Observatory = o
+		if err := db.Save(bal).Error; err != nil {
+			t.Fatalf("save override: %v", err)
+		}
+	}
+	listProblems := func() []SubBalancerProblem {
+		t.Helper()
+		list, err := svc.ListWithProblems()
+		if err != nil {
+			t.Fatalf("ListWithProblems: %v", err)
+		}
+		if len(list) != 1 {
+			t.Fatalf("len = %d, want 1", len(list))
+		}
+		return list[0].Problems
+	}
+
+	setOverride(&model.SubBalancerObservatory{Destination: "not-a-url", Interval: "5s", Sampling: 1001})
+	problems := listProblems()
+	if diff := wantCodes(problemCodes(problems), SubBalancerProblemInvalidObservatoryDestination, SubBalancerProblemInvalidObservatoryInterval, SubBalancerProblemInvalidObservatorySampling); diff != "" {
+		t.Fatal(diff)
+	}
+	for i, want := range []string{"not-a-url", "5s", "1001"} {
+		if problems[i].Detail != want {
+			t.Fatalf("problem %s detail = %q, want %q", problems[i].Code, problems[i].Detail, want)
+		}
+	}
+
+	// Valid fields in the same override do not mask the invalid one.
+	setOverride(&model.SubBalancerObservatory{Destination: "http://own.example/204", Interval: "5s", Sampling: 3})
+	problems = listProblems()
+	if diff := wantCodes(problemCodes(problems), SubBalancerProblemInvalidObservatoryInterval); diff != "" {
+		t.Fatal(diff)
+	}
+	if problems[0].Detail != "5s" {
+		t.Fatalf("interval detail = %q, want 5s", problems[0].Detail)
+	}
+
+	setOverride(&model.SubBalancerObservatory{Destination: "http://own.example/204", Interval: "3m", Sampling: 3})
+	if problems = listProblems(); len(problems) != 0 {
+		t.Fatalf("valid override problems = %v, want none", problemCodes(problems))
+	}
+
+	// Stored invalid again appears the same way; the diagnosis keeps no state.
+	setOverride(&model.SubBalancerObservatory{Destination: "http://", Interval: "soon", Sampling: -1})
+	if diff := wantCodes(problemCodes(listProblems()), SubBalancerProblemInvalidObservatoryDestination, SubBalancerProblemInvalidObservatoryInterval, SubBalancerProblemInvalidObservatorySampling); diff != "" {
+		t.Fatal(diff)
+	}
+
+	// A non-probing strategy ignores the override at render time, but a stored
+	// invalid override is still flagged so the bad row can be found and fixed.
+	bal.Strategy = "random"
+	if err := db.Save(bal).Error; err != nil {
+		t.Fatalf("switch strategy: %v", err)
+	}
+	if diff := wantCodes(problemCodes(listProblems()), SubBalancerProblemInvalidObservatoryDestination, SubBalancerProblemInvalidObservatoryInterval, SubBalancerProblemInvalidObservatorySampling); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+// The existing last-state list logger sees these codes like any other advisory.
+func TestSubBalancerProblemsObservatoryLogTransitions(t *testing.T) {
+	setupSubBalancerDB(t)
+	xuilogger.InitLogger(logging.DEBUG)
+	bal := &model.SubBalancer{Id: 9201, Remark: "obs-log-9201", InboundIds: []int{1}}
+	problems := []SubBalancerProblem{{Code: SubBalancerProblemInvalidObservatoryInterval, Detail: "5s"}}
+
+	before := len(logLines())
+	LogSubBalancerProblems(bal, problems)
+	if got := logLinesSince(before); countContaining(got, "obs-log-9201") != 1 {
+		t.Fatalf("appearance: want exactly one line, got %v", got)
+	}
+	before = len(logLines())
+	LogSubBalancerProblems(bal, problems)
+	if got := logLinesSince(before); countContaining(got, "obs-log-9201") != 0 {
+		t.Fatalf("repeat: want no line, got %v", got)
+	}
+	before = len(logLines())
+	LogSubBalancerProblems(bal, nil)
+	if got := logLinesSince(before); countContaining(got, "no longer has problems") != 1 {
+		t.Fatalf("resolution: want one notice, got %v", got)
+	}
+}
+
 // diagnoseSubBalancer is pure; unknown ids keep selection order and no_members
 // is never reported while one member contributes.
 func TestDiagnoseSubBalancerOrderAndNoMembers(t *testing.T) {

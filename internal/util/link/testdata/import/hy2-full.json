@@ -1,0 +1,49 @@
+{
+  "link": "hysteria2://authpass@example.com:443?sni=example.com&alpn=h3&insecure=0&obfs=salamander&obfs-password=obfspw&mport=20000-30000&pinSHA256=ab%3Acd&fp=chrome&ech=AEX%2Bech&vcn=cert.example.com#hy2",
+  "outbound": {
+    "protocol": "hysteria",
+    "tag": "hy2",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "version": 2
+    },
+    "streamSettings": {
+      "network": "hysteria",
+      "security": "tls",
+      "hysteriaSettings": {
+        "version": 2,
+        "auth": "authpass",
+        "udpIdleTimeout": 60
+      },
+      "tlsSettings": {
+        "serverName": "example.com",
+        "alpn": [
+          "h3"
+        ],
+        "fingerprint": "chrome",
+        "echConfigList": "AEX+ech",
+        "verifyPeerCertByName": "cert.example.com",
+        "pinnedPeerCertSha256": "ab:cd"
+      },
+      "finalmask": {
+        "udp": [
+          {
+            "type": "salamander",
+            "settings": {
+              "password": "obfspw"
+            }
+          },
+          {
+            "type": "udphop",
+            "settings": {
+              "mode": "intervalremote",
+              "interval": "5-10",
+              "remotePorts": "20000-30000"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

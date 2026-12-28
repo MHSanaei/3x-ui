@@ -9,26 +9,27 @@ interface OverviewRangeSelectProps {
   onChange: (value: OverviewRange) => void;
 }
 
-const OPTIONS = [
-  { value: 2, label: '2m' },
-  { value: 5, label: '5m' },
-  { value: 30, label: '30m' },
-  { value: 60, label: '1h' },
-  { value: 360, label: '6h' },
-  { value: 720, label: '12h' },
-];
+const OPTIONS = OVERVIEW_RANGES.map((value) => ({
+  value,
+  label: value < 60 ? String(value) + 'm' : String(value / 60) + 'h',
+}));
 
 export default function OverviewRangeSelect({ value, onChange }: OverviewRangeSelectProps) {
   const { t } = useTranslation();
 
+  const label = t('pages.index.timeRange');
   return (
-    <Select
-      aria-label={t('pages.index.timeRange')}
-      className="ov-range-select"
-      size="small"
-      value={value}
-      options={OPTIONS}
-      onChange={(next: number) => onChange(next as OverviewRange)}
-    />
+    <span className="ov-range-control">
+      <span aria-hidden>{label}</span>
+      <Select<OverviewRange>
+        aria-label={label}
+        className="ov-range-select"
+        size="small"
+        value={value}
+        options={OPTIONS}
+        virtual={false}
+        onChange={(next) => onChange(next)}
+      />
+    </span>
   );
 }

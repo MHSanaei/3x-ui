@@ -233,8 +233,8 @@ func TestGenVlessLinkEscapesID(t *testing.T) {
 	}
 }
 
-// The panel builds its own link and QR through the browser's URL parser, which escapes
-// userinfo with the WHATWG userinfo set; a subscription escaping more serves another id.
+// Links the panel once built in the browser escape userinfo with the WHATWG set; escaping
+// more here would hand a client that imported one of them another id.
 func TestGenVlessLinkEscapesIDLikeThePanel(t *testing.T) {
 	for id, want := range map[string]string{
 		"team+1":     "team+1",

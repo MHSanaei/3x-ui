@@ -1,40 +1,42 @@
 name: Mutation testing
 
-# Mutation testing (gremlins) is the objective check for "fake" tests: it mutates the
-# source and a surviving (LIVED) mutant means no test caught the change. It is SLOW, so it
-# runs nightly / on demand and scoped per package — never per-commit. It is informational:
-# no thresholds are set, so it reports survivors as artifacts without failing the build.
+# Mutation testing (gremlins) is slow and informational: weekly / on-demand
+# per package, never per commit, with no survivor thresholds.
+#
+# The service package uses 12 fixed buckets (1..12) from
+# .github/mutation/service-buckets.json. The plan step validates the fixed
+# range and full coverage: existing hints stay, new files are auto-assigned
+# to one bucket, and the gremlins exclusion is derived from that plan.
+#
+# The guard step requires exit code 0 and a valid report, or the exact
+# no-mutants marker in the log; ERRORED / TIMED OUT mutants only warn.
+# The streaming log is created under $RUNNER_TEMP, never in the module tree
+# (gremlins would fall back to sequential runs), and copied after exit.
 on:
   schedule:
-    - cron: "0 3 * * *" # 03:00 UTC daily
+    - cron: "0 3 * * 1" # 03:00 UTC, weekly on Monday
   workflow_dispatch:
+
+# The delayed cron can fire more than once; queue instead of cancelling.
+concurrency:
+  group: mutation
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  gremlins:
+  mutation-packages:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: sub
-            path: ./internal/sub/
-            exclude: ""
-          - name: runtime
-            path: ./internal/web/runtime/
-            exclude: ""
-          - name: link
-            path: ./internal/util/link/
-            exclude: ""
-          - name: database
-            path: ./internal/database/
-            exclude: 'dump_sqlite\.go'
-          - name: service
-            path: ./internal/web/service/
-            exclude: 'server\.go|xray\.go|inbound\.go|client_bulk\.go|inbound_traffic\.go|.*_postgres_test\.go'
+          - { name: sub, path: ./internal/sub/, timeout: 180 }
+          - { name: runtime, path: ./internal/web/runtime/, timeout: 60 }
+          - { name: link, path: ./internal/util/link/, timeout: 30 }
+          - { name: database, path: ./internal/database/, exclude: 'dump_sqlite\.go', timeout: 60 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -43,20 +45,117 @@ jobs:
           cache: true
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: Restore gremlins test-map cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gremlins
+          # The test map is stored per package and keyed by the test binary's build ID,
+          # so an older entry still serves every package that did not change. The key is
+          # per job: a key shared by all jobs would be saved only by whichever finishes
+          # first (the cache is immutable), losing the maps of the others.
+          key: grem-testmap-${{ runner.os }}-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: |
+            grem-testmap-${{ runner.os }}-${{ matrix.name }}-
       - name: Install gremlins
-        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0
       - name: Run gremlins on ${{ matrix.name }}
+        id: gremlins
+        env:
+          OUT: mutation-${{ matrix.name }}.json
+          TARGET: ${{ matrix.path }}
+          EXCLUDE: ${{ matrix.exclude }}
         run: |
-          OUT="mutation-${{ matrix.name }}.json"
-          if [ -n "${{ matrix.exclude }}" ]; then
-            gremlins unleash -E '${{ matrix.exclude }}' -o "$OUT" ${{ matrix.path }}
-          else
-            gremlins unleash -o "$OUT" ${{ matrix.path }}
+          set -o pipefail
+          ARGS=(--test-selection --map-workers 4 --test-memory-limit 2G -o "$OUT")
+          if [ -n "$EXCLUDE" ]; then
+            ARGS+=(-E "$EXCLUDE")
           fi
+          LOG_TMP="$RUNNER_TEMP/gremlins-${{ matrix.name }}.log"
+          set +e
+          gremlins unleash "${ARGS[@]}" "$TARGET" 2>&1 | tee "$LOG_TMP"
+          RC=${PIPESTATUS[0]}
+          set -e
+          cp "$LOG_TMP" "gremlins-${{ matrix.name }}.log"
+          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
+      - name: Guard mutation report
+        # Run after gremlins executed (success or failure), not when skipped or cancelled.
+        if: ${{ !cancelled() && steps.gremlins.outcome != 'skipped' }}
+        env:
+          OUT: mutation-${{ matrix.name }}.json
+          LOG: gremlins-${{ matrix.name }}.log
+          CODE: ${{ steps.gremlins.outputs.exit_code }}
+        run: |
+          python3 scripts/report_guard.py "$OUT" --log "$LOG" --exit-code "$CODE"
       - name: Upload mutation report
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: mutation-${{ matrix.name }}
-          path: mutation-${{ matrix.name }}.json
-          if-no-files-found: ignore
+          path: |
+            mutation-${{ matrix.name }}.json
+            gremlins-${{ matrix.name }}.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  mutation-service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        bucket-index: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Validate planned bucket coverage and the fixed range
+        run: |
+          python3 scripts/mutation_buckets.py plan .github/mutation/service-buckets.json ./internal/web/service/ --expect-buckets 12
+      - name: Stub internal/web/dist for go:embed
+        run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: Restore gremlins test-map cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gremlins
+          key: grem-testmap-${{ runner.os }}-service-${{ matrix.bucket-index }}-${{ github.sha }}
+          restore-keys: |
+            grem-testmap-${{ runner.os }}-service-${{ matrix.bucket-index }}-
+      - name: Install gremlins
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0
+      - name: Run gremlins on service-${{ matrix.bucket-index }}
+        id: gremlins
+        env:
+          OUT: mutation-service-${{ matrix.bucket-index }}.json
+          BUCKET: service-${{ matrix.bucket-index }}
+        run: |
+          set -o pipefail
+          EXCLUDE="$(python3 scripts/mutation_buckets.py exclude .github/mutation/service-buckets.json ./internal/web/service/ "$BUCKET" --expect-buckets 12)"
+          ARGS=(--test-selection --map-workers 4 --test-memory-limit 2G -o "$OUT" -E "$EXCLUDE")
+          LOG_TMP="$RUNNER_TEMP/gremlins-$BUCKET.log"
+          set +e
+          gremlins unleash "${ARGS[@]}" ./internal/web/service/ 2>&1 | tee "$LOG_TMP"
+          RC=${PIPESTATUS[0]}
+          set -e
+          cp "$LOG_TMP" "gremlins-$BUCKET.log"
+          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
+      - name: Guard mutation report
+        # Run after gremlins executed (success or failure), not when skipped or cancelled.
+        if: ${{ !cancelled() && steps.gremlins.outcome != 'skipped' }}
+        env:
+          OUT: mutation-service-${{ matrix.bucket-index }}.json
+          LOG: gremlins-service-${{ matrix.bucket-index }}.log
+          CODE: ${{ steps.gremlins.outputs.exit_code }}
+        run: |
+          python3 scripts/report_guard.py "$OUT" --log "$LOG" --exit-code "$CODE"
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-service-${{ matrix.bucket-index }}
+          path: |
+            mutation-service-${{ matrix.bucket-index }}.json
+            gremlins-service-${{ matrix.bucket-index }}.log
+          if-no-files-found: warn
+          retention-days: 30

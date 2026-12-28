@@ -76,7 +76,7 @@ jobs:
           mkdir x-ui/bin
           cd x-ui/bin
 
-          Xray_URL="https://github.com/XTLS/Xray-core/releases/download/v26.11.9/"
+          Xray_URL="https://github.com/XTLS/Xray-core/releases/download/v26.12.22/"
           fetch ${Xray_URL}Xray-linux-64.zip
           unzip Xray-linux-64.zip
           rm -f Xray-linux-64.zip

@@ -283,6 +283,31 @@ func TestParse_Hysteria2VerifyPeerCertByName(t *testing.T) {
 	}
 }
 
+// xray-core fails the whole config on a null header value, which a link naming no host produced.
+func TestParse_TCPHTTPHeaderWithoutHostBuilds(t *testing.T) {
+	vmess := `{"v":"2","add":"h","port":443,"id":"11111111-2222-4333-8444-555555555555","net":"tcp","type":"http","host":"","path":""}`
+	for _, link := range []string{
+		"vless://uuid@h.com:443?type=tcp&headerType=http",
+		"vmess://" + base64.StdEncoding.EncodeToString([]byte(vmess)),
+	} {
+		res, err := ParseLink(link)
+		if err != nil {
+			t.Fatalf("parse %s: %v", link, err)
+		}
+		raw, err := json.Marshal(res.Outbound["streamSettings"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stream conf.StreamConfig
+		if err := json.Unmarshal(raw, &stream); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if _, err := stream.Build(); err != nil {
+			t.Errorf("%s: streamSettings %s rejected by xray-core: %v", link, raw, err)
+		}
+	}
+}
+
 func TestParse_TCPHTTPHeader(t *testing.T) {
 	res, err := ParseLink("vless://uuid@h.com:443?type=tcp&headerType=http&host=ex.com&path=%2F")
 	if err != nil {
@@ -311,7 +336,7 @@ func TestParseTrojanAndSS_CoreFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse trojan: %v", err)
 	}
-	srv := tr.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	srv := tr.Outbound["settings"].(map[string]any)
 	if srv["address"] != "t.com" || srv["port"] != 443 || srv["password"] != "secret" {
 		t.Errorf("trojan server = %#v", srv)
 	}
@@ -321,7 +346,7 @@ func TestParseTrojanAndSS_CoreFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse ss: %v", err)
 	}
-	ssrv := ss.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	ssrv := ss.Outbound["settings"].(map[string]any)
 	if ssrv["address"] != "s.com" || ssrv["port"] != 8388 || ssrv["password"] != "sspass" || ssrv["method"] != "aes-256-gcm" {
 		t.Errorf("ss server = %#v", ssrv)
 	}
@@ -453,6 +478,34 @@ func TestParseWireguard_Endpoint(t *testing.T) {
 	}
 }
 
+// The subscription escapes the key with url.QueryEscape; unescaping it twice turned every "+" into a space.
+func TestParseWireguard_PrivateKeyKeepsPlus(t *testing.T) {
+	const key = "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="
+	res, err := ParseLink("wireguard://" + url.QueryEscape(key) + "@203.0.113.7:51820?publickey=pub&address=10.0.0.2%2F32#user")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got := res.Outbound["settings"].(map[string]any)["secretKey"]; got != key {
+		t.Fatalf("secretKey = %q, want %q", got, key)
+	}
+}
+
+func TestParseWireguard_FinalMask(t *testing.T) {
+	// The link genWireguardLink (internal/sub) emits for an inbound with a salamander mask.
+	res, err := ParseLink("wireguard://QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0%3D@203.0.113.7:51820" +
+		"?address=10.0.0.2%2F32&fm=%7B%22udp%22%3A%5B%7B%22settings%22%3A%7B%22password%22%3A%22pw%22%7D%2C%22type%22%3A%22salamander%22%7D%5D%7D" +
+		"&publickey=Piehk2n8UewhMHMyJiBS%2BSxn%2FOK0FalyFW1GAGzokHM%3D#user")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := map[string]any{"finalmask": map[string]any{"udp": []any{
+		map[string]any{"type": "salamander", "settings": map[string]any{"password": "pw"}},
+	}}}
+	if got := res.Outbound["streamSettings"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("streamSettings = %#v, want %#v", got, want)
+	}
+}
+
 func TestParse_RemarkDecodedOnce(t *testing.T) {
 	// Remarks as the subscription server writes them (encodeURIComponent).
 	cases := []struct {
@@ -479,6 +532,29 @@ func TestParse_RemarkDecodedOnce(t *testing.T) {
 			}
 			if res.Outbound["tag"] != c.want {
 				t.Errorf("%s%s: tag = %q, want %q", p, c.fragment, res.Outbound["tag"], c.want)
+			}
+		}
+	}
+}
+
+// Remarks typed by hand: a fragment's "+" is a plus, and a bare "%" used to reject the whole link.
+func TestParse_RemarkAsTyped(t *testing.T) {
+	prefixes := []string{
+		"vless://uuid@1.2.3.4:443?type=tcp#",
+		"trojan://pw@1.2.3.4:443#",
+		"hysteria2://auth@1.2.3.4:443#",
+		"wireguard://key@1.2.3.4:51820?publickey=pub#",
+		"masque://1.2.3.4:443#",
+		"ss://YWVzLTI1Ni1nY206cHc@1.2.3.4:8388#",
+	}
+	for _, p := range prefixes {
+		for _, remark := range []string{"VIP+EU", "100%off"} {
+			res, err := ParseLink(p + remark)
+			if err != nil {
+				t.Fatalf("parse %s%s: %v", p, remark, err)
+			}
+			if res.Outbound["tag"] != remark {
+				t.Errorf("%s%s: tag = %q, want %q", p, remark, res.Outbound["tag"], remark)
 			}
 		}
 	}

@@ -40,17 +40,17 @@ func TestInjectTuicRelay(t *testing.T) {
 	}
 
 	if len(cfg.InboundConfigs) != 1 {
-		t.Fatalf("expected 1 injected SOCKS inbound, got %d", len(cfg.InboundConfigs))
+		t.Fatalf("expected 1 injected relay inbound, got %d", len(cfg.InboundConfigs))
 	}
 
 	sc := cfg.InboundConfigs[0]
 	if sc.Tag != "tuic-in-5" {
 		t.Fatalf("expected tag tuic-in-5, got %s", sc.Tag)
 	}
-	if sc.Protocol != "socks" {
-		t.Fatalf("expected protocol socks, got %s", sc.Protocol)
+	if sc.Protocol != "trojan" {
+		t.Fatalf("expected protocol trojan, got %s", sc.Protocol)
 	}
-	expectedPort := tuic.SOCKSPortForInbound(5)
+	expectedPort := tuic.RelayPortForInbound(5)
 	if sc.Port != expectedPort {
 		t.Fatalf("expected port %d, got %d", expectedPort, sc.Port)
 	}
@@ -72,26 +72,16 @@ func TestInjectTuicRelay(t *testing.T) {
 		t.Fatalf("destOverride = %v, want %v", parsedSniffing.DestOverride, want)
 	}
 
-	var parsedSettings struct {
-		Auth     string `json:"auth"`
-		UDP      bool   `json:"udp"`
-		Accounts []struct {
-			User string `json:"user"`
-			Pass string `json:"pass"`
-		} `json:"accounts"`
-	}
-	if err := json.Unmarshal(sc.Settings, &parsedSettings); err != nil {
+	served, err := tuicRelayClients(&sc)
+	if err != nil {
 		t.Fatalf("failed to unmarshal settings: %v", err)
 	}
-	if parsedSettings.Auth != "password" || !parsedSettings.UDP {
-		t.Fatalf("expected auth=password, udp=true, got %+v", parsedSettings)
-	}
-	if len(parsedSettings.Accounts) != 1 || parsedSettings.Accounts[0].User != "user1@example.com" || parsedSettings.Accounts[0].Pass != tuic.SocksPassword() {
-		t.Fatal("generated SOCKS account must authenticate the TUIC client using the relay password")
+	if len(served) != 1 || served[0].Email != "user1@example.com" || served[0].Password != tuic.RelayPassword("user1@example.com") {
+		t.Fatal("the relay must admit the TUIC client under its own email and password")
 	}
 }
 
-func TestCheckTuicSocksConflict(t *testing.T) {
+func TestCheckTuicRelayConflict(t *testing.T) {
 	setupConflictDB(t)
 
 	// Seed TUIC inbound with ID 10
@@ -108,7 +98,7 @@ func TestCheckTuicSocksConflict(t *testing.T) {
 		t.Fatalf("failed to seed TUIC inbound: %v", err)
 	}
 
-	relayPort := tuic.SOCKSPortForInbound(10)
+	relayPort := tuic.RelayPortForInbound(10)
 
 	// Try to create a new TCP inbound on that relayPort on 127.0.0.1
 	newIb := &model.Inbound{
@@ -119,9 +109,9 @@ func TestCheckTuicSocksConflict(t *testing.T) {
 		Port:     relayPort,
 	}
 
-	detail, err := checkTuicSocksConflict(database.GetDB(), newIb, 0, transportTCP)
+	detail, err := checkTuicRelayConflict(database.GetDB(), newIb, 0, transportTCP)
 	if err != nil {
-		t.Fatalf("checkTuicSocksConflict error: %v", err)
+		t.Fatalf("checkTuicRelayConflict error: %v", err)
 	}
 	if detail == nil {
 		t.Fatalf("expected conflict on port %d, got none", relayPort)
@@ -131,10 +121,10 @@ func TestCheckTuicSocksConflict(t *testing.T) {
 	}
 }
 
-func TestCheckTuicSocksReverseConflict(t *testing.T) {
+func TestCheckTuicRelayReverseConflict(t *testing.T) {
 	setupConflictDB(t)
 
-	targetPort := tuic.SOCKSPortForInbound(20)
+	targetPort := tuic.RelayPortForInbound(20)
 
 	// Seed existing inbound on targetPort on 127.0.0.1
 	existing := &model.Inbound{
@@ -149,9 +139,9 @@ func TestCheckTuicSocksReverseConflict(t *testing.T) {
 		t.Fatalf("failed to seed existing inbound: %v", err)
 	}
 
-	detail, err := checkTuicSocksReverseConflict(database.GetDB(), 20)
+	detail, err := checkTuicRelayReverseConflict(database.GetDB(), 20)
 	if err != nil {
-		t.Fatalf("checkTuicSocksReverseConflict error: %v", err)
+		t.Fatalf("checkTuicRelayReverseConflict error: %v", err)
 	}
 	if detail == nil {
 		t.Fatalf("expected reverse conflict for id 20 on port %d, got none", targetPort)
@@ -214,7 +204,7 @@ func TestDesiredTuicInstances(t *testing.T) {
 	}
 }
 
-func TestCheckForwardedPortsConflict_CollidesWithTuicSocksPort(t *testing.T) {
+func TestCheckForwardedPortsConflict_CollidesWithTuicRelayPort(t *testing.T) {
 	setupConflictDB(t)
 	seedInboundConflict(t, "tuic-1", "0.0.0.0", 8443, model.TUIC, ``, `{"clients":[{"uuid":"u","password":"p","email":"e"}]}`)
 
@@ -222,7 +212,7 @@ func TestCheckForwardedPortsConflict_CollidesWithTuicSocksPort(t *testing.T) {
 	if err := database.GetDB().Where("tag = ?", "tuic-1").First(&tuicInbound).Error; err != nil {
 		t.Fatalf("read seeded row: %v", err)
 	}
-	relayPort := tuic.SOCKSPortForInbound(tuicInbound.Id)
+	relayPort := tuic.RelayPortForInbound(tuicInbound.Id)
 
 	svc := &InboundService{}
 	ctx, err := svc.loadPortConflictContext(database.GetDB(), nil)
@@ -230,12 +220,12 @@ func TestCheckForwardedPortsConflict_CollidesWithTuicSocksPort(t *testing.T) {
 		t.Fatalf("loadPortConflictContext: %v", err)
 	}
 	hit := svc.checkForwardedPortsConflict(ctx, fmt.Sprintf("%d", relayPort))
-	if !strings.Contains(hit, "SOCKS5") {
-		t.Fatalf("expected a collision naming the TUIC inbound's SOCKS5 relay port, got %q", hit)
+	if !strings.Contains(hit, "internal relay port") {
+		t.Fatalf("expected a collision naming the TUIC inbound's internal relay port, got %q", hit)
 	}
 }
 
-func TestCheckTuicSocksConflict_DisabledInboundRetainsReservation(t *testing.T) {
+func TestCheckTuicRelayConflict_DisabledInboundRetainsReservation(t *testing.T) {
 	setupConflictDB(t)
 	seedInboundConflict(t, "tuic-disabled", "0.0.0.0", 8443, model.TUIC, ``, `{"clients":[{"uuid":"u","password":"p","email":"e"}]}`)
 
@@ -247,7 +237,7 @@ func TestCheckTuicSocksConflict_DisabledInboundRetainsReservation(t *testing.T) 
 		t.Fatalf("disable inbound: %v", err)
 	}
 
-	relayPort := tuic.SOCKSPortForInbound(tuicIb.Id)
+	relayPort := tuic.RelayPortForInbound(tuicIb.Id)
 
 	testIb := &model.Inbound{
 		Tag:      "conflict-test",
@@ -257,9 +247,9 @@ func TestCheckTuicSocksConflict_DisabledInboundRetainsReservation(t *testing.T) 
 		Enable:   true,
 	}
 
-	conflict, err := checkTuicSocksConflict(database.GetDB(), testIb, 0, transportTCP)
+	conflict, err := checkTuicRelayConflict(database.GetDB(), testIb, 0, transportTCP)
 	if err != nil {
-		t.Fatalf("checkTuicSocksConflict: %v", err)
+		t.Fatalf("checkTuicRelayConflict: %v", err)
 	}
 	if conflict == nil {
 		t.Fatal("expected conflict on disabled TUIC inbound's SOCKS port, got nil")
@@ -269,7 +259,7 @@ func TestCheckTuicSocksConflict_DisabledInboundRetainsReservation(t *testing.T) 
 	}
 }
 
-func TestCheckTuicSocksRelayCollision(t *testing.T) {
+func TestCheckTuicRelayCollision(t *testing.T) {
 	setupConflictDB(t)
 	// Seed first TUIC inbound with ID 1
 	ib1 := &model.Inbound{
@@ -286,9 +276,9 @@ func TestCheckTuicSocksRelayCollision(t *testing.T) {
 	}
 
 	// ID 1001 wraps to the same relay port (64001) as ID 1
-	conflict, err := checkTuicSocksRelayCollision(database.GetDB(), 1001)
+	conflict, err := checkTuicRelayCollision(database.GetDB(), 1001)
 	if err != nil {
-		t.Fatalf("checkTuicSocksRelayCollision: %v", err)
+		t.Fatalf("checkTuicRelayCollision: %v", err)
 	}
 	if conflict == nil {
 		t.Fatal("expected collision between ID 1001 and ID 1, got nil")
@@ -298,23 +288,23 @@ func TestCheckTuicSocksRelayCollision(t *testing.T) {
 	}
 }
 
-func TestTuicSocksSelfConflict(t *testing.T) {
+func TestTuicRelaySelfConflict(t *testing.T) {
 	ib := &model.Inbound{
 		Protocol: model.TUIC,
 		Listen:   "127.0.0.1",
-		Port:     tuic.SOCKSPortForInbound(5),
+		Port:     tuic.RelayPortForInbound(5),
 	}
-	errStr := tuicSocksSelfConflict(ib, 5)
+	errStr := tuicRelaySelfConflict(ib, 5)
 	if errStr == "" {
 		t.Fatal("expected self conflict error string, got empty")
 	}
-	if !strings.Contains(errStr, "own SOCKS5 relay port") {
+	if !strings.Contains(errStr, "own internal relay port") {
 		t.Fatalf("unexpected error string: %s", errStr)
 	}
 
 	// Different port should not conflict
 	ib.Port = 9999
-	if diff := tuicSocksSelfConflict(ib, 5); diff != "" {
+	if diff := tuicRelaySelfConflict(ib, 5); diff != "" {
 		t.Fatalf("expected no conflict for different port, got %s", diff)
 	}
 }
@@ -452,20 +442,36 @@ func tuicRelayAccountEmails(t *testing.T, cfg *xray.Config, tag string) []string
 		if ib.Tag != tag {
 			continue
 		}
-		var settings struct {
-			Accounts []struct {
-				User string `json:"user"`
-			} `json:"accounts"`
-		}
-		if err := json.Unmarshal(ib.Settings, &settings); err != nil {
+		served, err := tuicRelayClients(&ib)
+		if err != nil {
 			t.Fatal(err)
 		}
-		emails := make([]string, 0, len(settings.Accounts))
-		for _, account := range settings.Accounts {
-			emails = append(emails, account.User)
+		emails := make([]string, 0, len(served))
+		for _, client := range served {
+			emails = append(emails, client.Email)
 		}
 		return emails
 	}
 	t.Fatalf("missing generated TUIC relay %q", tag)
 	return nil
+}
+
+// Xray's user index ignores case, so two such emails on one relay stop the whole core from starting.
+func TestTuicEmailsDifferingOnlyInCaseDoNotStopTheCore(t *testing.T) {
+	const inboundID = 960201
+	cfg := isolationConfig(t)
+	if err := injectTuicRelay(cfg, []tuic.Instance{{
+		Id: inboundID, Tag: "case-variants", Clients: []tuic.TuicClientSettings{{Email: "user@test"}, {Email: "User@test"}, {Email: "other@test"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	startIsolationCore(t, cfg)
+	if err := publishTuicRelayReadiness(cfg); err != nil {
+		t.Fatal(err)
+	}
+	relay := cfg.InboundConfigs[len(cfg.InboundConfigs)-1]
+	if got := tuicRelayAccountEmails(t, cfg, relay.Tag); !slices.Equal(got, []string{"User@test", "other@test"}) {
+		t.Fatalf("relay emails = %v", got)
+	}
+	assertIsolationRelay(t, relay, "other@test")
 }

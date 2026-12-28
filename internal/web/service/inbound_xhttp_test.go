@@ -57,3 +57,56 @@ func TestNormalizeStreamSettingsSyncsXhttpDownloadRequestShape(t *testing.T) {
 		t.Fatalf("download leg xhttpSettings = %v, want %v", got, want)
 	}
 }
+
+// Values xray-core 26.12.22 (#7564) refuses stop every inbound, so the build heals the rows and
+// templates that reached it past the seeder and the save path, and a save stores them healed.
+func TestRefusedXhttpValuesNeverReachTheCore(t *testing.T) {
+	const legacy = `{"network":"xhttp","security":"none","finalmask":{"quicParams":{"congestion":"brutal"}},"xhttpSettings":{"path":"/x","scMaxEachPostBytes":"0-1000000"}}`
+	const healed = `{"finalmask":{"quicParams":{"congestion":"bbr"}},"network":"xhttp","security":"none","xhttpSettings":{"path":"/x","scMaxEachPostBytes":"1-1000000"}}`
+	compact := func(raw []byte) string {
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		out, _ := json.Marshal(decoded)
+		return string(out)
+	}
+
+	setupConflictDB(t)
+	seedInboundConflict(t, "row", "127.0.0.1", 45302, model.VLESS, legacy, `{"clients":[],"decryption":"none"}`)
+	template := `{"inbounds":[{"tag":"template-in","listen":"127.0.0.1","port":45303,"protocol":"vless","settings":{"clients":[],"decryption":"none"},"streamSettings":` + legacy + `}],
+		"outbounds":[{"protocol":"vless","tag":"template-out","settings":{"address":"10.0.0.4","port":443,"id":"c9f0c2d0-0000-4000-8000-000000000000","encryption":"none"},"streamSettings":` + legacy + `}]}`
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
+		t.Fatalf("seed template: %v", err)
+	}
+	cfg, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatalf("GetXrayConfig: %v", err)
+	}
+	got := map[string]string{}
+	for _, inbound := range cfg.InboundConfigs {
+		if inbound.Tag == "row" || inbound.Tag == "template-in" {
+			got[inbound.Tag] = compact(inbound.StreamSettings)
+		}
+	}
+	var outbounds []struct {
+		Tag            string          `json:"tag"`
+		StreamSettings json.RawMessage `json:"streamSettings"`
+	}
+	if err := json.Unmarshal(cfg.OutboundConfigs, &outbounds); err != nil {
+		t.Fatalf("decode outbounds: %v", err)
+	}
+	for _, outbound := range outbounds {
+		if outbound.Tag == "template-out" {
+			got[outbound.Tag] = compact(outbound.StreamSettings)
+		}
+	}
+	posted := &model.Inbound{Protocol: model.VLESS, StreamSettings: legacy}
+	(&InboundService{}).normalizeStreamSettings(posted)
+	got["saved"] = compact([]byte(posted.StreamSettings))
+
+	want := map[string]string{"row": healed, "template-in": healed, "template-out": healed, "saved": healed}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("streams\n got: %v\nwant: %v", got, want)
+	}
+}

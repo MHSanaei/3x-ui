@@ -1,19 +1,4 @@
-.reload-icon {
-  cursor: pointer;
-  vertical-align: middle;
-  margin-left: 10px;
-}
-
-.log-toolbar {
-  flex-wrap: wrap;
-  row-gap: 8px;
-}
-
-.log-toolbar .download-item {
-  margin-left: auto;
-}
-
-.log-container {
+.panel-log {
   --log-stamp: #3c89e8;
   --log-debug: #3c89e8;
   --log-info: #008771;
@@ -21,21 +6,13 @@
   --log-warning: #f37b24;
   --log-error: #e04141;
   --log-unknown: #595959;
-  --log-divider: rgba(128, 128, 128, 0.18);
 
-  margin-top: 12px;
-  padding: 10px 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 60vh;
-  overflow-y: auto;
-  border: 1px solid var(--ant-color-border);
-  border-radius: 6px;
-  background: var(--ant-color-fill-tertiary);
-  color: var(--ant-color-text);
+}
+
+.panel-log.log-container-mobile {
+  white-space: normal;
 }
 
 .log-stamp {
@@ -70,46 +47,14 @@
   color: var(--log-unknown);
 }
 
-.log-container-mobile {
-  padding: 8px;
-  white-space: normal;
-  max-height: 70vh;
-}
-
-.log-empty {
-  text-align: center;
-  opacity: 0.5;
-  padding: 20px 0;
-}
-
 .log-line + .log-line {
   margin-top: 2px;
 }
 
-.log-card {
-  border-bottom: 1px solid var(--log-divider);
-  padding: 8px 0;
-}
-
-.log-card:last-child {
-  border-bottom: 0;
-}
-
-.log-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-
-.log-time {
+.panel-log .log-time {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
-  font-weight: 600;
-  font-size: 12px;
-  letter-spacing: 0.02em;
 }
 
 .log-date {
@@ -140,7 +85,7 @@
   margin-left: 4px;
 }
 
-body.dark .log-container {
+body.dark .panel-log {
   --log-stamp: #6aa6ee;
   --log-debug: #6aa6ee;
   --log-info: #4ed3a6;
@@ -148,10 +93,9 @@ body.dark .log-container {
   --log-warning: #ffb872;
   --log-error: #ff7575;
   --log-unknown: #b5b5b5;
-  --log-divider: rgba(255, 255, 255, 0.1);
 }
 
-html[data-theme='ultra-dark'] .log-container {
+html[data-theme='ultra-dark'] .panel-log {
   --log-stamp: #7fb6f1;
   --log-debug: #7fb6f1;
   --log-info: #5fd9b0;
@@ -159,7 +103,6 @@ html[data-theme='ultra-dark'] .log-container {
   --log-warning: #ffcc88;
   --log-error: #ff8a8a;
   --log-unknown: #c4c4c4;
-  --log-divider: rgba(255, 255, 255, 0.12);
 }
 
 .logmodal-mobile .ant-modal-content {

@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { Status } from '@/models/status';
 import { useOverviewHistory } from '@/pages/index/useOverviewHistory';
@@ -12,7 +12,10 @@ vi.mock('@/utils', async (importOriginal) => {
 
 beforeEach(() => {
   get.mockReset();
+  vi.spyOn(Date, 'now').mockReturnValue(10_000);
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 it('keeps missing samples out of trends and resets a changed metric scope', async () => {
   get.mockImplementation(async (path: string) => ({
@@ -37,6 +40,7 @@ it('keeps missing samples out of trends and resets a changed metric scope', asyn
   expect(result.current.series.cpu).toEqual([10, 20]);
   rerender({ status: new Status({ cpu: 50 }) });
   expect(result.current.series.cpu).toEqual([50]);
+  await act(async () => undefined);
 });
 
 it('ignores a legacy seed that resolves after the scope changes', async () => {

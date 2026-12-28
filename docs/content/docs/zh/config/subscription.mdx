@@ -44,7 +44,9 @@ https://<sub-host>:<sub-port>/<sub-path>/<sub-id>
 | **Mihomo（明确端点）**        | `/mihomo/`       | `subClashEnable` | 完整 `subClashPath` 配置的别名。                    |
 | **Clash for Windows（旧版）** | `/clash-legacy/` | `subClashEnable` | 仅包含旧 Clash 内核支持的代理类型、传输方式和加密算法。 |
 
-只有使用 **VLESS、VMess、Trojan、Shadowsocks、WireGuard、AmneziaWG、MTProto、TUIC 或 Hysteria2** 的已启用入站才会出现在订阅中，并按其订阅排序索引排列（TUIC 和 AmneziaWG 包含在原始链接和 Clash/Mihomo 配置中，但在 JSON 端点中被省略；MTProto 包含在原始链接中）。使用 `Accept: text/html` 头（或 `?html=1`）请求 `subPath` 会返回一个人类可读的信息页面，而非原始内容。
+只有使用 **VLESS、VMess、Trojan、Shadowsocks、WireGuard、AmneziaWG、MTProto、TUIC 或 Hysteria2** 的已启用入站才会出现在订阅中，并按其订阅排序索引排列（TUIC 和 AmneziaWG 包含在原始链接和 Clash/Mihomo 配置中，但在 JSON 端点中被省略；MTProto 包含在原始链接中）。使用 `Accept: text/html` 头（或 `?html=1`）请求 `subPath` 会返回一个人类可读的信息页面，而非原始内容。对于设置了 **HWID 限制**的订阅，该页面只显示用量和订阅链接：浏览器不会发送 `X-HWID`，因此单条配置只由会校验设备的订阅内容路由提供。该限制决定哪些设备可以获取订阅，而不是有多少设备使用同一配置连接。
+
+MTProto、WireGuard 和 AmneziaWG 配置通常需要手动导入（Telegram、AmneziaVPN、路由器）。若要在有限制的订阅页面上保留它们，请在 **面板设置 → 订阅** 中开启 **HWID 限制下仍显示需手动导入的配置**（`subHwidManualImportOnPage`，默认关闭）。此时页面会列出这三种配置，其他配置仍不显示。任何打开订阅链接的人都可以复制它们，而且它们不绑定设备，包括 Mihomo/Clash 配置文件原本只提供给已验证设备的 WireGuard 和 AmneziaWG 配置。Telegram 机器人与页面保持一致：有限制时不向客户端发送任何配置，开启该选项后只发送这三种配置。
 
 Clash Verge Rev、Mihomo 及其他仍在维护的 Mihomo 客户端应使用
 `/mihomo/<sub-id>`。已经停止维护的 Clash for Windows 应使用

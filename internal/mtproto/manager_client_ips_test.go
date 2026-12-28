@@ -66,7 +66,10 @@ func TestClientIPsFollowTheLastScrape(t *testing.T) {
 	// A scrape that fails says nothing about who is connected: the addresses of the
 	// previous one must not stay "live", or a client that left keeps counting.
 	srv.Close()
-	mgr.CollectTraffic()
+	_, _, _, observed := mgr.CollectTraffic()
+	if len(observed) != 0 {
+		t.Fatalf("a failed scrape must leave the inbound unobserved, got %v", observed)
+	}
 	if got := mgr.ClientIPs(); len(got) != 0 {
 		t.Fatalf("a failed scrape must drop the known addresses, got %v", fmt.Sprint(got))
 	}

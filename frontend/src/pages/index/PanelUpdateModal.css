@@ -1,11 +1,11 @@
-.version-list {
+.panel-update-version-list {
   width: 100%;
   border: 1px solid var(--ant-color-border-secondary);
   border-radius: 8px;
   overflow: hidden;
 }
 
-.version-list-item {
+.panel-update-version-list-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -13,11 +13,11 @@
   border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
-.version-list-item:last-child {
+.panel-update-version-list-item:last-child {
   border-bottom: 0;
 }
 
-.actions-row {
+.panel-update-actions-row {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;

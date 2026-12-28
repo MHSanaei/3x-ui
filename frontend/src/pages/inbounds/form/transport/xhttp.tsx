@@ -5,12 +5,17 @@ import { useFormContext, useWatch } from 'react-hook-form';
 
 import { XhttpDownloadForm } from '@/lib/xray/forms/transport/XhttpDownloadForm';
 import { HeaderMapEditor } from '@/components/form';
-import { FormField, rhfZodValidate } from '@/components/form/rhf';
+import { FormField, RegeneratableInputField, rhfZodValidate } from '@/components/form/rhf';
+import { RandomUtil } from '@/utils';
 import {
+  H2_FRAME_SIZE_MAX,
+  H2_FRAME_SIZE_MIN,
+  H2MaxFrameSizeSchema,
   XHttpChunkSizeSchema,
   xhttpUplinkMethods,
   XHTTP_SESSION_ID_TABLES,
   XMUX_FRESH_DEFAULTS,
+  XMUX_KEEP_ALIVE_SECONDS,
 } from '@/schemas/protocols/stream/xhttp';
 import { validateSessionIDLength, validateSessionIDTable } from '@/lib/xray/xhttp-session-id';
 import { int32RangeUpper } from '@/lib/xray/stream-wire-normalize';
@@ -86,9 +91,12 @@ export default function XhttpForm() {
       <FormField name={['streamSettings', 'xhttpSettings', 'host']} label={t('host')}>
         <Input />
       </FormField>
-      <FormField name={['streamSettings', 'xhttpSettings', 'path']} label={t('path')}>
-        <Input />
-      </FormField>
+      <RegeneratableInputField
+        name={['streamSettings', 'xhttpSettings', 'path']}
+        label={t('path')}
+        regenerateTooltip={t('pages.inbounds.form.pathRegenerateHint')}
+        onGenerate={() => RandomUtil.randomURLPath()}
+      />
       <FormField
         name={['streamSettings', 'xhttpSettings', 'mode']}
         label={t('pages.inbounds.info.mode')}
@@ -147,6 +155,20 @@ export default function XhttpForm() {
         label={t('pages.inbounds.form.serverMaxHeaderBytes')}
       >
         <InputNumber min={0} placeholder="0 (default)" />
+      </FormField>
+      <FormField
+        name={['streamSettings', 'xhttpSettings', 'h2Params', 'MaxReadFrameSize']}
+        label={t('pages.inbounds.form.h2MaxFrameSize')}
+        tooltip={t('pages.inbounds.form.h2MaxFrameSizeHelp')}
+        rules={{ validate: rhfZodValidate(H2MaxFrameSizeSchema) }}
+      >
+        <InputNumber
+          min={H2_FRAME_SIZE_MIN}
+          max={H2_FRAME_SIZE_MAX}
+          precision={0}
+          placeholder="1048576 (default)"
+          style={{ width: '50%' }}
+        />
       </FormField>
       <FormField
         name={['streamSettings', 'xhttpSettings', 'xPaddingBytes']}
@@ -384,7 +406,12 @@ export default function XhttpForm() {
             label={t('pages.xray.outboundForm.keepAlivePeriod')}
             name={['streamSettings', 'xhttpSettings', 'xmux', 'hKeepAlivePeriod']}
           >
-            <InputNumber min={0} style={{ width: '100%' }} />
+            <InputNumber
+              min={-XMUX_KEEP_ALIVE_SECONDS}
+              max={XMUX_KEEP_ALIVE_SECONDS}
+              precision={0}
+              style={{ width: '100%' }}
+            />
           </FormField>
         </>
       )}

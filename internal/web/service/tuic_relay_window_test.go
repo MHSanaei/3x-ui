@@ -15,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/xtls/xray-core/app/proxyman/command"
+	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy/trojan"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -34,21 +36,129 @@ type delayedTuicHandler struct {
 	reject  atomic.Bool
 }
 
-func (s *delayedTuicHandler) AddInbound(ctx context.Context, req *command.AddInboundRequest) (*command.AddInboundResponse, error) {
+func (s *delayedTuicHandler) wait(ctx context.Context) error {
 	s.once.Do(func() { close(s.entered) })
 	select {
 	case <-s.resume:
 		if s.reject.Load() {
-			return nil, status.Error(codes.Unavailable, "controlled relay add failure")
+			return status.Error(codes.Unavailable, "controlled relay add failure")
 		}
-		return s.client.AddInbound(ctx, req)
+		return nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
+}
+
+func (s *delayedTuicHandler) AddInbound(ctx context.Context, req *command.AddInboundRequest) (*command.AddInboundResponse, error) {
+	if err := s.wait(ctx); err != nil {
+		return nil, err
+	}
+	return s.client.AddInbound(ctx, req)
+}
+
+func (s *delayedTuicHandler) AlterInbound(ctx context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
+	if err := s.wait(ctx); err != nil {
+		return nil, err
+	}
+	return s.client.AlterInbound(ctx, req)
+}
+
+func (s *delayedTuicHandler) GetInboundUsers(ctx context.Context, req *command.GetInboundUserRequest) (*command.GetInboundUserResponse, error) {
+	return s.client.GetInboundUsers(ctx, req)
 }
 
 func (s *delayedTuicHandler) RemoveInbound(ctx context.Context, req *command.RemoveInboundRequest) (*command.RemoveInboundResponse, error) {
 	return s.client.RemoveInbound(ctx, req)
+}
+
+func TestTuicUnconfirmedRollbackRetainsPossibleRelayGrant(t *testing.T) {
+	previous := isolationRelay(t, 960200, "old@test")
+	next := isolationRelay(t, previous.TuicInboundID, "possibly-added@test")
+	cfg := isolationConfig(t, previous)
+	process := xray.NewProcess(cfg)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var removals atomic.Int32
+	server := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		switch req.(type) {
+		case *command.RemoveInboundRequest:
+			if removals.Add(1) == 1 {
+				return nil, status.Error(codes.Unknown, "common: not enough information for making a decision")
+			}
+			return nil, status.Error(codes.Unavailable, "handler not found")
+		case *command.AddInboundRequest:
+			return nil, status.Error(codes.Unavailable, "lost add reply")
+		default:
+			return nil, status.Error(codes.InvalidArgument, "unexpected relay operation")
+		}
+	}))
+	command.RegisterHandlerServiceServer(server, command.UnimplementedHandlerServiceServer{})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	api := &xray.XrayAPI{}
+	if err := api.Init(listener.Addr().(*net.TCPAddr).Port); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+	if err := applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &previous, Next: &next}}); err == nil || removals.Load() != 2 {
+		t.Fatalf("expected failed rollback after a lost add reply: removals=%d err=%v", removals.Load(), err)
+	}
+	if lost, outside := process.AuthorizationLoss(cfg, true); !lost || !outside {
+		t.Fatal("unconfirmed rollback erased a possibly served relay credential")
+	}
+	if tuic.ManagedRelayGate(previous.Port).ReadyFor(previous.TuicInboundID) {
+		t.Fatal("unconfirmed rollback published readiness")
+	}
+}
+
+func TestTuicUnansweredUserAddRetainsPossibleRelayGrant(t *testing.T) {
+	previous := isolationRelay(t, 960202, "old@test")
+	next := isolationRelay(t, previous.TuicInboundID, "possibly-added@test")
+	cfg := isolationConfig(t, previous)
+	process := xray.NewProcess(cfg)
+	served, err := (&conf.TrojanServerConfig{Clients: []*conf.TrojanUserConfig{{Email: "old@test", Password: tuic.RelayPassword("old@test")}}}).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var operations []string
+	server := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		switch req := req.(type) {
+		case *command.GetInboundUserRequest:
+			if len(operations) == 0 {
+				return &command.GetInboundUserResponse{Users: served.(*trojan.ServerConfig).Users}, nil
+			}
+		case *command.AlterInboundRequest:
+			operations = append(operations, req.GetOperation().GetType())
+			if strings.HasSuffix(req.GetOperation().GetType(), "RemoveUserOperation") {
+				return &command.AlterInboundResponse{}, nil
+			}
+		}
+		return nil, status.Error(codes.Unavailable, "lost reply")
+	}))
+	command.RegisterHandlerServiceServer(server, command.UnimplementedHandlerServiceServer{})
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	api := &xray.XrayAPI{}
+	if err := api.Init(listener.Addr().(*net.TCPAddr).Port); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+	err = applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
+	if err == nil || len(operations) != 2 {
+		t.Fatalf("expected a lost add reply after a confirmed removal: operations=%v err=%v", operations, err)
+	}
+	if lost, _ := process.AuthorizationLoss(cfg, true); !lost {
+		t.Fatal("a user that Xray may have added is missing from the grants to revoke")
+	}
+	if tuic.ManagedRelayGate(previous.Port).ReadyFor(previous.TuicInboundID) {
+		t.Fatal("a relay in an unknown state was published as ready")
+	}
 }
 
 func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, inbound *model.Inbound, native *tuic.Server, clients []model.Client) {
@@ -64,8 +174,7 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 	if err := json.Unmarshal(previous.Settings, &settings); err != nil {
 		t.Fatal(err)
 	}
-	accounts := settings["accounts"].([]any)
-	settings["accounts"] = append(accounts, map[string]any{"user": "window@test", "pass": tuic.SocksPassword()})
+	settings["clients"] = append(settings["clients"].([]any), map[string]any{"email": "window@test", "password": tuic.RelayPassword("window@test")})
 	next.Settings = mustJSON(t, settings)
 	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", apiPort), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -89,6 +198,8 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 		t.Fatal(err)
 	}
 	defer api.Close()
+	process := xray.NewProcess(cfg)
+	_ = process.ConfirmUserRemoval("api", "unmatched")
 	instances, err := (&InboundService{}).DesiredTuicInstances()
 	if err != nil || len(instances) != 1 {
 		t.Fatalf("native instance missing: %+v %v", instances, err)
@@ -112,7 +223,7 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 	streamClient := connectTuicRoutingClient(t, instances[0], clients[2])
 	updated := make(chan error, 1)
 	go func() {
-		updated <- applyTuicRelayReplacements(api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
+		updated <- applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
 	}()
 	select {
 	case <-proxy.entered:
@@ -159,11 +270,11 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 	if err != nil || bodyErr != nil || header.AssocID != 99 || string(body) != "user:"+tuicRoutingProbe {
 		t.Fatalf("queued UDP response mismatch: header=%+v body=%q errors=%v/%v", header, body, err, bodyErr)
 	}
-	if err := applyTuicRelayReplacements(api, []xray.InboundReplacement{{Previous: &next, Next: &previous}}); err != nil {
+	if err := applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &next, Next: &previous}}); err != nil {
 		t.Fatal(err)
 	}
 	proxy.reject.Store(true)
-	err = applyTuicRelayReplacements(api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
+	err = applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
 	if err == nil || strings.Count(err.Error(), "controlled relay add failure") != 2 {
 		t.Fatalf("relay update and rollback failures were hidden: %v", err)
 	}
@@ -174,8 +285,11 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 		t.Fatalf("failed rollback admitted a request into the missing relay: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	if err := repairUnavailableTuicRelays(cfg, apiPort); err != nil {
+	if err := repairUnavailableTuicRelays(process, cfg); err != nil {
 		t.Fatal(err)
+	}
+	if lost, outside := process.AuthorizationLoss(cfg, true); lost || outside {
+		t.Fatal("verified repair left an obsolete relay grant")
 	}
 	if err := <-recovery; err != nil {
 		t.Fatalf("unavailable relay did not recover with unchanged desired config: %v", err)

@@ -1,0 +1,47 @@
+{
+  "inbound": {
+    "protocol": "vless",
+    "port": 443,
+    "remark": "golden",
+    "settings": {
+      "clients": [{ "id": "22222222-3333-4444-9555-666666666666", "email": "alice@example.test" }],
+      "decryption": "none",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "xhttp",
+      "security": "none",
+      "xhttpSettings": {
+        "path": "/xh",
+        "host": "xh.example.test",
+        "mode": "stream-one",
+        "headers": { "X-Token": "abc" },
+        "xPaddingBytes": "100-1000"
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "vless",
+      "userinfo": "22222222-3333-4444-9555-666666666666",
+      "host": "example.test",
+      "port": 443,
+      "params": {
+        "encryption": "none",
+        "extra": {
+          "headers": { "X-Token": "abc" },
+          "mode": "stream-one",
+          "xPaddingBytes": "100-1000"
+        },
+        "host": "xh.example.test",
+        "mode": "stream-one",
+        "path": "/xh",
+        "security": "none",
+        "type": "xhttp",
+        "x_padding_bytes": "100-1000"
+      }
+    }
+  ]
+}

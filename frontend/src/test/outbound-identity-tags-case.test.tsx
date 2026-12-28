@@ -14,7 +14,7 @@ function settingsWithCapitalisedProtocol(): XraySettingsValue {
       {
         tag: 'proxy-a',
         protocol: 'VMess',
-        settings: { vnext: [{ address: 'a.example.com', port: 443 }] },
+        settings: { address: 'a.example.com', port: 443 },
         streamSettings: { network: 'ws', security: 'tls' },
       },
     ],
@@ -30,13 +30,11 @@ function renderTab(settings: XraySettingsValue) {
         setTemplateSettings={vi.fn()}
         outboundsTraffic={[]}
         outboundTestStates={{}}
-        subscriptionTestStates={{}}
         testingAll={false}
         inboundTags={[]}
         isMobile={false}
         onResetTraffic={vi.fn()}
         onTest={vi.fn()}
-        onTestSubscription={vi.fn()}
         onTestAll={vi.fn()}
         onShowWarp={vi.fn()}
         onShowNord={vi.fn()}

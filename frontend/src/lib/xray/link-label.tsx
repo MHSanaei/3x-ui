@@ -28,6 +28,7 @@ const PROTOCOL_LABELS: Record<string, string> = {
   tg: 'MTProto',
   vpn: 'AmneziaWG',
   tuic: 'TUIC',
+  masque: 'MASQUE',
 };
 
 const PROTOCOL_COLORS: Record<string, string> = {
@@ -41,6 +42,7 @@ const PROTOCOL_COLORS: Record<string, string> = {
   MTProto: 'blue',
   AmneziaWG: 'yellow',
   TUIC: 'orange',
+  MASQUE: 'red',
 };
 
 const SECURITY_COLORS: Record<string, string> = {
@@ -117,6 +119,8 @@ export function parseLinkParts(link: string): LinkParts | null {
     try {
       const url = new URL(trimmed);
       network = url.searchParams.get('type') ?? '';
+      // type=masque would only repeat the protocol tag; the HTTP version is what varies.
+      if (scheme === 'masque') network = url.searchParams.get('alpn') === 'h2' ? 'h2' : 'h3';
       security = url.searchParams.get('security') ?? '';
       /* tg://proxy links (mtproto) carry the port in a `port` query param, not
          the URL authority, so fall back to it when there is no authority port. */

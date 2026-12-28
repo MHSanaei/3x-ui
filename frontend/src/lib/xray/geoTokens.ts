@@ -1,4 +1,5 @@
 import type { GeoKind } from '@/generated/types';
+import { splitMatcherCsv } from './csv';
 
 const DEFAULT_SITE_FILE = 'geosite.dat';
 const DEFAULT_IP_FILE = 'geoip.dat';
@@ -9,10 +10,7 @@ const LONG_FORMS: Array<[RegExp, string]> = [
 ];
 
 export function parseTokens(value: string): string[] {
-  return value
-    .split(',')
-    .map((token) => token.trim())
-    .filter((token) => token !== '');
+  return splitMatcherCsv(value);
 }
 
 export function formatTokens(tokens: string[]): string {

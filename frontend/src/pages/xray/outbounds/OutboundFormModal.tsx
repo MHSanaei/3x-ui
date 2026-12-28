@@ -1,16 +1,26 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Form, Input, InputNumber, Modal, Radio, Select, Space, Tabs, message } from 'antd';
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
+import { parseOutboundLink } from '@/api/outboundLink';
 import { FinalMaskField, SniffingField } from '@/lib/xray/forms/fields';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { JsonEditor } from '@/components/form';
-import { Wireguard } from '@/utils';
-import { formValuesToWirePayload, rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
-import { parseOutboundLink } from '@/lib/xray/outbound-link-parser';
+import { deriveWireguardPublicKey } from '@/utils';
+import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
+import {
+  formValuesToWirePayload,
+  isSupportedOutboundProtocol,
+  rawOutboundToFormValues,
+} from '@/lib/xray/outbound-form-adapter';
+import { parseJsonObject } from '@/lib/xray/json-error';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
 import { OutboundFormBaseSchema, type OutboundFormValues } from '@/schemas/forms/outbound-form';
+import {
+  MAX_OPENVPN_PROFILE_BYTES,
+  normalizeOpenVPNServerName,
+} from '@/schemas/protocols/outbound/openvpn';
 import {
   canEnableReality,
   canEnableStream,
@@ -50,13 +60,14 @@ import {
   WireguardFields,
 } from './protocols';
 import { AmneziawgFields } from './protocols';
+import OpenVPNFields from './OpenVPNFields';
 import {
   GrpcForm,
   HttpUpgradeForm,
   HysteriaForm,
   KcpForm,
   MasqueForm,
-  MuxForm,
+  MultiplexForm,
   RawForm,
   SockoptForm,
   WsForm,
@@ -68,6 +79,8 @@ import './OutboundFormModal.css';
 type StreamValue = OutboundFormValues['streamSettings'];
 
 interface OutboundFormModalProps {
+  openvpnEnabled?: boolean;
+  initialProtocol?: 'openvpn';
   open: boolean;
   outbound: Record<string, unknown> | null;
   existingTags: string[];
@@ -83,17 +96,32 @@ export default function OutboundFormModal({
   dialerProxyTags,
   onClose,
   onConfirm,
+  openvpnEnabled,
+  initialProtocol,
 }: OutboundFormModalProps) {
   const { t } = useTranslation();
   const uid = useId();
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [modal, modalContextHolder] = Modal.useModal();
+  const action = useRef(0);
+  // One import at a time, owned by the editing session that started it; the form is locked meanwhile.
+  const linkImport = useRef<AbortController | null>(null);
+  const [importing, setImporting] = useState(false);
+  const invalidatePending = useCallback(() => {
+    action.current++;
+    linkImport.current?.abort();
+    linkImport.current = null;
+    setImporting(false);
+  }, []);
   const methods = useForm<OutboundFormValues>({ defaultValues: buildAddModeValues() });
   const [activeKey, setActiveKey] = useState('1');
+  const [formSession, setFormSession] = useState(0);
   const [jsonText, setJsonText] = useState('');
   const [jsonDirty, setJsonDirty] = useState(false);
   const [linkInput, setLinkInput] = useState('');
 
   const isEdit = outboundProp != null;
+  const editingOpenVPN = String(outboundProp?.protocol ?? '').toLowerCase() === 'openvpn';
   const title = isEdit
     ? `${t('edit')} ${t('pages.xray.Outbounds')}`
     : `+ ${t('pages.xray.Outbounds')}`;
@@ -115,7 +143,7 @@ export default function OutboundFormModal({
     | string
     | undefined;
 
-  const streamAllowed = canEnableStream({ protocol });
+  const streamAllowed = protocol !== 'openvpn' && canEnableStream({ protocol });
   const tlsAllowed = canEnableOutboundTls({ protocol, streamSettings: { network, security } });
   const realityAllowed = canEnableReality({ protocol, streamSettings: { network, security } });
   const tlsFlowAllowed = canEnableTlsFlow({
@@ -125,38 +153,57 @@ export default function OutboundFormModal({
   });
   const flow = tlsFlowAllowed ? storedFlow : '';
 
-  /*
-   * Parse a share link (vmess:// / vless:// / trojan:// / ss:// /
-   * hysteria2:// / wireguard:// / vpn://) and replace form state with the result.
-   * The current tag is preserved when the parsed link doesn't carry one.
-   */
+  // Populate the form from a share link or proxy URL for review before saving.
   async function importLink() {
     const link = linkInput.trim();
-    if (!link) return;
-    const parsed = await parseOutboundLink(link);
-    if (!parsed) {
-      messageApi.error('Wrong Link!');
+    if (!link || linkImport.current) return;
+    // The import replaces the form, so a submit still validating the old values is dropped.
+    action.current++;
+    const request = new AbortController();
+    linkImport.current = request;
+    setImporting(true);
+    const result = await parseOutboundLink(link, { signal: request.signal, includeProxy: true });
+    if (request.signal.aborted) return;
+    linkImport.current = null;
+    setImporting(false);
+    if (result.ok) applyImportedOutbound(result.outbound);
+    else messageApi.error(result.error);
+  }
+
+  // The current tag is preserved when the parsed link doesn't carry one.
+  function applyImportedOutbound(parsed: Record<string, unknown>) {
+    if (!isSupportedOutboundProtocol(parsed.protocol)) {
+      messageApi.error(t('pages.xray.outboundForm.linkInvalid'));
       return;
     }
     const currentTag = methods.getValues('tag');
     if (!parsed.tag && currentTag) parsed.tag = currentTag;
     const next = rawOutboundToFormValues(parsed);
     methods.reset(next);
-    setJsonText(JSON.stringify(formValuesToWirePayload(next), null, 2));
+    setFormSession((n) => n + 1);
+    setJsonText(formatOutboundJsonEditor(next));
     setJsonDirty(false);
     setLinkInput('');
-    messageApi.success('Link imported successfully');
+    messageApi.success(t('pages.xray.outboundForm.linkImported'));
     switchTab('1');
   }
 
   useEffect(() => {
     if (!open) return;
-    const initial = outboundProp ? rawOutboundToFormValues(outboundProp) : buildAddModeValues();
+    const initial = outboundProp
+      ? rawOutboundToFormValues(outboundProp)
+      : initialProtocol
+        ? rawOutboundToFormValues({ protocol: initialProtocol })
+        : buildAddModeValues();
     methods.reset(initial);
+    setFormSession((n) => n + 1);
     setActiveKey('1');
-    setJsonText(JSON.stringify(formValuesToWirePayload(initial), null, 2));
+    setJsonText(formatOutboundJsonEditor(initial));
     setJsonDirty(false);
-  }, [open, outboundProp, methods]);
+    setLinkInput('');
+    // Closing or switching the edited outbound drops an import still in flight.
+    return invalidatePending;
+  }, [open, outboundProp, initialProtocol, methods, invalidatePending]);
 
   useEffect(() => {
     if (!streamAllowed) return;
@@ -198,17 +245,7 @@ export default function OutboundFormModal({
 
   useEffect(() => {
     if (protocol !== 'wireguard') return;
-    const sk = (wgSecretKey ?? '').trim();
-    if (!sk) {
-      methods.setValue('settings.pubKey', '');
-      return;
-    }
-    try {
-      const { publicKey } = Wireguard.generateKeypair(sk);
-      methods.setValue('settings.pubKey', publicKey);
-    } catch {
-      methods.setValue('settings.pubKey', '');
-    }
+    methods.setValue('settings.pubKey', deriveWireguardPublicKey(wgSecretKey?.trim()));
   }, [protocol, wgSecretKey, methods]);
 
   useEffect(() => {
@@ -266,11 +303,13 @@ export default function OutboundFormModal({
    * wsSettings, etc.) so the DU branch matches. Preserve security if
    * the new network supports it, otherwise force back to 'none'.
    */
-  // xray-core 26.10.17 (#7182) dials XDRIVE only through Mux, so picking XDRIVE turns Mux on.
+  // XDRIVE multiplexes even when nothing asks for it and refuses "skip" (validateXDrive).
   function onNetworkChange(next: string) {
     const stream = (methods.getValues('streamSettings') ?? {}) as Record<string, unknown>;
     methods.setValue('streamSettings', applyNetworkChange(protocol, stream, next) as StreamValue);
-    if (next === 'xdrive') methods.setValue('mux.enabled', true);
+    if (next === 'xdrive' && methods.getValues('multiplex.xudpProxyUDP443') === 'skip') {
+      methods.setValue('multiplex.xudpProxyUDP443', 'reject');
+    }
   }
 
   function onXmuxToggle(checked: boolean) {
@@ -293,20 +332,45 @@ export default function OutboundFormModal({
    * any edits into form state. When entering JSON tab, snapshot current
    * form values so the user sees the live shape.
    */
-  function applyJsonToForm(): boolean {
-    if (!jsonDirty) return true;
-    const raw = jsonText.trim();
-    if (!raw) return true;
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(raw) as Record<string, unknown>;
-    } catch (e) {
-      messageApi.error(`JSON: ${(e as Error).message}`);
-      return false;
+  function formatOutboundJsonEditor(values: OutboundFormValues): string {
+    const payload = formValuesToWirePayload(values);
+    const display = Object.hasOwn(payload, 'tag') ? payload : { tag: '', ...payload };
+    return JSON.stringify(display, null, 2);
+  }
+
+  function parseJsonEditorValues(): OutboundFormValues | null {
+    const result = parseJsonObject(jsonText, 'JSON');
+    if (!result.ok) {
+      messageApi.error(result.error);
+      return null;
     }
-    const next = rawOutboundToFormValues(parsed);
+    const obj: Record<string, unknown> = { ...result.value };
+    if (Object.hasOwn(obj, 'protocol') && !isSupportedOutboundProtocol(obj.protocol)) {
+      messageApi.error(
+        t('pages.inbounds.toasts.invalidField', {
+          field: t('protocol'),
+          reason: t('pages.login.toasts.invalidFormData'),
+        }),
+      );
+      return null;
+    }
+    // Keep the form's current tag when pasted JSON omits the "tag" key (mirrors importLink).
+    const currentTag = methods.getValues('tag') ?? '';
+    if (!Object.hasOwn(obj, 'tag') && currentTag.trim()) obj.tag = currentTag;
+    return rawOutboundToFormValues(obj);
+  }
+
+  function commitJsonToForm(next: OutboundFormValues) {
     methods.reset(next);
+    setFormSession((n) => n + 1);
     setJsonDirty(false);
+  }
+
+  function applyJsonToForm(): boolean {
+    if (!jsonDirty || !jsonText.trim()) return true;
+    const next = parseJsonEditorValues();
+    if (!next) return false;
+    commitJsonToForm(next);
     return true;
   }
 
@@ -318,9 +382,10 @@ export default function OutboundFormModal({
   }
 
   function onTabChange(key: string) {
+    invalidatePending();
     if (key === '2') {
       const values = methods.getValues();
-      setJsonText(JSON.stringify(formValuesToWirePayload(values), null, 2));
+      setJsonText(formatOutboundJsonEditor(values));
       setJsonDirty(false);
       switchTab(key);
       return;
@@ -332,25 +397,63 @@ export default function OutboundFormModal({
   }
 
   async function onOk() {
+    if (linkImport.current) return;
+    const pending = ++action.current;
     let values: OutboundFormValues;
     if (activeKey === '2') {
-      const raw = jsonText.trim();
-      if (!raw) return;
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(raw) as Record<string, unknown>;
-      } catch (e) {
-        messageApi.error(`JSON: ${(e as Error).message}`);
-        return;
-      }
-      values = rawOutboundToFormValues(parsed);
-      methods.reset(values);
-      setJsonDirty(false);
+      if (!jsonText.trim()) return;
+      const parsedValues = parseJsonEditorValues();
+      if (!parsedValues) return;
+      values = parsedValues;
     } else {
-      if (!(await methods.trigger())) return;
+      if (!(await methods.trigger()) || pending !== action.current) return;
       values = methods.getValues();
     }
-    if (values.streamSettings?.network === 'xhttp') {
+    if (values.protocol === 'amneziawg') {
+      // InputNumber returns null when cleared. Both optional fields use zero for automatic selection.
+      const result = AmneziaWGOutboundSettingsSchema.safeParse({
+        ...values.settings,
+        mtu: values.settings.mtu ?? 0,
+        listenPort: values.settings.listenPort ?? 0,
+      });
+      if (!result.success) {
+        const issue = result.error.issues[0];
+        messageApi.error(
+          t('pages.inbounds.toasts.invalidField', {
+            field: issue.path.join('.'),
+            reason: issue.message,
+          }),
+        );
+        return;
+      }
+      values = { ...values, settings: result.data };
+    }
+    if (values.protocol === 'openvpn') {
+      const profile = values.settings.profile;
+      if (
+        (!openvpnEnabled && !editingOpenVPN) ||
+        !profile.trim() ||
+        new TextEncoder().encode(profile).length > MAX_OPENVPN_PROFILE_BYTES
+      ) {
+        messageApi.error(t('pages.xray.openvpnInvalidProfile'));
+        return;
+      }
+      const { username, password, serverName } = values.settings;
+      if (!normalizeOpenVPNServerName(serverName).valid) {
+        messageApi.error(t('pages.xray.openvpnImport.invalidServerName'));
+        return;
+      }
+      if (
+        Boolean(username) !== Boolean(password) ||
+        new TextEncoder().encode(username).length > 255 ||
+        new TextEncoder().encode(password).length > 255 ||
+        ['\0', '\r', '\n'].some((character) => (username + password).includes(character))
+      ) {
+        messageApi.error(t('pages.xray.openvpnInvalidCredentials'));
+        return;
+      }
+    }
+    if (values.protocol !== 'openvpn' && values.streamSettings?.network === 'xhttp') {
       const result = XHttpChunkSizeSchema.safeParse(
         values.streamSettings.xhttpSettings?.uplinkChunkSize,
       );
@@ -362,6 +465,14 @@ export default function OutboundFormModal({
     const tagValue = (values.tag ?? '').trim();
     if (!tagValue) {
       messageApi.error(t('pages.xray.outboundForm.tagRequired'));
+      if (activeKey === '2') {
+        commitJsonToForm(values);
+        switchTab('1');
+      }
+      methods.setError('tag', {
+        type: 'manual',
+        message: 'pages.xray.outboundForm.tagRequired',
+      });
       return;
     }
     if (tagValue.startsWith('_bl_')) {
@@ -375,12 +486,25 @@ export default function OutboundFormModal({
       messageApi.error('Tag already used by another outbound');
       return;
     }
-    onConfirm(formValuesToWirePayload(values));
+    const submit = () => {
+      if (pending !== action.current) return;
+      action.current++;
+      onConfirm(formValuesToWirePayload(values));
+    };
+    if (editingOpenVPN && values.protocol !== 'openvpn') {
+      modal.confirm({
+        title: t('pages.xray.openvpnImport.replace'),
+        onOk: submit,
+      });
+      return;
+    }
+    submit();
   }
 
   return (
     <>
       {messageContextHolder}
+      {modalContextHolder}
       <Modal
         open={open}
         title={title}
@@ -389,17 +513,23 @@ export default function OutboundFormModal({
         mask={{ closable: false }}
         width={780}
         onOk={onOk}
-        onCancel={onClose}
+        okButtonProps={{ disabled: importing }}
+        onCancel={() => {
+          invalidatePending();
+          onClose();
+        }}
         destroyOnHidden
       >
         <FormProvider {...methods}>
           <Form
+            disabled={importing}
             colon={false}
             labelCol={{ md: { span: 8 } }}
             wrapperCol={{ md: { span: 14 } }}
             labelWrap
           >
             <Tabs
+              className="outbound-form-tabs"
               activeKey={activeKey}
               onChange={onTabChange}
               items={[
@@ -413,7 +543,13 @@ export default function OutboundFormModal({
                         name="protocol"
                         rules={{ validate: rhfZodValidate(OutboundFormBaseSchema.shape.tag) }}
                       >
-                        <Select id="protocol" options={PROTOCOL_OPTIONS} />
+                        <Select
+                          id="protocol"
+                          disabled={protocol === 'openvpn' && (editingOpenVPN || !!initialProtocol)}
+                          options={PROTOCOL_OPTIONS.filter(
+                            ({ value }) => value !== 'openvpn' || protocol === 'openvpn',
+                          )}
+                        />
                       </FormField>
 
                       <Controller
@@ -454,13 +590,15 @@ export default function OutboundFormModal({
                         }}
                       />
 
-                      <FormField label={t('pages.xray.outbound.sendThrough')} name="sendThrough">
-                        <Input placeholder={t('pages.xray.outboundForm.localIpPlaceholder')} />
-                      </FormField>
+                      {protocol !== 'openvpn' && (
+                        <FormField label={t('pages.xray.outbound.sendThrough')} name="sendThrough">
+                          <Input placeholder={t('pages.xray.outboundForm.localIpPlaceholder')} />
+                        </FormField>
+                      )}
 
                       {/* Freedom's own card owns the strategy — the core migrates this
                           root key into the same sockopt value, so two knobs would race. */}
-                      {protocol !== 'freedom' && (
+                      {protocol !== 'freedom' && protocol !== 'openvpn' && (
                         <FormField
                           label={t('pages.xray.outbound.targetStrategy')}
                           name="targetStrategy"
@@ -501,6 +639,9 @@ export default function OutboundFormModal({
 
                       {protocol === 'wireguard' && <WireguardFields />}
                       {protocol === 'amneziawg' && <AmneziawgFields />}
+                      {open && activeKey === '1' && protocol === 'openvpn' && (
+                        <OpenVPNFields key={formSession} enabled={!!openvpnEnabled} />
+                      )}
 
                       {streamAllowed && network && (
                         <>
@@ -591,35 +732,38 @@ export default function OutboundFormModal({
                         </Form.Item>
                       )}
 
-                      {security === 'tls' && tlsAllowed && <TlsForm />}
+                      {security === 'tls' && tlsAllowed && (
+                        <TlsForm open={open} sessionKey={formSession} />
+                      )}
 
                       {security === 'reality' && realityAllowed && <RealityForm />}
 
-                      {((streamAllowed && network) ||
-                        !streamAllowed ||
-                        protocol === 'wireguard') && (
-                        <SockoptForm
-                          outboundTags={dialerProxyTags ?? existingTags}
-                          warnMissingDialerProxy
-                          showDomainStrategy={protocol !== 'freedom'}
+                      {((streamAllowed && network) || !streamAllowed || protocol === 'wireguard') &&
+                        protocol !== 'openvpn' && (
+                          <SockoptForm
+                            outboundTags={dialerProxyTags ?? existingTags}
+                            warnMissingDialerProxy
+                            showDomainStrategy={protocol !== 'freedom'}
+                          />
+                        )}
+
+                      {protocol !== 'openvpn' && (
+                        <Controller
+                          control={methods.control}
+                          name="streamSettings.finalmask"
+                          render={({ field }) => (
+                            <FinalMaskField
+                              key={`${protocol}:${network}`}
+                              value={field.value}
+                              onChange={field.onChange}
+                              network={network}
+                              protocol={protocol}
+                            />
+                          )}
                         />
                       )}
 
-                      <Controller
-                        control={methods.control}
-                        name="streamSettings.finalmask"
-                        render={({ field }) => (
-                          <FinalMaskField
-                            key={`${protocol}:${network}`}
-                            value={field.value}
-                            onChange={field.onChange}
-                            network={network}
-                            protocol={protocol}
-                          />
-                        )}
-                      />
-
-                      <MuxForm protocol={protocol} network={network} flow={flow} />
+                      <MultiplexForm protocol={protocol} network={network} flow={flow} />
                     </>
                   ),
                 },
@@ -635,8 +779,9 @@ export default function OutboundFormModal({
                       <Input.Search
                         aria-label={t('pages.clients.link')}
                         value={linkInput}
-                        placeholder="vmess:// vless:// trojan:// ss:// hysteria2:// wireguard://"
+                        placeholder="vmess:// vless:// trojan:// ss:// socks5:// socks5h:// http:// hysteria2:// wireguard:// masque://"
                         enterButton="Import"
+                        loading={importing}
                         onChange={(e) => setLinkInput(e.target.value)}
                         onSearch={importLink}
                       />
@@ -648,6 +793,7 @@ export default function OutboundFormModal({
                         }}
                         minHeight="360px"
                         maxHeight="600px"
+                        readOnly={importing}
                       />
                     </Space>
                   ),

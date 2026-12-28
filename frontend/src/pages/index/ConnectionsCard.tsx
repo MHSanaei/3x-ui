@@ -4,8 +4,6 @@ import { Card, theme } from 'antd';
 
 import { Sparkline } from '@/components/viz';
 import type { Status } from '@/models/status';
-import OverviewRangeSelect from './OverviewRangeSelect';
-import type { OverviewRange } from './OverviewRangeSelect';
 
 interface ConnectionsCardProps {
   status: Status;
@@ -13,8 +11,6 @@ interface ConnectionsCardProps {
   udp: number[];
   labels: string[];
   isMobile: boolean;
-  range: OverviewRange;
-  onRangeChange: (range: OverviewRange) => void;
 }
 
 export default function ConnectionsCard({
@@ -23,10 +19,9 @@ export default function ConnectionsCard({
   udp,
   labels,
   isMobile,
-  range,
-  onRangeChange,
 }: ConnectionsCardProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const count = new Intl.NumberFormat(i18n.language);
   const { token } = theme.useToken();
   const accent = token.colorPrimary;
   const udpColor = token.colorTextTertiary;
@@ -44,24 +39,21 @@ export default function ConnectionsCard({
       <div className="ov-wide-head ov-wide-head-stack">
         <div className="ov-kicker">{t('pages.index.connectionCount')}</div>
         <div className="ov-conn-total">
-          <span className="ov-tile-number">{status.tcpCount + status.udpCount}</span>
+          <span className="ov-tile-number">{count.format(status.tcpCount + status.udpCount)}</span>
           <span className="ov-tile-unit">{t('pages.index.openSockets')}</span>
         </div>
       </div>
 
-      <div className="ov-range-toolbar">
-        <OverviewRangeSelect value={range} onChange={onRangeChange} />
-      </div>
       <div className="ov-conn-legend">
         <div className="ov-legend-label">
           <span className="ov-swatch" style={{ background: accent }} />
           TCP
-          <span className="ov-legend-num">{status.tcpCount.toLocaleString()}</span>
+          <span className="ov-legend-num">{count.format(status.tcpCount)}</span>
         </div>
         <div className="ov-legend-label">
           <span className="ov-swatch" style={{ background: udpColor }} />
           UDP
-          <span className="ov-legend-num">{status.udpCount.toLocaleString()}</span>
+          <span className="ov-legend-num">{count.format(status.udpCount)}</span>
         </div>
       </div>
 
@@ -70,7 +62,7 @@ export default function ConnectionsCard({
           data={tcp}
           data2={udp}
           labels={labels}
-          height={isMobile ? 120 : 170}
+          height={isMobile ? 120 : 220}
           strokeWidth={1.5}
           fillOpacity={0.24}
           showTooltip
@@ -80,7 +72,7 @@ export default function ConnectionsCard({
           stroke2={udpColor}
           name1="TCP"
           name2="UDP"
-          yFormatter={(v) => Math.round(v).toLocaleString()}
+          yFormatter={(v) => count.format(Math.round(v))}
           referenceLines={referenceLines}
         />
       </div>

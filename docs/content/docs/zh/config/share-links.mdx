@@ -17,6 +17,7 @@ icon: Link
 | `ss://`        | `ss://<userinfo>@<host>:<port>?<params>#<remark>` (SIP002; Shadowsocks-2022 uses percent-encoded userinfo) |
 | `hysteria2://` | `hysteria2://<auth>@<host>:<port>?<params>#<remark>`            |
 | `tg://proxy`   | `tg://proxy?server=…&port=…&secret=…` (MTProto)                 |
+| `masque://`    | `masque://<host>:<port>?<params>#<remark>`（v2rayNG 格式；客户端凭据放在 `headers` 参数中） |
 
 查询参数承载传输和安全设置——`security`、`sni`、`fp`、`pbk`、`sid`、`spx`、`flow`、
 `type`、`path`、`host`、`alpn` 等。

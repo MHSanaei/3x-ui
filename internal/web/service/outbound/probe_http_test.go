@@ -397,7 +397,7 @@ func TestTestOutboundsTCPLane(t *testing.T) {
 	batch := mustJSON(t, []any{map[string]any{
 		"tag":      "t1",
 		"protocol": "socks",
-		"settings": map[string]any{"servers": []any{map[string]any{"address": "127.0.0.1", "port": port}}},
+		"settings": map[string]any{"address": "127.0.0.1", "port": port},
 	}})
 	results, err := (&OutboundService{}).TestOutbounds(batch, "", "", "tcp", nil)
 	if err != nil {

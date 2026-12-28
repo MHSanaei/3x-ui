@@ -1,0 +1,42 @@
+.host-address-tag-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.host-address-tag-button,
+.host-address-tag-editor {
+  padding: 0 2px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.host-address-tag-button {
+  cursor: pointer;
+}
+
+.host-address-tag-button:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-address-tag-button:last-child {
+  flex-shrink: 0;
+}
+
+.host-address-tag-button:focus-visible,
+.host-address-tag-editor:focus {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: -1px;
+}
+
+.host-address-tag-editor {
+  width: 24ch;
+  max-width: 100%;
+}

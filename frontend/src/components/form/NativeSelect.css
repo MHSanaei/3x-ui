@@ -1,7 +1,13 @@
+/* The browser's own arrow differs per platform and never matches the antd selects beside it. */
 .native-select {
-  padding-inline: 11px;
+  padding-inline: 11px 28px;
   font-family: inherit;
   cursor: pointer;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238c8c8c' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4.5L10 4'/%3E%3C/svg%3E");
+  background-position: right 11px center;
+  background-repeat: no-repeat;
+  background-size: 12px;
 }
 
 .native-select:focus-visible {

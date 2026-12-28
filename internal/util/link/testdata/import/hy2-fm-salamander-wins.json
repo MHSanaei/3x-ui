@@ -1,0 +1,41 @@
+{
+  "link": "hysteria2://auth@example.com:443?obfs=salamander&obfs-password=param&fm=%7B%22udp%22%3A%5B%7B%22type%22%3A%22salamander%22%2C%22settings%22%3A%7B%22password%22%3A%22fm-pw%22%7D%7D%5D%7D#hy2-fm",
+  "outbound": {
+    "protocol": "hysteria",
+    "tag": "hy2-fm",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "version": 2
+    },
+    "streamSettings": {
+      "network": "hysteria",
+      "security": "tls",
+      "hysteriaSettings": {
+        "version": 2,
+        "auth": "auth",
+        "udpIdleTimeout": 60
+      },
+      "tlsSettings": {
+        "serverName": "",
+        "alpn": [
+          "h3"
+        ],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      },
+      "finalmask": {
+        "udp": [
+          {
+            "type": "salamander",
+            "settings": {
+              "password": "fm-pw"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

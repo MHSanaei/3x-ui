@@ -133,6 +133,12 @@
   }
 }
 
+.ov-bar-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .ov-bar-sep {
   width: 1px;
   height: 20px;
@@ -221,6 +227,17 @@
   position: relative;
 }
 
+/* The row stretches both cards to the taller one; the chart keeps to the bottom edge. */
+.ov-wide-card > .ant-card-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.ov-conn-legend + .ov-wide-chart {
+  margin-top: auto;
+}
+
 .ov-tile-head {
   display: flex;
   align-items: center;
@@ -284,16 +301,24 @@
   margin-top: 6px;
 }
 
-.ov-range-toolbar {
-  position: absolute;
-  z-index: 1;
-  top: 14px;
-  right: var(--ov-pad);
-  display: flex;
+.ov-range-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ov-label);
 }
 
 .ov-range-select {
   width: 82px;
+}
+
+/* The label is decorative, and dropping it keeps the icon toolbar on one line. */
+@media (max-width: 768px) {
+  .ov-range-control > span[aria-hidden] {
+    display: none;
+  }
 }
 
 /* — throughput + connections — */
@@ -315,7 +340,7 @@
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 16px;
-  padding: var(--ov-pad) calc(var(--ov-pad) + 82px + 12px) 0 var(--ov-pad);
+  padding: var(--ov-pad) var(--ov-pad) 0;
 }
 
 .ov-wide-head-stack {

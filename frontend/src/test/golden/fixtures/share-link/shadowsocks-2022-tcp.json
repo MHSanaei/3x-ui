@@ -1,0 +1,25 @@
+{
+  "inbound": {
+    "protocol": "shadowsocks",
+    "port": 8388,
+    "remark": "golden",
+    "settings": {
+      "method": "2022-blake3-aes-256-gcm",
+      "password": "ZmFrZS1zZXJ2ZXItcGFzc3dvcmQtMDAwMQ==",
+      "network": "tcp,udp",
+      "clients": [{ "password": "dGVzdC1jbGllbnQtcGFzc3dvcmQtMQ==", "email": "alice@example.test" }]
+    },
+    "streamSettings": { "network": "tcp", "security": "none" }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "ss",
+      "userinfo": "2022-blake3-aes-256-gcm:ZmFrZS1zZXJ2ZXItcGFzc3dvcmQtMDAwMQ==:dGVzdC1jbGllbnQtcGFzc3dvcmQtMQ==",
+      "host": "example.test",
+      "port": 8388,
+      "params": { "type": "tcp" }
+    }
+  ]
+}

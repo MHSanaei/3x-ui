@@ -3,6 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, waitFor } from 'storybook/test';
 import { Button, Form, Input, InputNumber, Select, Switch, Typography } from 'antd';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
+import { useTranslation } from 'react-i18next';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 
@@ -96,6 +97,7 @@ const TrafficSchema = z.object({
 });
 
 function TrafficDemo() {
+  const { i18n } = useTranslation();
   const methods = useForm<z.infer<typeof TrafficSchema>>({
     resolver: zodResolver(TrafficSchema),
     defaultValues: { totalBytes: 50 * GB },
@@ -116,7 +118,7 @@ function TrafficDemo() {
           <InputNumber min={0} style={{ width: '100%' }} />
         </FormField>
         <Typography.Text type="secondary">
-          Form state: {totalBytes.toLocaleString()} bytes
+          Form state: {totalBytes.toLocaleString(i18n.language)} bytes
         </Typography.Text>
       </Form>
     </FormProvider>

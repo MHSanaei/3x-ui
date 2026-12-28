@@ -1,0 +1,27 @@
+{
+  "link": "vless://22222222-3333-4444-9555-666666666666@example.com:443?encryption=none&extra=%7B%22headers%22%3A%7B%22X-Token%22%3A%22abc%22%7D%2C%22mode%22%3A%22stream-one%22%2C%22xPaddingBytes%22%3A%22100-1000%22%7D&host=xh.example.test&mode=stream-one&path=%2Fxh&security=none&type=xhttp&x_padding_bytes=100-1000#xh",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "xh",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "xhttp",
+      "security": "none",
+      "xhttpSettings": {
+        "path": "/xh",
+        "host": "xh.example.test",
+        "mode": "stream-one",
+        "headers": {
+          "X-Token": "abc"
+        },
+        "xPaddingBytes": "100-1000"
+      }
+    }
+  }
+}

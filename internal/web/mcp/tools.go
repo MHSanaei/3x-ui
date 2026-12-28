@@ -138,7 +138,8 @@ func addCallAPITool(s *sdk.Server, d *dispatcher) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "get_openapi_spec",
 		Description: "Describe panel API routes for call_api. Without a prefix it lists every route as 'METHOD path - summary'; " +
-			"with a prefix such as /clients it returns those routes' full OpenAPI operations and the schemas they reference.",
+			"with a route's path such as /clients/add it returns the full OpenAPI operation and the schemas it references. " +
+			"A broad prefix such as /clients lists only the routes under it.",
 		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in openAPIInput) (*sdk.CallToolResult, any, error) {
 		raw, status := d.do(ctx, "GET", "/openapi.json", nil, nil)
@@ -154,7 +155,7 @@ func addCallAPITool(s *sdk.Server, d *dispatcher) {
 }
 
 type openAPIInput struct {
-	Prefix string `json:"prefix,omitempty" jsonschema:"route prefix under /panel/api, e.g. /clients; omit to list all routes"`
+	Prefix string `json:"prefix,omitempty" jsonschema:"route path or prefix under /panel/api, e.g. /clients/add; omit to list all routes"`
 }
 
 type openAPIDoc struct {
@@ -166,13 +167,64 @@ type openAPIDoc struct {
 
 var schemaRefPattern = regexp.MustCompile(`"#/components/schemas/([^"]+)"`)
 
-// describeOpenAPI trims the ~500 KB spec to what one agent turn can hold: an
-// index of routes, or one prefix's operations plus their transitive schemas.
+// openAPIDetailBudget keeps one result near 10k tokens; MCP clients warn about,
+// truncate or refuse larger tool output.
+const openAPIDetailBudget = 32 << 10
+
+// normalizeRoutePrefix accepts clients, /clients and /panel/api/clients alike.
+func normalizeRoutePrefix(apiPath, prefix string) string {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return ""
+	}
+	if !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	return strings.TrimPrefix(prefix, apiPath)
+}
+
+// firstSentence shortens a summary for the route index; "e.g. " does not end one.
+func firstSentence(s string) string {
+	for from := 0; ; {
+		i := strings.Index(s[from:], ". ")
+		if i < 0 {
+			return s
+		}
+		end := from + i
+		if !strings.HasSuffix(s[:end], "e.g") && !strings.HasSuffix(s[:end], "i.e") {
+			return s[:end+1]
+		}
+		from = end + 2
+	}
+}
+
+func routeIndex(doc *openAPIDoc, routes []string, apiPath string) string {
+	var b strings.Builder
+	for _, p := range routes {
+		methods := make([]string, 0, len(doc.Paths[p]))
+		for m := range doc.Paths[p] {
+			methods = append(methods, m)
+		}
+		sort.Strings(methods)
+		for _, m := range methods {
+			var op struct {
+				Summary string `json:"summary"`
+			}
+			_ = json.Unmarshal(doc.Paths[p][m], &op)
+			fmt.Fprintf(&b, "%s %s - %s\n", strings.ToUpper(m), strings.TrimPrefix(p, apiPath), firstSentence(op.Summary))
+		}
+	}
+	return b.String()
+}
+
+// describeOpenAPI trims the ~700 KB spec to what one agent turn can hold: an index
+// of routes, or a prefix's operations plus their transitive schemas when those fit.
 func describeOpenAPI(raw []byte, apiPath, prefix string) (string, error) {
 	var doc openAPIDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return "", err
 	}
+	prefix = normalizeRoutePrefix(apiPath, prefix)
 	routes := make([]string, 0, len(doc.Paths))
 	for p := range doc.Paths {
 		if rel, ok := strings.CutPrefix(p, apiPath); ok && strings.HasPrefix(rel, prefix) {
@@ -183,24 +235,8 @@ func describeOpenAPI(raw []byte, apiPath, prefix string) (string, error) {
 	if len(routes) == 0 {
 		return "", fmt.Errorf("no routes under %s%s", apiPath, prefix)
 	}
-
 	if prefix == "" {
-		var b strings.Builder
-		for _, p := range routes {
-			methods := make([]string, 0, len(doc.Paths[p]))
-			for m := range doc.Paths[p] {
-				methods = append(methods, m)
-			}
-			sort.Strings(methods)
-			for _, m := range methods {
-				var op struct {
-					Summary string `json:"summary"`
-				}
-				_ = json.Unmarshal(doc.Paths[p][m], &op)
-				fmt.Fprintf(&b, "%s %s - %s\n", strings.ToUpper(m), strings.TrimPrefix(p, apiPath), op.Summary)
-			}
-		}
-		return b.String(), nil
+		return routeIndex(&doc, routes, apiPath), nil
 	}
 
 	out := struct {
@@ -229,5 +265,12 @@ func describeOpenAPI(raw []byte, apiPath, prefix string) (string, error) {
 		}
 	}
 	text, err := json.Marshal(out)
-	return string(text), err
+	if err != nil {
+		return "", err
+	}
+	if len(text) > openAPIDetailBudget && len(routes) > 1 {
+		return fmt.Sprintf("%d routes match %s, too many to describe in one response. Call again with one route's path as the prefix:\n%s",
+			len(routes), prefix, routeIndex(&doc, routes, apiPath)), nil
+	}
+	return string(text), nil
 }

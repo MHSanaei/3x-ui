@@ -4,7 +4,6 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Button,
-  Card,
   Checkbox,
   Col,
   ConfigProvider,
@@ -14,25 +13,19 @@ import {
   Result,
   Row,
   Spin,
-  Statistic,
   Typography,
   message,
 } from 'antd';
-import {
-  CheckCircleOutlined,
-  CloseCircleOutlined,
-  CloudServerOutlined,
-  ThunderboltOutlined,
-} from '@ant-design/icons';
-
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { useNodesQuery } from '@/api/queries/useNodesQuery';
+import { useNodeOverviewQuery } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { useNodeMutations } from '@/api/queries/useNodeMutations';
 import AppSidebar from '@/layouts/AppSidebar';
 import NodeList from './NodeList';
+import NodeSummary from './NodeSummary';
 import NodeFormModal from './NodeFormModal';
+import SharedRoutingModal from './SharedRoutingModal';
 import { setMessageInstance } from '@/utils/messageBus';
 import { HttpUtil } from '@/utils';
 import type { PanelUpdateInfo } from '../index/PanelUpdateModal';
@@ -77,7 +70,8 @@ export default function NodesPage() {
     setMessageInstance(messageApi);
   }, [messageApi]);
 
-  const { nodes, nodesUpdatedAt, loading, fetched, fetchError, refetch, totals } = useNodesQuery();
+  const { nodes, fleet, nodesUpdatedAt, loading, fetched, fetchError, refreshError, refetch } =
+    useNodeOverviewQuery();
   const {
     create,
     update,
@@ -107,6 +101,7 @@ export default function NodesPage() {
   const [restartingIds, setRestartingIds] = useState<ReadonlySet<number>>(new Set());
   const restartLocks = useRef(new Set<number>());
   const [mtlsOpen, setMtlsOpen] = useState(false);
+  const [routingOpen, setRoutingOpen] = useState(false);
   const [trustCa, setTrustCa] = useState('');
   const [copyingCa, setCopyingCa] = useState(false);
   const [savingTrustCa, setSavingTrustCa] = useState(false);
@@ -360,78 +355,41 @@ export default function NodesPage() {
                   }
                 />
               ) : (
-                <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
-                  <Col span={24}>
-                    <Card size="small" hoverable className="summary-card">
-                      <Row gutter={[16, isMobile ? 16 : 12]}>
-                        <Col xs={12} sm={12} md={6}>
-                          <Statistic
-                            title={t('pages.nodes.totalNodes')}
-                            value={String(totals.total)}
-                            prefix={<CloudServerOutlined aria-hidden />}
-                          />
-                        </Col>
-                        <Col xs={12} sm={12} md={6}>
-                          <Statistic
-                            title={t('pages.nodes.onlineNodes')}
-                            value={String(totals.online)}
-                            prefix={
-                              <CheckCircleOutlined
-                                aria-hidden
-                                style={{ color: 'var(--ant-color-success)' }}
-                              />
-                            }
-                          />
-                        </Col>
-                        <Col xs={12} sm={12} md={6}>
-                          <Statistic
-                            title={t('pages.nodes.offlineNodes')}
-                            value={String(totals.offline)}
-                            prefix={
-                              <CloseCircleOutlined
-                                aria-hidden
-                                style={{ color: 'var(--ant-color-error)' }}
-                              />
-                            }
-                          />
-                        </Col>
-                        <Col xs={12} sm={12} md={6}>
-                          <Statistic
-                            title={t('pages.nodes.avgLatency')}
-                            value={totals.avgLatency > 0 ? `${totals.avgLatency} ms` : '-'}
-                            prefix={<ThunderboltOutlined aria-hidden />}
-                          />
-                        </Col>
-                      </Row>
-                    </Card>
-                  </Col>
-
-                  <Col span={24}>
-                    <NodeList
-                      nodes={nodes}
-                      nodesUpdatedAt={nodesUpdatedAt}
-                      loading={loading}
-                      isMobile={isMobile}
-                      latestVersion={latestVersion}
-                      selectedIds={selectedIds}
-                      onSelectionChange={setSelectedIds}
-                      onAdd={onAdd}
-                      onMtls={() => setMtlsOpen(true)}
-                      onEdit={onEdit}
-                      onDelete={onDelete}
-                      onProbe={onProbe}
-                      onToggleEnable={onToggleEnable}
-                      onUpdateNode={onUpdateNode}
-                      onUpdateSelected={onUpdateSelected}
-                      onRestart={onRestart}
-                      restartingIds={restartingIds}
-                    />
-                  </Col>
-                </Row>
+                <>
+                  {refreshError && <Alert type="warning" showIcon title={refreshError} />}
+                  <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
+                    <Col span={24}>
+                      <NodeSummary nodes={nodes} fleet={fleet} nodesUpdatedAt={nodesUpdatedAt} />
+                    </Col>
+                    <Col span={24}>
+                      <NodeList
+                        nodes={nodes}
+                        nodesUpdatedAt={nodesUpdatedAt}
+                        loading={loading}
+                        latestVersion={latestVersion}
+                        selectedIds={selectedIds}
+                        onSelectionChange={setSelectedIds}
+                        onAdd={onAdd}
+                        onMtls={() => setMtlsOpen(true)}
+                        onRouting={() => setRoutingOpen(true)}
+                        onEdit={onEdit}
+                        onDelete={onDelete}
+                        onProbe={onProbe}
+                        onToggleEnable={onToggleEnable}
+                        onUpdateNode={onUpdateNode}
+                        onUpdateSelected={onUpdateSelected}
+                        onRestart={onRestart}
+                        restartingIds={restartingIds}
+                      />
+                    </Col>
+                  </Row>
+                </>
               )}
             </Spin>
           </Layout.Content>
         </Layout>
+
+        {routingOpen && <SharedRoutingModal nodes={nodes} onClose={() => setRoutingOpen(false)} />}
 
         <NodeFormModal
           open={formOpen}

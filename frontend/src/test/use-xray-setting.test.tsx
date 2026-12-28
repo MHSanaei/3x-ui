@@ -132,10 +132,159 @@ describe('useXraySetting', () => {
 
     await waitFor(() => expect(result.current.fetched).toBe(true));
     await act(async () => {
-      await result.current.testOutbound(0, outbound, 'tcp');
+      await result.current.testOutbound(outbound, 'tcp');
     });
 
     expect(bodies).toHaveLength(1);
     expect(bodies[0].mode).toBe(want);
+  });
+
+  it('observes OpenVPN status from empty initial map through apply, failure, recovery, disable, and delete', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const enabledOutbound = {
+        tag: 'vpn',
+        protocol: 'openvpn',
+        settings: { profile: 'client\ndev tun\n', username: '', password: '', disabled: false },
+      };
+      let configPayload = xrayPayload({
+        openvpnEnabled: true,
+        openvpnStatuses: {},
+        xraySetting: { outbounds: [enabledOutbound] },
+      });
+      let liveStatus: Record<string, { state: string; error?: string }> = {};
+      const statusCalls: string[] = [];
+
+      vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
+        if (url === '/panel/api/xray/') {
+          return new Msg(true, '', JSON.stringify(configPayload));
+        }
+        return new Msg(true, '');
+      });
+      vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
+        if (url === '/panel/api/xray/openvpnStatus') {
+          statusCalls.push(url);
+          return new Msg(true, '', liveStatus);
+        }
+        return new Msg(true, '', []);
+      });
+
+      const queryClient = makeTestQueryClient();
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      );
+      const { result } = renderHook(() => useXraySetting(), { wrapper });
+
+      // Configured but not yet applied: polling starts despite empty initial status map.
+      await waitFor(() => expect(statusCalls.length).toBeGreaterThanOrEqual(1));
+      expect(result.current.openvpnStatuses).toEqual({});
+
+      // Subsequent runtime application.
+      liveStatus = { vpn: { state: 'connected' } };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      await waitFor(() =>
+        expect(result.current.openvpnStatuses).toEqual({ vpn: { state: 'connected' } }),
+      );
+
+      // Runtime failure followed by recovery.
+      liveStatus = { vpn: { state: 'error', error: 'network failure' } };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      await waitFor(() =>
+        expect(result.current.openvpnStatuses).toEqual({
+          vpn: { state: 'error', error: 'network failure' },
+        }),
+      );
+
+      liveStatus = { vpn: { state: 'connected' } };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      await waitFor(() =>
+        expect(result.current.openvpnStatuses).toEqual({ vpn: { state: 'connected' } }),
+      );
+
+      // Disablement with delayed teardown stops polling once live status drains.
+      configPayload = xrayPayload({
+        openvpnEnabled: true,
+        openvpnStatuses: { vpn: { state: 'connected' } },
+        xraySetting: {
+          outbounds: [
+            { ...enabledOutbound, settings: { ...enabledOutbound.settings, disabled: true } },
+          ],
+        },
+      });
+      liveStatus = {};
+      await act(async () => {
+        await result.current.fetchAll();
+      });
+      await waitFor(() => expect(result.current.openvpnStatuses).toEqual({}));
+      const countAfterDisable = statusCalls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(statusCalls.length).toBe(countAfterDisable);
+
+      // Re-enabling then deleting stops polling cleanly.
+      configPayload = xrayPayload({
+        openvpnEnabled: true,
+        openvpnStatuses: {},
+        xraySetting: { outbounds: [{ tag: 'direct', protocol: 'freedom', settings: {} }] },
+      });
+      await act(async () => {
+        await result.current.fetchAll();
+      });
+      await waitFor(() => expect(result.current.openvpnStatuses).toEqual({}));
+      const countAfterDelete = statusCalls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(statusCalls.length).toBe(countAfterDelete);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not poll OpenVPN status when the feature flag is off', async () => {
+    const statusCalls: string[] = [];
+    vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
+      if (url === '/panel/api/xray/') {
+        return new Msg(
+          true,
+          '',
+          JSON.stringify(
+            xrayPayload({
+              openvpnEnabled: false,
+              openvpnStatuses: {},
+              xraySetting: {
+                outbounds: [
+                  { tag: 'vpn', protocol: 'openvpn', settings: { profile: 'client\ndev tun\n' } },
+                ],
+              },
+            }),
+          ),
+        );
+      }
+      return new Msg(true, '');
+    });
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
+      if (url === '/panel/api/xray/openvpnStatus') {
+        statusCalls.push(url);
+        return new Msg(true, '', {});
+      }
+      return new Msg(true, '', []);
+    });
+
+    const queryClient = makeTestQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useXraySetting(), { wrapper });
+
+    await waitFor(() => expect(result.current.fetched).toBe(true));
+    expect(statusCalls).toHaveLength(0);
   });
 });

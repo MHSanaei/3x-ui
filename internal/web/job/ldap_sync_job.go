@@ -1,6 +1,7 @@
 package job
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -26,37 +27,81 @@ type LdapSyncJob struct {
 	lastTrustedFlagCount atomic.Int64
 }
 
-// --- Helper functions for mustGet ---
-func mustGetString(fn func() (string, error)) string {
-	v, err := fn()
-	if err != nil {
-		panic(err)
-	}
-	return v
+type ldapSyncSettings struct {
+	cfg           ldaputil.Config
+	inboundTags   []string
+	autoCreate    bool
+	defGB         int
+	defExpiryDays int
+	defLimitIP    int
 }
 
-func mustGetInt(fn func() (int, error)) int {
-	v, err := fn()
+func (j *LdapSyncJob) loadSettings() (ldapSyncSettings, error) {
+	var (
+		s   ldapSyncSettings
+		err error
+	)
+	if s.cfg.Host, err = j.settingService.GetLdapHost(); err != nil {
+		return s, fmt.Errorf("ldapHost: %w", err)
+	}
+	if s.cfg.Port, err = j.settingService.GetLdapPort(); err != nil {
+		return s, fmt.Errorf("ldapPort: %w", err)
+	}
+	if s.cfg.UseTLS, err = j.settingService.GetLdapUseTLS(); err != nil {
+		return s, fmt.Errorf("ldapUseTLS: %w", err)
+	}
+	if s.cfg.InsecureSkipVerify, err = j.settingService.GetLdapInsecureSkipVerify(); err != nil {
+		return s, fmt.Errorf("ldapInsecureSkipVerify: %w", err)
+	}
+	if s.cfg.BindDN, err = j.settingService.GetLdapBindDN(); err != nil {
+		return s, fmt.Errorf("ldapBindDN: %w", err)
+	}
+	if s.cfg.Password, err = j.settingService.GetLdapPassword(); err != nil {
+		return s, fmt.Errorf("ldapPassword: %w", err)
+	}
+	if s.cfg.BaseDN, err = j.settingService.GetLdapBaseDN(); err != nil {
+		return s, fmt.Errorf("ldapBaseDN: %w", err)
+	}
+	if s.cfg.UserFilter, err = j.settingService.GetLdapUserFilter(); err != nil {
+		return s, fmt.Errorf("ldapUserFilter: %w", err)
+	}
+	if s.cfg.UserAttr, err = j.settingService.GetLdapUserAttr(); err != nil {
+		return s, fmt.Errorf("ldapUserAttr: %w", err)
+	}
+	if s.cfg.FlagField, err = j.settingService.GetLdapFlagField(); err != nil {
+		return s, fmt.Errorf("ldapFlagField: %w", err)
+	}
+	if s.cfg.FlagField == "" {
+		if s.cfg.FlagField, err = j.settingService.GetLdapVlessField(); err != nil {
+			return s, fmt.Errorf("ldapVlessField: %w", err)
+		}
+	}
+	truthyRaw, err := j.settingService.GetLdapTruthyValues()
 	if err != nil {
-		panic(err)
+		return s, fmt.Errorf("ldapTruthyValues: %w", err)
 	}
-	return v
-}
-
-func mustGetBool(fn func() (bool, error)) bool {
-	v, err := fn()
+	s.cfg.TruthyVals = truthyValuesOrDefault(truthyRaw)
+	if s.cfg.Invert, err = j.settingService.GetLdapInvertFlag(); err != nil {
+		return s, fmt.Errorf("ldapInvertFlag: %w", err)
+	}
+	inboundTagsRaw, err := j.settingService.GetLdapInboundTags()
 	if err != nil {
-		panic(err)
+		return s, fmt.Errorf("ldapInboundTags: %w", err)
 	}
-	return v
-}
-
-func mustGetStringOr(fn func() (string, error), fallback string) string {
-	v, err := fn()
-	if err != nil || v == "" {
-		return fallback
+	s.inboundTags = splitCsv(inboundTagsRaw)
+	if s.autoCreate, err = j.settingService.GetLdapAutoCreate(); err != nil {
+		return s, fmt.Errorf("ldapAutoCreate: %w", err)
 	}
-	return v
+	if s.defGB, err = j.settingService.GetLdapDefaultTotalGB(); err != nil {
+		return s, fmt.Errorf("ldapDefaultTotalGB: %w", err)
+	}
+	if s.defExpiryDays, err = j.settingService.GetLdapDefaultExpiryDays(); err != nil {
+		return s, fmt.Errorf("ldapDefaultExpiryDays: %w", err)
+	}
+	if s.defLimitIP, err = j.settingService.GetLdapDefaultLimitIP(); err != nil {
+		return s, fmt.Errorf("ldapDefaultLimitIP: %w", err)
+	}
+	return s, nil
 }
 
 func NewLdapSyncJob() *LdapSyncJob {
@@ -72,23 +117,14 @@ func (j *LdapSyncJob) Run() {
 		return
 	}
 
-	// --- LDAP fetch ---
-	cfg := ldaputil.Config{
-		Host:               mustGetString(j.settingService.GetLdapHost),
-		Port:               mustGetInt(j.settingService.GetLdapPort),
-		UseTLS:             mustGetBool(j.settingService.GetLdapUseTLS),
-		InsecureSkipVerify: mustGetBool(j.settingService.GetLdapInsecureSkipVerify),
-		BindDN:             mustGetString(j.settingService.GetLdapBindDN),
-		Password:           mustGetString(j.settingService.GetLdapPassword),
-		BaseDN:             mustGetString(j.settingService.GetLdapBaseDN),
-		UserFilter:         mustGetString(j.settingService.GetLdapUserFilter),
-		UserAttr:           mustGetString(j.settingService.GetLdapUserAttr),
-		FlagField:          mustGetStringOr(j.settingService.GetLdapFlagField, mustGetString(j.settingService.GetLdapVlessField)),
-		TruthyVals:         truthyValuesOrDefault(mustGetString(j.settingService.GetLdapTruthyValues)),
-		Invert:             mustGetBool(j.settingService.GetLdapInvertFlag),
+	settings, err := j.loadSettings()
+	if err != nil {
+		logger.Warning("LDAP sync aborted, failed to load settings:", err)
+		return
 	}
 
-	flags, err := ldaputil.FetchVlessFlags(cfg)
+	// --- LDAP fetch ---
+	flags, err := ldaputil.FetchVlessFlags(settings.cfg)
 	if err != nil {
 		logger.Warning("LDAP fetch failed:", err)
 		return
@@ -96,7 +132,6 @@ func (j *LdapSyncJob) Run() {
 	logger.Infof("Fetched %d LDAP flags", len(flags))
 
 	// --- Load all inbounds and all clients once ---
-	inboundTags := splitCsv(mustGetString(j.settingService.GetLdapInboundTags))
 	inbounds, err := j.inboundService.GetAllInbounds()
 	if err != nil {
 		logger.Warning("Failed to get inbounds:", err)
@@ -114,14 +149,9 @@ func (j *LdapSyncJob) Run() {
 	}
 
 	// --- Prepare batch operations ---
-	autoCreate := mustGetBool(j.settingService.GetLdapAutoCreate)
-	defGB := mustGetInt(j.settingService.GetLdapDefaultTotalGB)
-	defExpiryDays := mustGetInt(j.settingService.GetLdapDefaultExpiryDays)
-	defLimitIP := mustGetInt(j.settingService.GetLdapDefaultLimitIP)
-
-	resolvedInboundIds := make([]int, 0, len(inboundTags))
-	resolvedTags := make([]string, 0, len(inboundTags))
-	for _, tag := range inboundTags {
+	resolvedInboundIds := make([]int, 0, len(settings.inboundTags))
+	resolvedTags := make([]string, 0, len(settings.inboundTags))
+	for _, tag := range settings.inboundTags {
 		ib := inboundMap[tag]
 		if ib == nil {
 			logger.Warningf("LDAP inbound tag %s does not match any inbound", tag)
@@ -137,8 +167,8 @@ func (j *LdapSyncJob) Run() {
 	for email, allowed := range flags {
 		existing := allClients[email]
 		if existing == nil {
-			if allowed && autoCreate {
-				clientsToCreate = append(clientsToCreate, j.buildClient(email, defGB, defExpiryDays, defLimitIP))
+			if allowed && settings.autoCreate {
+				clientsToCreate = append(clientsToCreate, j.buildClient(email, settings.defGB, settings.defExpiryDays, settings.defLimitIP))
 			}
 			continue
 		}
@@ -159,7 +189,11 @@ func (j *LdapSyncJob) Run() {
 	j.batchSetEnable(clientsToDisable, false)
 
 	// --- Auto delete clients not in LDAP ---
-	autoDelete := mustGetBool(j.settingService.GetLdapAutoDelete)
+	autoDelete, err := j.settingService.GetLdapAutoDelete()
+	if err != nil {
+		logger.Warning("LDAP auto-delete skipped, failed to read ldapAutoDelete:", err)
+		return
+	}
 	if autoDelete {
 		if !j.autoDeleteSafeForFetch(len(flags)) {
 			return
@@ -168,7 +202,7 @@ func (j *LdapSyncJob) Run() {
 		for e := range flags {
 			ldapEmailSet[e] = struct{}{}
 		}
-		for _, tag := range inboundTags {
+		for _, tag := range settings.inboundTags {
 			j.deleteClientsNotInLDAP(tag, ldapEmailSet)
 		}
 	}

@@ -1,0 +1,86 @@
+/* The panel lays out left-to-right in every language, which scrambles a Persian or Arabic
+   sentence that holds a Latin word. Each text block takes its order from its own first
+   letter instead (i18n/react.ts marks the ambiguous ones); the layout does not move. */
+body:is(:lang(fa), :lang(ar)) {
+  text-align: left;
+}
+
+:is(:lang(fa), :lang(ar))
+  :is(
+    p,
+    li,
+    dt,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    label,
+    .setting-list-title > span,
+    .setting-list-description,
+    .hint,
+    :is(.info-table, .client-info-table) td:first-child,
+    .last-seen-item,
+    .advanced-panel__title,
+    .advanced-panel__subtitle,
+    .advanced-editor-meta,
+    .backup-description,
+    .command-palette-item-title,
+    .history-chart-title,
+    .node-cell-stack > small,
+    .sidebar-command-text,
+    .ov-kicker,
+    .ov-sub,
+    .ov-state > span,
+    .ant-alert-title,
+    .ant-alert-description,
+    .ant-btn > span:not(.ant-btn-icon),
+    .ant-card-head-title,
+    .ant-card-meta-title,
+    .ant-card-meta-description,
+    .ant-checkbox-label,
+    .ant-collapse-title,
+    .ant-descriptions-item-label,
+    .ant-divider-inner-text,
+    .ant-dropdown-menu-title-content,
+    .ant-empty-description,
+    .ant-form-item-explain-error,
+    .ant-form-item-extra,
+    .ant-menu-title-content,
+    .ant-message-notice-title,
+    .ant-modal-title,
+    .ant-modal-confirm-title,
+    .ant-modal-confirm-content,
+    .ant-notification-notice-title,
+    .ant-notification-notice-description,
+    .ant-popconfirm-title,
+    .ant-popconfirm-description,
+    .ant-popover-title,
+    .ant-radio-label,
+    .ant-radio-button-label,
+    .ant-result-title,
+    .ant-result-subtitle,
+    .ant-segmented-item-label,
+    .ant-select-content-has-value,
+    .ant-select-item-option-content,
+    .ant-select-placeholder,
+    .ant-statistic-title,
+    .ant-tabs-tab-btn,
+    .ant-tabs-tab-btn > span > span,
+    .ant-table-thead > tr > th,
+    .ant-tag,
+    .ant-tooltip-container,
+    .ant-typography
+  ) {
+  unicode-bidi: plaintext;
+}
+
+:is(:lang(fa), :lang(ar)) :is(input, textarea)::placeholder {
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+
+/* antd aligns these to `start`, which plaintext would resolve to the right edge. */
+:is(:lang(fa), :lang(ar)) .ant-table-thead > tr > th {
+  text-align: left;
+}

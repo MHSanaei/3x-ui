@@ -1,0 +1,40 @@
+{
+  "inbound": {
+    "protocol": "tuic",
+    "port": 8443,
+    "remark": "golden",
+    "settings": {
+      "server": {
+        "congestion_control": "bbr",
+        "alpn": ["h3"],
+        "sni": "tuic.example.test",
+        "udp_relay_mode": "quic"
+      },
+      "clients": [
+        {
+          "uuid": "11111111-1111-1111-1111-111111111111",
+          "password": "p@ss w",
+          "email": "alice@example.test"
+        }
+      ]
+    },
+    "streamSettings": {}
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "tuic",
+      "userinfo": "11111111-1111-1111-1111-111111111111:p@ss w",
+      "host": "example.test",
+      "port": 8443,
+      "params": {
+        "allow_insecure": "0",
+        "alpn": "h3",
+        "congestion_control": "bbr",
+        "sni": "tuic.example.test",
+        "udp_relay_mode": "quic"
+      }
+    }
+  ]
+}

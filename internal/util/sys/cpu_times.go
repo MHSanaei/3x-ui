@@ -1,6 +1,25 @@
 package sys
 
-import "github.com/shirou/gopsutil/v4/cpu"
+import (
+	"errors"
+
+	"github.com/shirou/gopsutil/v4/cpu"
+)
+
+// CPUSpeedMHz reports 0 when the platform exposes no clock speed.
+func CPUSpeedMHz() (float64, error) {
+	infos, err := cpu.Info()
+	if err != nil {
+		return 0, err
+	}
+	if len(infos) == 0 {
+		return 0, errors.New("could not find cpu info")
+	}
+	if infos[0].Mhz > 0 {
+		return infos[0].Mhz, nil
+	}
+	return platformCPUSpeedMHz()
+}
 
 // CPUBusyPercent is the busy share of CPU time between two cumulative samples,
 // counting iowait as busy; ok is false when no time elapsed or the counters reset.

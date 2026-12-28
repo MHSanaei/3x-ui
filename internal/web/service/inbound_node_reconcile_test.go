@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,10 +13,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -231,13 +237,17 @@ func TestReconcileNode_ContinuesPastFailedInbound(t *testing.T) {
 	seedInboundConflictNode(t, "legacy", "", 1080, model.Protocol("socks"), ``, `{"auth":"noauth"}`, &node.Id)
 	seedInboundConflictNode(t, "healthy", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
 
+	var legacy model.Inbound
+	if err := database.GetDB().Where("tag = ?", "legacy").Take(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
 	svc := InboundService{}
 	err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node)
 	if err == nil {
 		t.Fatal("ReconcileNode: want an error naming the rejected inbound, got nil")
 	}
-	if !strings.Contains(err.Error(), `reconcile inbound "legacy"`) {
-		t.Fatalf("ReconcileNode error = %q, want it to name inbound \"legacy\"", err)
+	if want := fmt.Sprintf("reconcile inbound %d:", legacy.Id); !strings.Contains(err.Error(), want) {
+		t.Fatalf("ReconcileNode error = %q, want %q", err, want)
 	}
 
 	mu.Lock()
@@ -263,7 +273,7 @@ func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *tes
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/panel/api/inbounds/list", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/panel/api/inbounds/catalog", func(w http.ResponseWriter, _ *http.Request) {
 		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
 	})
 	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, _ *http.Request) {
@@ -298,6 +308,105 @@ func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *tes
 	mu.Unlock()
 	if got != 0 {
 		t.Fatalf("remote mutations = %d, want 0 while adopting compatible deployed inbound", got)
+	}
+}
+
+// Adoption accepts what the node holds once. A later master edit must reach the
+// node, or the next clean merge copies the node's old fields back over it.
+func TestReconcileNode_PushesMasterEditToAdoptedAlias(t *testing.T) {
+	setupConflictDB(t)
+
+	var mu sync.Mutex
+	var pushed []string
+	writeOK := func(w http.ResponseWriter, obj any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/panel/api/inbounds/catalog", func(w http.ResponseWriter, _ *http.Request) {
+		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
+	})
+	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		pushed = append(pushed, r.URL.Path+" "+r.PostForm.Get("streamSettings"))
+		mu.Unlock()
+		writeOK(w, nil)
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	node := reconcileTestNode(t, ts, "alias-edit-node", "all", nil)
+	node.Guid = "origin-guid"
+	if err := database.GetDB().Model(node).Update("guid", node.Guid).Error; err != nil {
+		t.Fatalf("update node guid: %v", err)
+	}
+	seedInboundConflictNode(t, "desired-name", "", 8443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+	central := database.GetDB().Model(&model.Inbound{}).Where("tag = ?", "desired-name")
+	if err := central.Update("origin_node_guid", node.Guid).Error; err != nil {
+		t.Fatalf("set origin guid: %v", err)
+	}
+
+	svc := InboundService{}
+	rt := runtime.NewRemote(node, nil)
+	if err := svc.ReconcileNode(context.Background(), rt, node); err != nil {
+		t.Fatalf("adopting ReconcileNode: %v", err)
+	}
+	if err := central.Update("stream_settings", `{"network":"ws"}`).Error; err != nil {
+		t.Fatalf("edit central inbound: %v", err)
+	}
+	if err := svc.ReconcileNode(context.Background(), rt, node); err != nil {
+		t.Fatalf("ReconcileNode after the edit: %v", err)
+	}
+
+	mu.Lock()
+	got := slices.Clone(pushed)
+	mu.Unlock()
+	want := []string{`/panel/api/inbounds/update/41 {"network":"ws"}`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("remote mutations = %q, want %q", got, want)
+	}
+}
+
+func TestReconcileNodeUsesOneCatalogForUpdatesCreatesAndDeletes(t *testing.T) {
+	setupConflictDB(t)
+	var reads, fullLists, adds, updates, deletes atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/panel/api/inbounds/catalog", "/panel/api/inbounds/list":
+			if req.URL.Path == "/panel/api/inbounds/catalog" {
+				reads.Add(1)
+			} else {
+				fullLists.Add(1)
+			}
+			fmt.Fprint(w, `{"success":true,"obj":[{"id":7,"tag":"existing"},{"id":6,"tag":"removed"}]}`)
+		case "/panel/api/inbounds/add":
+			adds.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		case "/panel/api/inbounds/update/7":
+			updates.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		case "/panel/api/inbounds/del/6":
+			deletes.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	node := reconcileTestNode(t, ts, "catalog-node", "all", nil)
+	for i, tag := range []string{"existing", "missing-a", "missing-b"} {
+		seedInboundConflictNode(t, tag, "", 12000+i, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+	}
+	svc := InboundService{}
+	if err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node); err != nil {
+		t.Fatal(err)
+	}
+	if reads.Load() != 1 || fullLists.Load() != 0 || adds.Load() != 2 || updates.Load() != 1 || deletes.Load() != 1 {
+		t.Fatalf("catalog=%d full list=%d adds=%d updates=%d deletes=%d", reads.Load(), fullLists.Load(), adds.Load(), updates.Load(), deletes.Load())
 	}
 }
 
@@ -349,7 +458,7 @@ func TestReconcileNode_IncompatiblePortOccupantRemainsLoud(t *testing.T) {
 	}
 
 	err := (&InboundService{}).ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node)
-	if err == nil || !strings.Contains(err.Error(), "port already occupied") {
+	if !errors.Is(err, wirecodec.InboundPortConflict) || !strings.Contains(err.Error(), "port already occupied") {
 		t.Fatalf("ReconcileNode error = %v, want loud incompatible-port error", err)
 	}
 }
@@ -498,5 +607,126 @@ func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 				t.Fatalf("deleted remote ids = %v, want %v", got, tc.wantDeleted)
 			}
 		})
+	}
+}
+
+func TestReconcileNodeResumesDeferredPushAndReservesDeleteTime(t *testing.T) {
+	setupConflictDB(t)
+	var pushes, deletes atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/panel/api/inbounds/list", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": []map[string]any{
+			{"id": 42, "tag": "obsolete"},
+		}})
+	})
+	mux.HandleFunc("/panel/api/inbounds/add", func(w http.ResponseWriter, req *http.Request) {
+		if err := req.ParseForm(); err != nil {
+			t.Error(err)
+			return
+		}
+		pushes.Add(1)
+		if req.Form.Get("tag") == "slow" {
+			<-req.Context().Done()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+	})
+	mux.HandleFunc("/panel/api/inbounds/del/42", func(w http.ResponseWriter, _ *http.Request) {
+		deletes.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	node := reconcileTestNode(t, ts, "slow-node", "all", nil)
+	for i, tag := range []string{"slow", "healthy"} {
+		seedInboundConflictNode(t, tag, "", 15000+i, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+	}
+	r := runtime.NewRemote(node, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	svc := &InboundService{}
+	first := svc.ReconcileNode(ctx, r, node)
+	if !errors.Is(first, context.DeadlineExceeded) || pushes.Load() != 1 || deletes.Load() != 1 {
+		t.Fatalf("first reconcile = %v; pushes=%d deletes=%d", first, pushes.Load(), deletes.Load())
+	}
+	second := svc.ReconcileNode(t.Context(), r, node)
+	if !OnlyNodeReconcileCoolingDown(second) || pushes.Load() != 2 || deletes.Load() != 2 {
+		t.Fatalf("second reconcile = %v; pushes=%d deletes=%d", second, pushes.Load(), deletes.Load())
+	}
+}
+
+func TestReconcileNodePreparationDeadlineProtectsUnadoptedAliases(t *testing.T) {
+	setupConflictDB(t)
+	var deletes, writes atomic.Int32
+	catalog := `{"success":true,"obj":[{"id":41,"tag":"deployed-first","port":18443,"protocol":"vless"},{"id":42,"tag":"deployed-next","port":18444,"protocol":"vless"},{"id":43,"tag":"obsolete"}]}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/panel/api/inbounds/catalog":
+			fmt.Fprint(w, catalog)
+		case "/panel/api/inbounds/del/43":
+			deletes.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		default:
+			writes.Add(1)
+			t.Errorf("unexpected remote mutation: %s", req.URL.Path)
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	node := reconcileTestNode(t, ts, "prep-budget-node", "all", nil)
+	node.Guid = "origin-guid"
+	for i, tag := range []string{"desired-first", "desired-next"} {
+		seedInboundConflictNode(t, tag, "", 18443+i, model.VLESS, `{"network":"tcp","security":"tls"}`, `{"clients":[],"decryption":"none"}`, &node.Id)
+	}
+	db := database.GetDB()
+	if err := db.Model(&model.Inbound{}).Where("node_id = ?", node.Id).Update("origin_node_guid", node.Guid).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	parentDeadline, _ := ctx.Deadline()
+	stall, blocked := true, false
+	const callback = "test:slow_fallback_preparation"
+	if err := db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if !stall || tx.Statement.Schema == nil || tx.Statement.Schema.Table != "inbound_fallbacks" {
+			return
+		}
+		blocked = true
+		prepCtx := tx.Statement.Context
+		if deadline, ok := prepCtx.Deadline(); !ok || !deadline.Before(parentDeadline) {
+			t.Error("fallback query must use the earlier push deadline")
+			return
+		}
+		<-prepCtx.Done()
+		_ = tx.AddError(prepCtx.Err())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Callback().Query().Remove(callback); err != nil {
+			t.Error(err)
+		}
+	})
+
+	r := runtime.NewRemote(node, nil)
+	svc := &InboundService{}
+	err := svc.ReconcileNode(ctx, r, node)
+	if !blocked || !OnlyNodeReconcileCoolingDown(err) || deletes.Load() != 1 || writes.Load() != 0 {
+		t.Fatalf("reconcile = %v; preparation blocked=%t, obsolete deletes=%d, unexpected writes=%d", err, blocked, deletes.Load(), writes.Load())
+	}
+	if aliases := r.AdoptedInboundAliases(); len(aliases) != 0 {
+		t.Fatalf("adopted aliases with expired push budget: %v", aliases)
+	}
+	stall = false
+	if err := svc.ReconcileNode(t.Context(), r, node); err != nil {
+		t.Fatal(err)
+	}
+	aliases := r.AdoptedInboundAliases()
+	slices.Sort(aliases)
+	if !slices.Equal(aliases, []string{"deployed-first", "deployed-next"}) || writes.Load() != 0 {
+		t.Fatalf("recovered aliases = %v, unexpected mutations = %d", aliases, writes.Load())
 	}
 }

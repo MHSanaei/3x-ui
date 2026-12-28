@@ -25,7 +25,7 @@ URLs can contain robot credentials, so both the URL and token are redacted when 
 
 ## Alerts and reports
 
-Event keys are `login.attempt`, `cpu.high`, `memory.high`, `xray.crash`, `node.down`, `node.up`, `outbound.down`, and `outbound.up`. The initial selection is login attempts and high CPU usage. Login notifications include the attempted username, client IP, outcome, and available failure reason, but not the password.
+Event keys are `login.attempt`, `cpu.high`, `memory.high`, `xray.crash`, `node.down`, `node.up`, `outbound.down`, and `outbound.up`. `client.traffic.high` is available too; its limit is shared with the other notifiers and described under [Client traffic alert](/docs/operations/telegram-bot#client-traffic-alert). The initial selection is login attempts and high CPU usage. Login notifications include the attempted username, client IP, outcome, and available failure reason, but not the password.
 
 Repeated alerts for one event and source are limited to one successful send per minute. Failed and successful login outcomes have separate limits. A failed delivery does not consume the successful-send cooldown.
 

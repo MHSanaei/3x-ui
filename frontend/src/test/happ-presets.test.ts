@@ -67,7 +67,54 @@ describe('Happ presets and helpers', () => {
     });
   });
 
-  it.each(['iran-bypass', 'china-direct', 'global', 'lan-bypass'])(
+  it('generates the Russia Bypass profile for russia-bypass preset', () => {
+    const link = buildHappPresetDeeplink('russia-bypass');
+    const prefix = 'happ://routing/onadd/';
+    expect(link.startsWith(prefix)).toBe(true);
+
+    expect(JSON.parse(atob(link.slice(prefix.length)))).toEqual({
+      Name: 'Russia Bypass',
+      GlobalProxy: 'true',
+      RouteOrder: 'block-proxy-direct',
+      RemoteDNSType: 'DoH',
+      RemoteDNSDomain: 'https://cloudflare-dns.com/dns-query',
+      RemoteDNSIP: '1.1.1.1',
+      DomesticDNSType: 'DoH',
+      DomesticDNSDomain: 'https://common.dot.dns.yandex.net/dns-query',
+      DomesticDNSIP: '77.88.8.8',
+      DnsHosts: {
+        'cloudflare-dns.com': '1.1.1.1',
+        'common.dot.dns.yandex.net': '77.88.8.8',
+      },
+      DirectSites: [
+        'geosite:private',
+        'geosite:category-ru',
+        'domain:ru',
+        'domain:su',
+        'domain:xn--p1ai',
+      ],
+      DirectIp: [
+        'geoip:ru',
+        'geoip:private',
+        '127.0.0.0/8',
+        '10.0.0.0/8',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+        '169.254.0.0/16',
+        '224.0.0.0/4',
+        '255.255.255.255',
+      ],
+      ProxySites: [],
+      ProxyIp: [],
+      BlockSites: [],
+      BlockIp: [],
+      DomainStrategy: 'IPIfNonMatch',
+      FakeDNS: 'false',
+      UseChunkFiles: 'true',
+    });
+  });
+
+  it.each(['iran-bypass', 'china-direct', 'russia-bypass', 'global', 'lan-bypass'])(
     'adds ad blocking only when opted in for %s without changing its routing',
     (preset) => {
       const decode = (link: string) => JSON.parse(atob(link.replace('happ://routing/onadd/', '')));

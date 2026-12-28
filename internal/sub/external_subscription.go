@@ -3,6 +3,7 @@ package sub
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -30,38 +31,61 @@ const (
 	subscriptionCacheCapacity = 256
 )
 
-// The provider picks every redirect target, so each hop is resolved, checked and dialed by
-// the SSRF guard; its headers are bounded like its body.
-var subscriptionHTTPClient = &http.Client{
-	Timeout: 6 * time.Second,
-	Transport: &http.Transport{
-		DialContext:            netsafe.SSRFGuardedDialContext,
-		TLSHandshakeTimeout:    5 * time.Second,
-		MaxResponseHeaderBytes: 64 << 10,
-		IdleConnTimeout:        90 * time.Second,
-	},
+type resolvedProxyContextKey struct{}
+
+func resolvedProxyFromContext(r *http.Request) (*url.URL, error) {
+	if u, ok := r.Context().Value(resolvedProxyContextKey{}).(*url.URL); ok && u != nil {
+		return u, nil
+	}
+	return nil, errors.New("proxied transport invoked without a resolved proxy URL")
+}
+
+// ssrfAwareProxyTransport evaluates the host proxy per hop so an unproxied redirect
+// from a proxied host still dials through the SSRF-guarded direct transport.
+type ssrfAwareProxyTransport struct {
+	direct  *http.Transport
+	proxied *http.Transport
+}
+
+func (t *ssrfAwareProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxyURL, err := subscriptionProxy(req)
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL != nil {
+		req = req.WithContext(context.WithValue(req.Context(), resolvedProxyContextKey{}, proxyURL))
+		return t.proxied.RoundTrip(req)
+	}
+	return t.direct.RoundTrip(req)
+}
+
+func (t *ssrfAwareProxyTransport) CloseIdleConnections() {
+	t.direct.CloseIdleConnections()
+	t.proxied.CloseIdleConnections()
 }
 
 // subscriptionProxy is the host's proxy setting: the proxy is the operator's and does the
-// dialling, so a proxied fetch goes through it as the default transport did.
+// dialling, so a proxied hop goes through it while direct hops stay SSRF-guarded.
 var subscriptionProxy = http.ProxyFromEnvironment
 
-var proxiedSubscriptionHTTPClient = &http.Client{
+// The provider picks every redirect target, so each hop is resolved, checked and dialed by
+// the SSRF guard unless the host's proxy covers that hop; headers are bounded like the body.
+var subscriptionHTTPClient = &http.Client{
 	Timeout: 6 * time.Second,
-	Transport: &http.Transport{
-		Proxy:                  func(r *http.Request) (*url.URL, error) { return subscriptionProxy(r) },
-		TLSHandshakeTimeout:    5 * time.Second,
-		MaxResponseHeaderBytes: 64 << 10,
-		IdleConnTimeout:        90 * time.Second,
+	Transport: &ssrfAwareProxyTransport{
+		direct: &http.Transport{
+			DialContext:            netsafe.SSRFGuardedDialContext,
+			TLSHandshakeTimeout:    5 * time.Second,
+			MaxResponseHeaderBytes: 64 << 10,
+			IdleConnTimeout:        90 * time.Second,
+		},
+		proxied: &http.Transport{
+			Proxy:                  resolvedProxyFromContext,
+			TLSHandshakeTimeout:    5 * time.Second,
+			MaxResponseHeaderBytes: 64 << 10,
+			IdleConnTimeout:        90 * time.Second,
+		},
 	},
-}
-
-// subscriptionClientFor picks the proxied client when the host's proxy setting covers req.
-func subscriptionClientFor(req *http.Request) *http.Client {
-	if proxyURL, err := subscriptionProxy(req); err == nil && proxyURL != nil {
-		return proxiedSubscriptionHTTPClient
-	}
-	return subscriptionHTTPClient
 }
 
 // operatorChosePrivateHost reports a URL naming a private address itself: the operator picked
@@ -201,7 +225,7 @@ func doFetchSubscriptionLinks(rawURL string) ([]string, error) {
 	if hwid := service.ExternalSubscriptionHwid(); hwid != "" {
 		req.Header.Set("X-HWID", hwid)
 	}
-	resp, err := subscriptionClientFor(req).Do(req)
+	resp, err := subscriptionHTTPClient.Do(req)
 	if err != nil {
 		return nil, service.WithoutRequestURL(err)
 	}
@@ -250,7 +274,7 @@ func (e *subError) Error() string { return e.msg }
 // parser reads, what the panel itself writes, and common third-party server schemes.
 var serverShareLinkSchemes = []string{
 	"vmess", "vless", "trojan", "ss", "ssr", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg",
-	"vpn", "socks", "socks5", "anytls", "juicity", "naive+https", "tg",
+	"vpn", "masque", "socks", "socks5", "anytls", "juicity", "naive+https", "tg",
 }
 
 // decodeSubscriptionBody handles the common base64-encoded newline list as well as a

@@ -65,9 +65,12 @@ describe('outbound default factories: shape snapshots', () => {
     });
   });
 
-  it('vmess wraps a single vnext server with one user', () => {
+  it('vmess lays the connect target flat', () => {
     expect(createDefaultVmessOutboundSettings()).toEqual({
-      vnext: [{ address: '', port: 443, users: [{ id: '', security: 'auto' }] }],
+      address: '',
+      port: 443,
+      id: '',
+      security: 'auto',
     });
   });
 
@@ -81,35 +84,25 @@ describe('outbound default factories: shape snapshots', () => {
     });
   });
 
-  it('trojan wraps a single server', () => {
-    expect(createDefaultTrojanOutboundSettings()).toEqual({
-      servers: [{ address: '', port: 443, password: '' }],
-    });
+  it('trojan lays the connect target flat', () => {
+    expect(createDefaultTrojanOutboundSettings()).toEqual({ address: '', port: 443, password: '' });
   });
 
   it('shadowsocks defaults to 2022-blake3-aes-128-gcm', () => {
     expect(createDefaultShadowsocksOutboundSettings()).toEqual({
-      servers: [
-        {
-          address: '',
-          port: 443,
-          password: '',
-          method: '2022-blake3-aes-128-gcm',
-        },
-      ],
+      address: '',
+      port: 443,
+      password: '',
+      method: '2022-blake3-aes-128-gcm',
     });
   });
 
-  it('socks defaults to port 1080 with no users', () => {
-    expect(createDefaultSocksOutboundSettings()).toEqual({
-      servers: [{ address: '', port: 1080, users: [] }],
-    });
+  it('socks defaults to port 1080 with no credentials', () => {
+    expect(createDefaultSocksOutboundSettings()).toEqual({ address: '', port: 1080 });
   });
 
-  it('http defaults to port 8080 with no users', () => {
-    expect(createDefaultHttpOutboundSettings()).toEqual({
-      servers: [{ address: '', port: 8080, users: [] }],
-    });
+  it('http defaults to port 8080 with no credentials', () => {
+    expect(createDefaultHttpOutboundSettings()).toEqual({ address: '', port: 8080 });
   });
 
   it('wireguard seeds secretKey deterministically when given', () => {
@@ -167,11 +160,11 @@ describe('outbound default factories: schema acceptance after stub fill-in', () 
     );
   });
 
-  it('vmess parses once vnext fields are filled', () => {
+  it('vmess parses once address/port/id are filled', () => {
     const def = createDefaultVmessOutboundSettings();
-    def.vnext[0].address = SAMPLE_ADDRESS;
-    def.vnext[0].port = SAMPLE_PORT;
-    def.vnext[0].users[0].id = SAMPLE_ID;
+    def.address = SAMPLE_ADDRESS;
+    def.port = SAMPLE_PORT;
+    def.id = SAMPLE_ID;
     expect(VmessOutboundSettingsSchema.safeParse(def).success).toBe(true);
   });
 
@@ -185,27 +178,27 @@ describe('outbound default factories: schema acceptance after stub fill-in', () 
 
   it('trojan parses once server fields are filled', () => {
     const def = createDefaultTrojanOutboundSettings();
-    def.servers[0].address = SAMPLE_ADDRESS;
-    def.servers[0].password = 'secret';
+    def.address = SAMPLE_ADDRESS;
+    def.password = 'secret';
     expect(TrojanOutboundSettingsSchema.safeParse(def).success).toBe(true);
   });
 
   it('shadowsocks parses once server fields are filled', () => {
     const def = createDefaultShadowsocksOutboundSettings();
-    def.servers[0].address = SAMPLE_ADDRESS;
-    def.servers[0].password = 'secret';
+    def.address = SAMPLE_ADDRESS;
+    def.password = 'secret';
     expect(ShadowsocksOutboundSettingsSchema.safeParse(def).success).toBe(true);
   });
 
   it('socks parses once address is filled', () => {
     const def = createDefaultSocksOutboundSettings();
-    def.servers[0].address = SAMPLE_ADDRESS;
+    def.address = SAMPLE_ADDRESS;
     expect(SocksOutboundSettingsSchema.safeParse(def).success).toBe(true);
   });
 
   it('http parses once address is filled', () => {
     const def = createDefaultHttpOutboundSettings();
-    def.servers[0].address = SAMPLE_ADDRESS;
+    def.address = SAMPLE_ADDRESS;
     expect(HttpOutboundSettingsSchema.safeParse(def).success).toBe(true);
   });
 

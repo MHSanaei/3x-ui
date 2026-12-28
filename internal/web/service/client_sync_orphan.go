@@ -1,14 +1,16 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // How long a client stays recoverable after a node merge concluded it is gone.
@@ -25,13 +27,19 @@ func clientRecordExists(tx *gorm.DB, email string) bool {
 	return n > 0
 }
 
-func markSyncOrphan(tx *gorm.DB, email string, nodeID int, nowMs int64) error {
-	if email == "" {
-		return nil
+func markDetachedSyncOrphans(tx *gorm.DB, ids []int, nodeID int, nowMs int64) (bool, error) {
+	marked := false
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		result := tx.Model(&model.ClientRecord{}).
+			Where("id IN ? AND email <> '' AND sync_orphaned_at = 0", batch).
+			Where("NOT EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)").
+			Updates(map[string]any{"sync_orphaned_at": nowMs, "sync_orphaned_by": nodeID})
+		if result.Error != nil {
+			return false, result.Error
+		}
+		marked = marked || result.RowsAffected > 0
 	}
-	return tx.Model(&model.ClientRecord{}).
-		Where("email = ? AND sync_orphaned_at = 0", email).
-		Updates(map[string]any{"sync_orphaned_at": nowMs, "sync_orphaned_by": nodeID}).Error
+	return marked, nil
 }
 
 // A client that is attached again is not orphaned, whatever an earlier merge
@@ -54,56 +62,113 @@ func clearAttachedSyncOrphanMarks(scope *gorm.DB) error {
 func reapableSyncOrphans(tx *gorm.DB, cutoff int64) *gorm.DB {
 	return tx.Model(&model.ClientRecord{}).
 		Where("sync_orphaned_at > 0 AND sync_orphaned_at <= ?", cutoff).
-		Where("NOT EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)")
+		Where(noClientMembership)
 }
 
 // ReapSyncOrphans deletes the clients the node-snapshot sweep marked and nothing
 // attached again since. It is the only path that hard-deletes for that sweep.
 func (s *ClientService) ReapSyncOrphans() (int, error) {
-	db := database.GetDB()
+	return reapSyncOrphans(context.Background())
+}
+
+func reapSyncOrphans(ctx context.Context) (int, error) {
+	generation := database.ConnectionGeneration()
 	cutoff := time.Now().Add(-syncOrphanReapGrace).UnixMilli()
-
-	// The maintenance pass also repairs attached marks from legacy databases and imports.
-	var ids []int
-	if err := db.Model(&model.ClientRecord{}).Where("sync_orphaned_at > 0").Pluck("id", &ids).Error; err != nil {
-		return 0, err
-	}
-
 	reaped := 0
-	for _, listed := range chunkInts(ids, sqlInChunk) {
-		var batch []string
-		if err := runSerializedTx(func(tx *gorm.DB) error {
-			// The list was read outside the writer; an attach may have committed since.
-			if err := clearSyncOrphanMarks(tx, listed); err != nil {
+	var highWater int
+	var cursor *int
+	for {
+		var listed []int
+		var deleted int
+		var promotedNodes []int
+		err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+			if generation != database.ConnectionGeneration() {
+				return ErrDatabaseRestoring
+			}
+			// Only currently marked rows in this ID window are considered. A
+			// replacement must independently qualify against this pass's cutoff.
+			marked := tx.Model(&model.ClientRecord{}).Where("sync_orphaned_at > 0")
+			if cursor == nil {
+				if err := marked.Session(&gorm.Session{}).Select("COALESCE(MAX(id), 0)").Scan(&highWater).Error; err != nil {
+					return err
+				}
+			} else {
+				marked = marked.Where("id > ?", *cursor)
+			}
+			if err := marked.Where("id <= ?", highWater).Order("id").Limit(sqlInChunk).Pluck("id", &listed).Error; err != nil || len(listed) == 0 {
 				return err
 			}
-			if err := reapableSyncOrphans(tx, cutoff).Where("id IN ?", listed).Pluck("email", &batch).Error; err != nil {
-				return err
-			}
-			if len(batch) == 0 {
-				return nil
-			}
-			if err := adjustGroupBaselinesForRemovedTraffic(tx, batch); err != nil {
-				return err
-			}
-			if err := tx.Where("email IN ?", batch).Delete(&model.ClientRecord{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("email IN ?", batch).Delete(&xray.ClientTraffic{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("email IN ?", batch).Delete(&model.NodeClientTraffic{}).Error; err != nil {
-				return err
-			}
-			return tx.Where("client_email IN ?", batch).Delete(&model.InboundClientIps{}).Error
-		}); err != nil {
+			var err error
+			deleted, promotedNodes, err = reapSyncOrphanBatch(tx, cutoff, listed)
+			return err
+		}, func() { NotifyReplicaRetirementsPending(promotedNodes...) })
+		if err != nil {
 			return reaped, err
 		}
-		if len(batch) == 0 {
-			continue
+		if deleted != 0 {
+			reaped += deleted
+			InvalidateSubData()
+			logger.Infof("reaped %d client(s) confirmed removed on their node", deleted)
 		}
-		reaped += len(batch)
-		logger.Infof("reaped %d client(s) confirmed removed on their node", len(batch))
+		if len(listed) < sqlInChunk {
+			return reaped, nil
+		}
+		cursor = &listed[len(listed)-1]
 	}
-	return reaped, nil
+}
+
+func reapSyncOrphanBatch(tx *gorm.DB, cutoff int64, listed []int) (int, []int, error) {
+	eligible := listed
+	if tx.Name() == database.DialectPostgres {
+		// Conflicts with the membership owner guard's KEY SHARE. If a direct
+		// insert commits while we wait, the next statement sees its membership.
+		var locked []int
+		if err := reapableSyncOrphans(tx, cutoff).Where("id IN ?", listed).Order("id").
+			Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("id", &locked).Error; err != nil {
+			return 0, nil, err
+		}
+		eligible = locked
+	}
+	// Repair attached marks from legacy databases and imports, including a
+	// membership that won the lock race above.
+	if err := clearSyncOrphanMarks(tx, listed); err != nil {
+		return 0, nil, err
+	}
+	if len(eligible) == 0 {
+		return 0, nil, nil
+	}
+	// Only recheck the parents we actually locked: a concurrent direct detach
+	// could make a previously ineligible client appear here otherwise.
+	var rows []struct {
+		ID    int
+		Email string
+	}
+	if err := reapableSyncOrphans(tx, cutoff).Where("id IN ?", eligible).Select("id", "email").Scan(&rows).Error; err != nil || len(rows) == 0 {
+		return 0, nil, err
+	}
+	ids, emails := make([]int, 0, len(rows)), make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		emails = append(emails, row.Email)
+	}
+	promotedNodes, err := promoteClientReplicaRetirementsTx(tx, ids)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := adjustGroupBaselinesForRemovedTraffic(tx, emails); err != nil {
+		return 0, nil, err
+	}
+	result := reapableSyncOrphans(tx, cutoff).Where("id IN ?", ids).Delete(&model.ClientRecord{})
+	if result.Error != nil {
+		return 0, nil, result.Error
+	}
+	if result.RowsAffected != int64(len(ids)) {
+		return 0, nil, errors.New("sync orphan client eligibility changed during cleanup")
+	}
+	if err := tx.Where("client_id IN ?", ids).Delete(&model.ClientExternalLink{}).Error; err != nil {
+		return 0, nil, err
+	}
+	// The node can authoritatively report this client again. Keep device
+	// registrations and pending deliveries, and do not install a tombstone.
+	return len(ids), promotedNodes, deleteFinalOrphanTraffic(tx, emails)
 }

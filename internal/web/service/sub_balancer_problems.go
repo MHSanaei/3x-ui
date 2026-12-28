@@ -25,6 +25,11 @@ const (
 	SubBalancerProblemInboundWithoutClients = "inbound_without_clients"
 	// Every enabled host excludes the JSON format, so hostEndpoints closes the inbound.
 	SubBalancerProblemHostsExcluded = "hosts_excluded_from_json"
+	// Stored observatory override fields the renderer ignores and validate rejects.
+	SubBalancerProblemInvalidObservatoryDestination = "invalid_observatory_destination"
+	SubBalancerProblemInvalidObservatoryInterval    = "invalid_observatory_interval"
+	SubBalancerProblemInvalidObservatorySampling    = "invalid_observatory_sampling"
+	SubBalancerProblemInvalidObservatoryTiming      = "invalid_observatory_timing"
 )
 
 // SubBalancerProblem is one reason a balancer cannot emit what an operator expects.
@@ -64,9 +69,19 @@ func (s *SubBalancerService) ListWithProblems() ([]*SubBalancerWithProblems, err
 	if err != nil {
 		return nil, err
 	}
+	var panel *SubBalancerObservatoryConfig
+	for _, b := range balancers {
+		if observatoryHasTimingOverride(b.Observatory) {
+			if cfg, err := s.panelObservatoryConfig(); err == nil {
+				panel = &cfg
+			}
+			break
+		}
+	}
 	out := make([]*SubBalancerWithProblems, 0, len(balancers))
 	for _, b := range balancers {
 		problems := diagnoseSubBalancer(b, byID, clientCounts, hostsClosed)
+		problems = append(problems, diagnoseObservatoryTiming(panel, b.Observatory)...)
 		out = append(out, &SubBalancerWithProblems{SubBalancer: *b, Problems: problems})
 	}
 	return out, nil
@@ -196,7 +211,52 @@ func diagnoseSubBalancer(b *model.SubBalancer, byID map[int]*model.Inbound, clie
 	if contributing == 0 {
 		problems = append(problems, SubBalancerProblem{Code: SubBalancerProblemNoMembers})
 	}
+	problems = append(problems, diagnoseObservatoryOverride(b.Observatory)...)
 	return problems
+}
+
+// diagnoseObservatoryOverride reports stored override fields the renderer drops.
+// Reported for every strategy: the row is invalid whether or not it is emitted.
+func diagnoseObservatoryOverride(o *model.SubBalancerObservatory) []SubBalancerProblem {
+	if o == nil {
+		return nil
+	}
+	var problems []SubBalancerProblem
+	if o.Destination != "" && !ValidProbeURL(o.Destination, true) {
+		problems = append(problems, SubBalancerProblem{
+			Code: SubBalancerProblemInvalidObservatoryDestination, Detail: o.Destination,
+		})
+	}
+	if o.Interval != "" && !ValidSubBalancerObservatoryInterval(o.Interval) {
+		problems = append(problems, SubBalancerProblem{
+			Code: SubBalancerProblemInvalidObservatoryInterval, Detail: o.Interval,
+		})
+	}
+	if o.Sampling != 0 && !ValidSubBalancerObservatorySampling(o.Sampling) {
+		problems = append(problems, SubBalancerProblem{
+			Code: SubBalancerProblemInvalidObservatorySampling, Detail: strconv.Itoa(o.Sampling),
+		})
+	}
+	return problems
+}
+
+// diagnoseObservatoryTiming reports an effective timing pair the renderer must
+// discard, naming only the override fields it actually dropped.
+func diagnoseObservatoryTiming(panel *SubBalancerObservatoryConfig, o *model.SubBalancerObservatory) []SubBalancerProblem {
+	if panel == nil || o == nil {
+		return nil
+	}
+	resolved, intervalApplied, samplingApplied := ApplySubBalancerObservatoryOverride(*panel, o)
+	if !intervalApplied && !samplingApplied {
+		return nil
+	}
+	if SafeSubBalancerObservatoryTiming(resolved.Interval, resolved.Sampling) {
+		return nil
+	}
+	return []SubBalancerProblem{{
+		Code:   SubBalancerProblemInvalidObservatoryTiming,
+		Detail: observatoryTimingDetail(intervalApplied, samplingApplied),
+	}}
 }
 
 // loggedProblems remembers the last reported fingerprint per balancer, so the

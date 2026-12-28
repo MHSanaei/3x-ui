@@ -1,0 +1,22 @@
+{
+  "link": "ss://2022-blake3-aes-128-gcm%3AYWJjZGVmZ2hpamtsbW5vcA%3D%3D@example.com:8388#ss2022-enc",
+  "outbound": {
+    "protocol": "shadowsocks",
+    "tag": "ss2022-enc",
+    "settings": {
+      "address": "example.com",
+      "port": 8388,
+      "password": "YWJjZGVmZ2hpamtsbW5vcA==",
+      "method": "2022-blake3-aes-128-gcm"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      }
+    }
+  }
+}

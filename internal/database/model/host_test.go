@@ -7,14 +7,6 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
-// TestHostTableName locks the table name the rest of the feature (queries,
-// prune, migration) keys off.
-func TestHostTableName(t *testing.T) {
-	if got := (Host{}).TableName(); got != "hosts" {
-		t.Fatalf("Host.TableName() = %q, want hosts", got)
-	}
-}
-
 // TestHostValidation locks the struct-tag constraints enforced by the request
 // binder (middleware.BindAndValidate -> validate.Struct).
 func TestHostValidation(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -193,4 +194,281 @@ func TestLdapEnableLeavesDepletedClientsOff(t *testing.T) {
 			t.Errorf("client %s enabled = %v after the LDAP enable, want %v", email, enabled, want[email])
 		}
 	}
+}
+
+func assertLDAPDurableMembership(t *testing.T, inboundID int, want []string) {
+	t.Helper()
+	assertLDAPInboundEmails(t, inboundID, want)
+
+	db := database.GetDB()
+	sortedWant := slices.Clone(want)
+	slices.Sort(sortedWant)
+
+	var linked []string
+	if err := db.Table("client_inbounds ci").
+		Select("c.email").
+		Joins("JOIN clients c ON c.id = ci.client_id").
+		Where("ci.inbound_id = ?", inboundID).
+		Pluck("c.email", &linked).Error; err != nil {
+		t.Fatalf("load client_inbounds: %v", err)
+	}
+	slices.Sort(linked)
+	if !slices.Equal(linked, sortedWant) {
+		t.Fatalf("client_inbounds emails = %v, want %v", linked, sortedWant)
+	}
+
+	var records []string
+	if err := db.Model(&model.ClientRecord{}).Pluck("email", &records).Error; err != nil {
+		t.Fatalf("load clients: %v", err)
+	}
+	slices.Sort(records)
+	if !slices.Equal(records, sortedWant) {
+		t.Fatalf("client_records emails = %v, want %v", records, sortedWant)
+	}
+
+	var traffics []string
+	if err := db.Model(&xray.ClientTraffic{}).Pluck("email", &traffics).Error; err != nil {
+		t.Fatalf("load client_traffics: %v", err)
+	}
+	slices.Sort(traffics)
+	if !slices.Equal(traffics, sortedWant) {
+		t.Fatalf("client_traffics emails = %v, want %v", traffics, sortedWant)
+	}
+}
+
+func TestLdapSyncJobRunDoesNotPanicOnMalformedSetting(t *testing.T) {
+	cases := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "invalid ldapPort", key: "ldapPort", value: "not-a-port"},
+		{name: "invalid ldapDefaultTotalGB", key: "ldapDefaultTotalGB", value: "not-an-int"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job, dir, inbound, all := ldapBaselineFixture(t)
+			// Stage a pending auto-create so a malformed sync setting proves the tick
+			// aborts before mutating any clients.
+			ldapSetSetting(t, "ldapAutoCreate", "true")
+			dir.setUsers(append(slices.Clone(all), "newuser@ldap"))
+			ldapSetSetting(t, tc.key, tc.value)
+
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("LdapSyncJob.Run panicked on malformed %s=%q: %v", tc.key, tc.value, r)
+				}
+			}()
+
+			job.Run()
+
+			assertLDAPDurableMembership(t, inbound.Id, all)
+			for email, enabled := range inboundClientEnables(t, inbound.Id) {
+				if !enabled {
+					t.Errorf("client %s was disabled on aborted tick", email)
+				}
+			}
+			if got := job.lastTrustedFlagCount.Load(); got != 0 {
+				t.Fatalf("lastTrustedFlagCount = %d after aborted sync, want 0", got)
+			}
+		})
+	}
+}
+
+func TestLdapSyncJobRunSkipsAutoDeleteOnMalformedFlagAndStillRevokes(t *testing.T) {
+	t.Run("preserves established baseline and still revokes", func(t *testing.T) {
+		job, dir, inbound, all := ldapBaselineFixture(t)
+		job.Run()
+		if got := job.lastTrustedFlagCount.Load(); got != int64(len(all)) {
+			t.Fatalf("initial lastTrustedFlagCount = %d, want %d", got, len(all))
+		}
+
+		// Invert flags so present LDAP users are revoked, drop one user so auto-delete
+		// would detach it if enabled, and corrupt ldapAutoDelete.
+		ldapSetSetting(t, "ldapInvertFlag", "true")
+		ldapSetSetting(t, "ldapAutoDelete", "not-a-bool")
+		dir.setUsers(all[:9])
+
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("LdapSyncJob.Run panicked on malformed ldapAutoDelete: %v", r)
+			}
+		}()
+
+		job.Run()
+
+		assertLDAPDurableMembership(t, inbound.Id, all)
+		enables := inboundClientEnables(t, inbound.Id)
+		for _, email := range all[:9] {
+			if enables[email] {
+				t.Errorf("revoked client %s remained enabled despite malformed ldapAutoDelete", email)
+			}
+		}
+		if !enables[all[9]] {
+			t.Errorf("absent client %s was unexpectedly disabled", all[9])
+		}
+		if got := job.lastTrustedFlagCount.Load(); got != int64(len(all)) {
+			t.Fatalf("lastTrustedFlagCount = %d, want preserved baseline %d", got, len(all))
+		}
+	})
+
+	t.Run("fresh job keeps zero baseline on malformed ldapAutoDelete", func(t *testing.T) {
+		job, dir, inbound, all := ldapBaselineFixture(t)
+		ldapSetSetting(t, "ldapAutoDelete", "not-a-bool")
+		dir.setUsers(all[:9])
+
+		job.Run()
+
+		assertLDAPDurableMembership(t, inbound.Id, all)
+		if got := job.lastTrustedFlagCount.Load(); got != 0 {
+			t.Fatalf("fresh job lastTrustedFlagCount = %d, want 0", got)
+		}
+	})
+}
+
+func TestLdapAutoDeleteMalformedSettingPreservesBaselineAcrossRecovery(t *testing.T) {
+	cases := []struct {
+		name         string
+		degradedSize int
+		invertFlags  bool
+	}{
+		{name: "partial fetch while ldapAutoDelete malformed", degradedSize: 4, invertFlags: true},
+		{name: "empty fetch while ldapAutoDelete malformed", degradedSize: 0, invertFlags: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job, dir, inbound, all := ldapBaselineFixture(t)
+			job.Run()
+			if got := job.lastTrustedFlagCount.Load(); got != int64(len(all)) {
+				t.Fatalf("initial baseline = %d, want %d", got, len(all))
+			}
+
+			ldapSetSetting(t, "ldapAutoDelete", "not-a-bool")
+			if tc.invertFlags {
+				ldapSetSetting(t, "ldapInvertFlag", "true")
+			}
+			var degraded []string
+			if tc.degradedSize > 0 {
+				degraded = all[:tc.degradedSize]
+			}
+			dir.setUsers(degraded)
+			job.Run()
+
+			assertLDAPDurableMembership(t, inbound.Id, all)
+			if got := job.lastTrustedFlagCount.Load(); got != int64(len(all)) {
+				t.Fatalf("baseline after malformed auto-delete tick = %d, want %d", got, len(all))
+			}
+
+			// Repair ldapAutoDelete to true while the directory is still incomplete:
+			// the preserved baseline must continue refusing detachment on subsequent ticks.
+			ldapSetSetting(t, "ldapAutoDelete", "true")
+			job.Run()
+			job.Run()
+
+			assertLDAPDurableMembership(t, inbound.Id, all)
+			if got := job.lastTrustedFlagCount.Load(); got != int64(len(all)) {
+				t.Fatalf("baseline after recovery with incomplete directory = %d, want %d", got, len(all))
+			}
+			if tc.invertFlags {
+				enables := inboundClientEnables(t, inbound.Id)
+				for _, email := range degraded {
+					if enables[email] {
+						t.Errorf("revoked client %s remained enabled after recovery", email)
+					}
+				}
+				for _, email := range all[tc.degradedSize:] {
+					if !enables[email] {
+						t.Errorf("absent client %s was unexpectedly disabled", email)
+					}
+				}
+			}
+
+			// Restoring the healthy directory resumes normal syncing.
+			ldapSetSetting(t, "ldapInvertFlag", "false")
+			dir.setUsers(all)
+			job.Run()
+
+			assertLDAPDurableMembership(t, inbound.Id, all)
+			for email, enabled := range inboundClientEnables(t, inbound.Id) {
+				if !enabled {
+					t.Errorf("client %s was not re-enabled after healthy directory restore", email)
+				}
+			}
+			if got := job.lastTrustedFlagCount.Load(); got != int64(len(all)) {
+				t.Fatalf("baseline after healthy restore = %d, want %d", got, len(all))
+			}
+		})
+	}
+
+	t.Run("explicit false updates baseline and allows legitimate smaller population", func(t *testing.T) {
+		job, dir, inbound, all := ldapBaselineFixture(t)
+		job.Run()
+		if got := job.lastTrustedFlagCount.Load(); got != int64(len(all)) {
+			t.Fatalf("initial baseline = %d, want %d", got, len(all))
+		}
+
+		// Operator explicitly disables auto-delete to accept a smaller population (#6936).
+		ldapSetSetting(t, "ldapAutoDelete", "false")
+		dir.setUsers(all[:4])
+		job.Run()
+
+		assertLDAPDurableMembership(t, inbound.Id, all)
+		if got := job.lastTrustedFlagCount.Load(); got != 4 {
+			t.Fatalf("baseline after explicit ldapAutoDelete=false = %d, want 4", got)
+		}
+
+		ldapSetSetting(t, "ldapAutoDelete", "true")
+		job.Run()
+
+		assertLDAPInboundEmails(t, inbound.Id, all[:4])
+		var linked []string
+		if err := database.GetDB().Table("client_inbounds ci").
+			Select("c.email").
+			Joins("JOIN clients c ON c.id = ci.client_id").
+			Where("ci.inbound_id = ?", inbound.Id).
+			Pluck("c.email", &linked).Error; err != nil {
+			t.Fatalf("load client_inbounds after detach: %v", err)
+		}
+		slices.Sort(linked)
+		wantLinked := slices.Clone(all[:4])
+		slices.Sort(wantLinked)
+		if !slices.Equal(linked, wantLinked) {
+			t.Fatalf("client_inbounds after legitimate detach = %v, want %v", linked, wantLinked)
+		}
+		if got := job.lastTrustedFlagCount.Load(); got != 4 {
+			t.Fatalf("baseline after legitimate detach = %d, want 4", got)
+		}
+	})
+}
+
+func TestLdapSyncJobLoadSettingsFlagFieldFallback(t *testing.T) {
+	t.Run("falls back to ldapVlessField when ldapFlagField is empty", func(t *testing.T) {
+		initLdapJobDB(t)
+		ldapSetSetting(t, "ldapFlagField", "")
+		ldapSetSetting(t, "ldapVlessField", "legacy_flag")
+
+		s, err := NewLdapSyncJob().loadSettings()
+		if err != nil {
+			t.Fatalf("loadSettings: %v", err)
+		}
+		if s.cfg.FlagField != "legacy_flag" {
+			t.Fatalf("FlagField = %q, want %q", s.cfg.FlagField, "legacy_flag")
+		}
+	})
+
+	t.Run("prefers ldapFlagField when set", func(t *testing.T) {
+		initLdapJobDB(t)
+		ldapSetSetting(t, "ldapFlagField", "vpn_enabled")
+		ldapSetSetting(t, "ldapVlessField", "legacy_flag")
+
+		s, err := NewLdapSyncJob().loadSettings()
+		if err != nil {
+			t.Fatalf("loadSettings: %v", err)
+		}
+		if s.cfg.FlagField != "vpn_enabled" {
+			t.Fatalf("FlagField = %q, want %q", s.cfg.FlagField, "vpn_enabled")
+		}
+	})
 }

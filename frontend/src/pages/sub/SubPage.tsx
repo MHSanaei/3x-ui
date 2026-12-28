@@ -19,6 +19,7 @@ import SubHeader from './SubHeader';
 import SubHero from './SubHero';
 import SubLinksTab from './SubLinksTab';
 import { buildSubApps, daysUntil, detectPlatform, resolveSubStatus } from './subPageModel';
+import { sanitizeSupportUrl } from './supportUrl';
 import './SubPage.css';
 
 const subData = window.__SUB_PAGE_DATA__ || {};
@@ -29,7 +30,7 @@ const subJsonUrl = subData.subJsonUrl || '';
 const subClashUrl = subData.subClashUrl || '';
 const subFormat = subData.subFormat || 'raw';
 const subTitle = subData.subTitle || '';
-const subSupportUrl = subData.subSupportUrl || '';
+const subSupportUrl = sanitizeSupportUrl(subData.subSupportUrl || '');
 const updateHours = Number(subData.subUpdates || 0);
 const announce = subData.announce || '';
 const links: string[] = Array.isArray(subData.links) ? subData.links : [];

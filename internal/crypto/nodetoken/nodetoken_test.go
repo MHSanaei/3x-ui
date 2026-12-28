@@ -273,3 +273,28 @@ func TestEnvKeySource(t *testing.T) {
 		t.Fatal("env-sourced key failed round trip")
 	}
 }
+
+func TestEncryptPlaintextBoundHandlesEncPrefix(t *testing.T) {
+	var k [keyLen]byte
+	for i := range k {
+		k[i] = byte(i + 7)
+	}
+	c, err := NewCodec(ModeRequired, &Keyring{ActiveID: "k1", Keys: map[string][keyLen]byte{"k1": k}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aad := []byte("settings/pia_password")
+	for _, secret := range []string{"enc:literal-password", "enc:v1:k1:invalid-b64"} {
+		ct, err := c.EncryptPlaintextBound(aad, secret)
+		if err != nil {
+			t.Fatalf("EncryptPlaintextBound(%q): %v", secret, err)
+		}
+		if !IsEncrypted(ct) || ct == secret {
+			t.Fatalf("expected encrypted ciphertext for %q, got %q", secret, ct)
+		}
+		got, err := c.DecryptBound(aad, ct)
+		if err != nil || got != secret {
+			t.Fatalf("DecryptBound(%q) = (%q, %v), want %q", ct, got, err, secret)
+		}
+	}
+}

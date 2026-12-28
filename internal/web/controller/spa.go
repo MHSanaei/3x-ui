@@ -56,7 +56,7 @@ func (a *XUIController) initRouter(g *gin.RouterGroup) {
 // API endpoint returns the same index.html — React Router reads the URL and
 // mounts the matching page on the client.
 func (a *XUIController) panelSPA(c *gin.Context) {
-	serveDistPage(c, "index.html")
+	serveDistPage(c, http.StatusOK, "index.html")
 }
 
 // HandleNoRoutePanelSPA serves the React shell for client-side routes that were
@@ -68,18 +68,10 @@ func (a *XUIController) HandleNoRoutePanelSPA(c *gin.Context) bool {
 		return false
 	}
 
-	if !session.IsLogin(c) {
-		if isAjax(c) {
-			pureJsonMsg(c, http.StatusUnauthorized, false, I18nWeb(c, "pages.login.loginAgain"))
-		} else {
-			c.Header("Cache-Control", "no-store")
-			c.Redirect(http.StatusTemporaryRedirect, c.GetString("base_path"))
-		}
-		c.Abort()
-		return true
+	a.checkLogin(c)
+	if !c.IsAborted() {
+		a.panelSPA(c)
 	}
-
-	a.panelSPA(c)
 	return true
 }
 
@@ -140,7 +132,7 @@ func acceptsHTML(accept string) bool {
 
 // csrfToken returns the session CSRF token to authenticated SPA clients.
 // The endpoint is GET (a safe method) so it bypasses CSRFMiddleware itself,
-// but checkLogin still gates the response — anonymous callers get 401/redirect.
+// but checkLogin still gates the response — anonymous callers get 401.
 func (a *XUIController) csrfToken(c *gin.Context) {
 	token, err := session.EnsureCSRFToken(c)
 	if err != nil {

@@ -8,6 +8,7 @@ import { HttpUtil, FileManager, IntlUtil, PromiseUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import './log-viewer.css';
 import './XrayLogModal.css';
 
 interface XrayLogModalProps {

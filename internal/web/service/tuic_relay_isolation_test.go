@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,19 +23,22 @@ import (
 
 func isolationRelay(t *testing.T, id int, email string) xray.InboundConfig {
 	t.Helper()
+	settings, err := tuic.RelayInboundSettings([]string{email}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return xray.InboundConfig{
-		Tag: fmt.Sprintf("isolation-%d", id), Protocol: "socks", Listen: mustJSON(t, "127.0.0.1"),
-		Port: tuic.SOCKSPortForInbound(id), TuicInboundID: id, TuicRelay: true,
-		Settings: mustJSON(t, map[string]any{
-			"auth": "password", "udp": true,
-			"accounts": []relayAccount{{User: email, Pass: tuic.SocksPassword()}},
-		}),
+		Tag: fmt.Sprintf("isolation-%d", id), Protocol: "trojan", Listen: mustJSON(t, "127.0.0.1"),
+		Port: tuic.RelayPortForInbound(id), TuicInboundID: id, TuicRelay: true, Settings: settings,
 	}
 }
 
 func isolationConfig(t *testing.T, relays ...xray.InboundConfig) *xray.Config {
 	t.Helper()
 	cfg := (balancerTestConfig{outbounds: allBalancerTestOutbounds}).build(t, freeLoopbackPort(t))
+	// Xray's freedom blocks private targets of Trojan clients unless a rule allows them.
+	cfg.OutboundConfigs = bytes.ReplaceAll(cfg.OutboundConfigs, []byte(`"protocol":"freedom","settings":{}`),
+		[]byte(`"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}`))
 	cfg.InboundConfigs = append(cfg.InboundConfigs, relays...)
 	return cfg
 }
@@ -78,9 +82,9 @@ func assertIsolationRelay(t *testing.T, relay xray.InboundConfig, email string) 
 	number, _ := strconv.Atoi(port)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	bridge := &tuic.SocksRelay{
+	bridge := &tuic.Relay{
 		InboundID: relay.TuicInboundID,
-		Addr:      fmt.Sprintf("127.0.0.1:%d", relay.Port), Password: tuic.SocksPassword(),
+		Addr:      fmt.Sprintf("127.0.0.1:%d", relay.Port),
 	}
 	if relay.TuicRelay {
 		bridge.Gate = tuic.ManagedRelayGate(relay.Port)
@@ -100,12 +104,30 @@ func assertIsolationRelay(t *testing.T, relay xray.InboundConfig, email string) 
 	}
 }
 
+func assertRelayRefusesClient(t *testing.T, port int, email string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := (&tuic.Relay{Addr: fmt.Sprintf("127.0.0.1:%d", port)}).DialTCP(ctx, email,
+		&tuic.Address{Type: tuic.AddrTypeIPv4, IP: net.IPv4(192, 0, 2, 1), Port: 6697})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_, err = conn.Read(make([]byte, 1))
+	if netErr, ok := errors.AsType[net.Error](err); err == nil || (ok && netErr.Timeout()) {
+		t.Fatalf("the relay kept a connection of a client it does not serve: %v", err)
+	}
+}
+
 func TestTuicReadinessFailureDoesNotStrandLaterRelays(t *testing.T) {
 	wasPending := isNeedXrayReconcile.Swap(false)
 	t.Cleanup(func() { isNeedXrayReconcile.Store(wasPending) })
 	bad := isolationRelay(t, 960181, strings.Repeat("x", 256))
 	good := isolationRelay(t, 960182, "new-after-restart@test")
 	cfg := isolationConfig(t, bad, good)
+	process := xray.NewProcess(cfg)
 	startIsolationCore(t, cfg)
 	for _, warm := range []bool{false, true} {
 		t.Run(fmt.Sprintf("warm=%t", warm), func(t *testing.T) {
@@ -124,7 +146,7 @@ func TestTuicReadinessFailureDoesNotStrandLaterRelays(t *testing.T) {
 				t.Fatal("failed readiness check did not schedule reconciliation")
 			}
 			gate.Invalidate(good.TuicInboundID)
-			if err := repairUnavailableTuicRelays(cfg, cfg.InboundConfigs[0].Port); err == nil {
+			if err := repairUnavailableTuicRelays(process, cfg); err == nil {
 				t.Fatal("repair hid the invalid relay")
 			}
 			assertIsolationRelay(t, good, "new-after-restart@test")
@@ -172,9 +194,9 @@ func TestTuicRestartInvalidatesOldAccountsEvenWhenVerificationCannotStart(t *tes
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	bridge := &tuic.SocksRelay{
+	bridge := &tuic.Relay{
 		Gate: gate, InboundID: healthy.TuicInboundID,
-		Addr: fmt.Sprintf("127.0.0.1:%d", healthy.Port), Password: tuic.SocksPassword(),
+		Addr: fmt.Sprintf("127.0.0.1:%d", healthy.Port),
 	}
 	conn, err := bridge.DialTCP(ctx, "old@test", &tuic.Address{Type: tuic.AddrTypeIPv4, IP: net.IPv4(127, 0, 0, 1), Port: 9})
 	if conn != nil {
@@ -206,7 +228,7 @@ func TestTuicFailedSwapDoesNotBlockOtherRelayOrRouting(t *testing.T) {
 	after.RouterConfig = mustJSON(t, router)
 	process := xray.NewTestProcess(before, filepath.Join(t.TempDir(), "config.json"))
 	applied, err := (&XrayService{}).tryHotApply(process, &after)
-	if applied || err == nil || !strings.Contains(err.Error(), "SOCKS5 bounds") {
+	if applied || err == nil || !strings.Contains(err.Error(), "1 to 255 UTF-8 bytes") {
 		t.Fatalf("partial apply did not report its deferred relay: applied=%t err=%v", applied, err)
 	}
 	route, err := api.TestRoute(xray.RouteTestRequest{IP: "203.0.113.1", Port: 9999, Network: "tcp"})
@@ -234,7 +256,7 @@ func TestTuicRelayTagSwapKeepsBothOwnersReachable(t *testing.T) {
 	if !hot {
 		t.Fatal("relay tag swap cannot be hot applied")
 	}
-	if err := applyTuicRelayReplacements(api, diff.TuicRelayChanges); err != nil {
+	if err := applyTuicRelayReplacements(nil, api, diff.TuicRelayChanges); err != nil {
 		t.Fatalf("tag swap collided with a listener in its own transaction: %v", err)
 	}
 	assertIsolationRelay(t, after.InboundConfigs[1], "first@test")
@@ -258,10 +280,12 @@ func TestTuicFailedRenameDefersDependentRoutingButAddsOtherInbound(t *testing.T)
 	ordinary.TuicRelay = false
 	ordinary.TuicInboundID = 0
 	ordinary.Port = freeLoopbackPort(t)
-	ordinary.Settings = mustJSON(t, map[string]any{"auth": "noauth", "udp": true})
 	dependent := ordinary
 	dependent.Tag = "dependent-ordinary"
 	dependent.Port = freeLoopbackPort(t)
+	for dependent.Port == ordinary.Port {
+		dependent.Port = freeLoopbackPort(t)
+	}
 	updatedSecond := isolationRelay(t, second.TuicInboundID, "new-second@test")
 	after.InboundConfigs = []xray.InboundConfig{before.InboundConfigs[0], next, updatedSecond, ordinary, dependent}
 	var policy map[string]any
@@ -275,16 +299,23 @@ func TestTuicFailedRenameDefersDependentRoutingButAddsOtherInbound(t *testing.T)
 	)
 	after.RouterConfig = mustJSON(t, policy)
 	process := xray.NewTestProcess(before, filepath.Join(t.TempDir(), "config.json"))
-	if applied, err := (&XrayService{}).tryHotApply(process, &after); applied || err == nil || !strings.Contains(err.Error(), "SOCKS5 bounds") {
+	_ = process.ConfirmUserRemoval("api", "unmatched")
+	if applied, err := (&XrayService{}).tryHotApply(process, &after); applied || err == nil || !strings.Contains(err.Error(), "1 to 255 UTF-8 bytes") {
 		t.Fatalf("failed rename result = %t, %v", applied, err)
 	}
+	// Reserve the deferred port before the relay probes start their own listeners.
+	reservation, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", dependent.Port))
+	if err != nil {
+		t.Fatalf("new inbound started before its dependent routing was applied: %v", err)
+	}
+	t.Cleanup(func() { _ = reservation.Close() })
 	assertIsolationRelay(t, previous, "original@test")
 	assertIsolationRelay(t, second, "old-second@test")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	secondBridge := &tuic.SocksRelay{
+	secondBridge := &tuic.Relay{
 		Gate: tuic.ManagedRelayGate(second.Port), InboundID: second.TuicInboundID,
-		Addr: fmt.Sprintf("127.0.0.1:%d", second.Port), Password: tuic.SocksPassword(),
+		Addr: fmt.Sprintf("127.0.0.1:%d", second.Port),
 	}
 	pending, err := secondBridge.DialTCP(ctx, "new-second@test", &tuic.Address{Type: tuic.AddrTypeIPv4, IP: net.IPv4(127, 0, 0, 1), Port: 9})
 	if pending != nil {
@@ -294,17 +325,18 @@ func TestTuicFailedRenameDefersDependentRoutingButAddsOtherInbound(t *testing.T)
 		t.Fatalf("new TUIC account escaped its deferred routing policy: %v", err)
 	}
 	assertIsolationRelay(t, ordinary, "other@test")
-	reservation, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", dependent.Port))
-	if err != nil {
-		t.Fatalf("new inbound started before its dependent routing was applied: %v", err)
-	}
-	_ = reservation.Close()
 	route, err := api.TestRoute(xray.RouteTestRequest{InboundTag: next.Tag, IP: "203.0.113.1", Port: 6697})
 	if err != nil || route.Matched {
 		t.Fatalf("routing depending on an uninstalled relay was published: route=%+v err=%v", route, err)
 	}
 	if string(process.GetConfig().RouterConfig) != string(before.RouterConfig) {
 		t.Fatal("snapshot recorded deferred routing as applied")
+	}
+	if lost, outside := process.AuthorizationLoss(process.GetConfig(), true); lost || outside {
+		t.Fatal("a deferred relay left obsolete grants in the effective inventory")
+	}
+	if err := reservation.Close(); err != nil {
+		t.Fatal(err)
 	}
 	after.InboundConfigs[1] = previous
 	after.InboundConfigs[1].Tag = next.Tag
@@ -314,6 +346,9 @@ func TestTuicFailedRenameDefersDependentRoutingButAddsOtherInbound(t *testing.T)
 	route, err = api.TestRoute(xray.RouteTestRequest{InboundTag: next.Tag, IP: "203.0.113.1", Port: 6697})
 	if err != nil || route.OutboundTag != "blocked" || !process.GetConfig().Equals(&after) {
 		t.Fatalf("deferred routing did not converge after repair: route=%+v err=%v", route, err)
+	}
+	if lost, outside := process.AuthorizationLoss(&after, true); lost || outside {
+		t.Fatal("retry of a deferred relay left obsolete grants")
 	}
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", dependent.Port), time.Second)
 	if err != nil {
@@ -342,7 +377,7 @@ func TestTuicFailedRenameStillAppliesUnrelatedRouting(t *testing.T) {
 	router["rules"] = append(router["rules"].([]any), map[string]any{"type": "field", "port": "9999", "outboundTag": "blocked"})
 	after.RouterConfig = mustJSON(t, router)
 	process := xray.NewTestProcess(before, filepath.Join(t.TempDir(), "config.json"))
-	if _, err := (&XrayService{}).tryHotApply(process, &after); err == nil || !strings.Contains(err.Error(), "SOCKS5 bounds") {
+	if _, err := (&XrayService{}).tryHotApply(process, &after); err == nil || !strings.Contains(err.Error(), "1 to 255 UTF-8 bytes") {
 		t.Fatalf("failed rename was not reported: %v", err)
 	}
 	route, err := api.TestRoute(xray.RouteTestRequest{IP: "203.0.113.1", Port: 9999})

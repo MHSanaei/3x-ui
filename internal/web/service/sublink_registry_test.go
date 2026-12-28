@@ -15,6 +15,10 @@ func (f fakeSubLinkProvider) SubLinksForSubId(host, subId string) ([]string, err
 	return f.links, nil
 }
 
+func (f fakeSubLinkProvider) HandImportSubLinksForSubId(host, subId string) ([]string, error) {
+	return f.links, nil
+}
+
 func (f fakeSubLinkProvider) LinksForClient(host string, inbound *model.Inbound, email string) []string {
 	return f.links
 }

@@ -103,7 +103,7 @@ export default function DynamicEchHelper({
         style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, marginBottom: 4 }}
       >
         <ThunderboltOutlined aria-hidden />
-        {t('pages.inbounds.form.echDynamicTitle')}
+        <bdi>{t('pages.inbounds.form.echDynamicTitle')}</bdi>
       </div>
       <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
         {t('pages.inbounds.form.echDynamicIntro')}

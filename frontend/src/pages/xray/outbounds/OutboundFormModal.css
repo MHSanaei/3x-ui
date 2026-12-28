@@ -16,3 +16,8 @@
 .sniffing-options .ant-checkbox-wrapper {
   margin-inline-start: 0;
 }
+
+.outbound-form-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--ant-color-text);
+  font-weight: 600;
+}

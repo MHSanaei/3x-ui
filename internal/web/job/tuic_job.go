@@ -41,16 +41,11 @@ func (j *TuicJob) Run() {
 		return
 	}
 
-	activeTags := make([]string, 0, len(desired))
-	for _, inst := range desired {
-		activeTags = append(activeTags, inst.Tag)
-	}
-
 	mgr := tuic.GetManager()
 	mgr.Reconcile(desired)
 
 	_, clientDeltas := mgr.CollectAllTraffic()
-	onlineEmails, _ := mgr.GetActiveClients(30 * time.Second)
+	onlineEmails, activeTags := mgr.GetActiveClients(30 * time.Second)
 
 	clientTraffics := aggregateTuicClientTraffic(clientDeltas, onlineEmails)
 	sampledAt := time.Now()

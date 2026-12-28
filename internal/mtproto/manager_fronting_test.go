@@ -76,7 +76,7 @@ func TestCollectTrafficReportsFrontedBytes(t *testing.T) {
 		nil,
 	}
 	for i, want := range wants {
-		clients, fronted, _ := mgr.CollectTraffic()
+		clients, fronted, _, _ := mgr.CollectTraffic()
 		if len(clients) != 0 {
 			t.Fatalf("scrape %d: fronted bytes must not be attributed to a client: %+v", i+1, clients)
 		}
@@ -104,7 +104,10 @@ func TestCollectTrafficWithoutFrontingCounters(t *testing.T) {
 	mgr.procs[1].apiPort = serverPort(t, srv)
 
 	mgr.CollectTraffic()
-	clients, fronted, online := mgr.CollectTraffic()
+	clients, fronted, online, tags := mgr.CollectTraffic()
+	if !reflect.DeepEqual(tags, []string{"inbound-1"}) {
+		t.Fatalf("successfully polled inbounds = %v, want [inbound-1]", tags)
+	}
 	if want := []Traffic{{Tag: "inbound-1", Email: "alice", Up: 10, Down: 20}}; !reflect.DeepEqual(clients, want) {
 		t.Fatalf("clients = %+v, want %+v", clients, want)
 	}

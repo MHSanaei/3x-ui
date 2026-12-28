@@ -70,7 +70,7 @@ export default function ClientBulkAdjustModal({
     const values = methods.getValues();
     const validated =
       mode === 'links'
-        ? await ExternalLinksAppendSchema.safeParseAsync(values)
+        ? ExternalLinksAppendSchema.safeParse(values)
         : ClientBulkAdjustFormSchema.safeParse({
             addDays: Math.trunc(Number(values.addDays) || 0),
             addGB: Number(values.addGB) || 0,
@@ -101,7 +101,7 @@ export default function ClientBulkAdjustModal({
       const result = await onSubmit(days, bytes, flowValue, limitHwid, adTag, externalLinks);
       if (!result) return;
       const ok = result.adjusted ?? 0;
-      const skipped = result.skipped?.length ?? 0;
+      const skipped = result.skippedCount ?? result.skipped?.length ?? 0;
       if (result.externalLinks) {
         const summary = t('pages.clients.toasts.bulkLinksAppended', {
           clients: ok,

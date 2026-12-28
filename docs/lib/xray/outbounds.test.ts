@@ -47,32 +47,19 @@ describe('buildOutbound — proxy protocols', () => {
     expect('vnext' in s).toBe(false);
   });
 
-  it('vmess uses the vnext settings form', () => {
-    const ob = buildOutbound({ kind: 'vmess', tag: 'm', server: { ...base, id: 'uuid-2' } });
-    const vnext = (ob.settings as { vnext: Array<Record<string, unknown>> }).vnext;
-    expect(vnext[0].address).toBe('example.com');
-    expect(vnext[0].port).toBe(443);
-    const users = vnext[0].users as Array<Record<string, unknown>>;
-    expect(users[0].id).toBe('uuid-2');
-    expect(users[0].security).toBe('auto');
-  });
-
-  it('trojan uses servers[] with a password', () => {
-    const ob = buildOutbound({ kind: 'trojan', tag: 't', server: { ...base, password: 'pw' } });
-    const servers = (ob.settings as { servers: Array<Record<string, unknown>> }).servers;
-    expect(servers[0].address).toBe('example.com');
-    expect(servers[0].password).toBe('pw');
-  });
-
-  it('shadowsocks servers[] include a method', () => {
-    const ob = buildOutbound({
-      kind: 'shadowsocks',
-      tag: 's',
-      server: { ...base, password: 'pw', method: 'aes-256-gcm' },
-    });
-    const servers = (ob.settings as { servers: Array<Record<string, unknown>> }).servers;
-    expect(servers[0].method).toBe('aes-256-gcm');
-    expect(servers[0].password).toBe('pw');
+  it.each([
+    ['vmess', { id: 'uuid-2' }, { id: 'uuid-2', security: 'auto' }],
+    ['trojan', { password: 'pw' }, { password: 'pw' }],
+    [
+      'shadowsocks',
+      { password: 'pw', method: 'aes-256-gcm' },
+      { password: 'pw', method: 'aes-256-gcm' },
+    ],
+    ['socks', { username: 'u', password: 'pw' }, { user: 'u', pass: 'pw' }],
+    ['http', {}, {}],
+  ] as const)('%s uses the flat settings form', (kind, server, want) => {
+    const ob = buildOutbound({ kind, tag: 'x', server: { ...base, ...server } });
+    expect(ob.settings).toEqual({ ...base, ...want });
   });
 
   it('coerces a string port to a number', () => {

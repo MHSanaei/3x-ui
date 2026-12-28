@@ -310,6 +310,9 @@ func TestGetXrayConfig_KeepsVisionFlowWhereTheCoreRunsIt(t *testing.T) {
 		settings string
 	}{
 		{"tcp reality", `{"network":"tcp","security":"reality","realitySettings":{}}`, `{"clients":[],"decryption":"none"}`},
+		{"raw reality", `{"network":"raw","security":"reality","realitySettings":{}}`, `{"clients":[],"decryption":"none"}`},
+		{"raw tls", `{"network":"raw","security":"tls","tlsSettings":{}}`, `{"clients":[],"decryption":"none"}`},
+		{"uppercase RAW tls", `{"network":"RAW","security":"tls","tlsSettings":{}}`, `{"clients":[],"decryption":"none"}`},
 		{"raw vlessenc", `{"network":"tcp","security":"none"}`, vlessenc},
 		{"ws vlessenc", `{"network":"ws","security":"none","wsSettings":{"path":"/"}}`, vlessenc},
 	}

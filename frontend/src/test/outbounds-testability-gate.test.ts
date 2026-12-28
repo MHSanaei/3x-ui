@@ -5,7 +5,12 @@ import type { OutboundRow } from '@/pages/xray/outbounds/outbounds-tab-types';
 
 // The row's Test button is disabled by this gate alone: a spelling the core
 // resolves but the gate misses reports the panel host's own reachability as a tunnel.
-const row = (protocol: string, tag = 'probe'): OutboundRow => ({ key: 0, tag, protocol });
+const row = (protocol: string, tag = 'probe'): OutboundRow => ({
+  key: 0,
+  testKey: '',
+  tag,
+  protocol,
+});
 
 describe('isUntestable', () => {
   it.each(['Freedom', 'FREEDOM', 'fReEdOm'])('disables a %s row', (protocol) => {
