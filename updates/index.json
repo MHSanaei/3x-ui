@@ -3,6 +3,16 @@
   "branch": "test",
   "builds": [
     {
+      "commit": "467700b4435c5ffd7a42981e7ea1a876688432b8",
+      "sourceCommit": "2cd70e5be89aa1291a4dd2e37f6a1aa3e3e1acca",
+      "version": "3.13.0",
+      "message": "Merge tag 'v3.13.0' into upgrade/3.13.0",
+      "builtAt": "2026-12-28T19:01:16Z",
+      "archive": "updates/x-ui-linux-amd64.gz",
+      "sha256": "85c95f058f40d5c9123af18367c20c3bcb61180a9c9a8d3b3d2e74802d1c5ff3",
+      "size": 31654260
+    },
+    {
       "commit": "bbc34129d3b2b1550a7936c6577079f59a4d6021",
       "sourceCommit": "82693173b6829769e8df75ebfc6504671c3fba74",
       "version": "3.12.0",
@@ -191,16 +201,6 @@
       "archive": "updates/x-ui-linux-amd64.gz",
       "sha256": "a8dc8c5cd841a3999f92628c875ddcc34f3dc6d830e4e62b66cfc5342a89056e",
       "size": 28956441
-    },
-    {
-      "commit": "b5708cf39c04049420b62af612e2a01fe42f2cf9",
-      "sourceCommit": "f235abf811a2cf1b0a40881e3f7d72a13eaa969d",
-      "version": "3.12.0",
-      "message": "docs(panel): describe database-only update backups",
-      "builtAt": "2026-12-07T20:21:59Z",
-      "archive": "updates/x-ui-linux-amd64.gz",
-      "sha256": "d54f9f67463a1272b8e75cbf3ab792bd02d1864d861aeb0bd2fcb8e606182998",
-      "size": 28956129
     }
   ]
 }
