@@ -1373,7 +1373,7 @@
       "subNode": "Nút con",
       "subNodeTip": "Chỉ đọc: một nút phía dưới được kết nối qua {parent}. Quản lý nó từ bảng điều khiển của chính {parent}.",
       "deleteConfirmTitle": "Xóa nút \"{name}\"?",
-      "deleteConfirmContent": "Việc này dừng giám sát nút. Panel từ xa không bị ảnh hưởng.",
+      "deleteConfirmContent": "Panel này ngừng quản lý và giám sát nút. Trước tiên hãy xóa hoặc chuyển các inbound trên nút. Máy chủ vẫn tiếp tục chạy, nhưng không còn các quy tắc định tuyến dùng chung.",
       "onlineStale": "Số trực tuyến ghi nhận lần cuối",
       "onlineUnavailable": "Không có số lượng trực tuyến",
       "onlineIncomplete": "Số trực tuyến của cả cụm chưa đầy đủ",

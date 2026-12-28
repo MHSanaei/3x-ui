@@ -19289,6 +19289,7 @@
         ],
         "summary": "Register a new remote node. Provide its URL, write-only apiToken, and optional remark / allowPrivateAddress flag. Responses expose hasApiToken only.",
         "operationId": "post_panel_api_nodes_add",
+        "description": "An enabled node is asked first, and refused when it does not answer, is this panel, or is already in use here, directly or below another node. A node saved with \"enable\": false need not answer yet.",
         "requestBody": {
           "required": true,
           "content": {
@@ -19408,6 +19409,7 @@
         ],
         "summary": "Replace a node’s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned.",
         "operationId": "post_panel_api_nodes_update_id",
+        "description": "When the connection changes, or the node is switched on, the server is asked first and refused for the same reasons as in nodes/add; any other change is saved while the node is offline.",
         "parameters": [
           {
             "name": "id",
@@ -19474,8 +19476,9 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Delete a node. Inbounds bound to it are not auto-migrated.",
+        "summary": "Delete a node.",
         "operationId": "post_panel_api_nodes_del_id",
+        "description": "Refused while inbounds are assigned to it: delete or move them first. The shared routing rules of this panel are taken off the node if it can be reached.",
         "parameters": [
           {
             "name": "id",
@@ -19515,8 +19518,9 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Pause or resume traffic sync with this node.",
+        "summary": "Switch a node on or off.",
         "operationId": "post_panel_api_nodes_setEnable_id",
+        "description": "While it is off, this panel sends it nothing and reads neither its state nor its traffic; its server keeps running. A node that does not answer can be switched on, one whose server is already in use here cannot.",
         "parameters": [
           {
             "name": "id",
@@ -19722,17 +19726,25 @@
                     "msg": {
                       "type": "string"
                     },
-                    "obj": {}
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RemoteInboundOption"
+                      }
+                    }
                   }
                 },
                 "example": {
                   "success": true,
                   "obj": [
                     {
-                      "tag": "inbound-443",
-                      "remark": "VLESS",
+                      "id": 7,
+                      "listen": "127.0.0.1",
+                      "originNodeGuid": "node-guid",
+                      "port": 443,
                       "protocol": "vless",
-                      "port": 443
+                      "remark": "VLESS-443",
+                      "tag": "in-443"
                     }
                   ]
                 }
@@ -19774,7 +19786,27 @@
                     "msg": {
                       "type": "string"
                     },
-                    "obj": {}
+                    "obj": {
+                      "$ref": "#/components/schemas/ProbeResultUI"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "cpuPct": 12.5,
+                    "error": "",
+                    "latencyMs": 42,
+                    "memPct": 45.2,
+                    "panelVersion": "v3.x.x",
+                    "status": "online",
+                    "unavailableMetrics": [
+                      ""
+                    ],
+                    "uptimeSecs": 86400,
+                    "xrayError": "",
+                    "xrayState": "",
+                    "xrayVersion": "25.10.31"
                   }
                 }
               }

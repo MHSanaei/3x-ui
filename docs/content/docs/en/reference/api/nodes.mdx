@@ -58,11 +58,11 @@ _openapi:
         nodes/get returned.'
       url: '#replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned'
     - depth: 2
-      title: Delete a node. Inbounds bound to it are not auto-migrated.
-      url: '#delete-a-node-inbounds-bound-to-it-are-not-auto-migrated'
+      title: Delete a node.
+      url: '#delete-a-node'
     - depth: 2
-      title: Pause or resume traffic sync with this node.
-      url: '#pause-or-resume-traffic-sync-with-this-node'
+      title: Switch a node on or off.
+      url: '#switch-a-node-on-or-off'
     - depth: 2
       title: Probe a node without saving it. Uses the body as connection details and
         returns the same heartbeat snapshot a registered node would have.
@@ -173,10 +173,10 @@ _openapi:
           tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and
           outboundTag included, so send back what nodes/get returned.'
         id: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned
-      - content: Delete a node. Inbounds bound to it are not auto-migrated.
-        id: delete-a-node-inbounds-bound-to-it-are-not-auto-migrated
-      - content: Pause or resume traffic sync with this node.
-        id: pause-or-resume-traffic-sync-with-this-node
+      - content: Delete a node.
+        id: delete-a-node
+      - content: Switch a node on or off.
+        id: switch-a-node-on-or-off
       - content: Probe a node without saving it. Uses the body as connection details and
           returns the same heartbeat snapshot a registered node would have.
         id: probe-a-node-without-saving-it-uses-the-body-as-connection-details-and-returns-the-same-heartbeat-snapshot-a-registered-node-would-have
@@ -235,6 +235,23 @@ _openapi:
           client deletions on one directly enrolled node.
         id: read-only-keyset-paginated-diagnostics-for-pending-and-quarantined-client-deletions-on-one-directly-enrolled-node
     contents:
+      - content: 'An enabled node is asked first, and refused when it does not answer,
+          is this panel, or is already in use here, directly or below another
+          node. A node saved with "enable": false need not answer yet.'
+        heading: register-a-new-remote-node-provide-its-url-write-only-apitoken-and-optional-remark--allowprivateaddress-flag-responses-expose-hasapitoken-only
+      - content: When the connection changes, or the node is switched on, the server is
+          asked first and refused for the same reasons as in nodes/add; any
+          other change is saved while the node is offline.
+        heading: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned
+      - content: 'Refused while inbounds are assigned to it: delete or move them first.
+          The shared routing rules of this panel are taken off the node if it
+          can be reached.'
+        heading: delete-a-node
+      - content: While it is off, this panel sends it nothing and reads neither its
+          state nor its traffic; its server keeps running. A node that does not
+          answer can be switched on, one whose server is already in use here
+          cannot.
+        heading: switch-a-node-on-or-off
       - content: 'Read-only POST using a JSON body so sensitive client email cursors
           stay out of URLs and HTTP request logs, and stored cursors of any
           length round-trip within the existing 10 MiB global request body

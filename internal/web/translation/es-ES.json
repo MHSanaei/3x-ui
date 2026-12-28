@@ -1373,7 +1373,7 @@
       "subNode": "Subnodo",
       "subNodeTip": "Solo lectura: un nodo descendente al que se llega a través de {parent}. Gestiónalo desde el propio panel de {parent}.",
       "deleteConfirmTitle": "¿Eliminar el nodo \"{name}\"?",
-      "deleteConfirmContent": "Esto detiene la monitorización del nodo. El panel remoto en sí no se ve afectado.",
+      "deleteConfirmContent": "Este panel deja de gestionar y supervisar el nodo. Elimina o mueve antes sus entradas. El servidor sigue funcionando, pero sin las reglas del enrutamiento compartido.",
       "onlineStale": "Último recuento en línea conocido",
       "onlineUnavailable": "Recuento en línea no disponible",
       "onlineIncomplete": "El recuento en línea de la flota está incompleto",

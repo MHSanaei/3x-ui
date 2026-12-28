@@ -1373,7 +1373,7 @@
       "subNode": "子节点",
       "subNodeTip": "只读：通过 {parent} 接入的下游节点。请在 {parent} 自己的面板中管理。",
       "deleteConfirmTitle": "删除节点 \"{name}\"？",
-      "deleteConfirmContent": "这将停止监控该节点。远程面板本身不受影响。",
+      "deleteConfirmContent": "此面板将不再管理和监控该节点。请先删除或迁移其上的入站。服务器本身会继续运行，但不再使用共享路由规则。",
       "onlineStale": "最近已知的在线人数",
       "onlineUnavailable": "在线人数不可用",
       "onlineIncomplete": "所有节点的在线人数统计不完整",

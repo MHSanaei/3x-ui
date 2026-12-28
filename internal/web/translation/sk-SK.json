@@ -1503,7 +1503,7 @@
       "subNode": "Podriadený server",
       "subNodeTip": "Iba na čítanie: podriadený server dostupný cez {parent}. Spravujte ho z panelu servera {parent}.",
       "deleteConfirmTitle": "Odstrániť server „{name}“?",
-      "deleteConfirmContent": "Prestane sa sledovať tento server. Samotný vzdialený panel sa nezmení.",
+      "deleteConfirmContent": "Tento panel prestane server spravovať a sledovať. Najprv odstráňte alebo presuňte vstupy na ňom. Samotný server beží ďalej, ale bez pravidiel zdieľaného smerovania.",
       "onlineStale": "Posledný známy počet online",
       "onlineUnavailable": "Počet online nie je dostupný",
       "onlineIncomplete": "Počet online za všetky uzly je neúplný",

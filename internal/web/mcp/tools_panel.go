@@ -71,7 +71,7 @@ func addPanelTools(s *sdk.Server, d *dispatcher) {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "delete_node", Annotations: destructive(),
-		Description: "Deletes a node from this panel.",
+		Description: "Deletes a node from this panel. Refused while inbounds are assigned to it: delete or move them first.",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in nodeIDInput) (*sdk.CallToolResult, any, error) {
 		return d.call(ctx, "POST", "/nodes/del/"+strconv.Itoa(in.ID), nil, nil)
 	})

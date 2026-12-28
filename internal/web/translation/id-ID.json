@@ -1373,7 +1373,7 @@
       "subNode": "Sub-node",
       "subNodeTip": "Hanya-baca: node turunan yang dijangkau melalui {parent}. Kelola dari panel {parent} sendiri.",
       "deleteConfirmTitle": "Hapus node \"{name}\"?",
-      "deleteConfirmContent": "Ini menghentikan pemantauan node. Panel jarak jauh itu sendiri tidak terpengaruh.",
+      "deleteConfirmContent": "Panel ini berhenti mengelola dan memantau node. Hapus atau pindahkan dulu inbound di node itu. Server tetap berjalan, tetapi tanpa aturan perutean bersama.",
       "onlineStale": "Jumlah daring terakhir yang diketahui",
       "onlineUnavailable": "Jumlah daring tidak tersedia",
       "onlineIncomplete": "Jumlah daring seluruh node belum lengkap",

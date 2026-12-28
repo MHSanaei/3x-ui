@@ -2886,6 +2886,8 @@ export const sections: readonly Section[] = [
         path: '/panel/api/nodes/add',
         summary:
           'Register a new remote node. Provide its URL, write-only apiToken, and optional remark / allowPrivateAddress flag. Responses expose hasApiToken only.',
+        description:
+          'An enabled node is asked first, and refused when it does not answer, is this panel, or is already in use here, directly or below another node. A node saved with "enable": false need not answer yet.',
         body: '{\n  "name": "de-fra-1",\n  "remark": "",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef...",\n  "clearApiToken": false,\n  "enable": true,\n  "allowPrivateAddress": false,\n  "tlsVerifyMode": "verify",\n  "pinnedCertSha256": "",\n  "inboundSyncMode": "all",\n  "inboundTags": [],\n  "outboundTag": ""\n}',
         responseSchema: 'NodeView',
       },
@@ -2894,19 +2896,25 @@ export const sections: readonly Section[] = [
         path: '/panel/api/nodes/update/:id',
         summary:
           'Replace a node\u2019s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned.',
+        description:
+          'When the connection changes, or the node is switched on, the server is asked first and refused for the same reasons as in nodes/add; any other change is saved while the node is offline.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
         body: '{\n  "name": "de-fra-1",\n  "remark": "",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "",\n  "clearApiToken": false,\n  "enable": true,\n  "allowPrivateAddress": false,\n  "tlsVerifyMode": "verify",\n  "pinnedCertSha256": "",\n  "inboundSyncMode": "all",\n  "inboundTags": [],\n  "outboundTag": ""\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/nodes/del/:id',
-        summary: 'Delete a node. Inbounds bound to it are not auto-migrated.',
+        summary: 'Delete a node.',
+        description:
+          'Refused while inbounds are assigned to it: delete or move them first. The shared routing rules of this panel are taken off the node if it can be reached.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
       },
       {
         method: 'POST',
         path: '/panel/api/nodes/setEnable/:id',
-        summary: 'Pause or resume traffic sync with this node.',
+        summary: 'Switch a node on or off.',
+        description:
+          'While it is off, this panel sends it nothing and reads neither its state nor its traffic; its server keeps running. A node that does not answer can be switched on, one whose server is already in use here cannot.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
         body: '{\n  "enable": true\n}',
       },
@@ -2932,14 +2940,15 @@ export const sections: readonly Section[] = [
         summary:
           'Use unsaved node connection details to list the remote inbounds available for selective import.',
         body: '{\n  "name": "de-fra-1",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef..."\n}',
-        response:
-          '{\n  "success": true,\n  "obj": [\n    { "tag": "inbound-443", "remark": "VLESS", "protocol": "vless", "port": 443 }\n  ]\n}',
+        responseSchema: 'RemoteInboundOption',
+        responseSchemaArray: true,
       },
       {
         method: 'POST',
         path: '/panel/api/nodes/probe/:id',
         summary: 'Probe an existing node, updating its cached health state.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
+        responseSchema: 'ProbeResultUI',
       },
       {
         method: 'POST',

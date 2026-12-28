@@ -1503,7 +1503,7 @@
       "subNode": "Sub-node",
       "subNodeTip": "Read-only: a downstream node reached through {parent}. Manage it from {parent}'s own panel.",
       "deleteConfirmTitle": "Delete node \"{name}\"?",
-      "deleteConfirmContent": "This stops monitoring the node. The remote panel itself is unaffected.",
+      "deleteConfirmContent": "This panel stops managing and monitoring the node. Delete or move the inbounds on it first. The server itself keeps running, but without the shared routing rules.",
       "onlineStale": "Last known online count",
       "onlineUnavailable": "Online count unavailable",
       "onlineIncomplete": "Fleet online count is incomplete",
