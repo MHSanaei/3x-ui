@@ -1812,6 +1812,9 @@
         "apiTokenEmpty": "Henüz token yok — botları veya uzak panelleri doğrulamak için bir tane oluşturun.",
         "apiTokenDeleteWarning": "Bu token'ı kullanan tüm bağlantılar anında kimlik doğrulamasını kaybeder.",
         "apiTokenCreatedTitle": "Token Oluşturuldu",
+        "showTokenQr": "QR kodunu göster",
+        "hideTokenQr": "QR kodunu gizle",
+        "tokenQrWarning": "Panel adresini kontrol edin. Bu kodu tarayan herkes belirtecin izinlerini alır.",
         "apiTokenCreatedNotice": "Bu token'ı şimdi kopyalayın. Güvenlik nedeniyle okunabilir biçimde saklanmaz ve tekrar gösterilmez."
       },
       "toasts": {

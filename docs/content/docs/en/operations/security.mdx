@@ -17,6 +17,16 @@ A proxy panel is a high-value target. A few layers of hardening go a long way.
 
 See [First login](/docs/guide/first-login) for the full checklist.
 
+### Mobile setup with an API token
+
+In **Settings → Security → API Token**, create a token with the permissions you need.
+Select **Show QR code** in the creation dialog and check the panel address, including the port and base path.
+Scan it with a compatible management app. The browser generates the code locally.
+Anyone with a copy can use the token. Close the dialog after scanning and revoke the token if exposed.
+The panel cannot show the code again.
+
+![New API token with a QR code, its scope and panel address (example data)](/images/api-token-qr.png)
+
 ## Fail2ban & IP limits
 
 Set an **IP limit** per client (see [Clients](/docs/config/clients)) to cap the

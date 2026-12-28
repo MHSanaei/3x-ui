@@ -1812,6 +1812,9 @@
         "apiTokenEmpty": "Nenhum token ainda — crie um para autenticar bots ou painéis remotos.",
         "apiTokenDeleteWarning": "Qualquer cliente usando este token deixará de se autenticar imediatamente.",
         "apiTokenCreatedTitle": "Token criado",
+        "showTokenQr": "Mostrar código QR",
+        "hideTokenQr": "Ocultar código QR",
+        "tokenQrWarning": "Confira o endereço do painel. Quem escanear este código receberá as permissões do token.",
         "apiTokenCreatedNotice": "Copie este token agora. Por segurança, ele não é armazenado de forma legível e não será exibido novamente."
       },
       "toasts": {

@@ -112,3 +112,20 @@
   font-size: 12px;
   opacity: 0.65;
 }
+
+.api-token-qr {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.api-token-qr .ant-qrcode {
+  max-width: 100%;
+  height: auto !important;
+  aspect-ratio: 1;
+  padding: 18px;
+}

@@ -1946,6 +1946,9 @@
         "apiTokenEmpty": "No tokens yet — create one to authenticate bots or remote panels.",
         "apiTokenDeleteWarning": "Any caller using this token will stop authenticating immediately.",
         "apiTokenCreatedTitle": "Token created",
+        "showTokenQr": "Show QR code",
+        "hideTokenQr": "Hide QR code",
+        "tokenQrWarning": "Check the panel address. Anyone who scans this code gets the token’s permissions.",
         "apiTokenCreatedNotice": "Copy this token now. For security it is not stored in readable form and will not be shown again."
       },
       "toasts": {
