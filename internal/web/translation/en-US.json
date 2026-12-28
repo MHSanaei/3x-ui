@@ -332,6 +332,8 @@
         "enroll": "Authorize moves on {name}",
         "new": "New move",
         "unavailable": "The move could not proceed. Check connectivity and move authorization on the participating nodes.",
+        "needsHttps": "Moves need a verified HTTPS connection to every participating node. Set the node to https and check its certificate by verification, pinning or mTLS.",
+        "nodeOutdated": "A participating node is too old to move inbounds. Update its panel first.",
         "invalid": "Invalid move request or unsupported inbound.",
         "conflict": "The inbound or its dependencies conflict with the destination.",
         "changed": "The inbound changed or already has a move in progress."

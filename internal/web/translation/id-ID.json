@@ -332,6 +332,8 @@
         "enroll": "Izinkan pemindahan pada {name}",
         "new": "Pemindahan baru",
         "unavailable": "Pemindahan gagal. Periksa koneksi dan izin node.",
+        "needsHttps": "Pemindahan memerlukan koneksi HTTPS terverifikasi ke setiap node yang terlibat. Ubah node ke https dan periksa sertifikatnya dengan verifikasi, pin, atau mTLS.",
+        "nodeOutdated": "Salah satu node yang terlibat terlalu lama untuk memindahkan inbound. Perbarui panelnya terlebih dahulu.",
         "invalid": "Permintaan tidak valid atau inbound tidak didukung.",
         "conflict": "Inbound atau dependensinya bentrok dengan tujuan.",
         "changed": "Inbound berubah atau sedang dipindahkan."

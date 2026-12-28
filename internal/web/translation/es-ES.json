@@ -332,6 +332,8 @@
         "enroll": "Autorizar traslados en {name}",
         "new": "Nuevo traslado",
         "unavailable": "No se pudo trasladar. Comprueba la conexión y los permisos de los nodos.",
+        "needsHttps": "El traslado necesita una conexión HTTPS verificada con cada nodo participante. Cambia el nodo a https y comprueba su certificado mediante verificación, fijación o mTLS.",
+        "nodeOutdated": "Un nodo participante es demasiado antiguo para trasladar entradas. Actualiza primero su panel.",
         "invalid": "Solicitud inválida o entrada incompatible.",
         "conflict": "La entrada o sus dependencias entran en conflicto con el destino.",
         "changed": "La entrada cambió o ya se está trasladando."

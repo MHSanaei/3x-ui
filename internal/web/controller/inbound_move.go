@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
@@ -122,6 +123,10 @@ func writeMoveRequestError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrMoveReservationExpired):
 		key = "pages.inbounds.move.reservationExpired"
+	case errors.Is(err, runtime.ErrInboundMovePeerTLS):
+		key = "pages.inbounds.move.needsHttps"
+	case errors.Is(err, runtime.ErrInboundMovePeerUnsupported):
+		key = "pages.inbounds.move.nodeOutdated"
 	case errors.Is(err, inboundmove.ErrInvalidPlan):
 		code, key = http.StatusBadRequest, "pages.inbounds.move.invalid"
 	case errors.Is(err, gorm.ErrRecordNotFound):

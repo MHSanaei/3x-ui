@@ -332,6 +332,8 @@
         "enroll": "Cho phép chuyển trên {name}",
         "new": "Lần chuyển mới",
         "unavailable": "Không thể chuyển. Kiểm tra kết nối và quyền trên các nút.",
+        "needsHttps": "Việc chuyển cần kết nối HTTPS đã xác minh tới mọi nút tham gia. Hãy đặt nút dùng https và kiểm tra chứng chỉ bằng xác minh, ghim hoặc mTLS.",
+        "nodeOutdated": "Một nút tham gia quá cũ nên không chuyển được inbound. Hãy cập nhật bảng điều khiển của nút đó trước.",
         "invalid": "Yêu cầu không hợp lệ hoặc inbound không được hỗ trợ.",
         "conflict": "Inbound hoặc cấu hình phụ thuộc xung đột ở đích.",
         "changed": "Inbound đã thay đổi hoặc đang được chuyển."

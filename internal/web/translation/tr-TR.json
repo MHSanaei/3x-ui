@@ -332,6 +332,8 @@
         "enroll": "{name} üzerinde taşımaya izin ver",
         "new": "Yeni taşıma",
         "unavailable": "Taşıma yapılamadı. Düğüm bağlantılarını ve izinleri kontrol edin.",
+        "needsHttps": "Taşıma, katılan her düğüme doğrulanmış bir HTTPS bağlantısı gerektirir. Düğümü https yapın ve sertifikasını doğrulama, sabitleme veya mTLS ile kontrol edin.",
+        "nodeOutdated": "Katılan bir düğüm, girişleri taşımak için çok eski. Önce panelini güncelleyin.",
         "invalid": "Geçersiz istek veya desteklenmeyen giriş.",
         "conflict": "Giriş veya bağımlılıkları hedefle çakışıyor.",
         "changed": "Giriş değişti ya da taşınıyor."

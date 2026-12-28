@@ -332,6 +332,8 @@
         "enroll": "Povoliť presuny na {name}",
         "new": "Nový presun",
         "unavailable": "Presun zlyhal. Skontrolujte pripojenie a oprávnenia uzlov.",
+        "needsHttps": "Presun vyžaduje overené pripojenie HTTPS ku každému zúčastnenému uzlu. Prepnite uzol na https a kontrolujte jeho certifikát overením, pripnutím alebo cez mTLS.",
+        "nodeOutdated": "Zúčastnený uzol je na presun vstupov príliš starý. Najprv aktualizujte jeho panel.",
         "invalid": "Neplatná požiadavka alebo nepodporovaný vstup.",
         "conflict": "Vstup alebo jeho závislosti sú v konflikte s cieľom.",
         "changed": "Vstup sa zmenil alebo sa už presúva."

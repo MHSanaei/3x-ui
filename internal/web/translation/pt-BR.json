@@ -332,6 +332,8 @@
         "enroll": "Autorizar transferências em {name}",
         "new": "Nova transferência",
         "unavailable": "Não foi possível transferir. Verifique a conexão e as permissões dos nós.",
+        "needsHttps": "A transferência exige uma conexão HTTPS verificada com cada nó participante. Mude o nó para https e confira o certificado por verificação, fixação ou mTLS.",
+        "nodeOutdated": "Um nó participante é antigo demais para transferir entradas. Atualize primeiro o painel dele.",
         "invalid": "Solicitação inválida ou entrada incompatível.",
         "conflict": "A entrada ou suas dependências conflitam com o destino.",
         "changed": "A entrada mudou ou já está sendo movida."
