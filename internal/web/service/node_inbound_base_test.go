@@ -1,9 +1,11 @@
 package service
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -160,5 +162,45 @@ func TestBaseGoesWithItsInbound(t *testing.T) {
 	var left int64
 	if err := database.GetDB().Model(&model.NodeInboundBase{}).Count(&left).Error; err != nil || left != 0 {
 		t.Fatalf("%d bases left (%v)", left, err)
+	}
+}
+
+// Its admin changes a client, this panel takes that over, and the admin changes it again while this panel edits
+// something else. Whether the client was edited here must not depend on how the two clocks differ.
+func TestPushLeavesAClientAloneWhateverTheClockOfTheNode(t *testing.T) {
+	for _, ahead := range []time.Duration{-time.Minute, 10 * time.Minute} {
+		t.Run(ahead.String(), func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil, identityInbound("in-443-tcp", 443, "a", oursUUID, 700))
+			limitThere := func(gb int64) {
+				n.remote.change(1, func(ib *model.Inbound) {
+					ib.Settings = fmt.Sprintf(`{"clients":[{"email":"a","id":"%s","enable":true,"subId":"s-a","totalGB":%d,"updated_at":%d}],"decryption":"none"}`,
+						oursUUID, gb<<30, time.Now().Add(ahead).UnixMilli())
+				})
+			}
+			limitThere(5)
+			n.sync()
+			n.claims = nil
+			n.setStatus("offline")
+			limitThere(8)
+			n.edit("a", func(ib *model.Inbound) { ib.Total = 1 << 30 })
+			n.setStatus("online")
+			n.sync()
+			if want := []string{"total|"}; !reflect.DeepEqual(n.claims, want) {
+				t.Errorf("claimed %q, want %q", n.claims, want)
+			}
+			if limit := rosterRecord(t, "a").TotalGB; limit != 8<<30 {
+				t.Errorf("client limit = %d GB, want the 8 set on the node", limit>>30)
+			}
+
+			n.claims = nil
+			n.editClient("a", func(c *model.Client) { c.TotalGB = 3 << 30 })
+			n.setStatus("offline")
+			n.editClient("a", func(c *model.Client) { c.TotalGB = 8 << 30 })
+			n.setStatus("online")
+			n.sync()
+			if want := []string{"|a"}; !reflect.DeepEqual(n.claims, want) {
+				t.Errorf("a client put back is claimed as %q, want %q", n.claims, want)
+			}
+		})
 	}
 }

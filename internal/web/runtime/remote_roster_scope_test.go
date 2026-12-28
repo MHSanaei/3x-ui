@@ -88,3 +88,20 @@ func TestUpdateInboundCarriesTheRosterScope(t *testing.T) {
 		})
 	}
 }
+
+// A node can hold a client this panel has too under another time, set by another panel or by its own clock.
+func TestATimeTheNodeReportsIsNoChangeOfThisPanel(t *testing.T) {
+	ib := &model.Inbound{Tag: "in-443", Protocol: model.VLESS, Port: 443, RosterScoped: true, Settings: `{"clients":[{"email":"a@x","updated_at":1000}]}`}
+	base, err := NewInboundBase(ib, 1, []model.Client{{Email: "a@x", UpdatedAt: 9000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.NodeBase = base
+	if _, clients, named := InboundChanges(ib, 1); !named || len(clients) != 0 {
+		t.Errorf("changed clients = %q, named = %v, want none", clients, named)
+	}
+	ib.Settings = `{"clients":[{"email":"a@x","updated_at":1001}]}`
+	if _, clients, _ := InboundChanges(ib, 1); !reflect.DeepEqual(clients, []string{"a@x"}) {
+		t.Errorf("changed clients = %q after an edit that was undone, want a@x", clients)
+	}
+}

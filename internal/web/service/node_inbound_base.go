@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -44,7 +43,6 @@ func saveInboundBaseTx(tx *gorm.DB, base *model.NodeInboundBase) error {
 	if base == nil || base.InboundId <= 0 {
 		return nil
 	}
-	base.SavedAt = time.Now().UnixMilli()
 	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "inbound_id"}}, UpdateAll: true}).Create(base).Error
 }
 

@@ -1838,7 +1838,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 
 	// Ensure created_at and updated_at on clients in settings and normalized delta match.
-	now := time.Now().Unix() * 1000
+	now := time.Now().UnixMilli()
 	rawCreatedAt := make([]int64, len(clients))
 	for i := range clients {
 		rawCreatedAt[i] = clients[i].CreatedAt

@@ -268,7 +268,7 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 		logger.Warningf("disable clients: inbound %d settings do not parse; leaving them unchanged", inboundID)
 		return &snapshot, &ib, nil
 	}
-	now := time.Now().Unix() * 1000
+	now := time.Now().UnixMilli()
 	mutated := false
 	for i, entry := range entries {
 		c, ok := readSettingsClient(entry)
@@ -325,7 +325,7 @@ func (s *InboundService) markClientEnabledInSettings(tx *gorm.DB, inboundID int,
 		return err
 	}
 	clients, _ := settings["clients"].([]any)
-	now := time.Now().Unix() * 1000
+	now := time.Now().UnixMilli()
 	mutated := false
 	for i := range clients {
 		entry, ok := clients[i].(map[string]any)

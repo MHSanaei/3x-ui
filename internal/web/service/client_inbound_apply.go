@@ -657,7 +657,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 	interfaceClients := settings["clients"].([]any)
 	nowTs := defaultNow
 	if nowTs == 0 {
-		nowTs = time.Now().Unix() * 1000
+		nowTs = time.Now().UnixMilli()
 	}
 	for i := range interfaceClients {
 		if cm, ok := interfaceClients[i].(map[string]any); ok {
@@ -1200,7 +1200,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	if len(interfaceClients) > 0 {
 		if newMap, ok := interfaceClients[0].(map[string]any); ok {
 			if preservedCreated == nil {
-				preservedCreated = time.Now().Unix() * 1000
+				preservedCreated = time.Now().UnixMilli()
 			}
 			newMap["created_at"] = preservedCreated
 			newSub, _ := newMap["subId"].(string)
@@ -1243,7 +1243,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 					delete(newMap, "updated_at")
 				}
 			} else {
-				newMap["updated_at"] = time.Now().Unix() * 1000
+				newMap["updated_at"] = time.Now().UnixMilli()
 			}
 			interfaceClients[0] = newMap
 		}
@@ -1884,7 +1884,7 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 			}
 			if c["email"] == clientEmail {
 				mutate(c)
-				c["updated_at"] = time.Now().Unix() * 1000
+				c["updated_at"] = time.Now().UnixMilli()
 				newClients = append(newClients, any(c))
 			}
 		}

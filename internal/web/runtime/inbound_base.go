@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -49,10 +50,12 @@ func NewInboundBase(ib *model.Inbound, nodeID int, clients []model.Client) (*mod
 	if clients == nil {
 		clients = own
 	}
-	return digestInbound(ib, settings, nodeID, clients)
+	return digestInbound(ib, settings, nodeID, clients, own)
 }
 
-func digestInbound(ib *model.Inbound, settings string, nodeID int, clients []model.Client) (*model.NodeInboundBase, error) {
+// digestInbound marks each client with the time of its entry here. Every edit gives it another one, so an edit
+// undone since still shows; it is never compared with a clock, as another panel may have set it.
+func digestInbound(ib *model.Inbound, settings string, nodeID int, clients, own []model.Client) (*model.NodeInboundBase, error) {
 	bare := *ib
 	bare.Settings = settings
 	parts := make(map[string]url.Values)
@@ -75,6 +78,10 @@ func digestInbound(ib *model.Inbound, settings string, nodeID int, clients []mod
 	for part, values := range parts {
 		base.Fields[part] = shortDigest([]byte(values.Encode()))
 	}
+	stamps := make(map[string]int64, len(own))
+	for i := range own {
+		stamps[strings.TrimSpace(own[i].Email)] = own[i].UpdatedAt
+	}
 	for i := range clients {
 		client := clients[i]
 		client.CreatedAt, client.UpdatedAt = 0, 0
@@ -82,7 +89,8 @@ func digestInbound(ib *model.Inbound, settings string, nodeID int, clients []mod
 		if err != nil {
 			return nil, err
 		}
-		base.Clients[strings.TrimSpace(client.Email)] = shortDigest(raw)
+		email := strings.TrimSpace(client.Email)
+		base.Clients[email] = shortDigest(raw) + "@" + strconv.FormatInt(stamps[email], 36)
 	}
 	return base, nil
 }
@@ -96,19 +104,13 @@ func InboundChanges(ib *model.Inbound, nodeID int) (fields, clients []string, na
 	if err != nil {
 		return nil, nil, false
 	}
-	now, err := digestInbound(ib, settings, nodeID, own)
+	now, err := digestInbound(ib, settings, nodeID, own, own)
 	if err != nil {
 		return nil, nil, false
 	}
 	before := maps.Clone(ib.NodeBase.Clients)
 	// The node can only keep a client it finds by its email.
 	delete(before, "")
-	// An edit undone since is one the node may still have. The stamp is in whole seconds.
-	for i := range own {
-		if own[i].UpdatedAt >= ib.NodeBase.SavedAt/1000*1000 {
-			delete(before, strings.TrimSpace(own[i].Email))
-		}
-	}
 	return changedDigests(ib.NodeBase.Fields, now.Fields), changedDigests(before, now.Clients), true
 }
 
@@ -117,7 +119,7 @@ func InboundMovedSinceBase(ib *model.Inbound, nodeID int) bool {
 	if ib.NodeBase == nil || !ib.RosterScoped {
 		return true
 	}
-	now, err := digestInbound(ib, "", nodeID, nil)
+	now, err := digestInbound(ib, "", nodeID, nil, nil)
 	return err != nil || now.Fields[InboundPartAddress] != ib.NodeBase.Fields[InboundPartAddress]
 }
 

@@ -1224,7 +1224,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 	flowChanged := false
 	adTagChanged := false
 	hasInboundChanges := false
-	nowMs := time.Now().Unix() * 1000
+	nowMs := time.Now().UnixMilli()
 	for i, client := range interfaceClients {
 		c, ok := client.(map[string]any)
 		if !ok {
