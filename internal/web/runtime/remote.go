@@ -978,6 +978,11 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 		payload = form
 	}
 	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {
+		if !AnsweredByNode(err) {
+			// It may have been taken, so what the node holds is no longer known.
+			r.ForgetPushedInbound(oldTag)
+			r.ForgetPushedInbound(newIb.Tag)
+		}
 		return err
 	}
 	if oldTag != newIb.Tag {

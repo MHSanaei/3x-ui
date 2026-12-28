@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -340,6 +341,40 @@ func TestDeleteUserNotFoundHandling(t *testing.T) {
 			t.Fatalf("DeleteUser against old node = %v, want HTTP 404 error", err)
 		}
 	})
+}
+
+// The node can have taken a push whose answer was lost, so putting the former config back is a change to it.
+func TestReconcilePutsBackWhatAnUnansweredPushMayHaveChanged(t *testing.T) {
+	var held atomic.Value
+	lose := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		held.Store(r.Form.Get("remark"))
+		if lose {
+			panic(http.ErrAbortHandler)
+		}
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer srv.Close()
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	push := func(remark string) error {
+		ib := &model.Inbound{Tag: "in-1", Protocol: model.VLESS, Port: 443, Remark: remark, Settings: `{"clients":[]}`}
+		_, err := r.ReconcileInbound(t.Context(), ib, holding(7, ib.Tag))
+		return err
+	}
+	if err := push("first"); err != nil {
+		t.Fatal(err)
+	}
+	lose = true
+	if err := push("second"); !errors.Is(err, ErrInboundPushUnanswered) {
+		t.Fatalf("push without an answer = %v", err)
+	}
+	lose = false
+	if err := push("first"); err != nil || held.Load() != "first" {
+		t.Fatalf("node holds %q after the edit was taken back (%v)", held.Load(), err)
+	}
 }
 
 // TestDelInboundDropsReconcileFingerprint: deleting an inbound must forget its
