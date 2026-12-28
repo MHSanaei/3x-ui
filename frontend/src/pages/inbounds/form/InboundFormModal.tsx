@@ -860,7 +860,15 @@ export default function InboundFormModal({
         </span>
       </Form.Item>
 
-      <FormField name="trafficReset" label={t('pages.inbounds.periodicTrafficResetTitle')}>
+      <FormField
+        name="trafficReset"
+        label={t('pages.inbounds.periodicTrafficResetTitle')}
+        extra={
+          mode === 'edit' && dbInbound?.nodeId == null && dbInbound?.trafficResetZone
+            ? t('pages.inbounds.trafficResetZoneHint', { zone: dbInbound.trafficResetZone })
+            : undefined
+        }
+      >
         <NativeSelect
           options={TRAFFIC_RESETS.map((r) => ({
             value: r,

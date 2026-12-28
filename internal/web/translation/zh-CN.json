@@ -491,6 +491,7 @@
       "importInbound": "导入入站规则",
       "periodicTrafficResetTitle": "流量重置",
       "periodicTrafficResetDay": "每月重置日",
+      "trafficResetZoneHint": "按管理此入站的面板的时区 {zone} 执行。如果在这里更改计划，则按本面板的时区执行，除非该面板仍在管理此入站。",
       "preserveClientTraffic": "保留客户端用量",
       "preserveClientTrafficHelp": "开启后，入站定时重置只清零本入站的流量。用户在所有节点上的累计用量会保留，按用户自己的周期重置。\n\n关闭后，本入站定时重置时，也会清零关联用户在所有节点上的累计用量。",
       "periodicTrafficReset": {

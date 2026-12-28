@@ -141,6 +141,17 @@ func TestNodeRunsResetSchedulesByThePanelsClock(t *testing.T) {
 			zones(t, n, "Asia/Tehran", "Asia/Tehran")
 		})
 	}
+	t.Run("a schedule changed on the node, which runs it by its own clock until told", func(t *testing.T) {
+		n := newSyncedNode(t, "all", nil, scheduled)
+		setZone(t, n, "Asia/Tehran")
+		n.remote.change(1, func(ib *model.Inbound) { ib.TrafficReset, ib.TrafficResetZone = "weekly", "" })
+		n.sync()
+		n.sync()
+		zones(t, n, "Asia/Tehran", "Asia/Tehran")
+		if got := n.row("daily").TrafficReset + " " + n.remote.inbounds()[0].TrafficReset; got != "weekly weekly" {
+			t.Fatalf("panel and node run it %s, want the node's change", got)
+		}
+	})
 	t.Run("one without a schedule, as its clients may have theirs", func(t *testing.T) {
 		n := newSyncedNode(t, "all", nil, identityInbound("in-42001-tcp", 42001, "daily", oursUUID, 0))
 		setZone(t, n, "Asia/Tehran")
@@ -164,6 +175,43 @@ func TestPushWithoutAResetZoneKeepsIt(t *testing.T) {
 			push := stored
 			push.TrafficResetZone = tc.sent
 			if _, _, err := (&InboundService{FromNodeSync: true}).UpdateInbound(&push); err != nil {
+				t.Fatal(err)
+			}
+			var row model.Inbound
+			if err := database.GetDB().Take(&row, stored.Id).Error; err != nil || row.TrafficResetZone != tc.want {
+				t.Fatalf("zone = %q (%v), want %q", row.TrafficResetZone, err, tc.want)
+			}
+		})
+	}
+}
+
+// An inbound kept from a panel that no longer manages it went on resetting by that panel's clock for good.
+func TestAScheduleSetOnTheNodeRunsByTheClockThere(t *testing.T) {
+	setupConflictDB(t)
+	stored := identityInbound("in-42001-tcp", 42001, "daily", oursUUID, 0)
+	stored.UserId, stored.TrafficReset, stored.TrafficResetDay, stored.TrafficResetZone = 1, "monthly", 1, "Asia/Tehran"
+	if err := database.GetDB().Create(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(ib *model.Inbound)
+		push bool
+		want string
+	}{
+		{"an edit of something else", func(ib *model.Inbound) { ib.Remark = "renamed" }, false, "Asia/Tehran"},
+		{"the managing panel's change of it", func(ib *model.Inbound) { ib.TrafficReset = "weekly" }, true, "Asia/Tehran"},
+		{"another period", func(ib *model.Inbound) { ib.TrafficReset = "daily" }, false, ""},
+		{"another day", func(ib *model.Inbound) { ib.TrafficResetDay = 15 }, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := database.GetDB().Save(&stored).Error; err != nil {
+				t.Fatal(err)
+			}
+			edited := stored
+			tc.edit(&edited)
+			edited.TrafficResetZone = ""
+			if _, _, err := (&InboundService{FromNodeSync: tc.push}).UpdateInbound(&edited); err != nil {
 				t.Fatal(err)
 			}
 			var row model.Inbound

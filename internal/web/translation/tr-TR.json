@@ -491,6 +491,7 @@
       "importInbound": "Gelen Bağlantı İçe Aktar",
       "periodicTrafficResetTitle": "Trafik Sıfırlama",
       "periodicTrafficResetDay": "Aylık sıfırlama günü",
+      "trafficResetZoneHint": "Bu gelen bağlantıyı yöneten panelin {zone} saat dilimine göre çalışır. Zamanlamayı burada değiştirirseniz, o panel bağlantıyı yönetmeye devam etmiyorsa bu panelin saat dilimine göre çalışır.",
       "preserveClientTraffic": "İstemci kullanımını koru",
       "preserveClientTrafficHelp": "Seçenek açıkken zamanlanmış sıfırlama yalnızca bu gelen bağlantının trafik sayaçlarını sıfırlar. Her istemcinin tüm düğümlerdeki toplam kullanımı, kendi sıfırlama zamanı gelene kadar korunur.\n\nSeçenek kapalıyken bu gelen bağlantının zamanlanmış sıfırlaması, bağlantıyla ilişkili istemcilerin tüm düğümlerdeki toplam kullanımını da sıfırlar.",
       "periodicTrafficReset": {

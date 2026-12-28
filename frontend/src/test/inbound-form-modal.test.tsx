@@ -112,6 +112,18 @@ async function renderCloneLikeEdit(dbInbound: DBInbound) {
 }
 
 describe('InboundFormModal', () => {
+  it.each([
+    { where: 'here, managed by another panel', nodeId: null, shown: 1 },
+    { where: 'on a node of this panel', nodeId: 3, shown: 0 },
+  ])('names the time zone of a reset schedule that runs $where', async ({ nodeId, shown }) => {
+    const row = cloneLikeVlessInbound('203.0.113.9:8443');
+    row.trafficReset = 'daily';
+    row.trafficResetZone = 'Asia/Tehran';
+    row.nodeId = nodeId;
+    await renderCloneLikeEdit(row);
+    expect(screen.queryAllByText(/time zone Asia\/Tehran of the panel/)).toHaveLength(shown);
+  });
+
   it('field structure differs per protocol (not a vacuous snapshot loop)', async () => {
     renderModal();
     const protocols = listSelectOptions('protocol');

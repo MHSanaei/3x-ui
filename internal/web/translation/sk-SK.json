@@ -492,6 +492,7 @@
       "importInbound": "Importovať vstup",
       "periodicTrafficResetTitle": "Nulovanie spotreby",
       "periodicTrafficResetDay": "Deň mesačného nulovania",
+      "trafficResetZoneHint": "Riadi sa časovým pásmom {zone} panela, ktorý spravuje tento vstup. Ak tu plán zmeníte, bude sa riadiť časovým pásmom tohto panela, pokiaľ ho druhý panel už nespravuje.",
       "preserveClientTraffic": "Zachovať spotrebu klientov",
       "preserveClientTrafficHelp": "Keď je táto možnosť zapnutá, podľa plánu sa vynulujú iba počítadlá prenosu tohto vstupu. Celková spotreba každého klienta na všetkých serveroch sa zachová až do vynulovania podľa jeho vlastného plánu.\n\nAk je možnosť vypnutá, pri plánovanom vynulovaní tohto vstupu sa vynuluje aj celková spotreba jeho klientov na všetkých serveroch.",
       "periodicTrafficReset": {

@@ -2946,6 +2946,11 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		oldInbound.ExcludeFromSub = inbound.ExcludeFromSub
 		oldInbound.Enable = inbound.Enable
 		oldInbound.ExpiryTime = inbound.ExpiryTime
+		// A schedule set on this panel runs by its clock; one that still manages the inbound sends its zone again.
+		if !s.FromNodeSync && oldInbound.NodeID == nil &&
+			(oldInbound.TrafficReset != inbound.TrafficReset || normalizeTrafficResetDay(oldInbound.TrafficResetDay) != inbound.TrafficResetDay) {
+			oldInbound.TrafficResetZone = ""
+		}
 		oldInbound.TrafficReset = inbound.TrafficReset
 		oldInbound.TrafficResetDay = inbound.TrafficResetDay
 		if inbound.PreserveClientTraffic != nil {
