@@ -2348,7 +2348,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				renewal := nodeRenewal{deadline: cs.ExpiryTime}
 				cs.ResetCount = existing.ResetCount + renewedPeriods(existing.ExpiryTime, cs, nodeCount-lastCount)
 				renewedExpiries = append(renewedExpiries, renewedExpiryChange(cs.Email, existing.ExpiryTime, cs.ExpiryTime))
-				if !existing.Enable {
+				period := cs
+				period.Up, period.Down = canon.Up, canon.Down
+				inForce := masterLimitsAllowClient(&period, now, 0, 0)
+				switch {
+				case !existing.Enable:
 					// The node cannot tell: old ones switch every client on, others keep off one they were told
 					// is off. And the core checks no limit, so the period must run by the master's clock too.
 					if cutOff == nil {
@@ -2356,11 +2360,13 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 							return false, err
 						}
 					}
-					period := cs
-					period.Up, period.Down = canon.Up, canon.Down
 					_, cs.Enable = cutOff[cs.Email]
-					cs.Enable = cs.Enable && masterLimitsAllowClient(&period, now, 0, 0)
+					cs.Enable = cs.Enable && inForce
 					renewal.restore = cs.Enable
+				case !cs.Enable && inForce:
+					cs.Enable = true
+				case !cs.Enable:
+					cutOffHere = append(cutOffHere, cs.Email)
 				}
 				renewals[cs.Email] = renewal
 				// A renewal starts a fresh quota window: adopt the node's counters

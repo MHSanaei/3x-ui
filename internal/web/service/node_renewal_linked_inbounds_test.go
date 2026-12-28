@@ -476,6 +476,42 @@ func testNodeCutOffReachesLinkedInbounds(t *testing.T, db *gorm.DB) {
 	}
 }
 
+// The node renewed the client and cut it off again between two polls. The panel's core kept serving it, as only
+// clients that are still on are looked at for a spent quota.
+func TestClientRenewedAndSpentOnANodeIsOffEverywhere(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		used int64
+		on   bool
+	}{
+		{"spent", renewalQuota, false},
+		{"switched off without a reason", 5, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRenewalFixture(t, initTrafficTestDB(t))
+			f.cleanNodes(t)
+			f.merge(t, f.settings(f.renewed, false), xray.ClientTraffic{
+				Email: f.email, Total: renewalQuota, Up: tc.used, ExpiryTime: f.renewed, Reset: renewalPeriodDays, ResetMax: 1, ResetCount: 1,
+			})
+			f.maintain(t)
+			row := readTraffic(t, f.db, f.email)
+			if row.Enable != tc.on || row.Up != tc.used || row.ExpiryTime != f.renewed || row.ResetCount != 1 {
+				t.Errorf("counters on = %v, up %d, expiry %d, renewals %d; want %v, %d, %d, 1", row.Enable, row.Up, row.ExpiryTime, row.ResetCount, tc.on, tc.used, f.renewed)
+			}
+			if local, sibling, record := f.localClient(t).Enable, f.clientIn(t, f.sibling).Enable, f.recordEnabled(t); local != tc.on || sibling != tc.on || record != tc.on {
+				t.Errorf("on here = %v, on the second node = %v, record = %v; want %v", local, sibling, record, tc.on)
+			}
+			if removed := len(f.core.removeUsers) != 0; removed == tc.on {
+				t.Errorf("removed from the core = %v", f.core.removeUsers)
+			}
+			// Either the other node has to stop the client, or the reporting one to serve it again.
+			if owed := map[bool]int{true: f.nodeID, false: f.siblingNodeID}[tc.on]; !f.nodeDirty(t, owed) {
+				t.Errorf("node %d was not told", owed)
+			}
+		})
+	}
+}
+
 // The client list of a snapshot can be unreadable while its counters are fine. The verdict still counts,
 // and the client record may not stay on next to a shared row that is off.
 func TestNodeCutOffWithoutClientListSwitchesRecordOff(t *testing.T) {
