@@ -6,9 +6,7 @@
     "settings": {
       "server": {
         "congestion_control": "bbr",
-        "alpn": [
-          "h3"
-        ],
+        "alpn": ["h3"],
         "sni": "tuic.example.test",
         "udp_relay_mode": "quic"
       },
