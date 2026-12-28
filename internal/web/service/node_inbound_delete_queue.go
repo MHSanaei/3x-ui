@@ -29,14 +29,14 @@ func recordNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound) error {
 	row := model.NodePendingInboundDelete{
 		NodeId: *ib.NodeID, RemoteId: link.RemoteId, Tag: ib.Tag,
 		Port: listener.port, Protocol: listener.protocol, Listen: listener.listen,
-		Settings: ib.Settings, StreamSettings: ib.StreamSettings,
+		Identity: inboundIdentity(ib),
 	}
 	if link.Tag != "" {
 		row.Tag = link.Tag
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "remote_id"}, {Name: "tag"}},
-		DoUpdates: clause.AssignmentColumns([]string{"port", "protocol", "listen", "settings", "stream_settings", "settled_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"port", "protocol", "listen", "identity", "settled_at"}),
 	}).Create(&row).Error
 }
 
@@ -57,7 +57,7 @@ func settleNodeInboundDeleteTx(tx *gorm.DB, row model.NodePendingInboundDelete, 
 		return err
 	}
 	return tx.Model(&model.NodePendingInboundDelete{}).Where("id = ?", row.Id).Updates(map[string]any{
-		"remote_id": remoteID, "settled_at": time.Now().UnixMilli(), "settings": "", "stream_settings": "",
+		"remote_id": remoteID, "settled_at": time.Now().UnixMilli(),
 	}).Error
 }
 
@@ -68,26 +68,24 @@ func reopenNodeInboundDeletesTx(tx *gorm.DB, nodeID int) error {
 }
 
 // isDeletedCopy reports that ref, an inbound of the node, is the one row deletes. The node's id says so
-// with the tag or the listener; without the id its config has to, which held reads.
+// with the tag or the listener; with only one of the two its config has to, which held reads.
 func (l nodeInboundLinks) isDeletedCopy(row *model.NodePendingInboundDelete, ref nodeInboundRef, held func() (*model.Inbound, error)) (bool, error) {
 	if _, inUse := l.byRemote[ref.id]; inUse || row.Tag == "" {
 		return false, nil
 	}
 	named := row.RemoteId > 0 && row.RemoteId == ref.id
 	alike := l.sameTag(ref.tag, row.Tag) || ref.nodeMoveListener == nodeMoveListener{row.Port, row.Protocol, row.Listen}
-	if named && alike {
+	if named && (alike || ref.tag == asideTag(ref.id)) {
 		return true, nil
 	}
-	if !named && !alike || row.Settings == "" {
+	if !named && !alike || row.Identity == "" {
 		return false, nil
 	}
 	copied, err := held()
 	if err != nil || copied == nil {
 		return false, err
 	}
-	return sharesInboundIdentity(&model.Inbound{
-		Protocol: row.Protocol, Settings: row.Settings, StreamSettings: row.StreamSettings,
-	}, copied), nil
+	return hasInboundIdentity(row.Identity, copied), nil
 }
 
 // owedInboundDelete reports a snapshot entry this panel has already deleted, so it is not adopted again.
@@ -182,6 +180,7 @@ func (s *InboundService) recordUnrecordedDeletes(ctx context.Context, n *model.N
 			ref := refOfOption(held)
 			found = append(found, model.NodePendingInboundDelete{
 				NodeId: n.Id, RemoteId: held.Id, Tag: held.Tag, Port: ref.port, Protocol: ref.protocol, Listen: ref.listen,
+				Identity: inboundIdentity(copied),
 			})
 		}
 	}

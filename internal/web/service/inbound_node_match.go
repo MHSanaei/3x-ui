@@ -2,12 +2,9 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -194,50 +191,4 @@ func (m nodeInboundMatch) refusal(owed map[int]struct{}, outcome map[int]error, 
 		return fmt.Errorf("the node has not dropped %q yet", m.blocked.Tag)
 	}
 	return &errNodeInboundNotOurs{tag: m.blocked.Tag}
-}
-
-func sameNodeInbound(ours, held *model.Inbound) bool {
-	return ours.Port == held.Port && strings.TrimSpace(ours.Listen) == strings.TrimSpace(held.Listen) && sharesInboundIdentity(ours, held)
-}
-
-// sharesInboundIdentity recognises an inbound by a client credential both sides hold, or by the rest
-// of its config when the node's copy has no client yet.
-func sharesInboundIdentity(ours, held *model.Inbound) bool {
-	if ours.Protocol != held.Protocol {
-		return false
-	}
-	mine, mineErr := ParseInboundSettingsClients(ours.Settings)
-	theirs, theirsErr := ParseInboundSettingsClients(held.Settings)
-	if mineErr != nil || theirsErr != nil {
-		return false
-	}
-	if len(theirs) == 0 {
-		mine, theirs := configWithoutClients(ours), configWithoutClients(held)
-		return mine != nil && reflect.DeepEqual(mine, theirs)
-	}
-	credentials := make(map[string]struct{}, len(mine))
-	for _, c := range mine {
-		credentials[rosterCredential(ours.Protocol, c)] = struct{}{}
-	}
-	delete(credentials, "")
-	return slices.ContainsFunc(theirs, func(c model.Client) bool {
-		_, shared := credentials[rosterCredential(held.Protocol, c)]
-		return shared
-	})
-}
-
-// configWithoutClients is the config a panel and its node share, nil when unreadable. A protocol may have no
-// stream settings, and whoever runs an MTProto inbound picks the port it is routed through.
-func configWithoutClients(ib *model.Inbound) []map[string]any {
-	config := make([]map[string]any, 0, 2)
-	for _, raw := range []string{ib.Settings, ib.StreamSettings} {
-		parsed := make(map[string]any)
-		if strings.TrimSpace(raw) != "" && json.Unmarshal([]byte(raw), &parsed) != nil {
-			return nil
-		}
-		config = append(config, parsed)
-	}
-	delete(config[0], "clients")
-	delete(config[0], "routeXrayPort")
-	return config
 }

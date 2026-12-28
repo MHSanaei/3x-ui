@@ -472,6 +472,54 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 			wantNode: "1:in-444-tcp:444:a:700 2:in-443-tcp:443:b:5", wantPanel: "444:a:700 443:b:5",
 		},
 		{
+			name: "the node goes back to a backup from before a port edit and a deletion", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				n.movePort("b", 8443)
+				n.sync()
+				n.remove("b")
+				n.sequence = 20
+				n.sync()
+				n.remote.restore(11, a, b)
+				n.sequence = 11
+				n.sync()
+				n.sequence = 25
+			},
+			wantNode: "1:in-443-tcp:443:a:700", wantPanel: "443:a:700",
+		},
+		{
+			name: "the node goes back to a backup from before the first client of an inbound deleted since", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				n.movePort("b", 8443)
+				n.sync()
+				n.remove("b")
+				n.sequence = 20
+				n.sync()
+				empty := b
+				empty.Settings = `{"clients":[],"decryption":"none"}`
+				n.remote.restore(11, a, empty)
+				n.sequence = 11
+				n.sync()
+				n.sequence = 25
+			},
+			wantNode: "1:in-443-tcp:443:a:700", wantPanel: "443:a:700",
+		},
+		{
+			name: "an inbound is deleted while a swap of ports has it set aside", rows: []model.Inbound{
+				{Tag: "alpha", Port: 443, Remark: "a", Protocol: model.VLESS, Enable: true, Up: 700, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`}, beta,
+			},
+			steps: func(n *syncedNode) {
+				n.remote.lose = func(ib *model.Inbound) bool { return !ib.Enable }
+				swapPorts(n)
+				n.sync()
+				n.remote.lose = nil
+				n.setStatus("offline")
+				n.edit("a", func(ib *model.Inbound) { ib.StreamSettings = `{"network":"grpc"}` })
+				n.remove("a")
+				n.setStatus("online")
+			},
+			wantNode: "2:beta:443:b:5", wantPanel: "443:b:5",
+		},
+		{
 			name: "the node gives a deleted inbound's id to one of its own", rows: []model.Inbound{a, b}, selected: []string{"in-443-tcp", "in-444-tcp"},
 			steps: func(n *syncedNode) {
 				n.remove("b")

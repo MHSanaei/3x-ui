@@ -124,7 +124,21 @@ func TestRosterRemovalsMigration(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed rows: %v", err)
 	}
+	if err := db.Create([]model.NodePendingInboundDelete{
+		{NodeId: 1, RemoteId: 4, Tag: "outdated", SettledAt: longAgo},
+		{NodeId: 1, RemoteId: 5, Tag: "taken", SettledAt: time.Now().UnixMilli()},
+		{NodeId: 1, RemoteId: 6, Tag: "waiting"},
+	}).Error; err != nil {
+		t.Fatalf("seed deleted inbounds: %v", err)
+	}
 	reopen()
+	var deleted []string
+	if err := db.Model(&model.NodePendingInboundDelete{}).Where("tag <> ''").Order("remote_id").Pluck("tag", &deleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(deleted, []string{"taken", "waiting"}) {
+		t.Errorf("deleted inbounds after a second start = %q, want what is waiting and what a restored node may need", deleted)
+	}
 	var kept []string
 	for _, row := range rosterRemovals(t) {
 		kept = append(kept, row.Email)

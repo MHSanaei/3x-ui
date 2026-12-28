@@ -11,9 +11,8 @@ type NodePendingInboundDelete struct {
 	Port     int      `gorm:"not null;default:0"`
 	Protocol Protocol `gorm:"not null;default:''"`
 	Listen   string   `gorm:"not null;default:''"`
-	// The config tells the copy from an inbound of the node's own; it is dropped once the row is settled.
-	Settings       string `gorm:"not null;default:''"`
-	StreamSettings string `gorm:"not null;default:''"`
+	// Identity tells the copy from an inbound of the node's own: digests of its clients' credentials and config.
+	Identity string `gorm:"not null;default:''"`
 	// SettledAt keeps a finished deletion for a node that goes back to a backup from before it.
 	SettledAt int64 `gorm:"not null;default:0"`
 }

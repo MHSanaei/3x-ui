@@ -96,10 +96,14 @@ func ClearInboundRosterRemovalsTx(tx *gorm.DB, inboundID int) error {
 	return tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeRosterRemoval{}).Error
 }
 
-// rosterRemovalKeptFor is how old a backup may be for a node to be told of the removals it forgot.
-const rosterRemovalKeptFor = 180 * 24 * time.Hour
+// nodeRemovalKeptFor is how old a backup may be for a node to be told of the removals it forgot.
+const nodeRemovalKeptFor = 180 * 24 * time.Hour
 
-func pruneRosterRemovals() error {
+func pruneNodeRemovals() error {
+	oldest := time.Now().Add(-nodeRemovalKeptFor).UnixMilli()
+	if err := db.Exec("DELETE FROM node_pending_inbound_deletes WHERE settled_at > 0 AND settled_at < ?", oldest).Error; err != nil {
+		return err
+	}
 	return db.Exec("DELETE FROM node_roster_removals WHERE inbound_id NOT IN (SELECT id FROM inbounds) OR settled_at > 0 AND settled_at < ?",
-		time.Now().Add(-rosterRemovalKeptFor).UnixMilli()).Error
+		oldest).Error
 }
