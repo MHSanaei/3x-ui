@@ -24,6 +24,7 @@ const (
 	clientChangeSourcePanel = "panel"
 	clientChangeSourceTgbot = "tgbot"
 	clientChangeSourceRenew = "auto-renew"
+	clientChangeSourceNode  = "node"
 )
 
 // Per-client row caps: both tables stay bounded by the number of clients.

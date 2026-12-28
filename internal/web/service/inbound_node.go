@@ -1518,10 +1518,42 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 
-	var centralClientStats []xray.ClientTraffic
 	if len(fences.inbounds) > 0 {
 		snap = fences.filterSnapshot(snap, central, tagToCentral)
 	}
+
+	coreChanges := newTrafficMutationBatch()
+	var renamedClients map[string]string
+	// Before anything is read by a client's name.
+	if !skipStructure && !dirty {
+		if names := clientsRenamedOnNode(central, tagToCentral, snap, &settingsCache); len(names) > 0 {
+			if tx == nil {
+				txStarted = time.Now()
+				tx = db.WithContext(ctx).Begin()
+				if tx.Error != nil {
+					return false, tx.Error
+				}
+				if err := database.LockPostgresWriter(tx); err != nil {
+					return false, err
+				}
+				readDB = tx
+			}
+			if renamedClients, err = s.followClientRenames(tx, nodeID, names, fencedEmails, coreChanges); err != nil {
+				return false, err
+			}
+			if len(renamedClients) > 0 {
+				central = nil
+				if err := readDB.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&central).Error; err != nil {
+					return false, err
+				}
+				if err := pairInbounds(); err != nil {
+					return false, err
+				}
+			}
+		}
+	}
+
+	var centralClientStats []xray.ClientTraffic
 	if len(central) > 0 {
 		ids := make([]int, 0, len(central))
 		for i := range central {
@@ -1776,16 +1808,15 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 
-	structuralChange := false
+	structuralChange := len(renamedClients) > 0
 	activatedEmails := make(map[string]struct{})
-	storedSettingsChanged := false
+	storedSettingsChanged := structuralChange
 	renewals := make(map[string]nodeRenewal)
 	var renewedExpiries []model.ClientChangeLog
 	var cutOff map[string]struct{}
 	var cutOffHere, begunThere, pushedThere []string
 	// owesConfig: the node needs something of the panel's, as a deadline, a time zone or where a fallback leads.
 	owesConfig := false
-	coreChanges := newTrafficMutationBatch()
 	lifecycleLifted := false
 	// keptOffThere are clients the node has switched off that this panel allows.
 	var keptOffThere []string
@@ -2868,6 +2899,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		} else if routingChanged {
 			(&XrayService{}).SetToNeedRestart()
 		}
+	}
+	for before, after := range renamedClients {
+		logger.Infof("setRemoteTraffic: node %d renamed client %q to %q", nodeID, before, after)
 	}
 	for _, tag := range resolvedTags {
 		reportedRemoteTagConflict.Delete(fmt.Sprintf("%d:%s", nodeID, tag))

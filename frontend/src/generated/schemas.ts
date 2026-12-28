@@ -2746,7 +2746,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "source": {
-        "description": "panel | tgbot | auto-renew",
+        "description": "panel | tgbot | auto-renew | node",
         "example": "panel",
         "type": "string"
       }
