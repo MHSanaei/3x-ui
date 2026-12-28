@@ -1,4 +1,4 @@
-import { memo, useSyncExternalStore } from 'react';
+import { memo } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Popover, Switch, Tag, Tooltip } from 'antd';
@@ -12,8 +12,10 @@ import {
 } from '@ant-design/icons';
 
 import { formatInboundLabel } from '@/lib/inbounds/label';
+import { useLiveCounter } from '@/hooks/useLiveCounters';
+import type { LiveCounterStore } from '@/hooks/useLiveCounters';
 import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
-import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
+import type { InboundOption } from '@/hooks/useClients';
 import { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 
 const ICON_BUTTON_STYLE = { fontSize: 15 } as const;
@@ -191,15 +193,10 @@ export const ClientInboundChips = memo(function ClientInboundChips({
   );
 });
 
-export interface ClientSpeedStore {
-  subscribe: (listener: () => void) => () => void;
-  getSpeed: (email: string) => ClientSpeedEntry | undefined;
-}
-
 interface ClientStatusSpeedCellProps {
   email: string;
   statusBadge: ReactNode;
-  speedStore: ClientSpeedStore;
+  speedStore: LiveCounterStore<string>;
 }
 
 export const ClientStatusSpeedCell = memo(function ClientStatusSpeedCell({
@@ -208,11 +205,7 @@ export const ClientStatusSpeedCell = memo(function ClientStatusSpeedCell({
   speedStore,
 }: ClientStatusSpeedCellProps) {
   const formatSpeed = useSpeedFormatter();
-  const speed = useSyncExternalStore(
-    speedStore.subscribe,
-    () => speedStore.getSpeed(email),
-    () => speedStore.getSpeed(email),
-  );
+  const speed = useLiveCounter(speedStore, email);
   const active = isActiveSpeed(speed);
 
   return (

@@ -4,18 +4,14 @@ import { Button, Table, Tag, Tooltip } from 'antd';
 import { ThunderboltOutlined, LoadingOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
-import { SizeFormatter } from '@/utils';
 import { outboundLostVia, type OutboundAvailability } from '@/lib/xray/outbound-availability';
 import { OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { outboundTestKey } from '@/hooks/useXraySetting';
-import type {
-  OutboundTestMode,
-  OutboundTestState,
-  OutboundTrafficRow,
-} from '@/hooks/useXraySetting';
+import type { OutboundTestMode, OutboundTestState } from '@/hooks/useXraySetting';
 
 import type { OutboundRow } from './outbounds-tab-types';
 import OutboundAvailabilityTag from './OutboundAvailabilityTag';
+import OutboundTrafficCell from './OutboundTrafficCell';
 import TestResultPopover from './TestResultPopover';
 import {
   effectiveTestMode,
@@ -25,13 +21,11 @@ import {
   showSecurity,
   testModeLabel,
   testResult,
-  trafficFor,
 } from './outbounds-tab-helpers';
 
 interface SubscriptionOutboundsProps {
   subscriptionOutbounds: unknown[];
   availability: OutboundAvailability;
-  outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
   testMode: OutboundTestMode;
   isMobile: boolean;
@@ -44,7 +38,6 @@ interface SubscriptionOutboundsProps {
 export default function SubscriptionOutbounds({
   subscriptionOutbounds,
   availability,
-  outboundsTraffic,
   outboundTestStates,
   testMode,
   isMobile,
@@ -107,16 +100,7 @@ export default function SubscriptionOutbounds({
     );
   };
 
-  const trafficCell = (record: OutboundRow) => {
-    const tr = trafficFor(outboundsTraffic, record);
-    return (
-      <>
-        <span className="traffic-up">↑ {SizeFormatter.sizeFormat(tr.up)}</span>
-        <span className="traffic-sep" />
-        <span className="traffic-down">↓ {SizeFormatter.sizeFormat(tr.down)}</span>
-      </>
-    );
-  };
+  const trafficCell = (record: OutboundRow) => <OutboundTrafficCell tag={record.tag} />;
 
   const latencyCell = (record: OutboundRow) => {
     const r = testResult(outboundTestStates, record.testKey);

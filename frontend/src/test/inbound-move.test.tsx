@@ -152,6 +152,7 @@ it.each([false, true])(
             onAddInbound={() => {}}
             onGeneralAction={() => {}}
             onRowAction={onRowAction}
+            onSwitchEnable={() => {}}
             onBulkDelete={async () => true}
           />
         </MemoryRouter>

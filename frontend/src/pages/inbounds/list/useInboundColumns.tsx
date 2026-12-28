@@ -16,12 +16,9 @@ import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
 import type { InboundSortState } from './sortState';
-import {
-  SPEED_COLUMN_WIDTH,
-  SPEED_TAG_CLASS_NAME,
-  SPEED_TAG_STYLE,
-} from '@/components/utility/speedTagStyle';
-import { InboundSpeedTag, isActiveSpeed } from './InboundSpeedTag';
+import { SPEED_COLUMN_WIDTH } from '@/components/utility/speedTagStyle';
+import type { LiveCounterStore } from '@/hooks/useLiveCounters';
+import { InboundSpeedCell } from './InboundSpeedTag';
 import {
   readStreamHints,
   networkLabel,
@@ -174,7 +171,10 @@ interface UseInboundColumnsParams {
   hostRemarksByInboundId: Map<number, string[]>;
   clientCount: Record<number, ClientCountEntry>;
   clientCountsPending: boolean;
-  inboundSpeed: Record<number, InboundSpeedEntry>;
+  speedStore: LiveCounterStore<number>;
+  // Set only while the table is sorted by speed, so other ticks keep the columns.
+  sortSpeed?: Record<number, InboundSpeedEntry>;
+  now: number;
   subEnable: boolean;
   expireDiff: number;
   trafficDiff: number;
@@ -191,7 +191,9 @@ export function useInboundColumns({
   hostRemarksByInboundId,
   clientCount,
   clientCountsPending,
-  inboundSpeed,
+  speedStore,
+  sortSpeed,
+  now,
   subEnable,
   expireDiff,
   trafficDiff,
@@ -217,7 +219,7 @@ export function useInboundColumns({
         : ((clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0);
 
     const speedTotal = (record: DBInboundRecord) => {
-      const speed = inboundSpeed[record.id];
+      const speed = sortSpeed?.[record.id];
       return speed ? speed.up + speed.down : 0;
     };
 
@@ -547,17 +549,7 @@ export function useInboundColumns({
         align: 'center',
         width: SPEED_COLUMN_WIDTH,
         sorter: (a, b) => speedTotal(a) - speedTotal(b),
-        render: (_, record) => {
-          const speed = inboundSpeed[record.id];
-          if (!isActiveSpeed(speed)) {
-            return (
-              <Tag color="default" className={SPEED_TAG_CLASS_NAME} style={SPEED_TAG_STYLE}>
-                —
-              </Tag>
-            );
-          }
-          return <InboundSpeedTag speed={speed} withTooltip tableCell />;
-        },
+        render: (_, record) => <InboundSpeedCell id={record.id} speedStore={speedStore} />,
       },
       {
         title: t('pages.inbounds.expireDate'),
@@ -570,7 +562,7 @@ export function useInboundColumns({
             return (
               <Popover content={IntlUtil.formatDate(record.expiryTime, datepicker)}>
                 <Tag
-                  color={ColorUtils.usageColor(Date.now(), expireDiff, record._expiryTime)}
+                  color={ColorUtils.usageColor(now, expireDiff, record._expiryTime)}
                   style={{ minWidth: 50 }}
                 >
                   {IntlUtil.formatRelativeTime(record.expiryTime)}
@@ -606,7 +598,9 @@ export function useInboundColumns({
     hostRemarksByInboundId,
     clientCount,
     clientCountsPending,
-    inboundSpeed,
+    speedStore,
+    sortSpeed,
+    now,
     subEnable,
     expireDiff,
     trafficDiff,

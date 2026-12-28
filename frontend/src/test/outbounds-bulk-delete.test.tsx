@@ -64,7 +64,6 @@ function renderTab(initial: XraySettingsValue = settings): HarnessControl {
       <OutboundsTab
         templateSettings={value}
         setTemplateSettings={apply as never}
-        outboundsTraffic={[]}
         outboundTestStates={{}}
         testingAll={false}
         inboundTags={[]}

@@ -37,6 +37,15 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: Infinity } },
 });
 queryClient.setQueryData(keys.xray.masterRouting(), []);
+queryClient.setQueryData(
+  keys.xray.outboundsTraffic(),
+  template.outbounds!.map((o) => ({
+    tag: o.tag ?? '',
+    up: 1_070_000_000,
+    down: 107_300_000_000,
+    total: 108_370_000_000,
+  })),
+);
 
 function StatefulTab({ isMobile }: { isMobile: boolean }) {
   const [settings, setSettings] = useState<XraySettingsValue | null>(template);
@@ -46,12 +55,6 @@ function StatefulTab({ isMobile }: { isMobile: boolean }) {
         <OutboundsTab
           templateSettings={settings}
           setTemplateSettings={setSettings}
-          outboundsTraffic={template.outbounds!.map((o) => ({
-            tag: o.tag ?? '',
-            up: 1_070_000_000,
-            down: 107_300_000_000,
-            total: 108_370_000_000,
-          }))}
           outboundTestStates={{
             [outboundTestKey(frankfurt)]: {
               testing: false,

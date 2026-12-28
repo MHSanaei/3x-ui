@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { onlineStatusLabel } from './onlineStatusLabel';
 import { Modal, Tag } from 'antd';
 
 import { SizeFormatter, IntlUtil, ColorUtils } from '@/utils';
 import { InfinityIcon } from '@/components/ui';
+import { useLiveCounter, type LiveCounterStore } from '@/hooks/useLiveCounters';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 import {
@@ -16,7 +17,19 @@ import {
   mixedNetworkLabel,
 } from './helpers';
 import { InboundSpeedTag, isActiveSpeed } from './InboundSpeedTag';
-import type { ClientCountEntry, DBInboundRecord, InboundSpeedEntry } from './types';
+import type { ClientCountEntry, DBInboundRecord } from './types';
+
+function InboundSpeedRow({ id, speedStore }: { id: number; speedStore: LiveCounterStore<number> }) {
+  const { t } = useTranslation();
+  const speed = useLiveCounter(speedStore, id);
+  if (!isActiveSpeed(speed)) return null;
+  return (
+    <div className="stat-row">
+      <span className="stat-label">{t('pages.inbounds.speed')}</span>
+      <InboundSpeedTag speed={speed} />
+    </div>
+  );
+}
 
 interface InboundStatsModalProps {
   open: boolean;
@@ -24,7 +37,7 @@ interface InboundStatsModalProps {
   hasActiveNode: boolean;
   nodesById: Map<number, NodeRecord>;
   clientCount: Record<number, ClientCountEntry>;
-  inboundSpeed: Record<number, InboundSpeedEntry>;
+  speedStore: LiveCounterStore<number>;
   trafficDiff: number;
   expireDiff: number;
   onClose: () => void;
@@ -36,24 +49,17 @@ export default function InboundStatsModal({
   hasActiveNode,
   nodesById,
   clientCount,
-  inboundSpeed,
+  speedStore,
   trafficDiff,
   expireDiff,
   onClose,
 }: InboundStatsModalProps) {
   const { t } = useTranslation();
-  // The expiry tag colours against the current time; a state-backed clock keeps
-  // render pure and still refreshes the tag while the modal stays open.
-  const [now, setNow] = useState(() => Date.now());
+  const now = useMinuteClock(open);
   const counts = record ? clientCount[record.id] : undefined;
   const online = (counts?.summary ? counts.onlineTotal : counts?.online.length) ?? 0;
   const depleted = counts?.summary?.depleted ?? counts?.depleted.length ?? 0;
   const expiring = counts?.summary?.expiring ?? counts?.expiring.length ?? 0;
-  useEffect(() => {
-    if (!open) return;
-    const id = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(id);
-  }, [open]);
 
   return (
     <Modal
@@ -125,16 +131,7 @@ export default function InboundStatsModal({
               {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
             </Tag>
           </div>
-          {(() => {
-            const speed = inboundSpeed[record.id];
-            if (!isActiveSpeed(speed)) return null;
-            return (
-              <div className="stat-row">
-                <span className="stat-label">{t('pages.inbounds.speed')}</span>
-                <InboundSpeedTag speed={speed} />
-              </div>
-            );
-          })()}
+          <InboundSpeedRow id={record.id} speedStore={speedStore} />
           {counts && (
             <div className="stat-row">
               <span className="stat-label">{t('clients')}</span>

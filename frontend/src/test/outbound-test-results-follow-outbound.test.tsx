@@ -62,7 +62,6 @@ function Panel({ isMobile }: { isMobile: boolean }) {
     <OutboundsTab
       templateSettings={xs.templateSettings}
       setTemplateSettings={xs.setTemplateSettings}
-      outboundsTraffic={[]}
       outboundTestStates={xs.outboundTestStates}
       testingAll={xs.testingAll}
       inboundTags={[]}

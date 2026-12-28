@@ -18,18 +18,14 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
-import { SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { isOutboundDisabled } from '@/lib/xray/outbound-availability';
 import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
-import type {
-  OutboundTestMode,
-  OutboundTestState,
-  OutboundTrafficRow,
-} from '@/hooks/useXraySetting';
+import type { OutboundTestMode, OutboundTestState } from '@/hooks/useXraySetting';
 
 import type { OutboundRow } from './outbounds-tab-types';
 import CountryPill from './CountryPill';
+import OutboundTrafficCell from './OutboundTrafficCell';
 import TestResultPopover from './TestResultPopover';
 import {
   effectiveTestMode,
@@ -41,13 +37,11 @@ import {
   showSecurity,
   testModeLabel,
   testResult,
-  trafficFor,
 } from './outbounds-tab-helpers';
 
 interface OutboundColumnsParams {
   testMode: OutboundTestMode;
   rows: OutboundRow[];
-  outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
   openEdit: (idx: number) => void;
   setFirst: (idx: number) => void;
@@ -63,7 +57,6 @@ interface OutboundColumnsParams {
 export function useOutboundColumns({
   testMode,
   rows,
-  outboundsTraffic,
   outboundTestStates,
   openEdit,
   setFirst,
@@ -327,16 +320,7 @@ export function useOutboundColumns({
         key: 'traffic',
         align: 'left',
         width: 180,
-        render: (_v, record) => {
-          const tr = trafficFor(outboundsTraffic, record);
-          return (
-            <>
-              <span className="traffic-up">↑ {SizeFormatter.sizeFormat(tr.up)}</span>
-              <span className="traffic-sep" />
-              <span className="traffic-down">↓ {SizeFormatter.sizeFormat(tr.down)}</span>
-            </>
-          );
-        },
+        render: (_v, record) => <OutboundTrafficCell tag={record.tag} />,
       },
       {
         title: t('pages.nodes.latency'),
@@ -377,15 +361,6 @@ export function useOutboundColumns({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      t,
-      i18n.language,
-      testMode,
-      rows,
-      outboundTestStates,
-      outboundsTraffic,
-      showEgressIp,
-      reconnectOpenVPN,
-    ],
+    [t, i18n.language, testMode, rows, outboundTestStates, showEgressIp, reconnectOpenVPN],
   );
 }

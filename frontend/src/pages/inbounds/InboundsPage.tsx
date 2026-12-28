@@ -52,6 +52,7 @@ const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { useInbounds } from './useInbounds';
 import { summaryTableState } from './summaryQuery';
 import { InboundList } from './list';
+import type { InboundListProps } from './list/types';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
 const CloneInboundModal = lazy(() => import('./CloneInboundModal'));
@@ -145,6 +146,7 @@ function InboundsPageView({
     ipLimitEnable,
     refresh,
     hydrateInbound,
+    setInboundEnable,
     loadLastOnline,
   } = inbounds;
 
@@ -829,6 +831,15 @@ function InboundsPageView({
     ],
   );
 
+  // onRowAction follows the live rows and counts; the list needs a stable handler.
+  const latestRowAction = useRef(onRowAction);
+  useEffect(() => {
+    latestRowAction.current = onRowAction;
+  }, [onRowAction]);
+  const onListRowAction = useCallback<InboundListProps['onRowAction']>(({ key, dbInbound }) => {
+    void latestRowAction.current({ key, dbInbound: dbInbound as unknown as DBInbound });
+  }, []);
+
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
@@ -969,9 +980,8 @@ function InboundsPageView({
                       hosts={hosts}
                       onAddInbound={onAddInbound}
                       onGeneralAction={onGeneralAction}
-                      onRowAction={({ key, dbInbound }) =>
-                        onRowAction({ key, dbInbound: dbInbound as unknown as DBInbound })
-                      }
+                      onRowAction={onListRowAction}
+                      onSwitchEnable={setInboundEnable}
                       onBulkDelete={confirmBulkDelete}
                     />
                   </Col>
