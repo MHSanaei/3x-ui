@@ -6,15 +6,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// serverBelow is the origin of an inbound of node that does not run on the node itself, empty for one that
-// does: a node also lists the inbounds of its own nodes, and their ports are not its own.
-func serverBelow(node *model.Node, origin string) string {
-	if origin == node.Guid || origin == synthNodeGuid(node.Id) {
-		return ""
-	}
-	return origin
-}
-
 // inboundsOnServer tells which rows share the ports of the server an inbound runs on. A new one, without
 // an id yet, runs on this panel or on the node it is made for.
 func inboundsOnServer(db *gorm.DB, nodeID *int, inboundID int) (func(*model.Inbound) bool, error) {
@@ -31,8 +22,8 @@ func inboundsOnServer(db *gorm.DB, nodeID *int, inboundID int) (func(*model.Inbo
 			return nil, err
 		}
 	}
-	server := serverBelow(&node, origin)
+	server := node.ServerBelow(origin)
 	return func(row *model.Inbound) bool {
-		return row.NodeID != nil && *row.NodeID == *nodeID && serverBelow(&node, row.OriginNodeGuid) == server
+		return row.NodeID != nil && *row.NodeID == *nodeID && node.ServerBelow(row.OriginNodeGuid) == server
 	}, nil
 }

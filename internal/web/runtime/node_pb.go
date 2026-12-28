@@ -281,6 +281,8 @@ func RemoteInboundOptionsToProto(options []RemoteInboundOption) *nodepb.RemoteIn
 			Listen:   o.Listen,
 			Protocol: string(o.Protocol),
 			Port:     int32(o.Port),
+
+			OriginNodeGuid: o.OriginNodeGuid,
 		}
 	}
 	return &nodepb.RemoteInboundOptionList{Items: items}
@@ -302,6 +304,8 @@ func RemoteInboundOptionsFromProto(pb *nodepb.RemoteInboundOptionList) []RemoteI
 			Listen:   o.Listen,
 			Protocol: model.Protocol(o.Protocol),
 			Port:     int(o.Port),
+
+			OriginNodeGuid: o.OriginNodeGuid,
 		}
 	}
 	return out

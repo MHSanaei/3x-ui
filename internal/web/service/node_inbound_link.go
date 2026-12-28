@@ -14,6 +14,7 @@ import (
 
 // nodeInboundLinks are the links of one node's inbounds, by the id of either side.
 type nodeInboundLinks struct {
+	node      model.Node
 	prefix    string
 	byInbound map[int]model.NodeInboundLink
 	byRemote  map[int]model.NodeInboundLink
@@ -25,6 +26,7 @@ func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
 		return nodeInboundLinks{}, err
 	}
 	links := nodeInboundLinks{
+		node:      model.Node{Id: nodeID},
 		prefix:    nodeTagPrefix(&nodeID),
 		byInbound: make(map[int]model.NodeInboundLink, len(rows)),
 		byRemote:  make(map[int]model.NodeInboundLink, len(rows)),
@@ -35,7 +37,8 @@ func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
 			links.byRemote[row.RemoteId] = row
 		}
 	}
-	return links, nil
+	err := db.Model(&model.Node{}).Select("guid").Where("id = ?", nodeID).Limit(1).Scan(&links.node.Guid).Error
+	return links, err
 }
 
 // nodeTag is the panel's tag the node has for ib; an edit it has not taken leaves it behind ib's own.
@@ -53,46 +56,73 @@ func (l nodeInboundLinks) sameTag(a, b string) bool {
 	return strings.TrimPrefix(a, l.prefix) == strings.TrimPrefix(b, l.prefix)
 }
 
+// elsewhere reports that an inbound the node lists with origin cannot be ib: one of the two runs on the node
+// itself, the other on a server below it.
+func (l nodeInboundLinks) elsewhere(ib *model.Inbound, origin string) bool {
+	_, possible := runtime.SameNodeServer(&l.node, ib.OriginNodeGuid, origin)
+	return origin != "" && !possible
+}
+
 // vouches reports that the node's inbound under ib's linked id is still its copy. The id alone is no
 // proof: a node that went back to a backup gives the same ids out again.
 func (l nodeInboundLinks) vouches(ib *model.Inbound, remote nodeInboundRef) bool {
 	link, ok := l.byInbound[ib.Id]
-	return ok && link.RemoteId > 0 && link.RemoteId == remote.id &&
+	return ok && link.RemoteId > 0 && link.RemoteId == remote.id && !l.elsewhere(ib, remote.origin) &&
 		(l.sameTag(remote.tag, link.Tag) || l.sameTag(remote.tag, ib.Tag) || remote.tag == asideTag(remote.id) ||
 			remote.nodeMoveListener == listenerOf(ib))
 }
 
-// index finds the panel's inbounds by the tag the node has for them. An exact tag wins over the same
-// tag in its other n<id>- form.
-func (l nodeInboundLinks) index(central []model.Inbound) map[string]*model.Inbound {
-	byTag := make(map[string]*model.Inbound, len(central)*2)
+// pair finds the panel's inbound behind each one a snapshot reports, by its tag there and its server. Every
+// inbound is paired once: n<id>-x is pushed as x, so only what is left is matched the way older builds did.
+func (l nodeInboundLinks) pair(central []model.Inbound, reported []*model.Inbound) map[string]*model.Inbound {
+	byTag := make(map[string][]*model.Inbound, len(central))
 	for i := range central {
 		tag := l.nodeTag(&central[i])
-		if bare, prefixed := strings.CutPrefix(tag, l.prefix); prefixed {
-			byTag[bare] = &central[i]
-		} else {
-			byTag[l.prefix+tag] = &central[i]
+		byTag[tag] = append(byTag[tag], &central[i])
+	}
+	pairs := make(map[string]*model.Inbound, len(reported))
+	taken := make(map[int]struct{}, len(reported))
+	for _, panelTag := range []func(tag, bare string) string{
+		func(tag, bare string) string {
+			if tag != bare {
+				return ""
+			}
+			return tag
+		},
+		func(tag, _ string) string { return l.prefix + tag },
+		func(tag, _ string) string { return tag },
+		func(_, bare string) string { return bare },
+	} {
+		for _, ib := range reported {
+			if ib == nil || pairs[ib.Tag] != nil {
+				continue
+			}
+			for _, c := range byTag[panelTag(ib.Tag, strings.TrimPrefix(ib.Tag, l.prefix))] {
+				if _, used := taken[c.Id]; !used && !l.elsewhere(c, ib.OriginNodeGuid) {
+					pairs[ib.Tag], taken[c.Id] = c, struct{}{}
+					break
+				}
+			}
 		}
 	}
-	for i := range central {
-		byTag[l.nodeTag(&central[i])] = &central[i]
-	}
-	return byTag
+	return pairs
 }
 
 // nodeInboundRef is what the node's catalog and its snapshots both say about an inbound.
 type nodeInboundRef struct {
 	id  int
 	tag string
+	// origin is empty while the node has not told which server the inbound runs on.
+	origin string
 	nodeMoveListener
 }
 
 func refOfInbound(ib *model.Inbound) nodeInboundRef {
-	return nodeInboundRef{id: ib.Id, tag: ib.Tag, nodeMoveListener: listenerOf(ib)}
+	return nodeInboundRef{id: ib.Id, tag: ib.Tag, origin: ib.OriginNodeGuid, nodeMoveListener: listenerOf(ib)}
 }
 
 func refOfOption(ib runtime.RemoteInboundOption) nodeInboundRef {
-	return nodeInboundRef{id: ib.Id, tag: ib.Tag, nodeMoveListener: nodeMoveListener{ib.Port, ib.Protocol, strings.TrimSpace(ib.Listen)}}
+	return nodeInboundRef{id: ib.Id, tag: ib.Tag, origin: ib.OriginNodeGuid, nodeMoveListener: nodeMoveListener{ib.Port, ib.Protocol, strings.TrimSpace(ib.Listen)}}
 }
 
 func listenerOf(ib *model.Inbound) nodeMoveListener {
@@ -157,7 +187,7 @@ func nodeHoldsTag(db *gorm.DB, inboundID int) (bool, error) {
 }
 
 // linkedOnNode finds the panel inbound a snapshot reports under a tag the panel does not know.
-func (l nodeInboundLinks) linkedOnNode(central []model.Inbound, reportedTags map[string]struct{}, reported *model.Inbound) *model.Inbound {
+func (l nodeInboundLinks) linkedOnNode(central []model.Inbound, paired map[int]struct{}, reported *model.Inbound) *model.Inbound {
 	link, linked := l.byRemote[reported.Id]
 	if !linked {
 		return nil
@@ -167,14 +197,25 @@ func (l nodeInboundLinks) linkedOnNode(central []model.Inbound, reportedTags map
 		if c.Id != link.InboundId {
 			continue
 		}
-		if _, elsewhere := reportedTags[l.nodeTag(c)]; elsewhere {
+		if _, reportedToo := paired[c.Id]; reportedToo {
 			return nil
 		}
-		if l.vouches(c, refOfInbound(reported)) || sharesInboundIdentity(c, reported) {
+		if l.vouches(c, refOfInbound(reported)) || !l.elsewhere(c, reported.OriginNodeGuid) && sharesInboundIdentity(c, reported) {
 			return c
 		}
 	}
 	return nil
+}
+
+// misnames reports that c needs the tag that follows from the node's: the node renamed it together with its
+// listener, or an older build stored an n<id>- tag of the node as if this panel had made it.
+func (l nodeInboundLinks) misnames(c, reported *model.Inbound, reportedTags map[string]struct{}) bool {
+	if !l.sameTag(c.Tag, reported.Tag) {
+		return listenerOf(c) != listenerOf(reported)
+	}
+	bare, prefixed := strings.CutPrefix(reported.Tag, l.prefix)
+	_, ambiguous := reportedTags[bare]
+	return prefixed && c.Tag != l.prefix+reported.Tag && (ambiguous || l.node.ServerBelow(reported.OriginNodeGuid) != "")
 }
 
 // followNodeRename gives a panel inbound the tag its node now uses, keeping the n<id>- form it had.
@@ -182,7 +223,7 @@ func (l nodeInboundLinks) linkedOnNode(central []model.Inbound, reportedTags map
 func followNodeRename(tx *gorm.DB, nodeID int, c *model.Inbound, reportedTag string) (oldTag string, err error) {
 	prefix := nodeTagPrefix(&nodeID)
 	tag := reportedTag
-	if strings.HasPrefix(c.Tag, prefix) && !strings.HasPrefix(tag, prefix) {
+	if strings.HasPrefix(c.Tag, prefix) || strings.HasPrefix(tag, prefix) {
 		tag = prefix + tag
 	}
 	var owner model.Inbound

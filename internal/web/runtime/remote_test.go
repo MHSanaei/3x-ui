@@ -144,11 +144,9 @@ type stubEgress struct{ url string }
 
 func (s stubEgress) NodeEgressProxyURL(int, string) (string, error) { return s.url, nil }
 
-// cacheGetTag must resolve a remote inbound id even when the n<id>- prefix
-// sits on only one side: the node may store the bare tag while the central
-// panel pushes the prefixed form, or vice versa. Without this a mismatch makes
-// the push create a duplicate inbound on the node.
-func TestCacheGetTag_PrefixAgnostic(t *testing.T) {
+// The n<id>- prefix may sit on one side only: without a match the push would add a second copy of the
+// inbound on the node.
+func TestInboundID_PrefixAgnostic(t *testing.T) {
 	cases := []struct {
 		name      string
 		cacheTag  string
@@ -164,10 +162,10 @@ func TestCacheGetTag_PrefixAgnostic(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := NewRemote(&model.Node{Id: 1, Name: "n1"}, nil)
-			r.cacheSet(c.cacheTag, 7)
-			id, ok := r.cacheGetTag(c.lookup)
+			r.heldByTag[c.cacheTag] = heldInbound{id: 7}
+			id, ok := r.InboundID(&model.Inbound{Tag: c.lookup})
 			if ok != c.wantFound || id != c.wantID {
-				t.Fatalf("cacheGetTag(%q) = (%d, %v), want (%d, %v)", c.lookup, id, ok, c.wantID, c.wantFound)
+				t.Fatalf("InboundID(%q) = (%d, %v), want (%d, %v)", c.lookup, id, ok, c.wantID, c.wantFound)
 			}
 		})
 	}
@@ -476,11 +474,11 @@ func TestRemoteAdoptedAliasSurvivesRefresh(t *testing.T) {
 	r.AdoptInboundAlias(central, RemoteInboundOption{Id: 5, Tag: "legacy-in"})
 
 	// Resolving a different tag misses the cache and forces a full refresh.
-	if _, err := r.resolveRemoteID(context.Background(), "in-2"); err != nil {
+	if _, err := r.resolveRemoteID(context.Background(), &model.Inbound{Tag: "in-2"}); err != nil {
 		t.Fatalf("resolveRemoteID(in-2): %v", err)
 	}
 
-	id, err := r.resolveRemoteID(context.Background(), central.Tag)
+	id, err := r.resolveRemoteID(context.Background(), central)
 	if err != nil {
 		t.Fatalf("resolveRemoteID(%s) after refresh: %v", central.Tag, err)
 	}
@@ -506,11 +504,11 @@ func TestRemoteAdoptedAliasYieldsToNodeReportedTag(t *testing.T) {
 	central := &model.Inbound{Tag: "central-in", Settings: `{"clients":[]}`}
 	r.AdoptInboundAlias(central, RemoteInboundOption{Id: 7, Tag: "legacy-in"})
 
-	if _, err := r.resolveRemoteID(context.Background(), "in-2"); err != nil {
+	if _, err := r.resolveRemoteID(context.Background(), &model.Inbound{Tag: "in-2"}); err != nil {
 		t.Fatalf("resolveRemoteID(in-2): %v", err)
 	}
 
-	id, err := r.resolveRemoteID(context.Background(), central.Tag)
+	id, err := r.resolveRemoteID(context.Background(), central)
 	if err != nil {
 		t.Fatalf("resolveRemoteID(%s): %v", central.Tag, err)
 	}
@@ -558,8 +556,8 @@ func TestRemoteForgetInboundDropsEveryTrace(t *testing.T) {
 	r.ForgetInbound("in-443")
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if len(r.pushedFP)+len(r.remoteIDByTag)+len(r.adoptedAliases) != 0 {
-		t.Fatalf("left behind: pushedFP=%v ids=%v aliases=%v", r.pushedFP, r.remoteIDByTag, r.adoptedAliases)
+	if len(r.pushedFP)+len(r.heldByTag)+len(r.adoptedAliases) != 0 {
+		t.Fatalf("left behind: pushedFP=%v ids=%v aliases=%v", r.pushedFP, r.heldByTag, r.adoptedAliases)
 	}
 }
 

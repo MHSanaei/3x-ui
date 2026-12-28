@@ -13,6 +13,8 @@ type NodePendingInboundDelete struct {
 	Listen   string   `gorm:"not null;default:''"`
 	// Identity tells the copy from an inbound of the node's own: digests of its clients' credentials and config.
 	Identity string `gorm:"not null;default:''"`
+	// Origin is the panelGuid of the server the inbound ran on, empty when the node never told it.
+	Origin string `gorm:"not null;default:''"`
 	// SettledAt keeps a finished deletion for a node that goes back to a backup from before it.
 	SettledAt int64 `gorm:"not null;default:0"`
 }

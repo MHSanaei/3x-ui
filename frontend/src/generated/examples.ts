@@ -2035,6 +2035,7 @@ export const EXAMPLES: Record<string, unknown> = {
   "RemoteInboundOption": {
     "id": 7,
     "listen": "127.0.0.1",
+    "originNodeGuid": "node-guid",
     "port": 443,
     "protocol": "vless",
     "remark": "VLESS-443",

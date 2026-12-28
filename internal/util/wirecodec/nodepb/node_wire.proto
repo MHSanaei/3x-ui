@@ -129,6 +129,7 @@ message RemoteInboundOption {
   string listen = 4;
   string protocol = 5;
   int32 port = 6;
+  string origin_node_guid = 7;
 }
 
 message RemoteInboundOptionList {

@@ -7537,6 +7537,11 @@
             "example": "127.0.0.1",
             "type": "string"
           },
+          "originNodeGuid": {
+            "description": "OriginNodeGuid is the panelGuid of the server the inbound runs on; empty from older builds.",
+            "example": "node-guid",
+            "type": "string"
+          },
           "port": {
             "example": 443,
             "type": "integer"
@@ -9960,6 +9965,7 @@
                     {
                       "id": 7,
                       "listen": "127.0.0.1",
+                      "originNodeGuid": "node-guid",
                       "port": 443,
                       "protocol": "vless",
                       "remark": "VLESS-443",

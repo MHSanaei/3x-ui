@@ -1,0 +1,339 @@
+package service
+
+import (
+	"cmp"
+	"strings"
+	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// Every panel calls its first node n1. So the tag a node gives an inbound of its own node is also the tag
+// this panel gives the node's inbound on the same port, once the plain tag is taken here.
+func TestPanelTellsANodesInboundFromOneBelowIt(t *testing.T) {
+	const ownTag, belowTag = "in-443-tcp", "n1-in-443-tcp"
+	firstNode := 1
+	own := identityInbound(ownTag, 443, "own", oursUUID, 700)
+	below := identityInbound(belowTag, 443, "below", heldUUID, 50)
+	below.NodeID, below.OriginNodeGuid = &firstNode, "below-guid"
+	// Both serve one client, so nothing but the server tells them apart.
+	below.Settings = own.Settings
+	rename := func(ib *model.Inbound) { ib.Remark += "2" }
+	drop := func(n *syncedNode, id int) {
+		n.remote.mu.Lock()
+		defer n.remote.mu.Unlock()
+		delete(n.remote.rows, id)
+	}
+	const untouched = "1:in-443-tcp:443:own:700 2:n1-in-443-tcp:443:below:50"
+	for _, tc := range []struct {
+		name string
+		// belowFirst lists the inbound from below the node before the node's own.
+		belowFirst bool
+		do         func(*syncedNode)
+		wantNode   string
+		wantPanel  string
+	}{
+		{name: "both are imported", wantNode: untouched, wantPanel: "own:700 below:50"},
+		{
+			name: "both are imported in the other order", belowFirst: true,
+			wantNode: "1:n1-in-443-tcp:443:below:50 2:in-443-tcp:443:own:700", wantPanel: "below:50 own:700",
+		},
+		{
+			name: "an edit of the node's own", do: func(n *syncedNode) { n.edit("own", rename) },
+			wantNode: "1:in-443-tcp:443:own2:700 2:n1-in-443-tcp:443:below:50", wantPanel: "own2:700 below:50",
+		},
+		{
+			name: "an edit of the one below", do: func(n *syncedNode) { n.edit("below", rename) },
+			wantNode: "1:in-443-tcp:443:own:700 2:n1-in-443-tcp:443:below2:50", wantPanel: "own:700 below2:50",
+		},
+		{
+			name: "edits of both while the node is away",
+			do: func(n *syncedNode) {
+				n.setStatus("offline")
+				n.edit("own", rename)
+				n.edit("below", rename)
+				n.setStatus("online")
+			},
+			wantNode: "1:in-443-tcp:443:own2:700 2:n1-in-443-tcp:443:below2:50", wantPanel: "own2:700 below2:50",
+		},
+		{
+			name: "the node's own is deleted here", do: func(n *syncedNode) { n.remove("own") },
+			wantNode: "2:n1-in-443-tcp:443:below:50", wantPanel: "below:50",
+		},
+		{
+			name: "the node's own is deleted here while the node is away",
+			do: func(n *syncedNode) {
+				n.setStatus("offline")
+				n.remove("own")
+				n.setStatus("online")
+			},
+			wantNode: "2:n1-in-443-tcp:443:below:50", wantPanel: "below:50",
+		},
+		{
+			name: "the node's own is deleted here just after the node dropped it",
+			do: func(n *syncedNode) {
+				drop(n, 1)
+				n.remove("own")
+			},
+			wantNode: "2:n1-in-443-tcp:443:below:50", wantPanel: "below:50",
+		},
+		{
+			name: "the one below is deleted here", do: func(n *syncedNode) { n.remove("below") },
+			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "own:700",
+		},
+		{
+			name: "the node drops its own", do: func(n *syncedNode) { drop(n, 1) },
+			wantNode: "2:n1-in-443-tcp:443:below:50", wantPanel: "below:50",
+		},
+		{
+			name: "the one below is gone", do: func(n *syncedNode) { drop(n, 2) },
+			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "own:700",
+		},
+		{
+			name: "the node's own is edited here just after the node dropped it",
+			do: func(n *syncedNode) {
+				drop(n, 1)
+				n.edit("own", rename)
+			},
+			wantNode: "2:n1-in-443-tcp:443:below:50 3:in-443-tcp:443:own2:0", wantPanel: "own2:0 below:50",
+		},
+		{
+			name: "the one below is edited here just after it is gone",
+			do: func(n *syncedNode) {
+				drop(n, 2)
+				n.edit("below", rename)
+			},
+			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "own:700",
+		},
+		{
+			name: "the one below goes while the node is away and an edit of it waits",
+			do: func(n *syncedNode) {
+				n.setStatus("offline")
+				n.edit("below", rename)
+				drop(n, 2)
+				n.setStatus("online")
+			},
+			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "own:700",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil)
+			local := identityInbound(ownTag, 443, "local", privateUUID, 0)
+			local.UserId = 1
+			if err := database.GetDB().Create(&local).Error; err != nil {
+				t.Fatal(err)
+			}
+			rows := []model.Inbound{own, below}
+			if tc.belowFirst {
+				rows = []model.Inbound{below, own}
+			}
+			n.remote.restore(3, rows...)
+			n.sync()
+			if tc.do != nil {
+				tc.do(n)
+				n.sync()
+				n.sync()
+			}
+			if got := n.remote.state(); got != tc.wantNode {
+				t.Errorf("node holds  %q\nwant        %q", got, tc.wantNode)
+			}
+			want := "443:local:0"
+			for entry := range strings.FieldsSeq(tc.wantPanel) {
+				want += " 443:" + entry
+			}
+			if got := n.panel(); got != want {
+				t.Errorf("panel holds %q\nwant        %q", got, want)
+			}
+			if reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the node still waits for config")
+			}
+		})
+	}
+}
+
+// Older builds stored the node's n<id>- tag as it was, which a push then stripped.
+func TestPanelRenamesATagThatAnOlderBuildStored(t *testing.T) {
+	firstNode := 1
+	below := identityInbound("n1-in-443-tcp", 443, "other", heldUUID, 50)
+	below.NodeID, below.OriginNodeGuid = &firstNode, "below-guid"
+	for _, tc := range []struct {
+		name  string
+		other model.Inbound
+		// pending is the inbound edited before the first sync of the new build; the node replaces a taken tag.
+		pending  string
+		wantNode string
+	}{
+		{"below the node", below, "", "1:in-443-tcp:443:own:700 2:n1-in-443-tcp:443:other2:50"},
+		{"below the node, with an edit waiting", below, "other", "1:in-443-tcp:443:own:700 2:n1-in-443-tcp:443:other2:50"},
+		{"of the node", identityInbound("n1-in-443-tcp", 8443, "other", heldUUID, 50), "", "1:in-443-tcp:443:own:700 2:n1-in-443-tcp:8443:other2:50"},
+		{"of the node, with an edit waiting", identityInbound("n1-in-443-tcp", 8443, "other", heldUUID, 50), "other", "1:in-443-tcp:443:own:700 2:in-8443-tcp:8443:other2:50"},
+		{"of the node, with an edit of the other waiting", identityInbound("n1-in-443-tcp", 8443, "other", heldUUID, 50), "own", "1:in-443-tcp:443:own2:700 2:in-8443-tcp:8443:other:50"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil, identityInbound("in-443-tcp", 443, "own", oursUUID, 700), tc.other)
+			row := n.row("other")
+			for _, stored := range []any{&model.Inbound{}, &model.NodeInboundLink{}} {
+				if err := database.GetDB().Model(stored).Where("tag = ?", row.Tag).Update("tag", "n1-in-443-tcp").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.pending == "" {
+				n.sync()
+				if got := n.row("other"); got.Id != row.Id || got.Tag != "n1-n1-in-443-tcp" {
+					t.Fatalf("inbound %d has the tag %q, want %d with n1-n1-in-443-tcp", got.Id, got.Tag, row.Id)
+				}
+			}
+			n.edit(cmp.Or(tc.pending, "other"), func(ib *model.Inbound) { ib.Remark += "2" })
+			n.sync()
+			n.sync()
+			if got := n.remote.state(); got != tc.wantNode {
+				t.Errorf("node holds  %q\nwant        %q", got, tc.wantNode)
+			}
+		})
+	}
+}
+
+// The inbound from below the node has the plain tag there, so a new one of the node needs another.
+func TestNodeInboundGetsATagThatIsFreeOnTheNode(t *testing.T) {
+	firstNode := 1
+	below := identityInbound("in-443-tcp", 443, "below", heldUUID, 50)
+	below.NodeID, below.OriginNodeGuid = &firstNode, "below-guid"
+	n := newSyncedNode(t, "all", nil, below)
+	n.add("own", 443, oursUUID)
+	n.sync()
+	// Under the tag the node would have to replace, only the reconcile could find the inbound again.
+	if got := n.row("own").Tag; got != "n1-in-443-tcp-2" {
+		t.Errorf("the panel calls it %q, want n1-in-443-tcp-2", got)
+	}
+	if got, want := n.remote.state(), "1:in-443-tcp:443:below:50 2:in-443-tcp-2:443:own:0"; got != want {
+		t.Errorf("node holds  %q\nwant        %q", got, want)
+	}
+	if got, want := n.panel(), "443:below:50 443:own:0"; got != want {
+		t.Errorf("panel holds %q\nwant        %q", got, want)
+	}
+	if reloadNode(t, n.node.Id).ConfigDirty {
+		t.Error("the node still waits for config")
+	}
+}
+
+// The node carries the inbound of a server below it; it neither lost one of its own nor runs this one.
+func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
+	firstNode := 1
+	own := identityInbound("in-443-tcp", 443, "own", oursUUID, 700)
+	below := identityInbound("below-custom", 443, "below", heldUUID, 50)
+	below.NodeID, below.OriginNodeGuid, below.Settings = &firstNode, "below-guid", own.Settings
+	twin := below
+	twin.Tag = "n1-in-443-tcp"
+	lone := identityInbound("in-8443-tcp", 8443, "lone", heldUUID, 50)
+	lone.NodeID, lone.OriginNodeGuid = &firstNode, "below-guid"
+	away := func(change func(*syncedNode)) func(*syncedNode) {
+		return func(n *syncedNode) {
+			n.setStatus("offline")
+			change(n)
+			n.setStatus("online")
+		}
+	}
+	gone := func(id int) func(*syncedNode) {
+		return func(n *syncedNode) {
+			n.remote.mu.Lock()
+			defer n.remote.mu.Unlock()
+			delete(n.remote.rows, id)
+		}
+	}
+	rename := func(remark string) func(*syncedNode) {
+		return func(n *syncedNode) { n.edit(remark, func(ib *model.Inbound) { ib.Remark += "2" }) }
+	}
+	for _, tc := range []struct {
+		name                string
+		mode                string
+		rows                []model.Inbound
+		do                  []func(*syncedNode)
+		wantNode, wantPanel string
+		// replaced says that the panel's inbound of the node must not live on as the one below it.
+		replaced bool
+	}{
+		{
+			name: "one that is gone is not made on the node by an edit", mode: "all", rows: []model.Inbound{own, lone},
+			do:       []func(*syncedNode){gone(2), rename("lone")},
+			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "443:own:700",
+		},
+		{
+			name: "one that is gone is not made on the node by an edit that waited", mode: "all", rows: []model.Inbound{own, lone},
+			do:       []func(*syncedNode){gone(2), away(rename("lone"))},
+			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "443:own:700",
+		},
+		{
+			name: "one with the same client is not taken for a deleted one", mode: "selected", rows: []model.Inbound{own, below},
+			do:       []func(*syncedNode){gone(1), away(func(n *syncedNode) { n.remove("own") })},
+			wantNode: "2:below-custom:443:below:50", wantPanel: "",
+		},
+		{
+			name: "one with the same client is not taken for one the node lost", mode: "selected", rows: []model.Inbound{own, below},
+			do:       []func(*syncedNode){func(n *syncedNode) { n.remote.restore(2, below) }, away(rename("own"))},
+			wantNode: "1:below-custom:443:below:50 2:in-443-tcp:443:own2:0", wantPanel: "443:own2:0",
+		},
+		{
+			name: "one that comes later is imported too", mode: "all", rows: []model.Inbound{own},
+			do:       []func(*syncedNode){func(n *syncedNode) { n.remote.restore(3, own, twin) }},
+			wantNode: "1:in-443-tcp:443:own:700 2:n1-in-443-tcp:443:below:50", wantPanel: "443:own:700 443:below:50",
+		},
+		{
+			name: "one that comes as the node's own goes is another inbound", mode: "all", rows: []model.Inbound{own},
+			do:       []func(*syncedNode){func(n *syncedNode) { n.remote.restore(3, twin, twin) }, gone(1)},
+			wantNode: "2:n1-in-443-tcp:443:below:50", wantPanel: "443:below:50", replaced: true,
+		},
+		{
+			name: "one that has the id the node's own had is another inbound", mode: "all", rows: []model.Inbound{own},
+			do:       []func(*syncedNode){func(n *syncedNode) { n.remote.restore(2, below) }},
+			wantNode: "1:below-custom:443:below:50", wantPanel: "443:below:50", replaced: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, tc.mode, []string{"in-443-tcp"}, tc.rows...)
+			was := n.row("own").Id
+			for _, do := range tc.do {
+				do(n)
+			}
+			n.sync()
+			n.sync()
+			if got := n.remote.state(); got != tc.wantNode {
+				t.Errorf("node holds  %q\nwant        %q", got, tc.wantNode)
+			}
+			if got := n.panel(); got != tc.wantPanel {
+				t.Errorf("panel holds %q\nwant        %q", got, tc.wantPanel)
+			}
+			if tc.replaced && n.row("below").Id == was {
+				t.Error("the inbound below the node took over the node's own")
+			}
+			if reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the node still waits for config")
+			}
+		})
+	}
+}
+
+func TestPanelKeepsATagOfTheNodeThatLooksLikeItsOwn(t *testing.T) {
+	n := newSyncedNode(t, "all", nil, identityInbound("n1-custom", 443, "own", oursUUID, 700))
+	n.edit("own", func(ib *model.Inbound) { ib.Remark = "own2" })
+	n.sync()
+	if got, want := n.remote.state(), "1:n1-custom:443:own2:700"; got != want {
+		t.Errorf("node holds  %q\nwant        %q", got, want)
+	}
+}
+
+func TestPairFindsInboundsUnderTagsOfOlderBuilds(t *testing.T) {
+	links := nodeInboundLinks{node: model.Node{Id: 1, Guid: "owner-guid"}, prefix: "n1-"}
+	for _, tc := range []struct{ name, panel, node string }{
+		{"the node kept the pushed form", "n1-in-443-tcp", "n1-in-443-tcp"},
+		{"only the node has the form", "in-443-tcp", "n1-in-443-tcp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			central := []model.Inbound{{Id: 4, Tag: tc.panel, OriginNodeGuid: "owner-guid"}}
+			got := links.pair(central, []*model.Inbound{{Id: 9, Tag: tc.node, OriginNodeGuid: "owner-guid"}})[tc.node]
+			if got != &central[0] {
+				t.Fatalf("%q on the node is %+v, want the panel's %q", tc.node, got, tc.panel)
+			}
+		})
+	}
+}

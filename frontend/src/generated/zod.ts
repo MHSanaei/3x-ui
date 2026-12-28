@@ -1853,6 +1853,7 @@ export type RealityWatchStatus = z.infer<typeof RealityWatchStatusSchema>;
 export const RemoteInboundOptionSchema = z.object({
   id: z.number().int(),
   listen: z.string(),
+  originNodeGuid: z.string().optional(),
   port: z.number().int(),
   protocol: z.lazy(() => ProtocolSchema),
   remark: z.string(),

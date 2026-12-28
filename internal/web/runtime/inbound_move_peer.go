@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
@@ -174,21 +175,14 @@ func (r *Remote) ResolveInboundMoveSource(ctx context.Context, inbound *model.In
 	if err != nil {
 		return RemoteInboundOption{}, err
 	}
-	tag := stripNodeInboundTagPrefix(r.node.Id, inbound.Tag)
-	var match RemoteInboundOption
-	for _, option := range options {
-		if option.Tag != inbound.Tag && option.Tag != tag {
-			continue
-		}
-		if match.Id != 0 || option.Protocol != inbound.Protocol || option.Port != inbound.Port || option.Listen != inbound.Listen {
-			return RemoteInboundOption{}, ErrInboundMovePeerConflict
-		}
-		match = option
-	}
-	if match.Id <= 0 {
+	id, _ := r.InboundID(inbound)
+	at := slices.IndexFunc(options, func(option RemoteInboundOption) bool {
+		return option.Id == id && (option.Tag == inbound.Tag || option.Tag == stripNodeInboundTagPrefix(r.node.Id, inbound.Tag))
+	})
+	if at < 0 || options[at].Protocol != inbound.Protocol || options[at].Port != inbound.Port || options[at].Listen != inbound.Listen {
 		return RemoteInboundOption{}, ErrInboundMovePeerConflict
 	}
-	return match, nil
+	return options[at], nil
 }
 
 func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {

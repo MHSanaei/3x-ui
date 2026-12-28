@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,7 +18,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
-// inboundNode is a node that stores inbounds and refuses a taken port or tag, as a real panel does.
+// inboundNode is a node that stores inbounds, refuses a taken port and replaces a taken tag, as a real panel does.
 type inboundNode struct {
 	mu     sync.Mutex
 	rows   map[int]*model.Inbound
@@ -57,8 +58,19 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		}
 		for _, other := range n.rows {
 			sameHost := (other.NodeID == nil) == (n.rows[id] == nil || n.rows[id].NodeID == nil)
-			if other.Id != id && (other.Port == next.Port && sameHost || other.Tag == next.Tag) {
-				return nil, fmt.Errorf("port %d or tag %s is taken by %d", next.Port, next.Tag, other.Id)
+			if other.Id != id && other.Port == next.Port && sameHost {
+				return nil, fmt.Errorf("port %d is taken by %d", next.Port, other.Id)
+			}
+		}
+		auto := fmt.Sprintf("in-%d-tcp", next.Port)
+		if old := n.rows[id]; old != nil {
+			auto = nodeTagPrefix(old.NodeID) + auto
+		}
+		for i := 1; slices.ContainsFunc(slices.Collect(maps.Values(n.rows)), func(other *model.Inbound) bool {
+			return other.Id != id && other.Tag == next.Tag
+		}); i++ {
+			if next.Tag = auto; i > 1 {
+				next.Tag = fmt.Sprintf("%s-%d", auto, i)
 			}
 		}
 		if old := n.rows[id]; old != nil {

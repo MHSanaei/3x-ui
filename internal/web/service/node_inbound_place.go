@@ -59,7 +59,7 @@ func (v *nodeInboundView) wantsTagOf(ib *model.Inbound, at, held *runtime.Remote
 	if at != nil && v.links.sameTag(at.Tag, ib.Tag) {
 		return false
 	}
-	if holder := v.find(ib.Tag); holder == nil || holder.Id != held.Id {
+	if holder := v.find(ib, ib.Tag); holder == nil || holder.Id != held.Id {
 		return false
 	}
 	// A copy the node keeps under a name of its own takes the panel's tag only when that comes free.
@@ -77,13 +77,13 @@ func (v *nodeInboundView) wantsListenerOf(ctx context.Context, ib *model.Inbound
 
 // onServerOf reports that the node's inbound shares its ports with ib, not with an inbound of a node below.
 func (v *nodeInboundView) onServerOf(ib, held *model.Inbound) bool {
-	server := serverBelow(v.node, held.OriginNodeGuid)
+	server := v.node.ServerBelow(held.OriginNodeGuid)
 	if held.NodeID == nil {
 		server = ""
 	} else if server == "" {
 		return false
 	}
-	return server == serverBelow(v.node, ib.OriginNodeGuid)
+	return server == v.node.ServerBelow(ib.OriginNodeGuid)
 }
 
 // nodeInboundStep delivers an inbound, or with a ring sets it aside so that the ring's others can move.

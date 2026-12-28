@@ -130,7 +130,7 @@ func nodeInbound(t *testing.T, nodeID, port int, clients []model.Client) *model.
 		clients = []model.Client{}
 	}
 	ib := &model.Inbound{
-		UserId: 1, OriginNodeGuid: "reported-by-node", NodeID: &nodeID, Tag: fmt.Sprintf("in-%d", port), Enable: true,
+		UserId: 1, OriginNodeGuid: model.SyntheticNodeGuid(nodeID), NodeID: &nodeID, Tag: fmt.Sprintf("in-%d", port), Enable: true,
 		Port: port, Protocol: model.VLESS, Settings: clientsSettings(t, clients),
 	}
 	if err := database.GetDB().Create(ib).Error; err != nil {

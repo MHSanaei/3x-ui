@@ -16,6 +16,7 @@ type nodeInboundView struct {
 	links  nodeInboundLinks
 	fences nodeMoveFences
 	remote []runtime.RemoteInboundOption
+	byTag  runtime.NodeInboundIndex
 	// prepare builds an inbound the way a push sends it; fetch reads the node's inbounds whole.
 	prepare func(*model.Inbound) (*model.Inbound, error)
 	fetch   func(context.Context) (map[int]*model.Inbound, error)
@@ -54,18 +55,13 @@ func (v *nodeInboundView) deletedCopy(ctx context.Context, row *model.NodePendin
 	return found, nil
 }
 
-// find looks a tag up in either n<id>- form, the exact one first.
-func (v *nodeInboundView) find(tag string) *runtime.RemoteInboundOption {
-	var found *runtime.RemoteInboundOption
-	for i := range v.remote {
-		switch held := &v.remote[i]; {
-		case held.Tag == tag:
-			return held
-		case v.links.sameTag(held.Tag, tag):
-			found = held
-		}
+// find looks up what the node has under a tag of ib.
+func (v *nodeInboundView) find(ib *model.Inbound, tag string) *runtime.RemoteInboundOption {
+	id, ok := v.byTag.Find(v.node, tag, ib.OriginNodeGuid)
+	if !ok {
+		return nil
 	}
-	return found
+	return &v.remote[slices.IndexFunc(v.remote, func(held runtime.RemoteInboundOption) bool { return held.Id == id })]
 }
 
 // recognises reports that held, found by a tag or a listener, is ib's copy. While no id was ever recorded,
@@ -106,10 +102,11 @@ type nodeInboundMatch struct {
 // its listener. Each copy is claimed once, and one that is being moved is claimed by the move.
 func (v *nodeInboundView) match(ctx context.Context, desired []*model.Inbound) map[int]nodeInboundMatch {
 	inbounds := slices.DeleteFunc(slices.Clone(desired), v.fences.protectsInbound)
+	v.byTag = runtime.IndexNodeInbounds(v.remote)
 	matches := make(map[int]nodeInboundMatch, len(inbounds))
 	claimed := make(map[int]*model.Inbound, len(v.remote))
 	try := func(ib *model.Inbound, held *runtime.RemoteInboundOption, check func(context.Context, *model.Inbound, *runtime.RemoteInboundOption) (bool, error)) bool {
-		if held == nil || claimed[held.Id] != nil {
+		if held == nil || claimed[held.Id] != nil || v.links.elsewhere(ib, held.OriginNodeGuid) {
 			return false
 		}
 		ours, err := check(ctx, ib, held)
@@ -143,12 +140,12 @@ func (v *nodeInboundView) match(ctx context.Context, desired []*model.Inbound) m
 	for _, tagOf := range []func(*model.Inbound) string{v.links.nodeTag, func(ib *model.Inbound) string { return ib.Tag }} {
 		for _, ib := range inbounds {
 			if open(ib) {
-				try(ib, v.find(tagOf(ib)), v.recognises)
+				try(ib, v.find(ib, tagOf(ib)), v.recognises)
 			}
 		}
 	}
 	for _, ib := range inbounds {
-		if !open(ib) || v.find(ib.Tag) != nil {
+		if !open(ib) || v.find(ib, ib.Tag) != nil {
 			continue
 		}
 		var alike []*runtime.RemoteInboundOption

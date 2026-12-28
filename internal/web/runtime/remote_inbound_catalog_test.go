@@ -57,7 +57,7 @@ func TestRemoteInboundCatalogCoalescesMissesAcrossCallerCancellation(t *testing.
 	defer cancel()
 	leader := make(chan error, 1)
 	go func() {
-		_, err := r.resolveRemoteID(leaderCtx, "in-443")
+		_, err := r.resolveRemoteID(leaderCtx, &model.Inbound{Tag: "in-443"})
 		leader <- err
 	}()
 	select {
@@ -71,7 +71,7 @@ func TestRemoteInboundCatalogCoalescesMissesAcrossCallerCancellation(t *testing.
 	for range followers {
 		waiter := &observedCatalogContext{Context: ctx, waiting: make(chan struct{})}
 		go func() {
-			id, err := r.resolveRemoteID(waiter, tag)
+			id, err := r.resolveRemoteID(waiter, &model.Inbound{Tag: tag})
 			if err == nil && id != 43 {
 				err = fmt.Errorf("resolved ID = %d, want 43", id)
 			}
@@ -103,7 +103,7 @@ func TestRemoteInboundCatalogCoalescesMissesAcrossCallerCancellation(t *testing.
 			t.Fatal("follower never received the catalog")
 		}
 	}
-	if id, err := r.resolveRemoteID(ctx, tag); err != nil || id != 43 {
+	if id, err := r.resolveRemoteID(ctx, &model.Inbound{Tag: tag}); err != nil || id != 43 {
 		t.Fatalf("warm cache = (%d, %v), want 43", id, err)
 	}
 	if modern.Load() != 1 || legacy.Load() != 0 {
@@ -134,7 +134,7 @@ func TestRemoteInboundCatalogLegacyFallbackSeedsCache(t *testing.T) {
 			if err != nil || len(options) != 1 || options[0].Port != 443 {
 				t.Fatalf("legacy options=%+v err=%v", options, err)
 			}
-			if id, err := r.resolveRemoteID(ctx, "test"); err != nil || id != 7 {
+			if id, err := r.resolveRemoteID(ctx, &model.Inbound{Tag: "test"}); err != nil || id != 7 {
 				t.Fatalf("legacy ID = %d, err=%v", id, err)
 			}
 			if modern.Load() != 1 || legacy.Load() != 1 {
@@ -170,12 +170,12 @@ func TestRemoteInboundCatalogSurvivesSettingsOnlyPushes(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
-	r.cacheSet("warm", 7)
+	r.noteHeld("warm", 7)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		id, err := r.resolveRemoteID(ctx, "cold")
+		id, err := r.resolveRemoteID(ctx, &model.Inbound{Tag: "cold"})
 		if err == nil && id != 8 {
 			err = fmt.Errorf("cold lookup resolved ID %d, want 8", id)
 		}
@@ -253,7 +253,7 @@ func TestRemoteInboundCatalogDoesNotRestoreDeletedAlias(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := r.cacheGetTag(ib.Tag); ok || gets.Load() != 2 {
+	if _, ok := r.InboundID(ib); ok || gets.Load() != 2 {
 		t.Fatalf("deleted alias still cached or stale read was not retried: gets=%d", gets.Load())
 	}
 }
@@ -311,7 +311,7 @@ func TestRemoteInboundCatalogCancelsRPCWhenLastWaiterLeaves(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.resolveRemoteID(lookup, "valid")
+		_, err := r.resolveRemoteID(lookup, &model.Inbound{Tag: "valid"})
 		done <- err
 	}()
 	select {
@@ -328,7 +328,24 @@ func TestRemoteInboundCatalogCancelsRPCWhenLastWaiterLeaves(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("abandoned catalog request was not canceled")
 	}
-	if id, err := r.resolveRemoteID(ctx, "valid"); err != nil || id != 7 || calls.Load() != 2 {
+	if id, err := r.resolveRemoteID(ctx, &model.Inbound{Tag: "valid"}); err != nil || id != 7 || calls.Load() != 2 {
 		t.Fatalf("fresh lookup ID=%d err=%v calls=%d", id, err, calls.Load())
+	}
+}
+
+// Added by the node, the inbound of a server below it would run on the node itself.
+func TestUpdateInboundDoesNotAddOneOfAServerBelowTheNode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/panel/api/inbounds/catalog" {
+			t.Errorf("the node was asked for %s", req.URL.Path)
+		}
+		fmt.Fprint(w, `{"success":true,"obj":[{"id":7,"tag":"n1-in-443","originNodeGuid":"node-guid"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	node := nodeForPlainServer(t, srv, "verify", "tok")
+	node.Guid = "node-guid"
+	ib := &model.Inbound{Tag: "in-443", OriginNodeGuid: "below-guid", Protocol: model.VLESS, Settings: `{"clients":[]}`}
+	if err := NewRemote(node, nil).UpdateInbound(t.Context(), ib, ib); !IsInboundNotOnNode(err) {
+		t.Fatalf("UpdateInbound = %v, want the inbound reported as missing", err)
 	}
 }

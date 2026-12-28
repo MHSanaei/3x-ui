@@ -473,7 +473,7 @@ func fencedUsageInbounds(tx *gorm.DB, nodeID int, nodeGuid string, snap *runtime
 	}
 	// A row the node never took may share its tag with an inbound of the node's own.
 	inbounds = slices.DeleteFunc(inbounds, func(ib model.Inbound) bool { return fences.protectsInbound(&ib) || !ib.KnownToNode() })
-	byTag := links.index(inbounds)
+	byTag := links.pair(inbounds, snap.Inbounds)
 	byID := make(map[int]*model.Inbound, len(inbounds))
 	byListener := make(map[nodeMoveListener][]*model.Inbound, len(inbounds))
 	for i := range inbounds {

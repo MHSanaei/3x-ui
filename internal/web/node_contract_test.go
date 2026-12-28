@@ -192,6 +192,10 @@ func TestRemoteInboundCatalogScopeAndProjection(t *testing.T) {
 	if err := db.Order("id ASC").First(&user).Error; err != nil {
 		t.Fatal(err)
 	}
+	guid, err := (&service.SettingService{}).GetPanelGuid()
+	if err != nil || guid == "" {
+		t.Fatalf("panel guid = %q, %v", guid, err)
+	}
 	owned := masterInbound("owned", true, "private")
 	owned.UserId, owned.Listen = user.Id, "127.0.0.1"
 	other := masterInbound("different owner", true, "private-other")
@@ -241,7 +245,7 @@ func TestRemoteInboundCatalogScopeAndProjection(t *testing.T) {
 				t.Fatalf("catalog status=%d envelope=%+v", resp.StatusCode, envelope)
 			}
 			got := envelope.Obj[0]
-			if len(got) != 6 || got["id"] != float64(owned.Id) || got["tag"] != owned.Tag ||
+			if len(got) != 7 || got["originNodeGuid"] != guid || got["id"] != float64(owned.Id) || got["tag"] != owned.Tag ||
 				got["remark"] != owned.Remark || got["listen"] != owned.Listen ||
 				got["protocol"] != string(owned.Protocol) || got["port"] != float64(owned.Port) {
 				t.Fatalf("unexpected catalog fields: %v", got)
@@ -364,7 +368,7 @@ func TestMasterNodeContract(t *testing.T) {
 					if pushed, err := master.RenameInbound(ctx, renamed, held); err != nil || !pushed {
 						return fmt.Errorf("rename pushed=%t: %w", pushed, err)
 					}
-					if id, _ := master.InboundID(renamed.Tag); id != row.Id {
+					if id, _ := master.InboundID(renamed); id != row.Id {
 						return fmt.Errorf("the renamed inbound has id %d, want %d", id, row.Id)
 					}
 					list, err := master.FetchInbounds(ctx)
@@ -462,7 +466,7 @@ func TestMasterNodeContract(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					_, ack, err := master.AddClientGroup(ctx, []string{contractTag, second.Tag}, client)
+					_, ack, err := master.AddClientGroup(ctx, []*model.Inbound{{Tag: contractTag}, {Tag: second.Tag}}, client)
 					if err == nil && !slices.Equal(ack, []bool{true, true}) {
 						return fmt.Errorf("acknowledged inbounds %v, want both", ack)
 					}
@@ -812,6 +816,22 @@ func TestMasterNodeContract(t *testing.T) {
 					return master.DelInbound(ctx, masterInbound("updated", false))
 				}, func(t *testing.T) {
 					if _, ok := nodeRow(t, contractTag); ok {
+						t.Fatal("node still has the inbound")
+					}
+				}},
+				{"DropInbound removes the inbound under that id", []string{"DropInbound"}, func() error {
+					dropped := masterInbound("dropped", false)
+					dropped.Tag, dropped.Port = contractTag+"-dropped", dropped.Port+2
+					if err := master.AddInbound(ctx, dropped); err != nil {
+						return err
+					}
+					id, ok := master.InboundID(dropped)
+					if !ok {
+						return errors.New("the added inbound has no id")
+					}
+					return master.DropInbound(ctx, id, dropped.Tag)
+				}, func(t *testing.T) {
+					if _, ok := nodeRow(t, contractTag+"-dropped"); ok {
 						t.Fatal("node still has the inbound")
 					}
 				}},

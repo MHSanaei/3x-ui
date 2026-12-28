@@ -7511,6 +7511,11 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "127.0.0.1",
         "type": "string"
       },
+      "originNodeGuid": {
+        "description": "OriginNodeGuid is the panelGuid of the server the inbound runs on; empty from older builds.",
+        "example": "node-guid",
+        "type": "string"
+      },
       "port": {
         "example": 443,
         "type": "integer"

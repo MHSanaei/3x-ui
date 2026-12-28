@@ -462,7 +462,7 @@ type InboundOption struct {
 func (s *InboundService) GetInboundCatalog(userID int) ([]runtime.RemoteInboundOption, error) {
 	catalog := make([]runtime.RemoteInboundOption, 0)
 	err := database.GetDB().Model(&model.Inbound{}).
-		Select("id", "tag", "remark", "listen", "protocol", "port").
+		Select("id, tag, remark, listen, protocol, port, CASE WHEN node_id IS NULL THEN ? ELSE COALESCE(origin_node_guid, '') END AS origin_node_guid", s.panelGuid()).
 		Where("user_id = ?", userID).
 		Order("id ASC").
 		Find(&catalog).Error

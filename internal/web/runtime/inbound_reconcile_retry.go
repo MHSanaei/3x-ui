@@ -74,8 +74,7 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 	var err error
 	switch {
 	case renamed != nil:
-		r.cacheSet(renamed.Tag, renamed.Id)
-		err = r.UpdateInbound(requestCtx, &model.Inbound{Tag: renamed.Tag}, sent)
+		err = r.updateInboundAt(requestCtx, renamed.Id, renamed.Tag, sent)
 	case existsOnNode:
 		err = r.UpdateInbound(requestCtx, sent, sent)
 	default:

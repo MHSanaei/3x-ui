@@ -101,7 +101,7 @@ func TestInboundConfigRPCClassifiesFailuresWithoutEchoingResponse(t *testing.T) 
 			defer srv.Close()
 			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 			ib := &model.Inbound{Id: 5, Tag: "edge"}
-			r.cacheSet(ib.Tag, 1)
+			r.noteHeld(ib.Tag, 1)
 			for _, err := range []error{r.AddInbound(t.Context(), ib), r.UpdateInbound(t.Context(), ib, ib)} {
 				if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-marker") {
 					t.Errorf("RPC failure = %v, want %q without peer-supplied text", err, tc.want)

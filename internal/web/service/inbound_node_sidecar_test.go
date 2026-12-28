@@ -15,7 +15,7 @@ func seedVersionedNode(t *testing.T, panelVersion string) *model.Node {
 	t.Helper()
 	node := &model.Node{
 		Name: "n-" + panelVersion, Address: "127.0.0.1", Port: 2096, Scheme: "https",
-		Enable: true, Status: "online", PanelVersion: panelVersion,
+		Enable: true, Status: "online", PanelVersion: panelVersion, Guid: "versioned-node-guid",
 	}
 	seedNodeRow(t, database.GetDB(), node)
 	return node

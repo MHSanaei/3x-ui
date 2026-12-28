@@ -24,13 +24,13 @@ func IsInboundNotOnNode(err error) bool { return errors.Is(err, errRemoteInbound
 
 // loadInboundCatalog shares a refresh across callers. A lookup rechecks its cache
 // under the same lock used to register the flight.
-func (r *Remote) loadInboundCatalog(ctx context.Context, tag string) ([]RemoteInboundOption, error) {
+func (r *Remote) loadInboundCatalog(ctx context.Context, wanted *model.Inbound) ([]RemoteInboundOption, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	r.mu.Lock()
-	if tag != "" {
-		if _, ok := lookupRemoteTag(r.remoteIDByTag, tag, nodeInboundTagPrefix(r.node.Id)); ok {
+	if wanted != nil {
+		if _, ok := r.cachedInboundID(wanted.Tag, wanted.OriginNodeGuid); ok {
 			r.mu.Unlock()
 			return nil, nil
 		}
@@ -68,7 +68,7 @@ func (r *Remote) refreshInboundCatalog(ctx context.Context, flight *inboundCatal
 	defer flight.cancel()
 	defer close(flight.done)
 	for attempt := 0; ; attempt++ {
-		options, ids, err := r.fetchInboundCatalog(ctx)
+		options, held, err := r.fetchInboundCatalog(ctx)
 		r.mu.Lock()
 		if r.catalogFlight != flight {
 			r.mu.Unlock()
@@ -85,7 +85,7 @@ func (r *Remote) refreshInboundCatalog(ctx context.Context, flight *inboundCatal
 			err = errors.New("remote inbound catalog changed during refresh")
 		}
 		if err == nil {
-			r.installInboundCatalog(ids)
+			r.installInboundCatalog(held)
 			flight.options = options
 		}
 		flight.err = err
@@ -95,11 +95,11 @@ func (r *Remote) refreshInboundCatalog(ctx context.Context, flight *inboundCatal
 	}
 }
 
-func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundOption, ids map[string]int, err error) {
+func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundOption, held map[string]heldInbound, err error) {
 	// Fetching runs on the shared worker, outside each caller's panic boundary.
 	defer func() {
 		if cause := recover(); cause != nil {
-			list, ids, err = nil, nil, fmt.Errorf("fetch inbound catalog: panic: %v", cause)
+			list, held, err = nil, nil, fmt.Errorf("fetch inbound catalog: panic: %v", cause)
 		}
 	}()
 	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/catalog", nil)
@@ -135,6 +135,8 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundO
 					Listen:   ib.Listen,
 					Protocol: model.Protocol(ib.Protocol),
 					Port:     int(ib.Port),
+
+					OriginNodeGuid: ib.OriginNodeGuid,
 				}
 			}
 		}
@@ -147,46 +149,35 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundO
 			return nil, nil, fmt.Errorf("decode inbound list: %w", err)
 		}
 	}
-	ids = make(map[string]int, len(list))
+	held = make(map[string]heldInbound, len(list))
 	for _, ib := range list {
 		if ib.Id <= 0 || ib.Tag == "" {
 			return nil, nil, errors.New("decode inbound list: entry missing a valid ID or tag")
 		}
-		if _, exists := ids[ib.Tag]; exists {
+		if _, exists := held[ib.Tag]; exists {
 			return nil, nil, errors.New("decode inbound list: duplicate tag")
 		}
-		ids[ib.Tag] = ib.Id
+		held[ib.Tag] = heldInbound{id: ib.Id, origin: ib.OriginNodeGuid}
 	}
-	return list, ids, nil
+	return list, held, nil
 }
 
-// installInboundCatalog runs with mu held. Explicit node tags outrank inferred aliases.
-func (r *Remote) installInboundCatalog(ids map[string]int) {
-	prefix := nodeInboundTagPrefix(r.node.Id)
-	aliases := make(map[string]int, len(r.adoptedAliases))
-	for central, nodeTag := range r.adoptedAliases {
-		if _, exists := lookupRemoteTag(ids, central, prefix); exists {
-			continue
-		}
-		if id, ok := lookupRemoteTag(ids, nodeTag, prefix); ok {
-			aliases[central] = id
+// installInboundCatalog runs with mu held. A payload pushed to another inbound says nothing about this one.
+func (r *Remote) installInboundCatalog(held map[string]heldInbound) {
+	before := make(map[string]int, len(r.pushedFP))
+	for tag, pushed := range r.pushedFP {
+		if known, ok := r.cachedInboundID(tag, pushed.origin); ok {
+			before[tag] = known
 		}
 	}
-	for tag, id := range aliases {
-		ids[tag] = id
-	}
-	for tag := range r.pushedFP {
-		oldID, known := lookupRemoteTag(r.remoteIDByTag, tag, prefix)
-		nextID, present := lookupRemoteTag(ids, tag, prefix)
-		if !present || known && nextID != oldID {
+	r.heldByTag = held
+	for tag, pushed := range r.pushedFP {
+		now, present := r.cachedInboundID(tag, pushed.origin)
+		if id, known := before[tag]; !present || known && now != id {
 			delete(r.pushedFP, tag)
 		}
 	}
-	r.remoteIDByTag = ids
 }
-
-// InboundID is the id the node gave the inbound last listed or pushed under tag.
-func (r *Remote) InboundID(tag string) (int, bool) { return r.cacheGetTag(tag) }
 
 // FetchInbounds reads the node's inbounds whole, by id. Only the full list serves this to node tokens.
 func (r *Remote) FetchInbounds(ctx context.Context) (map[int]*model.Inbound, error) {

@@ -34,7 +34,7 @@ func TestReconcileInbound_SkipsUnchanged(t *testing.T) {
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 	ib := &model.Inbound{Tag: "in-1", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
 	// Pre-seed the tag→id cache so resolveRemoteID needs no network round-trip.
-	r.cacheSet(ib.Tag, 7)
+	r.noteHeld(ib.Tag, 7)
 
 	// First reconcile: node doesn't report it yet → must push and record the fp.
 	if pushed, err := r.ReconcileInbound(context.Background(), ib, false); err != nil || !pushed {
@@ -95,7 +95,7 @@ func TestDeleteClientInvalidatesOnlyInboundsStampedWithThatClient(t *testing.T) 
 			if pushed, err := r.ReconcileInbound(t.Context(), affected, true); err != nil || !pushed {
 				t.Fatalf("affected inbound: pushed=%v err=%v", pushed, err)
 			}
-			if id, err := r.resolveRemoteID(t.Context(), unaffected.Tag); err != nil || id != 2 {
+			if id, err := r.resolveRemoteID(t.Context(), unaffected); err != nil || id != 2 {
 				t.Fatalf("unaffected alias: id=%d err=%v", id, err)
 			}
 		})
@@ -189,7 +189,7 @@ func TestPerClientMutationsAloneDoNotSeedReconcileFingerprint(t *testing.T) {
 			counts.clientMutations.Store(0)
 			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 			ib := &model.Inbound{Tag: "in-" + tt.name, Protocol: model.VLESS, Port: 443, Settings: `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"a@x","subId":"s","enable":true}]}`}
-			r.cacheSet(ib.Tag, 7)
+			r.noteHeld(ib.Tag, 7)
 
 			if result, err := tt.run(r, ib); err != nil || result.DownstreamPending {
 				t.Fatalf("%s client mutation: result=%+v err=%v, want legacy ack with no pending flag", tt.name, result, err)
@@ -230,7 +230,7 @@ func TestAdvancePushedInboundEnablesReconcileSkip(t *testing.T) {
 			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 			prevIb := &model.Inbound{Tag: "in-adv-" + tt.name, Protocol: model.VLESS, Port: 443, Settings: prevByOp[tt.name]}
 			ib := &model.Inbound{Tag: prevIb.Tag, Protocol: model.VLESS, Port: 443, Settings: newByOp[tt.name]}
-			r.cacheSet(ib.Tag, 7)
+			r.noteHeld(ib.Tag, 7)
 			r.recordPushedInbound(prevIb)
 
 			if _, err := tt.run(r, ib); err != nil {
@@ -258,7 +258,7 @@ func TestAdvancePushedInboundRequiresMatchingPreviousFingerprint(t *testing.T) {
 	staleIb := &model.Inbound{Tag: "in-stale", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[{"email":"folded@x"}]}`}
 	prevIb := &model.Inbound{Tag: "in-stale", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
 	ib := &model.Inbound{Tag: "in-stale", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[{"email":"a@x"}]}`}
-	r.cacheSet(ib.Tag, 7)
+	r.noteHeld(ib.Tag, 7)
 	r.recordPushedInbound(staleIb)
 
 	if _, err := r.UpdateUser(context.Background(), ib, "a@x", model.Client{Email: "a@x"}); err != nil {
@@ -284,7 +284,7 @@ func TestAdoptedSerializationChainKeepsReconcileSkip(t *testing.T) {
 	pushForm := &model.Inbound{Tag: "in-adopt", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[{"email":"a@x"}]}`}
 	adoptedForm := &model.Inbound{Tag: "in-adopt", Protocol: model.VLESS, Port: 443, Settings: "{\n  \"clients\": [{\"email\": \"a@x\"}]\n}"}
 	edited := &model.Inbound{Tag: "in-adopt", Protocol: model.VLESS, Port: 443, Settings: "{\n  \"clients\": [{\"comment\": \"c\", \"email\": \"a@x\"}]\n}"}
-	r.cacheSet(pushForm.Tag, 7)
+	r.noteHeld(pushForm.Tag, 7)
 
 	r.recordPushedInbound(pushForm)
 	r.RecordAdoptedInbound(adoptedForm)
@@ -305,7 +305,7 @@ func TestDeleteUserNotFoundHandling(t *testing.T) {
 		srv, counts := newCountingNodeServer(t, `{"success":false,"msg":"client not found"}`)
 		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 		ib := &model.Inbound{Tag: "in-delete-missing", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
-		r.cacheSet(ib.Tag, 7)
+		r.noteHeld(ib.Tag, 7)
 
 		if _, err := r.DeleteUser(context.Background(), ib, "missing@x"); err != nil {
 			t.Fatalf("DeleteUser missing client: %v", err)
@@ -330,7 +330,7 @@ func TestDeleteUserNotFoundHandling(t *testing.T) {
 
 		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 		ib := &model.Inbound{Tag: "in-delete-404", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
-		r.cacheSet(ib.Tag, 7)
+		r.noteHeld(ib.Tag, 7)
 
 		_, err := r.DeleteUser(context.Background(), ib, "missing@x")
 		if err == nil || !strings.Contains(err.Error(), "HTTP 404") {
@@ -346,7 +346,7 @@ func TestDelInboundDropsReconcileFingerprint(t *testing.T) {
 
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 	ib := &model.Inbound{Tag: "in-del", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
-	r.cacheSet(ib.Tag, 7)
+	r.noteHeld(ib.Tag, 7)
 
 	if pushed, err := r.ReconcileInbound(context.Background(), ib, true); err != nil || !pushed {
 		t.Fatalf("initial reconcile: pushed=%v err=%v, want push", pushed, err)
@@ -354,7 +354,7 @@ func TestDelInboundDropsReconcileFingerprint(t *testing.T) {
 	if err := r.DelInbound(context.Background(), ib); err != nil {
 		t.Fatalf("DelInbound: %v", err)
 	}
-	r.cacheSet(ib.Tag, 7)
+	r.noteHeld(ib.Tag, 7)
 	if pushed, err := r.ReconcileInbound(context.Background(), ib, true); err != nil || !pushed {
 		t.Fatalf("reconcile after DelInbound: pushed=%v err=%v, want full push", pushed, err)
 	}
@@ -406,7 +406,7 @@ func TestReconcileInbound_RecreatesInboundTheNodeLost(t *testing.T) {
 
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 	ib := &model.Inbound{Tag: "n1-in-1", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
-	r.cacheSet("in-1", 7)
+	r.noteHeld("in-1", 7)
 
 	if pushed, err := r.ReconcileInbound(context.Background(), ib, false); err != nil || !pushed {
 		t.Fatalf("reconcile of a lost inbound: pushed=%v err=%v, want a re-create", pushed, err)

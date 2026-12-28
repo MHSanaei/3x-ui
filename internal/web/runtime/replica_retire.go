@@ -119,7 +119,7 @@ func (r *Remote) SupportsConditionalReplicaRetire(ctx context.Context, recheckLe
 	if err != nil || supported || !recheckLegacy {
 		return supported, err
 	}
-	if _, err := r.loadInboundCatalog(ctx, ""); err != nil {
+	if _, err := r.loadInboundCatalog(ctx, nil); err != nil {
 		return false, err
 	}
 	return r.nodeSupports(ctx, wirecodec.CapConditionalReplicaRetire)

@@ -1248,15 +1248,16 @@ func (x *InboundList) GetItems() []*Inbound {
 }
 
 type RemoteInboundOption struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	Tag           string                 `protobuf:"bytes,2,opt,name=tag,proto3" json:"tag,omitempty"`
-	Remark        string                 `protobuf:"bytes,3,opt,name=remark,proto3" json:"remark,omitempty"`
-	Listen        string                 `protobuf:"bytes,4,opt,name=listen,proto3" json:"listen,omitempty"`
-	Protocol      string                 `protobuf:"bytes,5,opt,name=protocol,proto3" json:"protocol,omitempty"`
-	Port          int32                  `protobuf:"varint,6,opt,name=port,proto3" json:"port,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Tag            string                 `protobuf:"bytes,2,opt,name=tag,proto3" json:"tag,omitempty"`
+	Remark         string                 `protobuf:"bytes,3,opt,name=remark,proto3" json:"remark,omitempty"`
+	Listen         string                 `protobuf:"bytes,4,opt,name=listen,proto3" json:"listen,omitempty"`
+	Protocol       string                 `protobuf:"bytes,5,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Port           int32                  `protobuf:"varint,6,opt,name=port,proto3" json:"port,omitempty"`
+	OriginNodeGuid string                 `protobuf:"bytes,7,opt,name=origin_node_guid,json=originNodeGuid,proto3" json:"origin_node_guid,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RemoteInboundOption) Reset() {
@@ -1329,6 +1330,13 @@ func (x *RemoteInboundOption) GetPort() int32 {
 		return x.Port
 	}
 	return 0
+}
+
+func (x *RemoteInboundOption) GetOriginNodeGuid() string {
+	if x != nil {
+		return x.OriginNodeGuid
+	}
+	return ""
 }
 
 type RemoteInboundOptionList struct {
@@ -6362,14 +6370,15 @@ const file_node_wire_proto_rawDesc = "" +
 	"\b_node_idB\x12\n" +
 	"\x10_fallback_parent\"A\n" +
 	"\vInboundList\x122\n" +
-	"\x05items\x18\x01 \x03(\v2\x1c.wirecodec.nodepb.v1.InboundR\x05items\"\x97\x01\n" +
+	"\x05items\x18\x01 \x03(\v2\x1c.wirecodec.nodepb.v1.InboundR\x05items\"\xc1\x01\n" +
 	"\x13RemoteInboundOption\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x10\n" +
 	"\x03tag\x18\x02 \x01(\tR\x03tag\x12\x16\n" +
 	"\x06remark\x18\x03 \x01(\tR\x06remark\x12\x16\n" +
 	"\x06listen\x18\x04 \x01(\tR\x06listen\x12\x1a\n" +
 	"\bprotocol\x18\x05 \x01(\tR\bprotocol\x12\x12\n" +
-	"\x04port\x18\x06 \x01(\x05R\x04port\"Y\n" +
+	"\x04port\x18\x06 \x01(\x05R\x04port\x12(\n" +
+	"\x10origin_node_guid\x18\a \x01(\tR\x0eoriginNodeGuid\"Y\n" +
 	"\x17RemoteInboundOptionList\x12>\n" +
 	"\x05items\x18\x01 \x03(\v2(.wirecodec.nodepb.v1.RemoteInboundOptionR\x05items\"M\n" +
 	"\x16NodeSnapshotAttachment\x12\x1d\n" +

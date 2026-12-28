@@ -22,7 +22,7 @@ func TestAdoptInboundAliasPushesRowEditedAfterLastDelivery(t *testing.T) {
 		Settings:        `{"clients":[{"email":"new@x"}]}`,
 		NodeDeliveredFp: wireFingerprint(wireInbound(delivered, r.node.Id)),
 	}
-	r.cacheSet(edited.Tag, 7)
+	r.noteHeld(edited.Tag, 7)
 
 	r.AdoptInboundAlias(edited, RemoteInboundOption{Tag: "deployed-under-old-tag", Id: 7})
 	if pushed, err := r.ReconcileInbound(context.Background(), edited, true); err != nil || !pushed {
@@ -49,7 +49,7 @@ func TestAdoptInboundAliasStampsRowMatchingLastDelivery(t *testing.T) {
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 	ib := &model.Inbound{Id: 4, Tag: "in-7762-keep", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
 	ib.NodeDeliveredFp = wireFingerprint(wireInbound(ib, r.node.Id))
-	r.cacheSet(ib.Tag, 7)
+	r.noteHeld(ib.Tag, 7)
 
 	r.AdoptInboundAlias(ib, RemoteInboundOption{Tag: "deployed-under-old-tag", Id: 7})
 	if pushed, err := r.ReconcileInbound(context.Background(), ib, true); err != nil || pushed {
@@ -67,7 +67,7 @@ func TestAdoptInboundAliasKeepsStampWithoutDeliveredFingerprint(t *testing.T) {
 
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 	ib := &model.Inbound{Id: 5, Tag: "in-7762-unknown", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
-	r.cacheSet(ib.Tag, 7)
+	r.noteHeld(ib.Tag, 7)
 
 	r.AdoptInboundAlias(ib, RemoteInboundOption{Tag: "deployed-under-old-tag", Id: 7})
 	if pushed, err := r.ReconcileInbound(context.Background(), ib, true); err != nil || pushed {
@@ -92,11 +92,11 @@ func TestAdoptInboundAliasStillRoutesEstablishedAlias(t *testing.T) {
 		Settings:        `{"clients":[{"email":"later@x"}]}`,
 		NodeDeliveredFp: wireFingerprint(wireInbound(delivered, r.node.Id)),
 	}
-	r.cacheSet(edited.Tag, 7)
+	r.noteHeld(edited.Tag, 7)
 
 	r.AdoptInboundAlias(edited, RemoteInboundOption{Tag: "deployed-under-old-tag", Id: 7})
 	r.AdoptInboundAlias(edited, RemoteInboundOption{Tag: "deployed-under-old-tag", Id: 7})
-	if id, err := r.resolveRemoteID(context.Background(), edited.Tag); err != nil || id != 7 {
+	if id, err := r.resolveRemoteID(context.Background(), edited); err != nil || id != 7 {
 		t.Fatalf("established alias routes to id=%d err=%v, want 7", id, err)
 	}
 	if pushed, err := r.ReconcileInbound(context.Background(), edited, true); err != nil || !pushed {

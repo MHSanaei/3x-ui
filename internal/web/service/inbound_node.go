@@ -258,6 +258,11 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			continue
 		}
 		match := matches[ib.Id]
+		if match.at == nil && match.err == nil && n.ServerBelow(ib.OriginNodeGuid) != "" {
+			// Only the server below can bring it back; made here it would run on the node itself.
+			logger.Infof("inbound %q is gone from the server below node %s that ran it", ib.Tag, n.Name)
+			continue
+		}
 		if err := match.refusal(owed, outcome, nil); err != nil {
 			fail(ib, "reconcile", err)
 			continue
@@ -280,12 +285,16 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			saveCursor(ib.Id)
 			return errors.Join(append(errs, err)...)
 		}
+		holds := func(at *runtime.RemoteInboundOption) bool {
+			id, known := rt.InboundID(ib)
+			return known && id == at.Id
+		}
 		var pushed bool
 		switch {
-		case match.at == nil || view.links.sameTag(match.at.Tag, ib.Tag):
+		case match.at == nil || view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at):
 			// An unchanged push can be skipped only when the node still holds the inbound.
 			pushed, err = rt.ReconcileInbound(pushCtx, runtimeIb, match.at != nil)
-		case view.links.renaming(ib) || !ib.KnownToNode():
+		case view.links.renaming(ib) || !ib.KnownToNode() || view.links.sameTag(match.at.Tag, ib.Tag):
 			pushed, err = rt.RenameInbound(pushCtx, runtimeIb, *match.at)
 		default:
 			rt.AdoptInboundAlias(runtimeIb, *match.at)
@@ -341,7 +350,7 @@ func (s *InboundService) recordNodeDelivery(ctx context.Context, rt *runtime.Rem
 	at *runtime.RemoteInboundOption, pushed bool, dbGen uint64,
 ) error {
 	link := model.NodeInboundLink{InboundId: ib.Id, NodeId: *ib.NodeID, Tag: ib.Tag}
-	if id, known := rt.InboundID(ib.Tag); known {
+	if id, known := rt.InboundID(ib); known {
 		link.RemoteId = id
 	} else if at != nil {
 		link.RemoteId = at.Id
@@ -907,33 +916,16 @@ func (s *InboundService) SnapshotHasUnadoptedInbounds(nodeID int, snap *runtime.
 	if snap == nil || len(snap.Inbounds) == 0 {
 		return false, nil
 	}
-	var tags []string
-	if err := database.GetDB().Model(model.Inbound{}).
-		Where("node_id = ?", nodeID).
-		Pluck("tag", &tags).Error; err != nil {
+	var central []model.Inbound
+	if err := database.GetDB().Select("id", "tag", "origin_node_guid").Where("node_id = ?", nodeID).Find(&central).Error; err != nil {
 		return false, err
 	}
-	prefix := nodeTagPrefix(&nodeID)
-	known := make(map[string]struct{}, len(tags)*2)
-	for _, tag := range tags {
-		known[tag] = struct{}{}
-		if prefix != "" {
-			if stripped, found := strings.CutPrefix(tag, prefix); found {
-				known[stripped] = struct{}{}
-			} else {
-				known[prefix+tag] = struct{}{}
-			}
-		}
+	links, err := loadNodeInboundLinks(database.GetDB(), nodeID)
+	if err != nil {
+		return false, err
 	}
-	for _, ib := range snap.Inbounds {
-		if ib == nil {
-			continue
-		}
-		if _, ok := known[ib.Tag]; !ok {
-			return true, nil
-		}
-	}
-	return false, nil
+	known := links.pair(central, snap.Inbounds)
+	return slices.ContainsFunc(snap.Inbounds, func(ib *model.Inbound) bool { return ib != nil && known[ib.Tag] == nil }), nil
 }
 
 // SetRemoteTraffic merges a node snapshot. justPushed marks the tick whose
@@ -1382,10 +1374,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 
-	// Index under the tag the node has for each inbound and its prefix-flipped form so a snap
-	// matches whether the n<id>- prefix lives on the node side, the central side, or neither.
 	prefix := nodeTagPrefix(&nodeID)
-	links := nodeInboundLinks{prefix: prefix}
+	links := nodeInboundLinks{node: model.Node{Id: nodeID, Guid: nodeRow.Guid}, prefix: prefix}
 	var owedDeletes []model.NodePendingInboundDelete
 	if !skipStructure {
 		if links, err = loadNodeInboundLinks(readDB, nodeID); err != nil {
@@ -1395,7 +1385,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			return false, err
 		}
 	}
-	tagToCentral := links.index(central)
+	tagToCentral := links.pair(central, snap.Inbounds)
 
 	var centralClientStats []xray.ClientTraffic
 	if len(fences.inbounds) > 0 {
@@ -1677,19 +1667,13 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		var reportedLinks []model.NodeInboundLink
 		snapTags := make(map[string]struct{}, len(snap.Inbounds))
 		for _, snapIb := range snap.Inbounds {
-			if snapIb == nil {
-				continue
+			if snapIb != nil {
+				snapTags[snapIb.Tag] = struct{}{}
 			}
-			snapTags[snapIb.Tag] = struct{}{}
-			// Record the prefix-flipped form too so the orphan sweep below keeps a
-			// central inbound whether its tag carries the n<id>- prefix or not.
-			if prefix != "" {
-				if stripped, found := strings.CutPrefix(snapIb.Tag, prefix); found {
-					snapTags[stripped] = struct{}{}
-				} else {
-					snapTags[prefix+snapIb.Tag] = struct{}{}
-				}
-			}
+		}
+		paired := make(map[int]struct{}, len(tagToCentral))
+		for _, c := range tagToCentral {
+			paired[c.Id] = struct{}{}
 		}
 		for snapIdx, snapIb := range snap.Inbounds {
 			if snapIb == nil {
@@ -1703,7 +1687,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			// The tag of a row the node has not taken may name another inbound there: one of this panel that was
 			// moved onto the tag on the node, or one of the node's own.
 			if ok && !c.KnownToNode() && !sameNodeInbound(c, snapIb) {
-				if links.linkedOnNode(central, snapTags, snapIb) != nil {
+				if links.linkedOnNode(central, paired, snapIb) != nil {
 					ok = false
 				} else if dirty || !c.Enable || fences.protectsInbound(c) {
 					conflictingTags = append(conflictingTags, snapIb.Tag)
@@ -1712,21 +1696,21 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 			}
 			if !ok {
-				if c = links.linkedOnNode(central, snapTags, snapIb); c != nil {
+				if c = links.linkedOnNode(central, paired, snapIb); c != nil {
 					ok = true
 					tagToCentral[snapIb.Tag] = c
-					if !dirty && !links.renaming(c) && !fences.protectsInbound(c) && listenerOf(c) != listenerOf(snapIb) {
-						before, err := followNodeRename(tx, nodeID, c, snapIb.Tag)
-						if err != nil {
-							return false, err
-						}
-						if before != "" {
-							renamedTags[before] = c.Tag
-							structuralChange = true
-							sampledNode = withInboundTag(sampledNode, c.Tag)
-						}
-					}
-					snapTags[c.Tag] = struct{}{}
+					paired[c.Id] = struct{}{}
+				}
+			}
+			if ok && !dirty && !links.renaming(c) && !fences.protectsInbound(c) && links.misnames(c, snapIb, snapTags) {
+				before, err := followNodeRename(tx, nodeID, c, snapIb.Tag)
+				if err != nil {
+					return false, err
+				}
+				if before != "" {
+					renamedTags[before] = c.Tag
+					structuralChange = true
+					sampledNode = withInboundTag(sampledNode, c.Tag)
 				}
 			}
 			if !ok {
@@ -1739,6 +1723,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					if candidateOrigin == "" {
 						candidateOrigin = selfKey
 					}
+					if _, elsewhere := paired[candidate.Id]; elsewhere {
+						continue
+					}
 					if candidateOrigin == origin && listenerOf(candidate) == listenerOf(snapIb) && !links.renaming(candidate) &&
 						(candidate.KnownToNode() || !dirty && candidate.Enable && !fences.protectsInbound(candidate) || sharesInboundIdentity(candidate, snapIb)) {
 						compatible = append(compatible, candidate)
@@ -1748,7 +1735,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				case 1:
 					c, ok = compatible[0], true
 					tagToCentral[snapIb.Tag] = c
-					snapTags[c.Tag] = struct{}{}
+					paired[c.Id] = struct{}{}
 				case 0:
 					// A genuinely new inbound follows the normal adoption path.
 				default:
@@ -1780,17 +1767,17 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					continue
 				}
 				// The node will need this tag for an inbound of the panel that still has another one there.
-				if slices.ContainsFunc(central, func(c model.Inbound) bool { return links.sameTag(c.Tag, snapIb.Tag) }) {
+				if slices.ContainsFunc(central, func(c model.Inbound) bool { return strings.TrimPrefix(c.Tag, prefix) == snapIb.Tag }) {
 					conflictingTags = append(conflictingTags, snapIb.Tag)
 					snap.Inbounds[snapIdx] = nil
 					continue
 				}
-				// Try snap.Tag first; on collision fall back to the n<id>-
-				// prefixed form so local+node can both own the same port.
+				// The n<id>- form lets this panel and the node both own a port. A tag that starts like it
+				// always gets it, or a push would strip what belongs to the node's tag.
 				pickFreeTag := func() (string, error) {
-					candidates := []string{snapIb.Tag}
-					if prefix != "" && !strings.HasPrefix(snapIb.Tag, prefix) {
-						candidates = append(candidates, prefix+snapIb.Tag)
+					candidates := []string{snapIb.Tag, prefix + snapIb.Tag}
+					if strings.HasPrefix(snapIb.Tag, prefix) {
+						candidates = candidates[1:]
 					}
 					for _, t := range candidates {
 						var owner model.Inbound
@@ -1854,9 +1841,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					continue
 				}
 				tagToCentral[snapIb.Tag] = &newIb
-				if newIb.Tag != snapIb.Tag {
-					tagToCentral[newIb.Tag] = &newIb
-				}
 				rows, skipped := adoptedHostRows(hostGroups, snapIb.Id, newIb.Id, hostRowBudget)
 				hostGroupsSkipped += skipped
 				if len(rows) > 0 {
@@ -1957,7 +1941,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				// still sweeps, because the node keeps reporting its other inbounds.
 				continue
 			}
-			if _, kept := snapTags[c.Tag]; kept {
+			if _, kept := paired[c.Id]; kept {
 				continue
 			}
 			if unmanagedTag(c.Tag) {
@@ -2045,7 +2029,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if err := noteClientsLeftByNode(tx, left, nodeID); err != nil {
 				return false, err
 			}
-			delete(tagToCentral, c.Tag)
 			sweptTags = append(sweptTags, c.Tag)
 			structuralChange = true
 		}
@@ -2987,7 +2970,7 @@ func (s *InboundService) panelGuid() string {
 // master-local, so this only composes for direct nodes — exactly the pre-#4983
 // flat-topology case where an old-build node appears.
 func synthNodeGuid(nodeID int) string {
-	return fmt.Sprintf("node:%d", nodeID)
+	return model.SyntheticNodeGuid(nodeID)
 }
 
 // mergeEmails returns the deduped union of two email slices.
