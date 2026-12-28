@@ -155,7 +155,7 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 	if err := rt.PlaceInbound(ctx, aside, &moved, at); err != nil {
 		return fmt.Errorf("set inbound %d aside: %w", step.ib.Id, err)
 	}
-	link := model.NodeInboundLink{InboundId: step.ib.Id, NodeId: view.node.Id, RemoteId: at.Id, Tag: moved.Tag}
+	link := model.NodeInboundLink{InboundId: step.ib.Id, NodeId: view.node.Id, RemoteId: at.Id, RemoteTag: moved.Tag, Tag: moved.Tag}
 	if err := persistInboundLink(ctx, deliveredFingerprintGuard{
 		inboundID: step.ib.Id, nodeID: view.node.Id, generation: dbGen, remote: rt, links: view.links, link: &link,
 	}); err != nil {

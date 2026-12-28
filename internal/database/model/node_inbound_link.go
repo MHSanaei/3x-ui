@@ -5,8 +5,9 @@ package model
 type NodeInboundLink struct {
 	InboundId int `gorm:"primaryKey;autoIncrement:false"`
 	NodeId    int `gorm:"not null;index"`
-	// RemoteId is 0 while the node has not told it.
-	RemoteId int `gorm:"not null"`
+	// RemoteId is 0 while the node has not told it. RemoteTag is what the node itself calls the copy.
+	RemoteId  int    `gorm:"not null"`
+	RemoteTag string `gorm:"not null;default:''"`
 	// Tag is the panel's tag the copy last took. An inbound that has another tag now is still to be renamed there.
 	Tag string `gorm:"not null;default:''"`
 }

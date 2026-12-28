@@ -196,6 +196,15 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 	// The node has a node of its own, whose inbounds it lists as well.
 	below := identityInbound("n7-in-443-tcp", 443, "below", heldUUID, 50)
 	below.NodeID, below.OriginNodeGuid = new(7), "below-guid"
+	// The node's admin moves a to another port and puts an inbound of their own on the old one.
+	nodeMoves := func(n *syncedNode) {
+		n.remote.change(1, func(ib *model.Inbound) { ib.Port, ib.Tag = 445, "in-445-tcp" })
+		n.remote.mu.Lock()
+		defer n.remote.mu.Unlock()
+		private := identityInbound("in-443-tcp", 443, "private", privateUUID, 3)
+		private.Id = n.remote.nextID
+		n.remote.rows[private.Id], n.remote.nextID = &private, private.Id+1
+	}
 	selected := []string{"in-443-tcp"}
 	const untouched = "1:in-443-tcp:443:a:700 2:in-444-tcp:444:private:5"
 	for _, tc := range []struct {
@@ -474,6 +483,38 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.sequence = 25
 			},
 			wantNode: "1:in-444-tcp:444:a:700 2:in-443-tcp:443:b:5", wantPanel: "444:a:700 443:b:5",
+		},
+		{
+			name: "an edit waits while the node moves the inbound and uses its tag itself", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				n.setStatus("offline")
+				n.edit("a", func(ib *model.Inbound) { ib.StreamSettings = `{"network":"grpc"}` })
+				nodeMoves(n)
+				n.setStatus("online")
+			},
+			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "443:a:700 444:b:5", wantDirty: true,
+		},
+		{
+			name: "the node moves an inbound and uses its tag itself", rows: []model.Inbound{a, b}, steps: nodeMoves,
+			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "445:a:700 444:b:5 443:private:3",
+		},
+		{
+			name: "an edit waits while the node goes back to a backup from before the inbound took another's port", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				n.movePort("a", 555)
+				n.sync()
+				n.movePort("b", 443)
+				n.sequence = 20
+				n.sync()
+				n.setStatus("offline")
+				n.edit("b", func(ib *model.Inbound) { ib.StreamSettings = `{"network":"grpc"}` })
+				n.remote.restore(11, a, b)
+				n.sequence = 11
+				n.setStatus("online")
+				n.sync()
+				n.sequence = 25
+			},
+			wantNode: "1:in-555-tcp:555:a:700 2:in-443-tcp:443:b:5", wantPanel: "555:a:700 443:b:5",
 		},
 		{
 			name: "the node goes back to a backup from before a port edit and a deletion", rows: []model.Inbound{a, b},

@@ -387,6 +387,27 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatal("the node kept a second inbound under the old tag")
 					}
 				}},
+				{"ReconcileAlias changes the inbound it is given, not the one that has the tag", []string{"ReconcileAlias"}, func() error {
+					row, ok := nodeRow(t, contractTag)
+					if !ok {
+						return fmt.Errorf("inbound %q is missing", contractTag)
+					}
+					ib := masterInbound("aliased", false, "c0", "c1", "c2")
+					ib.Tag, ib.NodeDeliveredFp = "another-name", "an older config"
+					pushed, err := master.ReconcileAlias(ctx, ib, runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag})
+					if err != nil || !pushed {
+						return fmt.Errorf("alias pushed=%t: %w", pushed, err)
+					}
+					if held, _ := nodeRow(t, ib.Tag); held.Id != row.Id || held.Remark != "aliased" {
+						return fmt.Errorf("node inbound %d is %q, want %d changed", held.Id, held.Remark, row.Id)
+					}
+					_, err = master.RenameInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), runtime.RemoteInboundOption{Id: row.Id, Tag: ib.Tag})
+					return err
+				}, func(t *testing.T) {
+					if ib, _ := nodeRow(t, contractTag); ib.Remark != "updated" {
+						t.Fatalf("node remark=%q, want updated", ib.Remark)
+					}
+				}},
 				{"PlaceInbound sets the node's inbound aside until its own place is free", []string{"PlaceInbound"}, func() error {
 					row, ok := nodeRow(t, contractTag)
 					if !ok {

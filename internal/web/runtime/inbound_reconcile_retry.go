@@ -28,22 +28,30 @@ type inboundReconcileRetry struct {
 }
 
 func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, existsOnNode bool, now func() time.Time) (bool, error) {
-	return r.reconcileInboundFrom(ctx, ib, ib, existsOnNode, nil, now)
+	return r.reconcileInboundFrom(ctx, ib, ib, existsOnNode, nil, false, now)
 }
 
 // RenameInbound pushes ib over the node's inbound that still carries an older tag of it.
 func (r *Remote) RenameInbound(ctx context.Context, ib *model.Inbound, held RemoteInboundOption) (bool, error) {
-	return r.reconcileInboundFrom(ctx, ib, ib, true, &held, time.Now)
+	return r.reconcileInboundFrom(ctx, ib, ib, true, &held, false, time.Now)
+}
+
+// ReconcileAlias pushes ib over held, the node's copy of it under a name of its own. Its tag on the node can
+// be that of another inbound meanwhile, so it is not looked up by it.
+func (r *Remote) ReconcileAlias(ctx context.Context, ib *model.Inbound, held RemoteInboundOption) (bool, error) {
+	r.AdoptInboundAlias(ib, held)
+	return r.reconcileInboundFrom(ctx, ib, ib, true, &held, true, time.Now)
 }
 
 // PlaceInbound pushes placed, ib with another tag or listener than its own, over the node's copy of ib. It
 // is one step on ib's way to its own place, so a refusal delays ib's next push like one of ib itself.
 func (r *Remote) PlaceInbound(ctx context.Context, ib, placed *model.Inbound, held RemoteInboundOption) error {
-	_, err := r.reconcileInboundFrom(ctx, ib, placed, true, &held, time.Now)
+	_, err := r.reconcileInboundFrom(ctx, ib, placed, true, &held, false, time.Now)
 	return err
 }
 
-func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbound, existsOnNode bool, renamed *RemoteInboundOption, now func() time.Time) (bool, error) {
+// reconcileInboundFrom sends ib as sent to held, or to where its tag leads. An alias keeps its other tag.
+func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbound, existsOnNode bool, held *RemoteInboundOption, alias bool, now func() time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -62,7 +70,7 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 	if sent != ib {
 		sentFp = wireFingerprint(wireInbound(sent, r.node.Id))
 	}
-	keepsTag := renamed == nil || stripNodeInboundTagPrefix(r.node.Id, renamed.Tag) == stripNodeInboundTagPrefix(r.node.Id, sent.Tag)
+	keepsTag := held == nil || alias || stripNodeInboundTagPrefix(r.node.Id, held.Tag) == stripNodeInboundTagPrefix(r.node.Id, sent.Tag)
 	if keepsTag && existsOnNode && pushed && previous.fingerprint == sentFp && previous.inboundID == ib.Id {
 		return false, nil
 	}
@@ -73,8 +81,8 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 	requestCtx := context.WithValue(ctx, inboundReconcileAttemptKey{}, &attempted)
 	var err error
 	switch {
-	case renamed != nil:
-		err = r.updateInboundAt(requestCtx, renamed.Id, renamed.Tag, sent)
+	case held != nil:
+		err = r.updateInboundAt(requestCtx, held.Id, held.Tag, sent)
 	case existsOnNode:
 		err = r.UpdateInbound(requestCtx, sent, sent)
 	default:

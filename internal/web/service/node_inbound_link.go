@@ -14,6 +14,7 @@ import (
 
 // nodeInboundLinks are the links of one node's inbounds, by the id of either side.
 type nodeInboundLinks struct {
+	db        *gorm.DB
 	node      model.Node
 	prefix    string
 	byInbound map[int]model.NodeInboundLink
@@ -26,6 +27,7 @@ func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
 		return nodeInboundLinks{}, err
 	}
 	links := nodeInboundLinks{
+		db:        db,
 		node:      model.Node{Id: nodeID},
 		prefix:    nodeTagPrefix(&nodeID),
 		byInbound: make(map[int]model.NodeInboundLink, len(rows)),
@@ -63,17 +65,36 @@ func (l nodeInboundLinks) elsewhere(ib *model.Inbound, origin string) bool {
 	return origin != "" && !possible
 }
 
+// names reports that the node still lists the copy of link's inbound as it did: whatever changed about it,
+// the server it runs on included, it is the same one.
+func names(link model.NodeInboundLink, id int, tag string) bool {
+	return link.RemoteId > 0 && link.RemoteId == id && link.RemoteTag == tag
+}
+
 // vouches reports that the node's inbound under ib's linked id is still its copy. The id alone is no
 // proof: a node that went back to a backup gives the same ids out again.
 func (l nodeInboundLinks) vouches(ib *model.Inbound, remote nodeInboundRef) bool {
 	link, ok := l.byInbound[ib.Id]
+	if ok && names(link, remote.id, remote.tag) {
+		return true
+	}
 	return ok && link.RemoteId > 0 && link.RemoteId == remote.id && !l.elsewhere(ib, remote.origin) &&
 		(l.sameTag(remote.tag, link.Tag) || l.sameTag(remote.tag, ib.Tag) || remote.tag == asideTag(remote.id) ||
 			remote.nodeMoveListener == listenerOf(ib))
 }
 
-// pair finds the panel's inbound behind each one a snapshot reports, by its tag there and its server. Every
-// inbound is paired once: n<id>-x is pushed as x, so only what is left is matched the way older builds did.
+// moved reports that the node gave the copy of ib another tag. The old one may be an inbound of its own now.
+func (l nodeInboundLinks) moved(ib, reported *model.Inbound) bool {
+	if l.elsewhere(ib, reported.OriginNodeGuid) || reported.Settings == "" {
+		return false
+	}
+	var whole model.Inbound
+	err := l.db.Select("protocol", "settings", "stream_settings").Where("id = ?", ib.Id).Take(&whole).Error
+	return err == nil && sharesInboundIdentity(&whole, reported)
+}
+
+// pair finds the panel's inbound behind each one a snapshot reports: by its id there, then by its tag there
+// and its server. n<id>-x is pushed as x, so only what is left is matched the way older builds did.
 func (l nodeInboundLinks) pair(central []model.Inbound, reported []*model.Inbound) map[string]*model.Inbound {
 	byTag := make(map[string][]*model.Inbound, len(central))
 	for i := range central {
@@ -82,6 +103,19 @@ func (l nodeInboundLinks) pair(central []model.Inbound, reported []*model.Inboun
 	}
 	pairs := make(map[string]*model.Inbound, len(reported))
 	taken := make(map[int]struct{}, len(reported))
+	byID := make(map[int]*model.Inbound, len(central))
+	for i := range central {
+		byID[central[i].Id] = &central[i]
+	}
+	for _, ib := range reported {
+		if ib == nil {
+			continue
+		}
+		link, linked := l.byRemote[ib.Id]
+		if c := byID[link.InboundId]; linked && c != nil && (names(link, ib.Id, ib.Tag) || l.moved(c, ib)) {
+			pairs[ib.Tag], taken[c.Id] = c, struct{}{}
+		}
+	}
 	for _, panelTag := range []func(tag, bare string) string{
 		func(tag, bare string) string {
 			if tag != bare {
@@ -154,8 +188,8 @@ func saveNodeInboundLinks(tx *gorm.DB, nodeID int, known nodeInboundLinks, repor
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "inbound_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"node_id", "remote_id", "tag"}),
-	}).CreateInBatches(changed, sqliteMaxVars/4).Error
+		DoUpdates: clause.AssignmentColumns([]string{"node_id", "remote_id", "remote_tag", "tag"}),
+	}).CreateInBatches(changed, sqliteMaxVars/5).Error
 }
 
 // keepNodeInboundTagTx notes the tag an edit is about to take from ib, unless an older one is still

@@ -297,9 +297,8 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		case view.links.renaming(ib) || !ib.KnownToNode() || view.links.sameTag(match.at.Tag, ib.Tag):
 			pushed, err = rt.RenameInbound(pushCtx, runtimeIb, *match.at)
 		default:
-			rt.AdoptInboundAlias(runtimeIb, *match.at)
 			logger.Debugf("inbound %q on node %s is %q here", match.at.Tag, n.Name, ib.Tag)
-			pushed, err = rt.ReconcileInbound(pushCtx, runtimeIb, true)
+			pushed, err = rt.ReconcileAlias(pushCtx, runtimeIb, *match.at)
 		}
 		if err != nil {
 			fail(ib, "reconcile", err)
@@ -349,7 +348,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 func (s *InboundService) recordNodeDelivery(ctx context.Context, rt *runtime.Remote, links nodeInboundLinks, ib *model.Inbound,
 	at *runtime.RemoteInboundOption, pushed bool, dbGen uint64,
 ) error {
-	link := model.NodeInboundLink{InboundId: ib.Id, NodeId: *ib.NodeID, Tag: ib.Tag}
+	link := model.NodeInboundLink{InboundId: ib.Id, NodeId: *ib.NodeID, RemoteTag: strings.TrimPrefix(ib.Tag, links.prefix), Tag: ib.Tag}
 	if id, known := rt.InboundID(ib); known {
 		link.RemoteId = id
 	} else if at != nil {
@@ -1749,7 +1748,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 				mergedCentral[c.Id] = struct{}{}
 				if !dirty && !fences.protectsInbound(c) {
-					reportedLinks = append(reportedLinks, model.NodeInboundLink{InboundId: c.Id, NodeId: nodeID, RemoteId: snapIb.Id, Tag: c.Tag})
+					reportedLinks = append(reportedLinks, model.NodeInboundLink{InboundId: c.Id, NodeId: nodeID, RemoteId: snapIb.Id, RemoteTag: snapIb.Tag, Tag: c.Tag})
 				}
 			}
 			if reason := oversizeNodeInbound(snapIb); reason != "" {
@@ -1856,7 +1855,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				newInboundIDs[newIb.Id] = struct{}{}
 				pendingAdopts[newIb.Id] = pendingAdopt{wireSettings: snapIb.Settings}
 				mergedCentral[newIb.Id] = struct{}{}
-				reportedLinks = append(reportedLinks, model.NodeInboundLink{InboundId: newIb.Id, NodeId: nodeID, RemoteId: snapIb.Id, Tag: newIb.Tag})
+				reportedLinks = append(reportedLinks, model.NodeInboundLink{InboundId: newIb.Id, NodeId: nodeID, RemoteId: snapIb.Id, RemoteTag: snapIb.Tag, Tag: newIb.Tag})
 				structuralChange = true
 				continue
 			}
