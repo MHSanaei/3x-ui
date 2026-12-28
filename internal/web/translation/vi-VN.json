@@ -1308,7 +1308,7 @@
       "restartPanel": "Khởi động lại bảng điều khiển",
       "restartConfirmTitle": "Khởi động lại {name}?",
       "restartXrayContent": "Các kết nối Xray đang hoạt động trên nút này sẽ bị ngắt.",
-      "restartPanelContent": "Bảng điều khiển và dịch vụ đăng ký của nút sẽ khởi động lại và có thể tạm thời không khả dụng. Yêu cầu mã API node-admin hoặc admin trên nút.",
+      "restartPanelContent": "Bảng điều khiển và dịch vụ đăng ký của nút sẽ khởi động lại và có thể tạm thời không khả dụng. Yêu cầu mã API node-admin hoặc admin trên nút. Với mTLS, chỉ token node-admin dùng được.",
       "addNode": "Thêm nút",
       "editNode": "Sửa node",
       "onlineOnNode": "{synced} trực tuyến trên các inbound đã nhập vào bảng điều khiển này, tổng cộng {total} trực tuyến trên nút",
@@ -1442,7 +1442,7 @@
         "tooMany": "Tối đa 200 quy tắc.",
         "saved": "Đã lưu định tuyến dùng chung",
         "unsupported": "Panel của nút này quá cũ. Hãy cập nhật.",
-        "forbidden": "Token API của nút không được quản lý định tuyến. Hãy dùng token Quản trị viên hoặc Quản trị node.",
+        "forbidden": "Token API của nút không được quản lý định tuyến. Hãy dùng token Quản trị viên hoặc Quản trị node. Với mTLS, chỉ token Quản trị node dùng được.",
         "refused": "Định tuyến bị từ chối",
         "state": {
           "synced": "Đã đồng bộ",

@@ -1308,7 +1308,7 @@
       "restartPanel": "Reiniciar panel",
       "restartConfirmTitle": "¿Reiniciar {name}?",
       "restartXrayContent": "Se interrumpirán las conexiones Xray activas de este nodo.",
-      "restartPanelContent": "El panel y los servicios de suscripción del nodo se reiniciarán y podrían dejar de estar disponibles temporalmente. Requiere un token API node-admin o admin en el nodo.",
+      "restartPanelContent": "El panel y los servicios de suscripción del nodo se reiniciarán y podrían dejar de estar disponibles temporalmente. Requiere un token API node-admin o admin en el nodo. Con mTLS solo sirve un token node-admin.",
       "addNode": "Agregar nodo",
       "editNode": "Editar nodo",
       "onlineOnNode": "{synced} en línea en los inbounds importados a este panel, {total} en línea en total en el nodo",
@@ -1442,7 +1442,7 @@
         "tooMany": "Como máximo 200 reglas.",
         "saved": "Enrutamiento compartido guardado",
         "unsupported": "El panel de este nodo es demasiado antiguo. Actualízalo.",
-        "forbidden": "El token de API del nodo no puede gestionar el enrutamiento. Usa un token de Administrador o Administrador de nodo.",
+        "forbidden": "El token de API del nodo no puede gestionar el enrutamiento. Usa un token de Administrador o Administrador de nodo. Con mTLS solo sirve un token de Administrador de nodo.",
         "refused": "Enrutamiento rechazado",
         "state": {
           "synced": "Sincronizado",

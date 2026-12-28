@@ -1308,7 +1308,7 @@
       "restartPanel": "パネルを再起動",
       "restartConfirmTitle": "{name}を再起動しますか？",
       "restartXrayContent": "このノードのアクティブなXray接続は切断されます。",
-      "restartPanelContent": "ノードのパネルとサブスクリプションサービスを再起動するため、一時的に利用できなくなる場合があります。ノードのnode-adminまたはadmin APIトークンが必要です。",
+      "restartPanelContent": "ノードのパネルとサブスクリプションサービスを再起動するため、一時的に利用できなくなる場合があります。ノードのnode-adminまたはadmin APIトークンが必要です。 mTLS では node-admin トークンのみ有効です。",
       "addNode": "ノードを追加",
       "editNode": "ノード編集",
       "onlineOnNode": "このパネルにインポートしたインバウンドでオンライン: {synced}、ノード全体でオンライン: {total}",
@@ -1442,7 +1442,7 @@
         "tooMany": "ルールは最大 200 件です。",
         "saved": "共有ルーティングを保存しました",
         "unsupported": "このノードのパネルは古すぎます。更新してください。",
-        "forbidden": "このノードの API トークンではルーティングを管理できません。管理者またはノード管理者のトークンを使用してください。",
+        "forbidden": "このノードの API トークンではルーティングを管理できません。管理者またはノード管理者のトークンを使用してください。 mTLS ではノード管理者のトークンのみ有効です。",
         "refused": "ルーティング拒否",
         "state": {
           "synced": "同期済み",

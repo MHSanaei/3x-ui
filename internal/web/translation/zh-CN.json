@@ -1308,7 +1308,7 @@
       "restartPanel": "重启面板",
       "restartConfirmTitle": "重启 {name}？",
       "restartXrayContent": "此节点上活跃的 Xray 连接将会中断。",
-      "restartPanelContent": "节点面板和订阅服务将重启，并可能暂时不可用。需要节点上的 node-admin 或 admin API 令牌。",
+      "restartPanelContent": "节点面板和订阅服务将重启，并可能暂时不可用。需要节点上的 node-admin 或 admin API 令牌。使用 mTLS 时，只有 node-admin 令牌有效。",
       "addNode": "添加节点",
       "editNode": "编辑节点",
       "onlineOnNode": "导入此面板的入站上有 {synced} 个在线，该节点上共有 {total} 个在线",
@@ -1442,7 +1442,7 @@
         "tooMany": "最多 200 条规则。",
         "saved": "共享路由已保存",
         "unsupported": "此节点的面板版本过旧，请更新。",
-        "forbidden": "该节点的 API 令牌无权管理路由。请使用管理员或节点管理员令牌。",
+        "forbidden": "该节点的 API 令牌无权管理路由。请使用管理员或节点管理员令牌。使用 mTLS 时，只有节点管理员令牌有效。",
         "refused": "路由被拒绝",
         "state": {
           "synced": "已同步",

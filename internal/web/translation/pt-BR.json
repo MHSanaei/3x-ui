@@ -1308,7 +1308,7 @@
       "restartPanel": "Reiniciar painel",
       "restartConfirmTitle": "Reiniciar {name}?",
       "restartXrayContent": "As conexões Xray ativas neste nó serão interrompidas.",
-      "restartPanelContent": "O painel e os serviços de assinatura do nó serão reiniciados e poderão ficar indisponíveis temporariamente. Requer um token de API node-admin ou admin no nó.",
+      "restartPanelContent": "O painel e os serviços de assinatura do nó serão reiniciados e poderão ficar indisponíveis temporariamente. Requer um token de API node-admin ou admin no nó. Com mTLS, só funciona um token node-admin.",
       "addNode": "Adicionar nó",
       "editNode": "Editar nó",
       "onlineOnNode": "{synced} online nos inbounds importados para este painel, {total} online no nó no total",
@@ -1442,7 +1442,7 @@
         "tooMany": "No máximo 200 regras.",
         "saved": "Roteamento compartilhado salvo",
         "unsupported": "O painel deste nó é antigo demais. Atualize-o.",
-        "forbidden": "O token de API do nó não pode gerenciar o roteamento. Use um token de Administrador ou Administrador de nó.",
+        "forbidden": "O token de API do nó não pode gerenciar o roteamento. Use um token de Administrador ou Administrador de nó. Com mTLS, só funciona um token de Administrador de nó.",
         "refused": "Roteamento recusado",
         "state": {
           "synced": "Sincronizado",

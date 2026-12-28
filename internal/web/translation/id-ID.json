@@ -1308,7 +1308,7 @@
       "restartPanel": "Mulai ulang panel",
       "restartConfirmTitle": "Mulai ulang {name}?",
       "restartXrayContent": "Koneksi Xray aktif pada node ini akan terputus.",
-      "restartPanelContent": "Panel node dan layanan langganan akan dimulai ulang dan mungkin tidak tersedia sementara. Memerlukan token API node-admin atau admin pada node.",
+      "restartPanelContent": "Panel node dan layanan langganan akan dimulai ulang dan mungkin tidak tersedia sementara. Memerlukan token API node-admin atau admin pada node. Dengan mTLS hanya token node-admin yang berlaku.",
       "addNode": "Tambah Node",
       "editNode": "Edit node",
       "onlineOnNode": "{synced} online pada inbound yang diimpor ke panel ini, total {total} online di node",
@@ -1442,7 +1442,7 @@
         "tooMany": "Paling banyak 200 aturan.",
         "saved": "Perutean bersama disimpan",
         "unsupported": "Panel node ini terlalu lama. Perbarui.",
-        "forbidden": "Token API node tidak boleh mengelola perutean. Gunakan token Administrator atau Administrator node.",
+        "forbidden": "Token API node tidak boleh mengelola perutean. Gunakan token Administrator atau Administrator node. Dengan mTLS hanya token Administrator node yang berlaku.",
         "refused": "Perutean ditolak",
         "state": {
           "synced": "Sinkron",

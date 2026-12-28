@@ -1308,7 +1308,7 @@
       "restartPanel": "Paneli yeniden başlat",
       "restartConfirmTitle": "{name} yeniden başlatılsın mı?",
       "restartXrayContent": "Bu düğümdeki etkin Xray bağlantıları kesilecektir.",
-      "restartPanelContent": "Düğüm paneli ve abonelik hizmetleri yeniden başlatılacak ve geçici olarak kullanılamayabilir. Düğümde node-admin veya admin API belirteci gerekir.",
+      "restartPanelContent": "Düğüm paneli ve abonelik hizmetleri yeniden başlatılacak ve geçici olarak kullanılamayabilir. Düğümde node-admin veya admin API belirteci gerekir. mTLS ile yalnızca node-admin belirteci çalışır.",
       "addNode": "Düğüm Ekle",
       "editNode": "Düğümü Düzenle",
       "onlineOnNode": "Bu panele içe aktarılan inbound'larda {synced} çevrimiçi, düğümde toplam {total} çevrimiçi",
@@ -1442,7 +1442,7 @@
         "tooMany": "En fazla 200 kural.",
         "saved": "Paylaşılan yönlendirme kaydedildi",
         "unsupported": "Bu düğümün paneli çok eski. Güncelleyin.",
-        "forbidden": "Düğümün API belirteci yönlendirmeyi yönetemez. Yönetici veya Düğüm yöneticisi belirteci kullanın.",
+        "forbidden": "Düğümün API belirteci yönlendirmeyi yönetemez. Yönetici veya Düğüm yöneticisi belirteci kullanın. mTLS ile yalnızca Düğüm yöneticisi belirteci çalışır.",
         "refused": "Yönlendirme reddedildi",
         "state": {
           "synced": "Eşitlendi",

@@ -1308,7 +1308,7 @@
       "restartPanel": "重新啟動面板",
       "restartConfirmTitle": "重新啟動 {name}？",
       "restartXrayContent": "此節點上使用中的 Xray 連線將會中斷。",
-      "restartPanelContent": "節點面板與訂閱服務將重新啟動，可能暫時無法使用。需要節點上的 node-admin 或 admin API 權杖。",
+      "restartPanelContent": "節點面板與訂閱服務將重新啟動，可能暫時無法使用。需要節點上的 node-admin 或 admin API 權杖。使用 mTLS 時，只有 node-admin 權杖有效。",
       "addNode": "新增節點",
       "editNode": "編輯節點",
       "onlineOnNode": "匯入此面板的入站上有 {synced} 個上線，該節點上共有 {total} 個上線",
@@ -1442,7 +1442,7 @@
         "tooMany": "最多 200 條規則。",
         "saved": "共用路由已儲存",
         "unsupported": "此節點的面板版本過舊，請更新。",
-        "forbidden": "該節點的 API 權杖無權管理路由。請使用管理員或節點管理員權杖。",
+        "forbidden": "該節點的 API 權杖無權管理路由。請使用管理員或節點管理員權杖。使用 mTLS 時，只有節點管理員權杖有效。",
         "refused": "路由被拒絕",
         "state": {
           "synced": "已同步",

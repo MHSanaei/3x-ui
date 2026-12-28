@@ -1438,7 +1438,7 @@
       "restartPanel": "Restart Panel",
       "restartConfirmTitle": "Restart {name}?",
       "restartXrayContent": "Active Xray connections on this node will be interrupted.",
-      "restartPanelContent": "The node panel and subscription services will restart and may be temporarily unavailable. Requires a node-admin or admin API token on the node.",
+      "restartPanelContent": "The node panel and subscription services will restart and may be temporarily unavailable. Requires a node-admin or admin API token on the node. Over mTLS only a node-admin token works.",
       "addNode": "Add Node",
       "editNode": "Edit Node",
       "onlineOnNode": "{synced} online on inbounds imported into this panel, {total} online on the node in total",
@@ -1572,7 +1572,7 @@
         "tooMany": "At most 200 rules.",
         "saved": "Shared routing saved",
         "unsupported": "This node's panel is too old. Update it.",
-        "forbidden": "The node's API token may not manage routing. Use an Administrator or Node administrator token.",
+        "forbidden": "The node's API token may not manage routing. Use an Administrator or Node administrator token. Over mTLS only a Node administrator token works.",
         "refused": "Routing refused",
         "state": {
           "synced": "In sync",
