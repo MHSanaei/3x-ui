@@ -425,7 +425,9 @@ valid speed sample from every eligible node. Display samples expire after two fi
 and leave the cumulative counter baseline available for the next poll.
 Periodic resets: `job/periodic_traffic_reset_job.go` (keyed off `Inbound.TrafficReset`). A node runs the schedule of
 an inbound in the time zone of the panel that manages it (`Inbound.TrafficResetZone`, `service/traffic_reset_zone.go`),
-so both begin a period at the same moment and a cap is spent once in each.
+so both begin a period at the same moment and a cap is spent once in each; the zone counts for the clients of that
+inbound with a period of their own too. The job keeps the time of its last run (setting `trafficResetsRunAt`) and
+resets what began since, so a period that began while the panel was down is made up at its next start.
 
 Cross-panel totals are stored per master GUID and hosted email, separately from local
 `client_traffics`. Directional counter changes, including lower values and resets, persist
@@ -462,38 +464,37 @@ when the original legacy token binding can no longer be verified.
 
 All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` method in `internal/web/job/`:
 
-| Schedule            | Job                                                                                              | Purpose / condition                                                                                   |
-| ------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `@every 1s`         | `check_xray_running_job`                                                                         | Restart Xray if it died (2 consecutive down checks)                                                   |
-| `@every 30s`        | (inline func in `startTask`)                                                                     | Debounced Xray restart — consumes the "need restart" flag (§5.1)                                      |
-| `@every 2s`         | (inline func in `startTask`)                                                                     | Advance one step of a queued inbound move between hosts                                               |
-| `@every 5s`         | `xray_traffic_job`                                                                               | Pull traffic stats from Xray (5s start delay)                                                         |
-| `@every 5s`         | `node_heartbeat_job`                                                                             | Probe child nodes (online/offline)                                                                    |
-| `@every 5s`         | `node_traffic_sync_job`                                                                          | Pull + merge node traffic; push reconciliation                                                        |
-| `@every 10s`        | `check_client_ip_job`                                                                            | Record client IPs (30-min window) and enforce per-client IP limits                                    |
-| `@every 10s`        | `mtproto_job`                                                                                    | Reconcile `mtg` sidecars against enabled MTProto inbounds                                             |
-| `@every 10s`        | `amneziawg_job`                                                                                  | Reconcile embedded AmneziaWG interfaces against enabled local inbounds                                |
-| `@every 10s`        | `tuic_job`                                                                                       | Reconcile the in-process TUIC servers against enabled local TUIC inbounds                             |
-| `@every 5m`         | `outbound_subscription_job`                                                                      | Refresh outbound provider configs                                                                     |
-| `@every 5m`         | `reap_sync_orphans_job`                                                                          | Repair legacy activation expiries, then reap sync orphans and unowned history                         |
-| `@every 5m`         | `remote_routing_job`                                                                             | Refresh the remote Happ and Clash/Mihomo routing URLs, off the request path                           |
-| `@every 5m`         | `postgres_clients_bloat_job`                                                                     | Weekly (with startup jitter) read-only bloat diagnostics of the panel's `clients` table; SQLite no-op |
-| `@every 10m`        | `clear_logs_job` (`PruneXrayLogsJob`)                                                            | Truncate Xray access/error logs once either exceeds 64 MiB                                            |
-| `@every 10m`        | `reality_watch_job`                                                                              | Check the target of every watched REALITY inbound and replace a dead one                              |
-| `0 */15 * * * *`    | `periodic_traffic_reset_job` (`NewZonedTrafficResetJob`), (inline func in `startTask`)           | Resets by another panel's time zone; give the nodes this panel's zone                                 |
-| `@hourly`           | `warp_ip_job`, `periodic_traffic_reset_job("hourly")`                                            | WARP IP rotation; traffic resets                                                                      |
-| `@daily`            | `clear_logs_job`, `periodic_traffic_reset_job("daily")`, `periodic_traffic_reset_job("monthly")` | IP-limit and Xray access/error log cleanup; daily resets and due monthly resets                       |
-| `@weekly`           | `periodic_traffic_reset_job("weekly")`                                                           | Weekly traffic resets                                                                                 |
-| default `@every 1m` | `ldap_sync_job`                                                                                  | Only if LDAP enabled; schedule configurable                                                           |
-| default `@daily`    | `stats_notify_job`                                                                               | Only if TG bot enabled; schedule configurable                                                         |
-| default `@daily`    | `discord_notify_job`                                                                             | Only if Discord bot enabled; schedule configurable                                                    |
-| default `@daily`    | `wechat_notify_job`                                                                              | Only if WeChat notifications are enabled; schedule configurable                                       |
-| `@every 2m`         | `check_hash_storage`                                                                             | Only if TG bot enabled; expires bot callback hashes                                                   |
-| `@every 1m`         | `check_cpu_usage`                                                                                | Only if a CPU alarm is configured (TG, Discord, or email); publishes `cpu.high`                       |
-| `@every 1m`         | `check_memory_usage`                                                                             | Only if a memory alarm is configured (TG, Discord, or email); publishes `memory.high`                 |
-| `@every 1m`         | `client_traffic_alert_job`                                                                       | Idle unless a notifier selected the event; publishes `client.traffic.high`                            |
-| `@every 1m`         | `sub_leak_alert_job`                                                                             | Idle unless the switch is on and a notifier selected the event; publishes `sub.leak.detected`         |
-| configurable        | `free_os_memory`                                                                                 | Only if `sys.MemoryReleaseIntervalMinutes() > 0`; returns heap to OS                                  |
+| Schedule            | Job                                                        | Purpose / condition                                                                                   |
+| ------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `@every 1s`         | `check_xray_running_job`                                   | Restart Xray if it died (2 consecutive down checks)                                                   |
+| `@every 30s`        | (inline func in `startTask`)                               | Debounced Xray restart — consumes the "need restart" flag (§5.1)                                      |
+| `@every 2s`         | (inline func in `startTask`)                               | Advance one step of a queued inbound move between hosts                                               |
+| `@every 5s`         | `xray_traffic_job`                                         | Pull traffic stats from Xray (5s start delay)                                                         |
+| `@every 5s`         | `node_heartbeat_job`                                       | Probe child nodes (online/offline)                                                                    |
+| `@every 5s`         | `node_traffic_sync_job`                                    | Pull + merge node traffic; push reconciliation                                                        |
+| `@every 10s`        | `check_client_ip_job`                                      | Record client IPs (30-min window) and enforce per-client IP limits                                    |
+| `@every 10s`        | `mtproto_job`                                              | Reconcile `mtg` sidecars against enabled MTProto inbounds                                             |
+| `@every 10s`        | `amneziawg_job`                                            | Reconcile embedded AmneziaWG interfaces against enabled local inbounds                                |
+| `@every 10s`        | `tuic_job`                                                 | Reconcile the in-process TUIC servers against enabled local TUIC inbounds                             |
+| `@every 5m`         | `outbound_subscription_job`                                | Refresh outbound provider configs                                                                     |
+| `@every 5m`         | `reap_sync_orphans_job`                                    | Repair legacy activation expiries, then reap sync orphans and unowned history                         |
+| `@every 5m`         | `remote_routing_job`                                       | Refresh the remote Happ and Clash/Mihomo routing URLs, off the request path                           |
+| `@every 5m`         | `postgres_clients_bloat_job`                               | Weekly (with startup jitter) read-only bloat diagnostics of the panel's `clients` table; SQLite no-op |
+| `@every 10m`        | `clear_logs_job` (`PruneXrayLogsJob`)                      | Truncate Xray access/error logs once either exceeds 64 MiB                                            |
+| `@every 10m`        | `reality_watch_job`                                        | Check the target of every watched REALITY inbound and replace a dead one                              |
+| `0 */15 * * * *`    | `periodic_traffic_reset_job`, (inline func in `startTask`) | Every reset whose period began since the last run (also at start); give the nodes this panel's zone   |
+| `@hourly`           | `warp_ip_job`                                              | WARP IP rotation                                                                                      |
+| `@daily`            | `clear_logs_job`                                           | IP-limit and Xray access/error log cleanup                                                            |
+| default `@every 1m` | `ldap_sync_job`                                            | Only if LDAP enabled; schedule configurable                                                           |
+| default `@daily`    | `stats_notify_job`                                         | Only if TG bot enabled; schedule configurable                                                         |
+| default `@daily`    | `discord_notify_job`                                       | Only if Discord bot enabled; schedule configurable                                                    |
+| default `@daily`    | `wechat_notify_job`                                        | Only if WeChat notifications are enabled; schedule configurable                                       |
+| `@every 2m`         | `check_hash_storage`                                       | Only if TG bot enabled; expires bot callback hashes                                                   |
+| `@every 1m`         | `check_cpu_usage`                                          | Only if a CPU alarm is configured (TG, Discord, or email); publishes `cpu.high`                       |
+| `@every 1m`         | `check_memory_usage`                                       | Only if a memory alarm is configured (TG, Discord, or email); publishes `memory.high`                 |
+| `@every 1m`         | `client_traffic_alert_job`                                 | Idle unless a notifier selected the event; publishes `client.traffic.high`                            |
+| `@every 1m`         | `sub_leak_alert_job`                                       | Idle unless the switch is on and a notifier selected the event; publishes `sub.leak.detected`         |
+| configurable        | `free_os_memory`                                           | Only if `sys.MemoryReleaseIntervalMinutes() > 0`; returns heap to OS                                  |
 
 To change _when_ something runs, edit `startTask()`. To change _what_ it does, edit the job file.
 

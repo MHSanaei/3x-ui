@@ -1128,9 +1128,10 @@ func adoptedShareAddress(c, snapIb *model.Inbound) (strategy, addr string) {
 	return set.ShareAddrStrategy, set.ShareAddr
 }
 
-// missesResetZone reports a schedule the node would run by its own clock, as it got it before it knew of zones.
+// missesResetZone reports an inbound whose schedules, its clients' included, the node would run by its own
+// clock, as it got them before it knew of zones.
 func missesResetZone(c, snapIb *model.Inbound, snap *runtime.TrafficSnapshot) bool {
-	return snap.RunsResetZones && snapIb.HasTrafficResetSchedule() && snapIb.TrafficResetZone == "" && c.TrafficResetZone != ""
+	return snap.RunsResetZones && snapIb.TrafficResetZone == "" && c.TrafficResetZone != ""
 }
 
 func adoptedWireConfigChanged(c, snapIb *model.Inbound) bool {

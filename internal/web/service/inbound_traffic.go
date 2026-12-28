@@ -911,14 +911,14 @@ func (s *InboundService) resetUnhostedClientTraffic(clientEmail string) error {
 }
 
 func (s *InboundService) ResetClientTraffic(id int, clientEmail string) (needRestart bool, err error) {
-	return s.resetClientTraffic(id, clientEmail, false)
+	return s.resetClientTraffic(id, clientEmail, ResetByHand)
 }
 
-func (s *InboundService) resetClientTraffic(id int, clientEmail string, onSchedule bool) (needRestart bool, err error) {
+func (s *InboundService) resetClientTraffic(id int, clientEmail string, reason ResetReason) (needRestart bool, err error) {
 	var ownNode *int
 	err = submitTrafficWrite(func() error {
 		var inner error
-		needRestart, ownNode, inner = s.resetClientTrafficLocked(id, clientEmail, onSchedule)
+		needRestart, ownNode, inner = s.resetClientTrafficLocked(id, clientEmail, reason)
 		return inner
 	})
 	if err == nil {
@@ -931,7 +931,7 @@ func (s *InboundService) resetClientTraffic(id int, clientEmail string, onSchedu
 	return
 }
 
-func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string, onSchedule bool) (bool, *int, error) {
+func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string, reason ResetReason) (bool, *int, error) {
 	needRestart := false
 	var reenablePlan *trafficLocalApplyPlan
 	var reenableNodeID *int
@@ -1007,7 +1007,7 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string, on
 		if err := clearGlobalTraffic(tx, clientEmail); err != nil {
 			return err
 		}
-		if _, err := queueNodeResets(tx, []string{clientEmail}, onSchedule); err != nil {
+		if _, err := queueNodeResets(tx, []string{clientEmail}, reason); err != nil {
 			return err
 		}
 		if err := tx.Where("email = ?", clientEmail).Delete(&model.NodeClientTraffic{}).Error; err != nil {
@@ -1063,7 +1063,7 @@ func (s *InboundService) ResetAllTraffics() (bool, error) {
 		if restore, err = quotaDisabledInboundIDs(tx, time.Now().UnixMilli()); err != nil {
 			return err
 		}
-		if nodeIDs, err = queueNodeInboundResets(tx, 0, false); err != nil {
+		if nodeIDs, err = queueNodeInboundResets(tx, 0, ResetByHand); err != nil {
 			return err
 		}
 		return resetAllTrafficsTx(tx)
@@ -1101,15 +1101,10 @@ func resetAllTrafficsTx(tx *gorm.DB) error {
 // ResetInboundTraffic zeroes one inbound's counters and brings it back when
 // its own traffic cap was what switched it off.
 func (s *InboundService) ResetInboundTraffic(id int) (bool, error) {
-	return s.resetInboundTraffic(id, false)
+	return s.ResetInboundTrafficFor(id, ResetByHand)
 }
 
-// ResetInboundTrafficOnSchedule is ResetInboundTraffic for the inbound's reset cycle, which its node runs too.
-func (s *InboundService) ResetInboundTrafficOnSchedule(id int) (bool, error) {
-	return s.resetInboundTraffic(id, true)
-}
-
-func (s *InboundService) resetInboundTraffic(id int, onSchedule bool) (bool, error) {
+func (s *InboundService) ResetInboundTrafficFor(id int, reason ResetReason) (bool, error) {
 	var quotaOff bool
 	var nodeIDs []int
 	if err := runSerializedTx(func(tx *gorm.DB) error {
@@ -1118,7 +1113,7 @@ func (s *InboundService) resetInboundTraffic(id int, onSchedule bool) (bool, err
 		if quotaOff, err = quotaDisabledInbound(tx, id, now); err != nil {
 			return err
 		}
-		if nodeIDs, err = queueNodeInboundResets(tx, id, onSchedule); err != nil {
+		if nodeIDs, err = queueNodeInboundResets(tx, id, reason); err != nil {
 			return err
 		}
 		reset := tx.Model(model.Inbound{}).Where("id = ?", id).

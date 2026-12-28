@@ -119,27 +119,23 @@ func TestNodeRunsResetSchedulesByThePanelsClock(t *testing.T) {
 		n.sync()
 		zones(t, n, "America/Chicago", "America/Chicago")
 	})
-	t.Run("a node that is upgraded later", func(t *testing.T) {
-		n := newSyncedNode(t, "all", nil, scheduled)
-		n.remote.oldSchedules = true
-		setZone(t, n, "Asia/Tehran")
-		zones(t, n, "Asia/Tehran", "")
-		n.remote.oldSchedules = false
-		n.sync()
-		n.sync()
-		zones(t, n, "Asia/Tehran", "Asia/Tehran")
-	})
-	t.Run("without a schedule nothing is owed", func(t *testing.T) {
+	for _, schedule := range []string{"daily", "never"} {
+		t.Run("a node that is upgraded later, schedule "+schedule, func(t *testing.T) {
+			theirs := scheduled
+			theirs.TrafficReset = schedule
+			n := newSyncedNode(t, "all", nil, theirs)
+			n.remote.oldSchedules = true
+			setZone(t, n, "Asia/Tehran")
+			zones(t, n, "Asia/Tehran", "")
+			n.remote.oldSchedules = false
+			n.sync()
+			n.sync()
+			zones(t, n, "Asia/Tehran", "Asia/Tehran")
+		})
+	}
+	t.Run("one without a schedule, as its clients may have theirs", func(t *testing.T) {
 		n := newSyncedNode(t, "all", nil, identityInbound("in-42001-tcp", 42001, "daily", oursUUID, 0))
-		if err := (&SettingService{}).saveSetting("timeLocation", "Asia/Tehran"); err != nil {
-			t.Fatal(err)
-		}
-		if err := n.svc.AlignResetZones(); err != nil {
-			t.Fatal(err)
-		}
-		zones(t, n, "Asia/Tehran", "")
-		n.edit("daily", func(ib *model.Inbound) { ib.TrafficReset = "daily" })
-		n.sync()
+		setZone(t, n, "Asia/Tehran")
 		zones(t, n, "Asia/Tehran", "Asia/Tehran")
 	})
 }

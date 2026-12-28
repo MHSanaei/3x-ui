@@ -296,7 +296,7 @@ func TestScheduledResetsOfClientsTheNodeNeverHad(t *testing.T) {
 			}
 			on := nodeInbound(t, node.Id, 41912, []model.Client{{Email: "served", ID: oursUUID, SubID: "s", Enable: true}})
 			svc := &InboundService{}
-			if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(svc, off.Id); err != nil {
+			if _, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, off.Id, ResetOnSchedule); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := svc.ResetClientTraffic(on.Id, "served"); err != nil {

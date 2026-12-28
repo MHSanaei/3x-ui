@@ -766,14 +766,13 @@ func (s *InboundService) getAllInbounds(db *gorm.DB, requireComplete bool) ([]*m
 	return inbounds, nil
 }
 
-func (s *InboundService) GetInboundsByTrafficReset(period string) ([]*model.Inbound, error) {
-	db := database.GetDB()
-	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("traffic_reset = ?", period).Find(&inbounds).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
-	}
-	return inbounds, nil
+// GetInboundResetSchedules lists the inbounds that have a reset schedule, with nothing but that schedule.
+func (s *InboundService) GetInboundResetSchedules() ([]model.Inbound, error) {
+	var inbounds []model.Inbound
+	err := database.GetDB().
+		Select("id", "traffic_reset", "traffic_reset_day", "traffic_reset_zone", "preserve_client_traffic", "last_traffic_reset_time").
+		Where("traffic_reset NOT IN ?", []string{"", "never"}).Order("id").Find(&inbounds).Error
+	return inbounds, err
 }
 
 func (s *InboundService) GetClients(inbound *model.Inbound) ([]model.Client, error) {

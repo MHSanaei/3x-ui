@@ -991,11 +991,7 @@ func (a *ClientController) unattachedAudit(c *gin.Context) {
 
 func (a *ClientController) resetTrafficByEmail(c *gin.Context) {
 	email := c.Param("email")
-	reset := a.clientService.ResetTrafficByEmail
-	if isScheduledReset(c) {
-		reset = a.clientService.ResetTrafficOnSchedule
-	}
-	needRestart, err := reset(&a.inboundService, email)
+	needRestart, err := a.clientService.ResetTrafficFor(&a.inboundService, email, resetReason(c))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -1257,11 +1253,7 @@ func (a *ClientController) bulkResetTraffic(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	reset := a.clientService.BulkResetTrafficWithRestart
-	if isScheduledReset(c) {
-		reset = a.clientService.BulkResetTrafficOnSchedule
-	}
-	affected, needRestart, err := reset(&a.inboundService, req.Emails)
+	affected, needRestart, err := a.clientService.BulkResetTrafficFor(&a.inboundService, req.Emails, resetReason(c))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return

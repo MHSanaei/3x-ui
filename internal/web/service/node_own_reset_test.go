@@ -123,10 +123,15 @@ func (p *cutOffPanel) tick() {
 
 func (p *cutOffPanel) resetOnSchedule() {
 	p.Helper()
-	if _, err := p.svc.ResetInboundTrafficOnSchedule(p.ib.Id); err != nil {
+	p.reset(ResetOnSchedule)
+}
+
+func (p *cutOffPanel) reset(reason ResetReason) {
+	p.Helper()
+	if _, err := p.svc.ResetInboundTrafficFor(p.ib.Id, reason); err != nil {
 		p.Fatal(err)
 	}
-	if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(p.svc, p.ib.Id); err != nil {
+	if _, err := (&ClientService{}).ResetAllClientTrafficsFor(p.svc, p.ib.Id, reason); err != nil {
 		p.Fatal(err)
 	}
 }
@@ -195,6 +200,45 @@ func TestScheduledResetOnANodeThatWasCutOff(t *testing.T) {
 	}
 }
 
+// The panel was the one that was down at that moment, and makes its own part when it is back.
+func TestResetThatThePanelMissed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tells bool
+		// up is a node that reset itself in time.
+		up         bool
+		since      int64
+		told       string
+		wants, has int64
+	}{
+		{"the node made it", true, true, 600, "", 650, 650},
+		{"the node made it and used more since than before", true, true, 1500, "", 1550, 1550},
+		{"the node was down too", true, false, 20, "a, inbound", 70, 50},
+		{"an old node made it", false, true, 600, "", 650, 650},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCutOffPanel(t, tc.tells, 900)
+			if tc.up {
+				p.rt.begin(0, 0)
+			}
+			p.rt.client, p.rt.inbound = p.rt.client+tc.since, p.rt.inbound+tc.since
+			p.reset(ResetMissed)
+			p.hoursLater()
+			p.tick()
+			p.tick()
+			p.rt.client, p.rt.inbound = p.rt.client+50, p.rt.inbound+50
+			p.tick()
+			if got := strings.Join(slices.Sorted(slices.Values(p.rt.told)), ", "); got != tc.told {
+				t.Fatalf("the node was told %q, want %q", got, tc.told)
+			}
+			p.wants(tc.wants, tc.wants)
+			if p.rt.client != tc.has || p.rt.inbound != tc.has {
+				t.Fatalf("the node counts %d and %d, want %d", p.rt.client, p.rt.inbound, tc.has)
+			}
+		})
+	}
+}
+
 // The link can break between the calls of one scheduled reset. The node stamps its inbound with every reset
 // it takes, and that said nothing about the client whose call failed: its old period was charged again.
 func TestScheduledResetThatReachedOnlyPartOfTheNode(t *testing.T) {
@@ -248,7 +292,7 @@ func TestWaitingResetsKeepTheirKind(t *testing.T) {
 	if _, err := svc.ResetClientTraffic(one.Id, "one"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(svc, two.Id); err != nil {
+	if _, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, two.Id, ResetOnSchedule); err != nil {
 		t.Fatal(err)
 	}
 	rt.down = false

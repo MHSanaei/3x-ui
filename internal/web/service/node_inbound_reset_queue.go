@@ -14,7 +14,7 @@ import (
 
 // queueNodeInboundResets records a reset for one node-hosted inbound (all of them for id 0) and
 // returns the nodes involved. It runs before the reset, while the inbound holds what the node counted.
-func queueNodeInboundResets(tx *gorm.DB, id int, onSchedule bool) ([]int, error) {
+func queueNodeInboundResets(tx *gorm.DB, id int, reason ResetReason) ([]int, error) {
 	query := tx.Model(&model.Inbound{}).Select("id AS inbound_id, node_id, up AS node_up, down AS node_down").Where("node_id IS NOT NULL")
 	if id > 0 {
 		query = query.Where("id = ?", id)
@@ -25,11 +25,11 @@ func queueNodeInboundResets(tx *gorm.DB, id int, onSchedule bool) ([]int, error)
 	if err := query.Scan(&rows).Error; err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	now := time.Now().UnixNano()
+	now := reason.queuedAt(time.Now())
 	seen := make(map[int]struct{})
 	var nodeIDs []int
 	for i := range rows {
-		rows[i].QueuedAt, rows[i].OnSchedule = now, onSchedule
+		rows[i].QueuedAt, rows[i].OnSchedule = now, reason != ResetByHand
 		if _, dup := seen[rows[i].NodeId]; !dup {
 			seen[rows[i].NodeId] = struct{}{}
 			nodeIDs = append(nodeIDs, rows[i].NodeId)

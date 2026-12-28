@@ -152,6 +152,9 @@ type ClientResetCycle struct {
 	Total           int64
 	Up              int64
 	Down            int64
+	// Zone is that of the client's inbounds which another panel manages, and InboundResetAt the last reset of any.
+	Zone           string
+	InboundResetAt int64
 }
 
 // Depleted reports a client the quota switched off. A reset restores that one;
@@ -160,9 +163,11 @@ func (c ClientResetCycle) Depleted() bool {
 	return c.Total > 0 && clampedTrafficAdd(c.Up, c.Down) >= c.Total
 }
 
+const clientResetCycleColumns = "c.email, c.traffic_reset_day, c.enable, COALESCE(ct.total, 0) AS total, COALESCE(ct.up, 0) AS up, COALESCE(ct.down, 0) AS down"
+
 func clientResetCycles(tx *gorm.DB) *gorm.DB {
 	return tx.Table("clients c").
-		Select("c.email, c.traffic_reset_day, c.enable, COALESCE(ct.total, 0) AS total, COALESCE(ct.up, 0) AS up, COALESCE(ct.down, 0) AS down").
+		Select(clientResetCycleColumns).
 		Joins("LEFT JOIN client_traffics ct ON ct.email = c.email")
 }
 
@@ -170,7 +175,13 @@ func clientResetCycles(tx *gorm.DB) *gorm.DB {
 // period, independent of the cycle configured on the inbounds they belong to.
 func (s *ClientService) GetClientsByTrafficReset(period string) ([]ClientResetCycle, error) {
 	var cycles []ClientResetCycle
+	inbounds := func(column string) *gorm.DB {
+		return database.GetDB().Table("client_inbounds ci").Select(column).Joins("JOIN inbounds i ON i.id = ci.inbound_id").Where("ci.client_id = c.id")
+	}
 	err := clientResetCycles(database.GetDB()).
+		Select(clientResetCycleColumns+", COALESCE((?), '') AS zone, COALESCE((?), 0) AS inbound_reset_at",
+			inbounds("i.traffic_reset_zone").Where("i.traffic_reset_zone <> ''").Order("i.id").Limit(1),
+			inbounds("MAX(i.last_traffic_reset_time)")).
 		Where("c.traffic_reset = ?", period).
 		Scan(&cycles).Error
 	if err != nil {

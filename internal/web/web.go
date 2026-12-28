@@ -359,8 +359,8 @@ const (
 	// stacks overlapping samplers; subscribers rate-limit alerts to 1/min anyway.
 	cadenceCPUAlarm    = "@every 1m"
 	cadenceMemoryAlarm = "@every 1m"
-	// On the quarter of the hour, as job.ZonedResetStep asks.
-	cadenceZonedResets = "0 */15 * * * *"
+	// On the quarter of the hour, as job.TrafficResetStep asks.
+	cadenceTrafficResets = "0 */15 * * * *"
 )
 
 func (s *Server) alignResetZones() {
@@ -379,6 +379,10 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 		}
 	}
 	s.alignResetZones()
+	// At once, for a period that began while the panel was down, and before a node reports what it did then.
+	resetJob := job.NewPeriodicTrafficResetJob(loc)
+	common.GoRecover("missed-traffic-resets", gateDatabaseJob(resetJob).Run)
+	_, _ = s.cron.AddJob(cadenceTrafficResets, resetJob)
 
 	// Check whether xray is running every second
 	_, _ = s.cron.AddJob(cadenceXrayRunning, job.NewCheckXrayRunningJob())
@@ -445,20 +449,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob("@hourly", job.NewWarpIpJob())
 	_, _ = s.cron.AddJob(cadenceRealityWatch, job.NewRealityWatchJob())
 
-	// Inbound traffic reset jobs
-	// Run every hour
-	_, _ = s.cron.AddJob("@hourly", job.NewPeriodicTrafficResetJob("hourly", loc))
-	// Run once a day, midnight
-	_, _ = s.cron.AddJob("@daily", job.NewPeriodicTrafficResetJob("daily", loc))
-	// Run once a week, midnight between Sat/Sun
-	_, _ = s.cron.AddJob("@weekly", job.NewPeriodicTrafficResetJob("weekly", loc))
-	// Check monthly reset days at midnight
-	_, _ = s.cron.AddJob("@daily", job.NewPeriodicTrafficResetJob("monthly", loc))
-	// Inbounds that a panel in another time zone manages
-	for _, period := range []job.Period{"hourly", "daily", "weekly", "monthly"} {
-		_, _ = s.cron.AddJob(cadenceZonedResets, job.NewZonedTrafficResetJob(period, loc))
-	}
-	_, _ = s.cron.AddFunc(cadenceZonedResets, s.alignResetZones)
+	_, _ = s.cron.AddFunc(cadenceTrafficResets, s.alignResetZones)
 
 	// LDAP sync scheduling
 	if ldapEnabled, _ := s.settingService.GetLdapEnable(); ldapEnabled {

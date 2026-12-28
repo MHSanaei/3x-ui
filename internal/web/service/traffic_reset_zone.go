@@ -2,6 +2,7 @@ package service
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 const (
 	resetZoneSetting = "trafficResetZone"
+	resetsRunSetting = "trafficResetsRunAt"
 	zoneOffsetLayout = "-07:00"
 	systemZoneFile   = "/etc/localtime"
 )
@@ -72,6 +74,28 @@ func setOwnResetZone(inbound *model.Inbound) (err error) {
 	return err
 }
 
+// GetResetZones lists the time zones that reset schedules run by here; empty is this panel's own.
+func (s *InboundService) GetResetZones() ([]string, error) {
+	zones := []string{""}
+	var others []string
+	err := database.GetDB().Model(&model.Inbound{}).Where("traffic_reset_zone <> ''").Distinct().Pluck("traffic_reset_zone", &others).Error
+	return append(zones, others...), err
+}
+
+// TrafficResetsRunAt is when the reset schedules were last looked at, and zero if they never were.
+func TrafficResetsRunAt() (time.Time, error) {
+	var stored model.Setting
+	if err := database.GetDB().Where("key = ?", resetsRunSetting).Limit(1).Find(&stored).Error; err != nil || stored.Value == "" {
+		return time.Time{}, err
+	}
+	at, err := strconv.ParseInt(stored.Value, 10, 64)
+	return time.UnixMilli(at), err
+}
+
+func SetTrafficResetsRunAt(at time.Time) error {
+	return (&SettingService{}).saveSetting(resetsRunSetting, strconv.FormatInt(at.UnixMilli(), 10))
+}
+
 // AlignResetZones has the inbounds this panel manages on its nodes reset by this panel's clock, and again
 // after its time zone changed. One that follows another panel's keeps doing so.
 func (s *InboundService) AlignResetZones() error {
@@ -94,8 +118,7 @@ func (s *InboundService) AlignResetZones() error {
 	}
 	return runSerializedTx(func(tx *gorm.DB) error {
 		var nodeIDs []int
-		if err := behind(tx).Where("traffic_reset NOT IN ?", []string{"", "never"}).
-			Distinct().Order("node_id").Pluck("node_id", &nodeIDs).Error; err != nil {
+		if err := behind(tx).Distinct().Order("node_id").Pluck("node_id", &nodeIDs).Error; err != nil {
 			return err
 		}
 		if err := behind(tx).Update("traffic_reset_zone", own).Error; err != nil {

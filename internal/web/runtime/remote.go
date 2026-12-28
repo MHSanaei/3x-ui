@@ -2022,7 +2022,7 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	if ib.TrafficResetDay > 0 {
 		v.Set("trafficResetDay", strconv.Itoa(ib.TrafficResetDay))
 	}
-	if ib.HasTrafficResetSchedule() && ib.TrafficResetZone != "" {
+	if ib.TrafficResetZone != "" {
 		v.Set("trafficResetZone", ib.TrafficResetZone)
 	}
 	v.Set("preserveClientTraffic", strconv.FormatBool(ib.PreservesClientTraffic()))
