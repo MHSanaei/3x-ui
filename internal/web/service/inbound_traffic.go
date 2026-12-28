@@ -884,7 +884,7 @@ func (s *InboundService) DelClientStat(tx *gorm.DB, email string) error {
 	return tx.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error
 }
 
-// resetUnhostedClientTraffic zeroes a client no inbound holds, so there is no node or core to tell.
+// resetUnhostedClientTraffic zeroes a client no inbound holds. A node it was on is told once it is back there.
 func (s *InboundService) resetUnhostedClientTraffic(clientEmail string) error {
 	err := submitTrafficWrite(func() error {
 		return database.GetDB().Transaction(func(tx *gorm.DB) error {
@@ -899,6 +899,9 @@ func (s *InboundService) resetUnhostedClientTraffic(clientEmail string) error {
 				return err
 			}
 			if err := clearGlobalTraffic(tx, clientEmail); err != nil {
+				return err
+			}
+			if _, err := queueNodeResets(tx, []string{clientEmail}, ResetByHand); err != nil {
 				return err
 			}
 			return tx.Where("email = ?", clientEmail).Delete(&model.NodeClientTraffic{}).Error

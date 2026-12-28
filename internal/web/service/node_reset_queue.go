@@ -43,8 +43,8 @@ func (r ResetReason) queuedAt(now time.Time) int64 {
 	return now.UnixNano()
 }
 
-// queueNodeResets records a reset for every node hosting one of emails (all node-hosted clients when
-// emails is nil) and returns the nodes involved. It runs before the reset drops the node baselines.
+// queueNodeResets records a reset for every node that counts one of emails (every client when nil), and
+// returns the nodes involved. It runs before the reset drops the node baselines.
 func queueNodeResets(tx *gorm.DB, emails []string, reason ResetReason) ([]int, error) {
 	return queueNodeResetsOn(tx, emails, 0, model.NodePendingReset{QueuedAt: reason.queuedAt(time.Now()), OnSchedule: reason != ResetByHand})
 }
@@ -80,22 +80,36 @@ func settleNodePeriods(tx *gorm.DB, nodeID int, begun, pushed []string) error {
 }
 
 func queueNodeResetsOn(tx *gorm.DB, emails []string, except int, kind model.NodePendingReset) ([]int, error) {
-	base := func() *gorm.DB {
-		return tx.Table("clients").
-			Select("DISTINCT inbounds.node_id AS node_id, clients.email AS email, nct.id IS NOT NULL AS node_seen, "+
-				"COALESCE(nct.up, 0) AS node_up, COALESCE(nct.down, 0) AS node_down, COALESCE(nct.reset_count, 0) AS node_reset_count, "+
-				"COALESCE(nct.counter_epoch, 0) AS node_counter_epoch").
+	counters := func(nodeID string) string {
+		return "DISTINCT " + nodeID + " AS node_id, clients.email AS email, nct.id IS NOT NULL AS node_seen, " +
+			"COALESCE(nct.up, 0) AS node_up, COALESCE(nct.down, 0) AS node_down, COALESCE(nct.reset_count, 0) AS node_reset_count, " +
+			"COALESCE(nct.counter_epoch, 0) AS node_counter_epoch"
+	}
+	hosted := func() *gorm.DB {
+		return tx.Table("clients").Select(counters("inbounds.node_id")).
 			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 			Joins("LEFT JOIN node_client_traffics nct ON nct.node_id = inbounds.node_id AND nct.email = clients.email").
 			Where("inbounds.node_id IS NOT NULL AND inbounds.node_id <> ?", except)
 	}
+	// A node a client was taken off still has its counters, and goes on with them if the client comes back.
+	left := func() *gorm.DB {
+		return tx.Table("clients").Select(counters("nct.node_id")).
+			Joins("JOIN node_client_traffics nct ON nct.email = clients.email").
+			Where("nct.node_id <> ?", except).
+			Where("NOT EXISTS (SELECT 1 FROM client_inbounds JOIN inbounds ON inbounds.id = client_inbounds.inbound_id " +
+				"WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = nct.node_id)")
+	}
 	var rows []model.NodePendingReset
-	if emails == nil {
-		if err := base().Scan(&rows).Error; err != nil {
-			return nil, err
+	for _, base := range []func() *gorm.DB{hosted, left} {
+		if emails == nil {
+			var page []model.NodePendingReset
+			if err := base().Scan(&page).Error; err != nil {
+				return nil, err
+			}
+			rows = append(rows, page...)
+			continue
 		}
-	} else {
 		for _, batch := range chunkStrings(uniqueNonEmptyStrings(emails), sqlInChunk) {
 			var page []model.NodePendingReset
 			if err := base().Where("clients.email IN ?", batch).Scan(&page).Error; err != nil {
@@ -209,7 +223,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	}
 	if len(rows) > 0 {
 		var err error
-		if rows, err = dropUnhostedNodeResets(db, nodeID, rows); err != nil {
+		if rows, err = deliverableNodeResets(db, nodeID, rows); err != nil {
 			return err
 		}
 	}
@@ -307,11 +321,11 @@ func resetBatches(rows []model.NodePendingReset) [][]model.NodePendingReset {
 	return batches
 }
 
-// dropUnhostedNodeResets forgets resets of clients the node does not host: deleted or moved since, or on an
-// inbound it never took. It has nothing to reset for them and would refuse them on every sync.
-func dropUnhostedNodeResets(db *gorm.DB, nodeID int, rows []model.NodePendingReset) ([]model.NodePendingReset, error) {
+// deliverableNodeResets picks the resets of clients the node has now. One it counted for before waits until
+// the client is back there; one that was deleted, or that the node never took, it would refuse forever.
+func deliverableNodeResets(db *gorm.DB, nodeID int, rows []model.NodePendingReset) ([]model.NodePendingReset, error) {
 	// Whether the node took one of the client's inbounds there, by client.
-	taken := make(map[string]bool, len(rows))
+	taken, exists := make(map[string]bool, len(rows)), make(map[string]bool, len(rows))
 	emails := make([]string, len(rows))
 	for i := range rows {
 		emails[i] = rows[i].Email
@@ -328,15 +342,24 @@ func dropUnhostedNodeResets(db *gorm.DB, nodeID int, rows []model.NodePendingRes
 			Where("i.node_id = ? AND c.email IN ?", nodeID, batch).Scan(&found).Error; err != nil {
 			return nil, err
 		}
+		var known []string
+		if err := db.Model(&model.ClientRecord{}).Where("email IN ?", batch).Pluck("email", &known).Error; err != nil {
+			return nil, err
+		}
+		for _, email := range known {
+			exists[email] = true
+		}
 		for _, client := range found {
 			taken[client.Email] = taken[client.Email] || client.Taken
 		}
 	}
 	var owed, gone []model.NodePendingReset
 	for _, row := range rows {
-		if there, attached := taken[row.Email]; attached && (there || row.NodeSeen) {
+		there, attached := taken[row.Email]
+		switch {
+		case attached && (there || row.NodeSeen):
 			owed = append(owed, row)
-		} else {
+		case attached || !row.NodeSeen || !exists[row.Email]:
 			gone = append(gone, row)
 		}
 	}
