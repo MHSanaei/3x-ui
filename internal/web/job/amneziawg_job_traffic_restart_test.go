@@ -2,8 +2,11 @@ package job
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
@@ -252,7 +255,7 @@ func kernelPeer(t *testing.T, inbound *model.Inbound, email string) (read func(r
 	return func(received, sent int64) {
 		t.Helper()
 		collectKernelTrafficWith(&service.InboundService{}, desired, manager, collector, unsaved, func(string) ([]amneziawgkern.PeerStat, error) {
-			return []amneziawgkern.PeerStat{{PublicKey: "k", RxBytes: received, TxBytes: sent}}, nil
+			return []amneziawgkern.PeerStat{{PublicKey: "k", RxBytes: received, TxBytes: sent, LatestHandshake: time.Now().Unix()}}, nil
 		})
 	}
 }
@@ -300,4 +303,32 @@ func TestKernelInboundCountsItsTrafficAndStopsAtItsCap(t *testing.T) {
 	check(1000, 2000, true)
 	read(1500, 4000)
 	check(1500, 4000, false)
+}
+
+// The panel managing a node shows who is connected there from what the node reports, and the node's own list
+// had these clients while its reports did not.
+func TestKernelPeersAreOnlineInTheNodesReports(t *testing.T) {
+	const email = "a@x"
+	read := kernelPeer(t, &model.Inbound{UserId: 1, Tag: "awg", Enable: true, Port: 45303, Protocol: model.AmneziaWG, Settings: `{"clients":[]}`}, email)
+	guid, err := (&service.SettingService{}).GetPanelGuid()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &service.InboundService{}
+	for _, coreRuns := range []bool{true, false} {
+		t.Run(fmt.Sprintf("core running=%t", coreRuns), func(t *testing.T) {
+			process := xray.NewTestProcess(nil, "")
+			t.Cleanup(service.SetXrayProcessForTest(process))
+			if coreRuns {
+				process.RecordXrayOnlineSample([]string{"b@x"}, []string{"other"}, time.Now().UnixMilli(), 20_000)
+			}
+			read(100, 100)
+			if tree := svc.GetOnlineClientsByGuid(); !slices.Contains(tree[guid], email) {
+				t.Errorf("the traffic snapshot lists %v as online", tree[guid])
+			}
+			if host := svc.HeartbeatOnlineReport(guid, time.Now()).Hosts[guid]; !slices.Contains(host.Emails, email) || !slices.Contains(host.Active, "awg") {
+				t.Errorf("the heartbeat lists %v as online on %v", host.Emails, host.Active)
+			}
+		})
+	}
 }

@@ -199,6 +199,7 @@ func collectKernelTrafficWith(inboundService *service.InboundService, kernel []a
 	}
 
 	now := time.Now()
+	var observed []string
 	var inbounds []*xray.Traffic
 	var traffics []*xray.ClientTraffic
 	for _, id := range managed {
@@ -254,6 +255,13 @@ func collectKernelTrafficWith(inboundService *service.InboundService, kernel []a
 		}
 		collector.ObserveEndpoints(state.Name, stats, now, endpointWindow)
 		collector.ObserveHandshakes(state.Name, stats)
+		if tag := tags[id]; tag != "" {
+			observed = append(observed, tag)
+		}
+	}
+	// What a panel managing this one learns of who is connected comes from here, as Xray never sees them.
+	if len(observed) > 0 {
+		inboundService.RefreshLocalOnlineClients(collector.OnlineEmails(now), observed)
 	}
 
 	// A client that just crossed its limit is disabled here; the next reconcile
