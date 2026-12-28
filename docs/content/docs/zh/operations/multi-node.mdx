@@ -52,6 +52,7 @@ icon: Boxes
 限制：
 
 - 共享规则不能使用 `inboundTag`，因为每个节点的入站标签都不同。
+- 共享规则不能引用 `geosite_3xui_adguard_<32hex>.dat` 文件，这类文件由每个面板为自己的 AdGuard 列表管理。
 - 规则的 `outboundTag` 或 `balancerTag` 必须在每个选中的节点上存在（默认模板中有 `direct`
   和 `blocked`）。缺少它的节点会拒绝整个列表。如果节点管理员之后删除了该出站或
   负载均衡器，节点会跳过这条规则，主控会在五分钟内显示拒绝原因。

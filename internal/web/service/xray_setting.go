@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -58,6 +59,19 @@ var legacyPrivateIPPrefixes = []netip.Prefix{
 }
 
 func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
+	return s.SaveXraySettingContext(context.Background(), newXraySettings)
+}
+
+func (s *XraySettingService) SaveXraySettingContext(ctx context.Context, newXraySettings string) error {
+	base, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return err
+	}
+	return s.SaveXraySettingIfCurrent(ctx, base, newXraySettings)
+}
+
+// SaveXraySettingIfCurrent checks the snapshot used by a read-modify-write caller at publication.
+func (s *XraySettingService) SaveXraySettingIfCurrent(ctx context.Context, base, newXraySettings string) error {
 	// The frontend round-trips the whole getXraySetting response back
 	// through the textarea, so if it has ever received a wrapped
 	// payload (see UnwrapXrayTemplateConfig) it sends that same wrapper
@@ -72,14 +86,15 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 			return common.NewError("xray template", err)
 		}
 	}
-	return s.saveEditedTemplate(newXraySettings)
+	return s.saveEditedTemplate(ctx, base, newXraySettings)
 }
 
 // saveEditedTemplate stores a stored template after the panel's own edit of it. It lets a broken
 // routing rule through: that rule is not part of the edit, and refusing would lose the edit.
-func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
+func (s *XraySettingService) saveEditedTemplate(ctx context.Context, base, newXraySettings string) error {
 	newXraySettings, _ = outboundcompat.UpgradeTemplate(newXraySettings, outboundcompat.Upgrade)
-	if err := s.CheckXrayConfig(newXraySettings); err != nil {
+	var template xrayTemplate
+	if err := template.check(newXraySettings); err != nil {
 		return err
 	}
 	if err := checkOutboundChange(database.GetDB(), newXraySettings); err != nil {
@@ -94,15 +109,30 @@ func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
 	if spelled, changed, err := database.RewriteDNSOutboundQTypeZero(newXraySettings); err == nil && changed {
 		newXraySettings = spelled
 	}
-	return s.saveSetting("xrayTemplateConfig", newXraySettings)
+	return s.saveAdGuardTemplate(ctx, base, newXraySettings, template.AdGuardLists)
 }
 
-func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
-	xrayConfig := &xray.Config{}
-	err := json.Unmarshal([]byte(XrayTemplateConfig), xrayConfig)
-	if err != nil {
+func (s *XraySettingService) CheckXrayConfig(raw string) error {
+	return new(xrayTemplate).check(raw)
+}
+
+// Only the embedded Config is sent to Xray. Source URLs belong to the panel.
+type xrayTemplate struct {
+	xray.Config
+	AdGuardLists []string `json:"adGuardLists"`
+}
+
+func (t *xrayTemplate) check(raw string) error {
+	if err := json.Unmarshal([]byte(raw), t); err != nil {
 		return common.NewError("xray template config invalid:", err)
 	}
+	if err := t.validateAdGuardLists(); err != nil {
+		return err
+	}
+	if err := t.checkAdGuardReferences(); err != nil {
+		return err
+	}
+	xrayConfig := &t.Config
 	if err := checkTemplateLuaScripts(xrayConfig); err != nil {
 		return err
 	}
@@ -443,7 +473,7 @@ func (s *XraySettingService) UpdateWarpXraySetting(warpData map[string]string, w
 		if err != nil {
 			return err
 		}
-		return s.saveEditedTemplate(string(outJSON))
+		return s.saveEditedTemplate(context.Background(), template, string(outJSON))
 	}
 
 	return nil

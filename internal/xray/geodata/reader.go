@@ -191,6 +191,10 @@ func detectKind(data []byte, name string) (GeoKind, *categoryScan, error) {
 			}
 			continue
 		}
+		// A withdrawn list has one category named for the digest of an empty matcher set.
+		if kind == KindSite && scan.usable == 0 && IsAdGuardFile(name) && len(scan.categories) == 1 && scan.categories[0].Code == emptyAdGuardCategory {
+			return kind, scan, nil
+		}
 		if scan.usable > 0 {
 			return kind, scan, nil
 		}
