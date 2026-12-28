@@ -54,9 +54,18 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			return nil, err
 		}
 		port, _ := strconv.Atoi(r.Form.Get("port"))
+		total, _ := strconv.ParseInt(r.Form.Get("total"), 10, 64)
 		next := &model.Inbound{
 			Id: id, Tag: r.Form.Get("tag"), Port: port, Protocol: model.Protocol(r.Form.Get("protocol")), Listen: r.Form.Get("listen"),
 			Remark: r.Form.Get("remark"), Settings: r.Form.Get("settings"), StreamSettings: r.Form.Get("streamSettings"), Enable: r.Form.Get("enable") == "true",
+			Total: total,
+		}
+		if old := n.rows[id]; old != nil && r.Form.Get("namesChanges") == "true" {
+			next.NamesChanges, next.ChangedFields, next.ChangedClients = true, r.Form["changedFields"], r.Form["changedClients"]
+			next.RemovedClients = r.Form["removedClients"]
+			if err := mergeNamedPush(next, old); err != nil {
+				return nil, err
+			}
 		}
 		if n.refuse != nil && n.refuse(next) {
 			return nil, fmt.Errorf("refused %s", next.Tag)
@@ -125,6 +134,24 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 	}))
 	t.Cleanup(srv.Close)
 	return n, srv
+}
+
+// mergeNamedPush is what UpdateInbound does on a node with a push that names its changes.
+func mergeNamedPush(push, stored *model.Inbound) error {
+	if err := keepUnclaimedParts(push, stored); err != nil || push.Protocol != stored.Protocol {
+		return err
+	}
+	fields, _ := settingsObject(push.Settings)
+	listed, err := ParseInboundSettingsClients(push.Settings)
+	if err != nil {
+		return err
+	}
+	held, err := ParseInboundSettingsClients(stored.Settings)
+	if err != nil {
+		return err
+	}
+	_, _, err = (&InboundService{}).keepUnremovedClients(database.GetDB(), push, stored, fields, held, listed)
+	return err
 }
 
 // report is row as the node shows it, with the server it runs on.

@@ -45,7 +45,7 @@ func recordRosterChanges(tx *gorm.DB, changes []rosterChange) error {
 	return nil
 }
 
-// scopeRosterTx stamps node inbounds with the removals their next full push names.
+// scopeRosterTx stamps node inbounds with the removals and the base their next full push names.
 // tx must be the snapshot the inbounds were read in.
 func scopeRosterTx(tx *gorm.DB, inbounds ...*model.Inbound) error {
 	ids := make([]int, 0, len(inbounds))
@@ -82,7 +82,7 @@ func scopeRosterTx(tx *gorm.DB, inbounds ...*model.Inbound) error {
 			ib.RosterScoped, ib.RemovedClients = false, nil
 		}
 	}
-	return nil
+	return loadInboundBasesTx(tx, inbounds)
 }
 
 func inboundsWithRosterRemovals(tx *gorm.DB, nodeID int) (map[int]struct{}, error) {

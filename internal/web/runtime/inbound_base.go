@@ -1,0 +1,176 @@
+package runtime
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// The parts of an inbound a push names. The last ones are single fields under their wire name.
+const (
+	InboundPartProtocol = "protocol"
+	InboundPartAddress  = "address"
+	InboundPartShare    = "share"
+	InboundPartReset    = "reset"
+
+	InboundPartRemark      = "remark"
+	InboundPartEnable      = "enable"
+	InboundPartTotal       = "total"
+	InboundPartExpiry      = "expiryTime"
+	InboundPartSubSort     = "subSortIndex"
+	InboundPartSubExclude  = "excludeFromSub"
+	InboundPartDisableFlow = "disableFlow"
+)
+
+// Fields that are only valid together are named together: a listener's protocol, settings and transport,
+// or a port and the tag made from it.
+var inboundPartOf = map[string]string{
+	"protocol": InboundPartProtocol, "settings": InboundPartProtocol, "streamSettings": InboundPartProtocol,
+	"sniffing": InboundPartProtocol,
+	"listen":   InboundPartAddress, "port": InboundPartAddress, "tag": InboundPartAddress,
+	"shareAddrStrategy": InboundPartShare, "shareAddr": InboundPartShare,
+	"trafficReset": InboundPartReset, "trafficResetDay": InboundPartReset, "preserveClientTraffic": InboundPartReset,
+}
+
+// NewInboundBase digests what ib, as it is pushed, puts on its node. clients is ib's own list unless given.
+func NewInboundBase(ib *model.Inbound, nodeID int, clients []model.Client) (*model.NodeInboundBase, error) {
+	settings, own, err := splitInboundSettings(ib.Settings)
+	if err != nil {
+		return nil, err
+	}
+	if clients == nil {
+		clients = own
+	}
+	return digestInbound(ib, settings, nodeID, clients)
+}
+
+func digestInbound(ib *model.Inbound, settings string, nodeID int, clients []model.Client) (*model.NodeInboundBase, error) {
+	bare := *ib
+	bare.Settings = settings
+	parts := make(map[string]url.Values)
+	for key, value := range wireInbound(&bare, nodeID) {
+		if key == "streamSettings" || key == "sniffing" {
+			value = []string{canonicalJSON(value[0])}
+		}
+		part := inboundPartOf[key]
+		if part == "" {
+			part = key
+		}
+		if parts[part] == nil {
+			parts[part] = url.Values{}
+		}
+		parts[part][key] = value
+	}
+	base := &model.NodeInboundBase{
+		InboundId: ib.Id, NodeId: nodeID, Fields: make(map[string]string, len(parts)), Clients: make(map[string]string, len(clients)),
+	}
+	for part, values := range parts {
+		base.Fields[part] = shortDigest([]byte(values.Encode()))
+	}
+	for i := range clients {
+		client := clients[i]
+		client.CreatedAt, client.UpdatedAt = 0, 0
+		raw, err := json.Marshal(&client)
+		if err != nil {
+			return nil, err
+		}
+		base.Clients[strings.TrimSpace(client.Email)] = shortDigest(raw)
+	}
+	return base, nil
+}
+
+// InboundChanges says what of ib this panel changed since its base. Without a base the push claims all of it.
+func InboundChanges(ib *model.Inbound, nodeID int) (fields, clients []string, named bool) {
+	if ib.NodeBase == nil || !ib.RosterScoped {
+		return nil, nil, false
+	}
+	settings, own, err := splitInboundSettings(ib.Settings)
+	if err != nil {
+		return nil, nil, false
+	}
+	now, err := digestInbound(ib, settings, nodeID, own)
+	if err != nil {
+		return nil, nil, false
+	}
+	before := maps.Clone(ib.NodeBase.Clients)
+	// The node can only keep a client it finds by its email.
+	delete(before, "")
+	// An edit undone since is one the node may still have. The stamp is in whole seconds.
+	for i := range own {
+		if own[i].UpdatedAt >= ib.NodeBase.SavedAt/1000*1000 {
+			delete(before, strings.TrimSpace(own[i].Email))
+		}
+	}
+	return changedDigests(ib.NodeBase.Fields, now.Fields), changedDigests(before, now.Clients), true
+}
+
+// InboundMovedSinceBase reports whether this panel gave ib another tag, port or address than the node knows of.
+func InboundMovedSinceBase(ib *model.Inbound, nodeID int) bool {
+	if ib.NodeBase == nil || !ib.RosterScoped {
+		return true
+	}
+	now, err := digestInbound(ib, "", nodeID, nil)
+	return err != nil || now.Fields[InboundPartAddress] != ib.NodeBase.Fields[InboundPartAddress]
+}
+
+// InboundChangedSinceBase reports whether a push of ib would bring the node anything of this panel's own.
+func InboundChangedSinceBase(ib *model.Inbound, nodeID int) bool {
+	fields, clients, named := InboundChanges(ib, nodeID)
+	return !named || len(fields)+len(clients) > 0
+}
+
+func changedDigests(before, now map[string]string) []string {
+	changed := []string{}
+	for _, key := range slices.Sorted(maps.Keys(now)) {
+		if was, known := before[key]; !known || was != now[key] {
+			changed = append(changed, key)
+		}
+	}
+	return changed
+}
+
+func splitInboundSettings(settings string) (string, []model.Client, error) {
+	if strings.TrimSpace(settings) == "" {
+		return settings, nil, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(settings), &fields); err != nil {
+		return "", nil, err
+	}
+	var clients []model.Client
+	if raw := fields["clients"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &clients); err != nil {
+			return "", nil, err
+		}
+	}
+	delete(fields, "clients")
+	bare, err := json.Marshal(fields)
+	return canonicalJSON(string(bare)), clients, err
+}
+
+// canonicalJSON sorts the keys: a client edit writes the whole settings again, in another order.
+func canonicalJSON(raw string) string {
+	decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return raw
+	}
+	sorted, err := json.Marshal(value)
+	if err != nil {
+		return raw
+	}
+	return string(sorted)
+}
+
+func shortDigest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return base64.RawStdEncoding.EncodeToString(sum[:12])
+}

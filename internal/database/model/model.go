@@ -97,6 +97,12 @@ type Inbound struct {
 	// Transport only: a scoped push keeps the node's clients it neither lists nor names as removed.
 	RosterScoped   bool     `json:"-" form:"rosterScoped" gorm:"-"`
 	RemovedClients []string `json:"-" form:"removedClients" gorm:"-"`
+	// Transport only: a push that names its changes leaves the node's own version of all else in place.
+	NamesChanges   bool     `json:"-" form:"namesChanges" gorm:"-"`
+	ChangedFields  []string `json:"-" form:"changedFields" gorm:"-"`
+	ChangedClients []string `json:"-" form:"changedClients" gorm:"-"`
+	// NodeBase is what a push is compared with to name its changes; without one it claims everything.
+	NodeBase *NodeInboundBase `json:"-" form:"-" gorm:"-"`
 	// Highest removal row a push carries, which its delivery acknowledges.
 	RosterRemovalMark int64 `json:"-" form:"-" gorm:"-"`
 	// The id its node gave it, kept for the push that deletes the copy once the row and its record are gone.

@@ -358,6 +358,37 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c0,c1,c2", got)
 					}
 				}},
+				{"a push that names its changes leaves the rest, and the catalog tells of it", []string{"UpdateInbound", "ListInboundOptions", "CatalogConfigSequence"}, func() error {
+					sequence := func() (int64, error) {
+						_, err := master.ListInboundOptions(ctx)
+						return master.CatalogConfigSequence(), err
+					}
+					before, err := sequence()
+					if err != nil {
+						return err
+					}
+					ib := masterInbound("not a change", false, "c0", "c1")
+					ib.Total, ib.RosterScoped = 5, true
+					if ib.NodeBase, err = runtime.NewInboundBase(ib, 0, nil); err != nil {
+						return err
+					}
+					ib.ExpiryTime = 1893456000000
+					if err := master.UpdateInbound(ctx, ib, ib); err != nil {
+						return err
+					}
+					if after, err := sequence(); err != nil || before == 0 || after <= before {
+						return fmt.Errorf("config sequence went from %d to %d (%w)", before, after, err)
+					}
+					return nil
+				}, func(t *testing.T) {
+					ib, _ := nodeRow(t, contractTag)
+					if ib.Remark != "updated" || ib.Total != 0 || ib.ExpiryTime != 1893456000000 {
+						t.Fatalf("node remark=%q total=%d expiry=%d, want only the expiry changed", ib.Remark, ib.Total, ib.ExpiryTime)
+					}
+					if got := nodeEmails(t); strings.Join(got, ",") != "c0,c1,c2" {
+						t.Fatalf("node clients = %v, want c0,c1,c2", got)
+					}
+				}},
 				{"RenameInbound moves the node's inbound in place", []string{"RenameInbound", "FetchInbounds", "InboundID"}, func() error {
 					row, ok := nodeRow(t, contractTag)
 					if !ok {

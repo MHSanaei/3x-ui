@@ -104,6 +104,7 @@ func allModels() []any {
 		&model.NodeClientReplica{},
 		&model.NodePendingReplicaRetirement{},
 		&model.NodeRosterRemoval{},
+		&model.NodeInboundBase{},
 		&model.NodePendingInboundDelete{},
 		&model.NodeInboundLink{},
 		&model.NodePendingInboundReset{},

@@ -1961,8 +1961,12 @@ type InboundConfigPushRequest struct {
 	PreserveClientTraffic *bool    `protobuf:"varint,19,opt,name=preserve_client_traffic,json=preserveClientTraffic,proto3,oneof" json:"preserve_client_traffic,omitempty"`
 	RosterScoped          bool     `protobuf:"varint,20,opt,name=roster_scoped,json=rosterScoped,proto3" json:"roster_scoped,omitempty"`
 	RemovedClients        []string `protobuf:"bytes,21,rep,name=removed_clients,json=removedClients,proto3" json:"removed_clients,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// With names_changes, whatever these two leave out is as the node has it.
+	NamesChanges   bool     `protobuf:"varint,22,opt,name=names_changes,json=namesChanges,proto3" json:"names_changes,omitempty"`
+	ChangedFields  []string `protobuf:"bytes,23,rep,name=changed_fields,json=changedFields,proto3" json:"changed_fields,omitempty"`
+	ChangedClients []string `protobuf:"bytes,24,rep,name=changed_clients,json=changedClients,proto3" json:"changed_clients,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *InboundConfigPushRequest) Reset() {
@@ -2138,6 +2142,27 @@ func (x *InboundConfigPushRequest) GetRosterScoped() bool {
 func (x *InboundConfigPushRequest) GetRemovedClients() []string {
 	if x != nil {
 		return x.RemovedClients
+	}
+	return nil
+}
+
+func (x *InboundConfigPushRequest) GetNamesChanges() bool {
+	if x != nil {
+		return x.NamesChanges
+	}
+	return false
+}
+
+func (x *InboundConfigPushRequest) GetChangedFields() []string {
+	if x != nil {
+		return x.ChangedFields
+	}
+	return nil
+}
+
+func (x *InboundConfigPushRequest) GetChangedClients() []string {
+	if x != nil {
+		return x.ChangedClients
 	}
 	return nil
 }
@@ -6511,7 +6536,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x0e_online_emailsB\x0e\n" +
 	"\f_online_treeB\x16\n" +
 	"\x14_active_inbound_treeB\x12\n" +
-	"\x10_last_online_map\"\xa8\x06\n" +
+	"\x10_last_online_map\"\x9d\a\n" +
 	"\x18InboundConfigPushRequest\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12$\n" +
@@ -6536,7 +6561,10 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x11traffic_reset_day\x18\x12 \x01(\x05H\x01R\x0ftrafficResetDay\x88\x01\x01\x12;\n" +
 	"\x17preserve_client_traffic\x18\x13 \x01(\bH\x02R\x15preserveClientTraffic\x88\x01\x01\x12#\n" +
 	"\rroster_scoped\x18\x14 \x01(\bR\frosterScoped\x12'\n" +
-	"\x0fremoved_clients\x18\x15 \x03(\tR\x0eremovedClientsB\x10\n" +
+	"\x0fremoved_clients\x18\x15 \x03(\tR\x0eremovedClients\x12#\n" +
+	"\rnames_changes\x18\x16 \x01(\bR\fnamesChanges\x12%\n" +
+	"\x0echanged_fields\x18\x17 \x03(\tR\rchangedFields\x12'\n" +
+	"\x0fchanged_clients\x18\x18 \x03(\tR\x0echangedClientsB\x10\n" +
 	"\x0e_traffic_resetB\x14\n" +
 	"\x12_traffic_reset_dayB\x1a\n" +
 	"\x18_preserve_client_traffic\";\n" +

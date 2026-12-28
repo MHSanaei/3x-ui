@@ -614,7 +614,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n1.Id,
 		generation: dbGen,
 		remote:     rem1,
-	}, strings.Repeat("9", 64))
+	}, &ibN1)
 	if !errors.Is(staleErr, errDeliveredFingerprintStale) {
 		t.Fatalf("stale owner write err = %v, want errDeliveredFingerprintStale", staleErr)
 	}
@@ -628,7 +628,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n2.Id,
 		generation: dbGen + 99,
 		remote:     runtime.NewRemote(n2, nil),
-	}, strings.Repeat("8", 64))
+	}, &ibN2)
 	if !errors.Is(genErr, context.Canceled) {
 		t.Fatalf("stale generation err = %v, want context.Canceled", genErr)
 	}
@@ -655,7 +655,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n2.Id,
 		generation: dbGen,
 		remote:     runtime.NewRemote(n2, nil),
-	}, strings.Repeat("7", 64))
+	}, &ibN2)
 	if !errors.Is(fenceErr, inboundmove.ErrReserved) {
 		t.Fatalf("move-fenced persist err = %v, want ErrReserved", fenceErr)
 	}

@@ -259,6 +259,9 @@ func InboundConfigPushFromProto(pb *nodepb.InboundConfigPushRequest, dst *model.
 	dst.DisableFlow = pb.DisableFlow
 	dst.RosterScoped = pb.RosterScoped
 	dst.RemovedClients = pb.RemovedClients
+	dst.NamesChanges = pb.NamesChanges
+	dst.ChangedFields = pb.ChangedFields
+	dst.ChangedClients = pb.ChangedClients
 	if pb.TrafficReset != nil {
 		dst.TrafficReset = *pb.TrafficReset
 	}

@@ -39,6 +39,8 @@ const (
 	CapsHeader = "X-3x-Node-Caps"
 	// MasterPushHeader marks a request as a master's push, whatever its token scope.
 	MasterPushHeader = "X-3x-Master-Push"
+	// ConfigSequenceHeader tells with the inbound catalog how far the node's config has moved on.
+	ConfigSequenceHeader = "X-3x-Config-Sequence"
 	// MasterGuidHeader identifies the pushing master panel's stable panelGuid.
 	MasterGuidHeader = "X-3x-Master-Guid"
 	// ScheduledResetHeader marks a traffic reset as the one of the reset cycle, which every server below the

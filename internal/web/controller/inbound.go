@@ -305,11 +305,17 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 }
 
 func (a *InboundController) getInboundCatalog(c *gin.Context) {
+	sequence, err := a.inboundService.ConfigSequence()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
 	options, err := a.inboundService.GetInboundCatalog(session.GetLoginUser(c).Id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
+	c.Header(wirecodec.ConfigSequenceHeader, strconv.FormatInt(sequence, 10))
 	writeNodeObj(c, options, nil, func() *nodepb.Envelope {
 		return &nodepb.Envelope{
 			Obj: &nodepb.Envelope_InboundCatalog{

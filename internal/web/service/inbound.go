@@ -442,6 +442,11 @@ type InboundOption struct {
 	TlsServerName string `json:"tlsServerName,omitempty"`
 }
 
+// ConfigSequence is this panel's count of its config changes, for the masters that manage it.
+func (s *InboundService) ConfigSequence() (int64, error) {
+	return database.ConfigSequence(database.GetDB())
+}
+
 // GetInboundCatalog selects the fields needed for remote inbound lookup and reconciliation.
 func (s *InboundService) GetInboundCatalog(userID int) ([]runtime.RemoteInboundOption, error) {
 	var inbounds []*model.Inbound
@@ -2522,15 +2527,17 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 					remote.ForgetPushedInbound(inbound.Tag)
 				}
 				logger.Warning("SetInboundEnable: remote UpdateInbound on", rt.Name(), "failed:", err)
+				if err := loosenInboundBase(ctx, sent, nodeID); err != nil {
+					logger.Warningf("SetInboundEnable: record the attempt to push inbound %d to node %d: %v", inbound.Id, nodeID, err)
+				}
 			} else if rem, ok := rt.(*runtime.Remote); ok {
-				fp := runtime.InboundWireFingerprint(sent, nodeID)
 				if pErr := persistInboundDeliveredFingerprint(ctx, deliveredFingerprintGuard{
 					inboundID:  inbound.Id,
 					nodeID:     nodeID,
 					generation: dbGen,
 					remote:     rem,
 					rosterMark: inbound.RosterRemovalMark,
-				}, fp); pErr != nil {
+				}, sent); pErr != nil {
 					rem.ForgetPushedInbound(inbound.Tag)
 					logger.Warningf("SetInboundEnable: persist delivered baseline for node %d inbound %d failed: %v", nodeID, inbound.Id, pErr)
 				}
@@ -2605,8 +2612,23 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	defer InvalidateSubData()
 	var pushSum [32]byte
 	if s.FromNodeSync {
-		raw, _ := json.Marshal([4]any{strings.TrimSpace(s.MasterGuid), inbound, inbound.RosterScoped, inbound.RemovedClients})
+		raw, _ := json.Marshal([]any{
+			strings.TrimSpace(s.MasterGuid), inbound, inbound.RosterScoped, inbound.RemovedClients,
+			inbound.NamesChanges, inbound.ChangedFields, inbound.ChangedClients,
+		})
 		pushSum = sha256.Sum256(raw)
+	}
+	oldInbound, err := s.GetInbound(inbound.Id)
+	if err != nil {
+		return inbound, false, err
+	}
+	var checkedAgainst model.Inbound
+	mergesChanges := s.FromNodeSync && inbound.NamesChanges
+	if mergesChanges {
+		checkedAgainst = *oldInbound
+		if err := keepUnclaimedParts(inbound, oldInbound); err != nil {
+			return inbound, false, err
+		}
 	}
 	canonicalizeSettingsUsers(inbound)
 	legacyShareAddr := legacyMtprotoShareAddr(inbound)
@@ -2642,10 +2664,6 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	}
 	s.normalizeMtprotoSecret(inbound)
 
-	oldInbound, err := s.GetInbound(inbound.Id)
-	if err != nil {
-		return inbound, false, err
-	}
 	// Restore the stored NodeID before any host-scoped check so a node inbound
 	// stays scoped to its own node (the payload's nodeId is unreliable, often absent).
 	inbound.NodeID = oldInbound.NodeID
@@ -2792,6 +2810,13 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			if rec, ok := raw.(*inboundPushReceipt); ok && rec.pushSum == pushSum && rec.committedState != ([32]byte{}) && rec.committedState == inboundPushStateSum(tx, stored.Id) {
 				matchedReceipt = rec
 				return nil
+			}
+		}
+		if mergesChanges {
+			if same, err := samePushedParts(checkedAgainst, *stored); err != nil {
+				return err
+			} else if !same {
+				return errPushOutrun
 			}
 		}
 		if err := decodeIncoming(); err != nil {

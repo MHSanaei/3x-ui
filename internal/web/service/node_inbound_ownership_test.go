@@ -1,17 +1,21 @@
 package service
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -30,6 +34,8 @@ type syncedNode struct {
 	afterWrite func()
 	// clientCalls are the per-client requests; the fake node only stores whole inbounds.
 	clientCalls []string
+	// claims are what the updates named as changed: the parts, then the clients.
+	claims []string
 }
 
 func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbound) *syncedNode {
@@ -51,6 +57,18 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 			n.clientCalls = append(n.clientCalls, r.URL.Path)
 			fmt.Fprint(w, `{"success":true}`)
 			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") {
+			w.Header().Set(wirecodec.ConfigSequenceHeader, strconv.FormatInt(n.sequence, 10))
+		}
+		if strings.Contains(r.URL.Path, "/inbounds/update/") {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			claim := "everything"
+			if form, _ := url.ParseQuery(string(body)); form.Get("namesChanges") == "true" {
+				claim = strings.Join(form["changedFields"], ",") + "|" + strings.Join(form["changedClients"], ",")
+			}
+			n.claims = append(n.claims, claim)
 		}
 		proxy.ServeHTTP(w, r)
 		wrote := strings.Contains(r.URL.Path, "/inbounds/update/") || strings.HasSuffix(r.URL.Path, "/inbounds/add")
@@ -337,7 +355,7 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.edit("a", func(ib *model.Inbound) { ib.Remark = "edited" })
 				n.remote.change(1, func(ib *model.Inbound) { ib.Tag = "renamed-there" })
 			},
-			wantNode: "1:in-443-tcp:443:edited:700", wantPanel: "443:edited:700",
+			wantNode: "1:renamed-there:443:edited:700", wantPanel: "443:edited:700",
 		},
 		{
 			name: "edited again while the node was taking a new tag", rows: []model.Inbound{a},
@@ -496,14 +514,14 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 			wantNode: "1:in-444-tcp:444:a:700 2:in-443-tcp:443:b:5", wantPanel: "444:a:700 443:b:5",
 		},
 		{
-			name: "an edit waits while the node moves the inbound and uses its tag itself", rows: []model.Inbound{a, b},
+			name: "edited while the node moves the inbound and uses its tag itself", rows: []model.Inbound{a, b},
 			steps: func(n *syncedNode) {
 				n.setStatus("offline")
 				n.edit("a", func(ib *model.Inbound) { ib.StreamSettings = `{"network":"grpc"}` })
 				nodeMoves(n)
 				n.setStatus("online")
 			},
-			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "443:a:700 444:b:5", wantDirty: true,
+			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "445:a:700 444:b:5 443:private:3",
 		},
 		{
 			name: "the node moves an inbound and uses its tag itself", rows: []model.Inbound{a, b}, steps: nodeMoves,
@@ -566,12 +584,12 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 		{
 			name: "switched off right after the node moved it", rows: []model.Inbound{a, b},
 			steps:    func(n *syncedNode) { nodeMovesOnly(n); disable(n) },
-			wantNode: "1:in-443-tcp:443:a:700:off 2:in-444-tcp:444:b:5", wantPanel: "443:a:700 444:b:5",
+			wantNode: "1:in-445-tcp:445:a:700:off 2:in-444-tcp:444:b:5", wantPanel: "445:a:700 444:b:5",
 		},
 		{
 			name: "switched off right after the node moved it and used its tag itself", rows: []model.Inbound{a, b},
 			steps:    func(n *syncedNode) { nodeMoves(n); disable(n) },
-			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "443:a:700 444:b:5", wantDirty: true,
+			wantNode: "1:in-445-tcp:445:a:700:off 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "445:a:700 444:b:5 443:private:3",
 		},
 		{
 			name: "deleted right after the node moved it", rows: []model.Inbound{a, b},

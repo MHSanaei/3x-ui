@@ -91,8 +91,11 @@ func ConfirmRosterRemovalsTx(tx *gorm.DB, inboundID int, listed map[string]struc
 	return nil
 }
 
-// ClearInboundRosterRemovalsTx drops the rows of an inbound that left its node.
-func ClearInboundRosterRemovalsTx(tx *gorm.DB, inboundID int) error {
+// ClearInboundNodeStateTx drops what is kept about an inbound's copy on the node it left.
+func ClearInboundNodeStateTx(tx *gorm.DB, inboundID int) error {
+	if err := tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeInboundBase{}).Error; err != nil {
+		return err
+	}
 	return tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeRosterRemoval{}).Error
 }
 
@@ -102,6 +105,9 @@ const nodeRemovalKeptFor = 180 * 24 * time.Hour
 func pruneNodeRemovals() error {
 	oldest := time.Now().Add(-nodeRemovalKeptFor).UnixMilli()
 	if err := db.Exec("DELETE FROM node_pending_inbound_deletes WHERE settled_at > 0 AND settled_at < ?", oldest).Error; err != nil {
+		return err
+	}
+	if err := db.Exec("DELETE FROM node_inbound_bases WHERE inbound_id NOT IN (SELECT id FROM inbounds)").Error; err != nil {
 		return err
 	}
 	return db.Exec("DELETE FROM node_roster_removals WHERE inbound_id NOT IN (SELECT id FROM inbounds) OR settled_at > 0 AND settled_at < ?",

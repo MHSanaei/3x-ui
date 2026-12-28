@@ -25,6 +25,10 @@ func (v *nodeInboundView) findObstacles(ctx context.Context, inbounds []*model.I
 		if m.err != nil || m.blocked != nil {
 			continue
 		}
+		if m.at != nil && !runtime.InboundMovedSinceBase(ib, v.node.Id) {
+			// It stays where the node has it, whoever runs in the place this panel knows of.
+			continue
+		}
 		for i := range v.remote {
 			held := &v.remote[i]
 			if m.at != nil && m.at.Id == held.Id {
@@ -142,6 +146,9 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 		if known := view.links.nodeTag(member); view.links.sameTag(known, here.Tag) {
 			here.Tag = known
 		}
+		if err := loosenInboundBase(ctx, &here, view.node.Id); err != nil {
+			return fmt.Errorf("record the push of inbound %d: %w", member.Id, err)
+		}
 		if err := rt.PlaceInbound(ctx, built, &here, *m.at); err != nil {
 			return fmt.Errorf("reconcile inbound %d: %w", member.Id, err)
 		}
@@ -152,6 +159,9 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 	at := *matches[step.ib.Id].at
 	moved := *aside
 	moved.Tag, moved.Port, moved.Enable = asideTag(at.Id), view.freePort(), false
+	if err := loosenInboundBase(ctx, &moved, view.node.Id); err != nil {
+		return fmt.Errorf("record the push of inbound %d: %w", step.ib.Id, err)
+	}
 	if err := rt.PlaceInbound(ctx, aside, &moved, at); err != nil {
 		return fmt.Errorf("set inbound %d aside: %w", step.ib.Id, err)
 	}

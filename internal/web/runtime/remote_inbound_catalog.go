@@ -161,6 +161,7 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundO
 		}
 		held[ib.Tag] = heldInbound{id: ib.Id, origin: ib.OriginNodeGuid}
 	}
+	r.catalogSequence.Store(env.configSequence)
 	return list, held, nil
 }
 
@@ -180,6 +181,9 @@ func (r *Remote) installInboundCatalog(held map[string]heldInbound) {
 		}
 	}
 }
+
+// CatalogConfigSequence is the node's config sequence as of its last catalog, 0 from a node that does not tell.
+func (r *Remote) CatalogConfigSequence() int64 { return r.catalogSequence.Load() }
 
 // FetchInbounds reads the node's inbounds whole, by id. Only the full list serves this to node tokens.
 func (r *Remote) FetchInbounds(ctx context.Context) (map[int]*model.Inbound, error) {

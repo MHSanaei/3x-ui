@@ -117,6 +117,7 @@ type envelope struct {
 	configLimit     int
 	decodedBytes    int
 	partToken       string
+	configSequence  int64
 	hasInboundStats bool
 }
 
@@ -169,6 +170,8 @@ type Remote struct {
 	adoptedAliases map[string]string
 	catalogFlight  *inboundCatalogFlight
 	catalogVersion uint64
+	// catalogSequence is the node's config sequence when it last listed its inbounds.
+	catalogSequence atomic.Int64
 	// pushedFP holds the fingerprint of the last inbound wire payload successfully
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
@@ -810,6 +813,7 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	}
 	env.caps = strings.Split(resp.Header.Get(wirecodec.CapsHeader), ",")
 	env.configLimit = advertisedConfigLimit(resp.Header.Get(wirecodec.ConfigLimitHeader))
+	env.configSequence, _ = strconv.ParseInt(resp.Header.Get(wirecodec.ConfigSequenceHeader), 10, 64)
 	if !env.Success {
 		if inboundPush {
 			return nil, inboundConfigAPIError(method, path, env.Code, env.Msg)
@@ -985,6 +989,7 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 	if r.nodeSupportsProtobuf() {
 		req := InboundConfigPushToProto(newIb, r.node.Id)
 		req.RosterScoped, req.RemovedClients = newIb.RosterScoped, newIb.RemovedClients
+		req.ChangedFields, req.ChangedClients, req.NamesChanges = InboundChanges(newIb, r.node.Id)
 		payload = req
 	} else {
 		form := wireInbound(newIb, r.node.Id)
@@ -992,6 +997,10 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 		if newIb.RosterScoped {
 			form.Set("rosterScoped", "true")
 			form["removedClients"] = newIb.RemovedClients
+		}
+		if fields, clients, named := InboundChanges(newIb, r.node.Id); named {
+			form.Set("namesChanges", "true")
+			form["changedFields"], form["changedClients"] = fields, clients
 		}
 		payload = form
 	}

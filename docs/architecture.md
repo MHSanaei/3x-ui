@@ -383,6 +383,13 @@ Relevant logic: `service/inbound_node.go` (`ReconcileNode`, `SetRemoteTraffic`, 
 tracking). Node "dirty" flags drive an **anti-entropy reconciliation** so an offline node's
 inbound edits converge once it reconnects.
 
+**Several masters on one node.** A full push carries a master's whole inbound, but a master that was
+away holds an old copy of what another one changed since. So the master keeps a base per inbound
+(`node_inbound_bases`: a digest per part and per client of what the node last had), and names in the
+push the parts and clients that differ from it (`runtime/inbound_base.go`). The node takes those and
+keeps its own version of the rest (`service/inbound_roster_merge.go`). A push without names, from an
+older master or without a base that holds (never delivered, node restored, moved), claims everything.
+
 **Where to look for node bugs:**
 
 - Operation not reaching a node → `runtime/remote.go` + `runtime/manager.go`.
@@ -565,6 +572,7 @@ for AutoMigrate in `internal/database/db.go`.
 | `Node`                          | A managed child panel                     | `Guid`, `Address`, `Status`, `TlsVerifyMode`, `PinnedCertSha256`, `ConfigDirty`, version/heartbeat/metric fields                                                   |
 | `NodeClientTraffic`             | Per-node client traffic baseline          | cross-node merge (anti-double-count)                                                                                                                               |
 | `NodePendingReset`              | Client resets a node has not confirmed    | `NodeId`, `Email`, `QueuedAt`; replayed by the node sync, freezes that client's node verdict until delivered                                                       |
+| `NodeInboundBase`               | What a node last had of an inbound        | `InboundId`, `NodeId`, `Fields`/`Clients` (digests), `Source`; a full push names what differs from it, and the node keeps its own version of all else              |
 | `NodeClientIp`                  | Per-node client IP attribution            | `NodeGuid`, `Email`, `Ips`                                                                                                                                         |
 | `ClientGlobalTraffic`           | Cross-master usage totals                 | `MasterGuid`, `Email`, `Up`, `Down`                                                                                                                                |
 | `xray.ClientTraffic`            | Per-client counters (`client_traffics`)   | `Email`, `Up`, `Down`, `Total`, `ExpiryTime`, `LastOnline`                                                                                                         |

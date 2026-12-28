@@ -47,10 +47,15 @@ func TestUpdateInboundCarriesTheRosterScope(t *testing.T) {
 				remote.recordCaps(http.Header{wirecodec.CapsHeader: []string{wirecodec.CapProtobuf}})
 			}
 			ib := &model.Inbound{Tag: "in-443", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[]}`}
+			base, err := NewInboundBase(ib, 1, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ib.Remark, ib.Settings = "edited", `{"clients":[{"email":"new@x"}]}`
 			plain := InboundWireFingerprint(ib, 1)
-			ib.RosterScoped, ib.RemovedClients = true, []string{"a@x", "b@x"}
+			ib.NodeBase, ib.RosterScoped, ib.RemovedClients = base, true, []string{"a@x", "b@x"}
 			if got := InboundWireFingerprint(ib, 1); got != plain {
-				t.Fatal("the roster scope changed the wire fingerprint")
+				t.Fatal("the scope of the push changed the wire fingerprint")
 			}
 
 			if err := remote.UpdateInbound(context.Background(), ib, ib); err != nil {
@@ -71,9 +76,14 @@ func TestUpdateInboundCarriesTheRosterScope(t *testing.T) {
 				}
 				got.RosterScoped = form.Get("rosterScoped") == "true"
 				got.RemovedClients = form["removedClients"]
+				got.NamesChanges = form.Get("namesChanges") == "true"
+				got.ChangedFields, got.ChangedClients = form["changedFields"], form["changedClients"]
 			}
 			if !got.RosterScoped || !reflect.DeepEqual(got.RemovedClients, []string{"a@x", "b@x"}) {
 				t.Fatalf("pushed scope = %v %q", got.RosterScoped, got.RemovedClients)
+			}
+			if !got.NamesChanges || !reflect.DeepEqual(got.ChangedFields, []string{InboundPartRemark}) || !reflect.DeepEqual(got.ChangedClients, []string{"new@x"}) {
+				t.Fatalf("named changes = %v %q %q", got.NamesChanges, got.ChangedFields, got.ChangedClients)
 			}
 		})
 	}

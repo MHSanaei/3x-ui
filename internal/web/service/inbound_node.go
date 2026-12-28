@@ -197,6 +197,23 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if view.remote, err = rt.ListInboundOptions(ctx); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	wentBack := func() bool {
+		sequence := rt.CatalogConfigSequence()
+		return sequence > 0 && sequence < n.ConfigSequence
+	}
+	if wentBack() {
+		// The listing can be one another caller began before n was read, so a second one decides.
+		if view.remote, err = rt.ListInboundOptions(ctx); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+	}
+	if wentBack() {
+		// Restored since its last report, so what this pass would leave as the node has it is owed again.
+		if err := (&NodeService{}).NoteConfigSequence(ctx, n, rt.CatalogConfigSequence()); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		return errors.Join(append(errs, ErrNodeReconcileSuperseded)...)
+	}
 	if deletes, err = s.recordUnrecordedDeletes(ctx, n, view, inbounds, deletes); err != nil {
 		errs = append(errs, err)
 	}
@@ -216,6 +233,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		pushCtx, cancelPush = context.WithDeadline(ctx, deadline.Add(-reserve))
 	}
 	defer cancelPush()
+	selection := nodeSelectionOf(n)
 	start, saveCursor := rt.BeginInboundReconcile(inbounds)
 	resumeID := 0
 	pushDB := db.WithContext(pushCtx)
@@ -288,12 +306,21 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			saveCursor(ib.Id)
 			return errors.Join(append(errs, err)...)
 		}
+		if match.at == nil && rt.CatalogConfigSequence() > 0 && len(view.remote) > 0 &&
+			absenceMeansDeleted(selection, n, ib) && !runtime.InboundChangedSinceBase(runtimeIb, nodeID) {
+			logger.Infof("inbound %q was deleted on node %s; it is not made again", ib.Tag, n.Name)
+			delivered[ib.Id], outcome[ib.Id] = struct{}{}, nil
+			continue
+		}
 		holds := func(at *runtime.RemoteInboundOption) bool {
 			id, known := rt.InboundID(ib)
 			return known && id == at.Id
 		}
 		var pushed bool
 		switch {
+		case match.at != nil && view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at) &&
+			len(ib.RemovedClients) == 0 && !runtime.InboundChangedSinceBase(runtimeIb, nodeID):
+			err = nil
 		case match.at == nil || view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at):
 			// An unchanged push can be skipped only when the node still holds the inbound.
 			pushed, err = rt.ReconcileInbound(pushCtx, runtimeIb, match.at != nil)
@@ -304,6 +331,9 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			pushed, err = rt.ReconcileAlias(pushCtx, runtimeIb, *match.at)
 		}
 		if err != nil {
+			if err := loosenInboundBase(ctx, runtimeIb, nodeID); err != nil {
+				fail(ib, "record the attempt to push", err)
+			}
 			if match.at == nil {
 				if err := s.recordUnansweredAdd(ctx, rt, view.links, ib, err, dbGen); err != nil {
 					fail(ib, "record the attempt to add", err)
@@ -369,7 +399,7 @@ func (s *InboundService) recordNodeDelivery(ctx context.Context, rt *runtime.Rem
 	if !pushed {
 		return persistInboundLink(ctx, guard)
 	}
-	return persistInboundDeliveredFingerprint(ctx, guard, runtime.InboundWireFingerprint(ib, *ib.NodeID))
+	return persistInboundDeliveredFingerprint(ctx, guard, ib)
 }
 
 // recordUnansweredAdd keeps the tag ib was sent under when the node did not say whether it took ib, so that
@@ -405,6 +435,12 @@ func OnlyNodeReconcileCoolingDown(err error) bool {
 		return len(causes) != 0
 	}
 	return errors.Is(err, runtime.ErrInboundReconcileCoolingDown) || errors.Is(err, inboundmove.ErrReserved) || OnlyNodeClientDeleteCoolingDown(err)
+}
+
+// absenceMeansDeleted tells an inbound the node was made to drop from one it never had. One created disabled is
+// not delivered, unless the node reported it once, and a deselected one is served but not reported.
+func absenceMeansDeleted(selection nodeSelection, n *model.Node, ib *model.Inbound) bool {
+	return (ib.Enable || ib.OriginNodeGuid != "") && selection.manages(n, ib.Tag, ib.OriginNodeGuid)
 }
 
 const resetGracePeriodMs int64 = 30000
@@ -1202,7 +1238,7 @@ func loadNodeMergeScope(db *gorm.DB, nodeID int, sampledNode *model.Node) (model
 		row.Id = nodeID
 		return row, nil
 	}
-	err := db.Select("id", "created_at", "inbounds_adopted_at", "enable", "status", "guid", "uptime_secs", "scheme",
+	err := db.Select("id", "name", "created_at", "inbounds_adopted_at", "enable", "status", "guid", "config_sequence", "uptime_secs", "scheme",
 		"address", "port", "base_path", "api_token", "allow_private_address",
 		"tls_verify_mode", "pinned_cert_sha256", "outbound_tag", "config_dirty", "config_dirty_at",
 		"inbound_sync_mode", "inbound_tags").Where("id = ?", nodeID).First(&row).Error
@@ -1965,11 +2001,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if dirty || fences.protectsInbound(&c) {
 				continue
 			}
-			// A node inbound created disabled is never delivered, so its absence from the snapshot
-			// is ambiguous; a copy the node once reported (it has an origin) is not.
-			if !c.Enable && c.OriginNodeGuid == "" {
-				continue
-			}
 			if len(snapTags) == 0 {
 				// A node mid-restart or with a transient DB error can return an empty
 				// inbound list with success=true. Treat "zero inbounds reported" as
@@ -1982,7 +2013,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if _, kept := paired[c.Id]; kept {
 				continue
 			}
-			if !selection.manages(&nodeRow, c.Tag, c.OriginNodeGuid) || snap.HeldBackOrigin != "" && c.OriginNodeGuid == snap.HeldBackOrigin {
+			if !absenceMeansDeleted(selection, &nodeRow, &c) || snap.HeldBackOrigin != "" && c.OriginNodeGuid == snap.HeldBackOrigin {
 				continue
 			}
 			// This drops the central inbound and its unreported clients' history, so say
@@ -2447,6 +2478,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		if err != nil {
 			return false, err
 		}
+		baseSources, err := inboundBaseSources(tx, nodeID)
+		if err != nil {
+			return false, err
+		}
 		detached := make(map[int]struct{})
 		for _, snapIb := range snap.Inbounds {
 			if snapIb == nil {
@@ -2490,6 +2525,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			// A degraded node (reset/restart/removal) reports zero clients for an inbound the
 			// hub populates; adopting it empties links and ReapSyncOrphans deletes shared clients (#6734).
 			if _, degraded := degradedInbounds[c.Id]; degraded {
+				// The push that brings them back claims every one of them.
+				if err := tx.Where("inbound_id = ?", c.Id).Delete(&model.NodeInboundBase{}).Error; err != nil {
+					return false, err
+				}
 				logger.Warningf("setRemoteTraffic: node %d reported zero clients for tag %q while the hub still has attached clients — keeping them and re-pushing", nodeID, snapIb.Tag)
 				syncFailedInbounds[c.Id] = struct{}{}
 				continue
@@ -2525,11 +2564,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				if err := s.clientService.syncInboundClients(tx, c.Id, filtered, nil, true, &linkResult); err != nil {
 					return err
 				}
+				reported, hasRaw := rawSettings[snapIb]
+				if !hasRaw {
+					reported = snapIb.Settings
+				}
 				if _, ok := unconfirmed[c.Id]; ok && !dirty && !justPushed {
-					reported, hasRaw := rawSettings[snapIb]
-					if !hasRaw {
-						reported = snapIb.Settings
-					}
 					if err := confirmRosterRemovalsTx(tx, c.Id, reported); err != nil {
 						return err
 					}
@@ -2547,7 +2586,18 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 						}
 					}
 				}
-				return nil
+				if !adopt || dirty || justPushed {
+					return nil
+				}
+				source := runtime.InboundWireFingerprint(adoptedWireInboundForRow(c, snapIb, reported, isNew), nodeID)
+				if source == baseSources[c.Id] {
+					return nil
+				}
+				pushed, err := s.buildInboundForNodePush(tx, adoptedWireInboundForRow(c, snapIb, p.wireSettings, isNew))
+				if err != nil {
+					return err
+				}
+				return adoptInboundBaseTx(tx, pushed, reported, source, nodeID)
 			})
 			if err != nil {
 				return false, err

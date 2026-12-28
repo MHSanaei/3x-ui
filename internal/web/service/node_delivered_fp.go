@@ -97,10 +97,11 @@ func checkDeliveredFingerprintOwnerTx(ctx context.Context, tx *gorm.DB, guard de
 
 // persistInboundDeliveredFingerprint records a confirmed full-push wire baseline
 // under generation, move-fence, peer-identity, and owner-ID guards.
-func persistInboundDeliveredFingerprint(ctx context.Context, guard deliveredFingerprintGuard, fp string) error {
-	if guard.inboundID <= 0 || guard.nodeID <= 0 || fp == "" {
+func persistInboundDeliveredFingerprint(ctx context.Context, guard deliveredFingerprintGuard, sent *model.Inbound) error {
+	if guard.inboundID <= 0 || guard.nodeID <= 0 {
 		return nil
 	}
+	fp, base := runtime.InboundWireFingerprint(sent, guard.nodeID), deliveredInboundBase(sent, guard.nodeID)
 	if database.ConnectionGeneration() != guard.generation {
 		return context.Canceled
 	}
@@ -115,6 +116,9 @@ func persistInboundDeliveredFingerprint(ctx context.Context, guard deliveredFing
 			return err
 		}
 		if err := setInboundDeliveredFingerprintTx(tx, guard.inboundID, guard.nodeID, fp); err != nil {
+			return err
+		}
+		if err := saveInboundBaseTx(tx, base); err != nil {
 			return err
 		}
 		return guard.saveLinkTx(tx)

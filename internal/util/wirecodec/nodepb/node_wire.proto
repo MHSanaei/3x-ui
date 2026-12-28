@@ -221,6 +221,10 @@ message InboundConfigPushRequest {
   optional bool preserve_client_traffic = 19;
   bool roster_scoped = 20;
   repeated string removed_clients = 21;
+  // With names_changes, whatever these two leave out is as the node has it.
+  bool names_changes = 22;
+  repeated string changed_fields = 23;
+  repeated string changed_clients = 24;
 }
 
 message SubSortIndexRequest {

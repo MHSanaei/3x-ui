@@ -988,7 +988,7 @@ func (s *ClientService) DetachInbound(tx *gorm.DB, inboundId int) error {
 	if err := tx.Where("inbound_id = ?", inboundId).Delete(&model.ClientInbound{}).Error; err != nil {
 		return err
 	}
-	if err := database.ClearInboundRosterRemovalsTx(tx, inboundId); err != nil {
+	if err := database.ClearInboundNodeStateTx(tx, inboundId); err != nil {
 		return err
 	}
 	if nodeID > 0 && len(detachedIDs) > 0 {
