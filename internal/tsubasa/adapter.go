@@ -117,10 +117,10 @@ func Prepare(root string, c Config) (*Prepared, error) {
 	for _, cl := range c.Clients {
 		fmt.Fprintf(&peers, "[%s]\npassword = %s\nips = [%s]\n\n", cl.Name, strconv.Quote(cl.Password), strconv.Quote(cl.IP))
 	}
-	if err = os.WriteFile(p.ConfigPath, []byte(config), 0600); err != nil {
+	if err = os.WriteFile(p.ConfigPath, []byte(config), 0o600); err != nil {
 		return nil, err
 	}
-	if err = os.WriteFile(p.PeersPath, []byte(peers.String()), 0600); err != nil {
+	if err = os.WriteFile(p.PeersPath, []byte(peers.String()), 0o600); err != nil {
 		return nil, err
 	}
 	if len(p.SocketPath) >= 104 {
@@ -132,6 +132,7 @@ func Prepare(root string, c Config) (*Prepared, error) {
 
 // Close is only called after Stop and successful process exit. Never use it on a live process.
 func (p *Prepared) Close() error { return os.RemoveAll(p.Dir) }
+
 func cleanEnv() []string {
 	var e []string
 	for _, v := range os.Environ() {
@@ -208,9 +209,9 @@ func (p *Prepared) Links(ctx context.Context, publicHost string) ([]string, erro
 
 // Manager owns the child process. Controller probes its private socket for readiness.
 type Manager struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	done    chan struct{}
+	mu   sync.Mutex
+	cmd  *exec.Cmd
+	done chan struct{}
 }
 
 func (m *Manager) Start(ctx context.Context, p *Prepared) error {
@@ -222,7 +223,8 @@ func (m *Manager) Start(ctx context.Context, p *Prepared) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	cmd := exec.Command(p.Config.Binary, "-config", p.ConfigPath)
+	// The child outlives the reconciliation request; Manager.Stop owns its shutdown.
+	cmd := exec.CommandContext(context.Background(), p.Config.Binary, "-config", p.ConfigPath)
 	cmd.Env = cleanEnv()
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard

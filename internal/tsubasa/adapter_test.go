@@ -14,6 +14,7 @@ func sample(t *testing.T) Config {
 	t.Helper()
 	return Config{Binary: filepath.Join(t.TempDir(), "tsubasa-tun"), Port: 15300, TunnelAddress: "10.9.0.1/24", Clients: []Client{{"laptop", "test-secret-12345", "10.9.0.2"}, {"phone", "test-secret-67890", "10.9.0.3"}}}
 }
+
 func TestPreparePrivateFiles(t *testing.T) {
 	c := sample(t)
 	p, e := Prepare(t.TempDir(), c)
@@ -23,12 +24,12 @@ func TestPreparePrivateFiles(t *testing.T) {
 	defer p.Close()
 	for _, name := range []string{p.ConfigPath, p.PeersPath} {
 		f, e := os.Stat(name)
-		if e != nil || f.Mode().Perm() != 0600 {
+		if e != nil || f.Mode().Perm() != 0o600 {
 			t.Fatalf("credentials file permissions: %v %v", f, e)
 		}
 	}
 	d, _ := os.Stat(p.Dir)
-	if d.Mode().Perm() != 0700 {
+	if d.Mode().Perm() != 0o700 {
 		t.Fatalf("directory permissions: %v", d.Mode())
 	}
 	conf, _ := os.ReadFile(p.ConfigPath)
@@ -47,6 +48,7 @@ func TestPreparePrivateFiles(t *testing.T) {
 		t.Fatal("control interface must not be TCP")
 	}
 }
+
 func TestRejectInvalidConfig(t *testing.T) {
 	cases := map[string]func(*Config){"relative binary": func(c *Config) { c.Binary = "tsubasa-tun" }, "port zero": func(c *Config) { c.Port = 0 }, "duplicate ip": func(c *Config) { c.Clients[1].IP = c.Clients[0].IP }, "duplicate pw": func(c *Config) { c.Clients[1].Password = c.Clients[0].Password }, "unsafe name": func(c *Config) { c.Clients[0].Name = "bad]\n[bad" }, "server ip": func(c *Config) { c.Clients[0].IP = "10.9.0.1" }, "broadcast": func(c *Config) { c.Clients[0].IP = "10.9.0.255" }, "network": func(c *Config) { c.Clients[0].IP = "10.9.0.0" }, "out of subnet": func(c *Config) { c.Clients[0].IP = "10.10.0.2" }, "empty secret": func(c *Config) { c.Clients[0].Password = "" }, "newline secret": func(c *Config) { c.Clients[0].Password = "long-secret-12345\n" }}
 	for name, mut := range cases {
@@ -59,6 +61,7 @@ func TestRejectInvalidConfig(t *testing.T) {
 		})
 	}
 }
+
 func TestExternalBinaryContract(t *testing.T) {
 	c := sample(t)
 	c.Clients[0].Password = "test secret+#@/12345"
@@ -67,7 +70,7 @@ func TestExternalBinaryContract(t *testing.T) {
 	// TEST-ONLY stub: verifies CLI shape, environment isolation, link validation,
 	// and child process lifecycle. It does not implement a tunnel.
 	script := "#!/bin/sh\n[ -z \"${TSUBASA_PASSWORD+x}\" ] || exit 3\n[ \"$1\" = -config ] && [ -f \"$2\" ] || exit 4\ncase \"$3\" in\n-check) exit 0;;\n-link) [ \"$4\" = example.net ] || exit 5; printf '%s\\n' '" + first + "' '" + second + "';;\n'') exec sleep 30;;\n*) exit 6;;\nesac\n"
-	if e := os.WriteFile(c.Binary, []byte(script), 0700); e != nil {
+	if e := os.WriteFile(c.Binary, []byte(script), 0o700); e != nil {
 		t.Fatal(e)
 	}
 	t.Setenv("TSUBASA_PASSWORD", "should-not-be-inherited")

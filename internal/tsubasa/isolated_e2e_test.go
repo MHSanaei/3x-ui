@@ -5,7 +5,6 @@ package tsubasa
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,7 +80,7 @@ func TestIsolatedTunnelLifecycle(t *testing.T) {
 			time.Sleep(250 * time.Millisecond)
 		}
 		if want && !received {
-			t.Fatal(fmt.Sprintf("no traffic through isolated tunnel within %s", deadline))
+			t.Fatalf("no traffic through isolated tunnel within %s", deadline)
 		}
 	}
 	reconcile(time.Now())

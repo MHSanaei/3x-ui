@@ -37,6 +37,7 @@ type Controller struct {
 func NewController(privateRoot string) *Controller {
 	return &Controller{root: privateRoot, probe: waitReady, preflight: checkHostPrerequisites, resolveBinary: ResolveTrustedBinary, verifyVersion: checkBinaryVersion}
 }
+
 func waitReady(ctx context.Context, p *Prepared) error {
 	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", p.SocketPath)
@@ -112,11 +113,11 @@ func (c *Controller) Reconcile(ctx context.Context, d InboundDraft, now time.Tim
 		_ = c.stopLocked(ctx)
 		return errors.New("Tsubasa runtime root must be an absolute private directory")
 	}
-	if e = os.MkdirAll(c.root, 0700); e != nil {
+	if e = os.MkdirAll(c.root, 0o700); e != nil {
 		return e
 	}
 	st, e := os.Stat(c.root)
-	if e != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if e != nil || !st.IsDir() || st.Mode().Perm()&0o077 != 0 {
 		return errors.New("Tsubasa runtime root must be a private directory")
 	}
 	p, e := Prepare(c.root, cfg)
@@ -161,6 +162,7 @@ func (c *Controller) Reconcile(ctx context.Context, d InboundDraft, now time.Tim
 	}
 	return nil
 }
+
 func (c *Controller) stopLocked(ctx context.Context) error {
 	e := c.manager.Stop(ctx)
 	if c.prepared != nil && !c.manager.Running() {
@@ -173,6 +175,7 @@ func (c *Controller) stopLocked(ctx context.Context) error {
 	}
 	return e
 }
+
 func (c *Controller) Stop(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -185,7 +188,7 @@ func (c *Controller) Running() bool { return c.manager.Running() }
 // only run on a host which has been explicitly configured by its administrator.
 func checkHostPrerequisites(cfg Config) error {
 	st, err := os.Stat(cfg.Binary)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 || st.Mode().Perm()&0022 != 0 {
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 || st.Mode().Perm()&0o022 != 0 {
 		return errors.New("Tsubasa binary must be a trusted executable not writable by group or others")
 	}
 	tun, err := os.Stat("/dev/net/tun")

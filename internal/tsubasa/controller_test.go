@@ -12,7 +12,7 @@ import (
 func TestControllerReconcileAndRevoke(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tsubasa-tun")
 	script := "#!/bin/sh\n[ \"$1\" = -config ] && [ -f \"$2\" ] || exit 4\ncase \"$3\" in\n-check) exit 0;;\n'') exec sleep 30;;\n*) exit 6;;\nesac\n"
-	if e := os.WriteFile(path, []byte(script), 0700); e != nil {
+	if e := os.WriteFile(path, []byte(script), 0o700); e != nil {
 		t.Fatal(e)
 	}
 	root := filepath.Join(t.TempDir(), "private")

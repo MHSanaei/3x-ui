@@ -26,11 +26,11 @@ func ResolveTrustedBinary(path string) (string, error) {
 			return "", errors.New("cannot inspect Tsubasa binary path")
 		}
 		sys, ok := st.Sys().(*syscall.Stat_t)
-		if !ok || sys.Uid != uint32(os.Geteuid()) && sys.Uid != 0 || st.Mode().Perm()&0022 != 0 {
+		if !ok || sys.Uid != uint32(os.Geteuid()) && sys.Uid != 0 || st.Mode().Perm()&0o022 != 0 {
 			return "", errors.New("Tsubasa binary path must be owned by root or the panel user and not writable by group/others")
 		}
 		if current == resolved {
-			if !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 {
+			if !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
 				return "", errors.New("Tsubasa binary must be executable")
 			}
 		} else if !st.IsDir() {
@@ -48,7 +48,7 @@ func ResolveTrustedBinary(path string) (string, error) {
 			return "", errors.New("cannot inspect Tsubasa binary parent")
 		}
 		sys, ok := st.Sys().(*syscall.Stat_t)
-		if !ok || sys.Uid != uint32(os.Geteuid()) && sys.Uid != 0 || st.Mode().Perm()&0022 != 0 {
+		if !ok || sys.Uid != uint32(os.Geteuid()) && sys.Uid != 0 || st.Mode().Perm()&0o022 != 0 {
 			return "", errors.New("Tsubasa binary parent is not administrator-controlled")
 		}
 		if current == "/" {

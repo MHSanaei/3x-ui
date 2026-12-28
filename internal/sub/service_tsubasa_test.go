@@ -92,8 +92,13 @@ func TestTsubasaSubscriptionUsesOnlyAuthorizedRosterClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, email := range []string{"laptop@x", "phone@x", "expired@x"} {
-		rec := model.ClientRecord{Email: email, Password: []string{"rotated-secret-0001", "rotated-secret-0002", "expired-secret-0003"}[i],
-			AllowedIPs: []string{"10.9.0.12/32", "10.9.0.13/32", "10.9.0.14/32"}[i], Enable: true, SubID: email}
+		rec := model.ClientRecord{
+			Email:      email,
+			Password:   []string{"rotated-secret-0001", "rotated-secret-0002", "expired-secret-0003"}[i],
+			AllowedIPs: []string{"10.9.0.12/32", "10.9.0.13/32", "10.9.0.14/32"}[i],
+			Enable:     true,
+			SubID:      email,
+		}
 		if i == 2 {
 			rec.ExpiryTime = 1
 		}

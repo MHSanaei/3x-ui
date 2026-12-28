@@ -46,6 +46,7 @@ var jsonIncapableProtocols = map[string]struct{}{
 	"amneziawg": {},
 	"tuic":      {},
 	"mtproto":   {},
+	"tsubasa":   {},
 }
 
 // SubBalancerWithProblems embeds the row by value so it marshals flat; Problems is

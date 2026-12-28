@@ -65,7 +65,7 @@ func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string
 		for _, label := range strings.Split(host, ".") {
 			if len(label) == 0 || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") ||
 				strings.IndexFunc(label, func(r rune) bool {
-					return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+					return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-'
 				}) >= 0 {
 				return ""
 			}
