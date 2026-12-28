@@ -1,6 +1,6 @@
-# Experimental Tsubasa inbound
+# Tsubasa inbound
 
-This optional Linux-only integration manages an independently installed [Tsubasa](https://github.com/AFK-in-RL/tsubasa) tunnel process alongside, not inside, Xray. It is disabled by default. It does not ship, download, install or update the Tsubasa executable; upstream has its own license and release process. Administrators must review that license and obtain a trusted binary separately. The initial adapter is pinned to upstream v313.33; another version requires compatibility review and testing.
+This integration manages an independently installed [Tsubasa](https://github.com/AFK-in-RL/tsubasa) tunnel process alongside, not inside, Xray. It is disabled by default. It does not ship, download, install or update the Tsubasa executable; upstream has its own license and release process. Administrators must review that license and obtain a trusted binary separately. The server runtime is implemented on Linux; client platforms are independent. The adapter accepts 313-series releases from 313.33 onward that report wire protocol 2, subject to config validation and control-socket readiness. New protocol generations require compatibility review. The adapter was tested with v313.33 and v313.43. Later patches are not guaranteed compatible merely because their version is accepted.
 
 ## Scope and requirements
 

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -217,8 +218,9 @@ func checkHostPrerequisites(cfg Config) error {
 	return nil
 }
 
-// The experimental first release is qualified against one exact external
-// executable. Upgrades are deliberate until broader compatibility is tested.
+// Allow compatible patches of the tested 313 release series, not unknown
+// protocol generations. Each actual start still requires successful config
+// validation, host preflight and control-socket readiness checks.
 func checkBinaryVersion(ctx context.Context, binary string) error {
 	cmd := exec.CommandContext(ctx, binary, "-version")
 	cmd.Env = cleanEnv()
@@ -226,9 +228,30 @@ func checkBinaryVersion(ctx context.Context, binary string) error {
 	if err != nil {
 		return errors.New("could not verify Tsubasa version")
 	}
-	fields := strings.Fields(string(out))
-	if len(fields) < 2 || fields[0] != "tsubasa-tun" || fields[1] != "313.33" {
-		return errors.New("unsupported Tsubasa executable version; qualified version is 313.33")
+	return validateBinaryVersionOutput(string(out))
+}
+
+func validateBinaryVersionOutput(output string) error {
+	unsupported := errors.New("unsupported Tsubasa executable version; requires 313.33 or later in the 313 series with wire protocol 2")
+	// Upstream reports one line: tsubasa-tun 313.33 (wire protocol 2;
+	// go1.27.5 linux/amd64; fec avx2). Build/FEC metadata may vary.
+	line := strings.TrimSuffix(strings.TrimSuffix(output, "\n"), "\r")
+	prefix, metadata, ok := strings.Cut(line, " (")
+	if !ok || strings.ContainsAny(line, "\r\n") || !strings.HasSuffix(metadata, ")") {
+		return unsupported
+	}
+	patch, ok := strings.CutPrefix(prefix, "tsubasa-tun 313.")
+	if !ok {
+		return unsupported
+	}
+	n, err := strconv.ParseUint(patch, 10, 32)
+	if err != nil || n < 33 || strconv.FormatUint(n, 10) != patch {
+		return unsupported
+	}
+	metadata = strings.TrimSuffix(metadata, ")")
+	wire, build, ok := strings.Cut(metadata, "; ")
+	if !ok || wire != "wire protocol 2" || strings.TrimSpace(build) == "" || strings.ContainsAny(build, "()") {
+		return unsupported
 	}
 	return nil
 }

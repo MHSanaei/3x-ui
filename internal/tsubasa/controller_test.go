@@ -46,3 +46,37 @@ func TestControllerReconcileAndRevoke(t *testing.T) {
 		t.Fatalf("expired roster failed to stop: %v", e)
 	}
 }
+
+func TestBinaryVersionCompatibility(t *testing.T) {
+	tests := []struct {
+		name   string
+		output string
+		want   bool
+	}{
+		{"qualified minimum", "tsubasa-tun 313.33 (wire protocol 2; go1.27.5 linux/amd64; fec avx2)\n", true},
+		{"new patch", "tsubasa-tun 313.43 (wire protocol 2; go1.27.5 linux/amd64; fec avx2)\n", true},
+		{"later compatible patch metadata", "tsubasa-tun 313.44 (wire protocol 2; go1.27.6 linux/arm64; fec neon)\r\n", true},
+		{"older patch", "tsubasa-tun 313.32 (wire protocol 2; go1.27.5 linux/amd64; fec avx2)", false},
+		{"old generation", "tsubasa-tun 312.99 (wire protocol 2; build)", false},
+		{"unknown new generation", "tsubasa-tun 314.1 (wire protocol 2; build)", false},
+		{"unknown wire protocol", "tsubasa-tun 313.43 (wire protocol 3; build)", false},
+		{"legacy wire protocol", "tsubasa-tun 313.43 (wire protocol 1; build)", false},
+		{"missing wire protocol", "tsubasa-tun 313.43 (build)", false},
+		{"wrong name", "other 313.43 (wire protocol 2; build)", false},
+		{"prerelease", "tsubasa-tun 313.43-rc1 (wire protocol 2; build)", false},
+		{"three components", "tsubasa-tun 313.43.1 (wire protocol 2; build)", false},
+		{"noncanonical number", "tsubasa-tun 313.043 (wire protocol 2; build)", false},
+		{"overflow", "tsubasa-tun 313.4294967296 (wire protocol 2; build)", false},
+		{"ambiguous multiline", "tsubasa-tun 313.43 (wire protocol 2; build)\nother output", false},
+		{"ambiguous wire protocol", "tsubasa-tun 313.43 (wire protocol 2; build (wire protocol 3))", false},
+		{"missing build information", "tsubasa-tun 313.43 (wire protocol 2; )", false},
+		{"truncated", "tsubasa-tun 313.43", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := validateBinaryVersionOutput(tt.output); (got == nil) != tt.want {
+				t.Fatalf("accept=%v, want %v: %v", got == nil, tt.want, got)
+			}
+		})
+	}
+}
