@@ -232,6 +232,17 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	settle := func(rows []model.NodePendingReset) error {
 		return settleWith(func(db *gorm.DB) error { return settleNodeResets(db, nodeID, rows) })
 	}
+	// To the back of the queue, so it cannot spend the next attempt's budget first. A scheduled one
+	// the node may have made by itself keeps the stamp, which says when its window ends.
+	postpone := func(rows []model.NodePendingReset) {
+		if err := settleWith(func(db *gorm.DB) error {
+			return matchingNodeResets(db.Model(&model.NodePendingReset{}), rows).
+				Where("on_schedule = ? OR node_seen = ?", false, false).
+				Update("queued_at", time.Now().UnixNano()).Error
+		}); err != nil {
+			logger.Warningf("node %d: move a failed reset behind the others: %v", nodeID, err)
+		}
+	}
 	failed := deliverNodeInboundResets(ctx, rt, inboundRows, settleWith)
 	if failed != nil && ctx.Err() != nil {
 		return failed
@@ -245,7 +256,12 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		}
 		if canBulk && len(batch) > nodeBulkPushThreshold {
 			if err := bulk.ResetClientTraffics(ctx, emails); err != nil {
-				return err
+				failed = err
+				postpone(batch)
+				if ctx.Err() != nil {
+					return failed
+				}
+				continue
 			}
 			if err := settle(batch); err != nil {
 				return err
@@ -257,10 +273,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		for i := range batch {
 			if err := rt.ResetClientTraffic(ctx, nil, batch[i].Email); err != nil {
 				failed = err
-				// To the back of the queue, so it cannot spend the next attempt's budget first. A scheduled one
-				// the node may have made by itself keeps the stamp, which says when its window ends.
-				db.Model(&model.NodePendingReset{}).Where("id = ? AND queued_at = ? AND (on_schedule = ? OR node_seen = ?)", batch[i].Id, batch[i].QueuedAt, false, false).
-					Update("queued_at", time.Now().UnixNano())
+				postpone(batch[i : i+1])
 				if ctx.Err() != nil {
 					return failed
 				}

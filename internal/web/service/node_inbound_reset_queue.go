@@ -101,6 +101,14 @@ func deliverNodeInboundResets(ctx context.Context, rt runtime.Runtime, rows []mo
 			}
 			if err != nil {
 				failed = err
+				// Behind the others, as a client's; a scheduled one keeps the stamp its window ends by.
+				if err := settle(func(db *gorm.DB) error {
+					return db.Model(&model.NodePendingInboundReset{}).
+						Where("inbound_id = ? AND queued_at = ? AND on_schedule = ?", row.InboundId, row.QueuedAt, false).
+						Update("queued_at", time.Now().UnixNano()).Error
+				}); err != nil {
+					return err
+				}
 				if ctx.Err() != nil {
 					return failed
 				}
