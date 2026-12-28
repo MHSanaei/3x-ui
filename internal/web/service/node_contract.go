@@ -58,6 +58,8 @@ type NodeView struct {
 	DepletedCount       int                  `json:"depletedCount" example:"1"`
 	ParentGuid          string               `json:"parentGuid,omitempty" example:""`
 	Transitive          bool                 `json:"transitive,omitempty" example:"false"`
+	Key                 string               `json:"key,omitempty" example:"node-guid"`
+	ParentKey           string               `json:"parentKey,omitempty" example:""`
 	CreatedAt           int64                `json:"createdAt" example:"1700000000"`
 	UpdatedAt           int64                `json:"updatedAt" example:"1700003600"`
 
@@ -114,6 +116,8 @@ func toNodeView(n *model.Node) *NodeView {
 		DepletedCount:       n.DepletedCount,
 		ParentGuid:          n.ParentGuid,
 		Transitive:          n.Transitive,
+		Key:                 n.Key,
+		ParentKey:           n.ParentKey,
 		CreatedAt:           n.CreatedAt,
 		UpdatedAt:           n.UpdatedAt,
 

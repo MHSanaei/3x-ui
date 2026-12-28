@@ -4390,6 +4390,7 @@ type NodeSummary struct {
 	Telemetry     *NodeTelemetry         `protobuf:"bytes,16,opt,name=telemetry,proto3,oneof" json:"telemetry,omitempty"`
 	Below         []*ServerRef           `protobuf:"bytes,17,rep,name=below,proto3" json:"below,omitempty"`
 	Instance      string                 `protobuf:"bytes,18,opt,name=instance,proto3" json:"instance,omitempty"`
+	Key           string                 `protobuf:"bytes,19,opt,name=key,proto3" json:"key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4546,6 +4547,13 @@ func (x *NodeSummary) GetBelow() []*ServerRef {
 func (x *NodeSummary) GetInstance() string {
 	if x != nil {
 		return x.Instance
+	}
+	return ""
+}
+
+func (x *NodeSummary) GetKey() string {
+	if x != nil {
+		return x.Key
 	}
 	return ""
 }
@@ -6850,7 +6858,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\a_load15B\x0e\n" +
 	"\f_uptime_secsB\t\n" +
 	"\a_net_upB\v\n" +
-	"\t_net_down\"\xef\x04\n" +
+	"\t_net_down\"\x81\x05\n" +
 	"\vNodeSummary\x12\x12\n" +
 	"\x04guid\x18\x01 \x01(\tR\x04guid\x12\x1f\n" +
 	"\vparent_guid\x18\x02 \x01(\tR\n" +
@@ -6874,7 +6882,8 @@ const file_node_wire_proto_rawDesc = "" +
 	"\tbase_path\x18\x0f \x01(\tR\bbasePath\x12E\n" +
 	"\ttelemetry\x18\x10 \x01(\v2\".wirecodec.nodepb.v1.NodeTelemetryH\x01R\ttelemetry\x88\x01\x01\x124\n" +
 	"\x05below\x18\x11 \x03(\v2\x1e.wirecodec.nodepb.v1.ServerRefR\x05below\x12\x1a\n" +
-	"\binstance\x18\x12 \x01(\tR\binstanceB\n" +
+	"\binstance\x18\x12 \x01(\tR\binstance\x12\x10\n" +
+	"\x03key\x18\x13 \x01(\tR\x03keyB\n" +
 	"\n" +
 	"\b_enabledB\f\n" +
 	"\n" +

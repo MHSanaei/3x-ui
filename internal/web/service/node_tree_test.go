@@ -8,6 +8,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 )
 
 // #4983: a transitive sub-node learned from a direct node must surface as its
@@ -107,6 +108,103 @@ func TestNodeTreeViewReportsMasterRelativeHeartbeatAge(t *testing.T) {
 	}
 	if unprobed.HeartbeatAgeMillis != nil {
 		t.Fatal("unprobed node has a heartbeat age")
+	}
+}
+
+// Servers copied from one another have one GUID, and only the process behind it tells them apart. A copy was
+// taken for the server it was made from and left out of the tree.
+func TestNodeTreeShowsCopiesOfAServer(t *testing.T) {
+	setupConflictDB(t)
+	self, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []model.Node{
+		{Id: 1, Name: "direct", Address: "192.0.2.1", Port: 2053, ApiToken: "t", Guid: "direct-guid", Enable: true},
+		{Id: 2, Name: "other", Address: "192.0.2.2", Port: 2053, ApiToken: "t", Guid: "other-guid", Enable: true},
+	} {
+		if err := database.GetDB().Create(&node).Error; err != nil {
+			t.Fatal(err)
+		}
+		nodeInstances.record(node.Id, fmt.Sprint("tree-", node.Id), time.Now())
+		t.Cleanup(func() { nodeInstances.forget(node.Id) })
+	}
+	nodeDescendantsMu.Lock()
+	nodeDescendantsCache[1] = []model.NodeSummary{
+		{Guid: "sub", Instance: "sub-1", ParentGuid: "direct-guid", Name: "sub", Key: "node:7"},
+		{Guid: "sub", Instance: "sub-2", ParentGuid: "direct-guid", Name: "copy of sub", Key: "node:8"},
+		{Guid: "direct-guid", Instance: "copy-of-direct", ParentGuid: "direct-guid", Name: "copy of its parent", Address: "192.0.2.9", Port: 2053},
+		{Guid: "other-guid", Instance: "tree-2", ParentGuid: "direct-guid", Name: "node 2 again"},
+		{Guid: self, Instance: global.PanelInstance, ParentGuid: "direct-guid", Name: "this panel"},
+		{Guid: self, Instance: "copy-of-self", ParentGuid: "direct-guid", Name: "copy of this panel"},
+	}
+	nodeDescendantsCache[2] = []model.NodeSummary{
+		{Guid: "sub", Instance: "sub-1", ParentGuid: "other-guid", Name: "sub again"},
+		{Guid: "sub", ParentGuid: "other-guid", Name: "sub from a build that does not name the process"},
+	}
+	nodeDescendantsMu.Unlock()
+	t.Cleanup(func() { (&NodeService{}).PruneNodeDescendants(nil) })
+
+	for i, origin := range []string{"direct-guid", "node:1/node:7", "node:1/node:7", "node:1/node:8"} {
+		if err := database.GetDB().Create(&model.Inbound{
+			Tag: fmt.Sprint("in-", i), Port: 1000 + i, Protocol: model.VLESS, Settings: `{"clients":[]}`, NodeID: new(1), OriginNodeGuid: origin,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows := func() []string {
+		t.Helper()
+		tree, err := (&NodeService{}).GetNodeTree()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []string
+		keys := map[string]bool{}
+		for _, node := range tree {
+			if keys[node.Key] {
+				t.Errorf("%s shares the key %q with another node", node.Name, node.Key)
+			}
+			keys[node.Key] = true
+			rows = append(rows, fmt.Sprintf("%s/%s: %d", node.ParentKey, node.Name, node.InboundCount))
+		}
+		return rows
+	}
+	want := []string{
+		"/direct: 1", "/other: 0", "direct-guid/sub: 2", "direct-guid/copy of sub: 1", "direct-guid/copy of its parent: 0",
+		"direct-guid/copy of this panel: 0",
+	}
+	if got := rows(); !slices.Equal(got, want) {
+		t.Fatalf("tree = %q, want %q", got, want)
+	}
+
+	// Nothing says which process answers below a node that is down, and its copies are copies all the same.
+	(&NodeService{}).MarkDescendantsUnreachable(1)
+	want = append([]string{}, want[:5]...)
+	want[2] = "other-guid/sub again: 2"
+	if got := rows(); !slices.Equal(got, want) {
+		t.Fatalf("tree of a node that is down = %q, want %q", got, want)
+	}
+}
+
+// The inbounds of copied nodes go up under keys this panel made up, so the panel above has to know whose they are.
+func TestLocalDescendantsNameTheKeyOfACopy(t *testing.T) {
+	setupConflictDB(t)
+	for id, guid := range []string{"copied", "copied", "single"} {
+		if err := database.GetDB().Create(&model.Node{Name: fmt.Sprint("n", id), Address: "192.0.2.1", Port: 2053 + id, ApiToken: "t", Guid: guid}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := (&NodeService{}).LocalDescendants()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, node := range got {
+		keys = append(keys, node.Key)
+	}
+	if want := []string{"node:1", "node:2", ""}; !slices.Equal(keys, want) {
+		t.Fatalf("keys = %q, want %q", keys, want)
 	}
 }
 

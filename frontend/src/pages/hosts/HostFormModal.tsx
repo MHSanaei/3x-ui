@@ -326,13 +326,14 @@ function HostFormSession({
     [inboundOptions],
   );
 
-  const nodeSelectOptions = useMemo(
-    () =>
-      nodes
-        .filter((n) => n.guid)
-        .map((n) => ({ value: n.guid as string, label: n.name || n.remark || (n.guid as string) })),
-    [nodes],
-  );
+  // Copies of one server share its GUID, so one option stands for all of them.
+  const nodeSelectOptions = useMemo(() => {
+    const names = new Map<string, string[]>();
+    for (const n of nodes) {
+      if (n.guid) names.set(n.guid, [...(names.get(n.guid) ?? []), n.name || n.remark || n.guid]);
+    }
+    return Array.from(names, ([value, labels]) => ({ value, label: labels.join(', ') }));
+  }, [nodes]);
 
   const alpnOptions = useMemo(
     () => Object.values(ALPN_OPTION).map((v) => ({ value: v, label: v })),

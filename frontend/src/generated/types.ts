@@ -1345,6 +1345,7 @@ export interface Node {
   inboundCount: number;
   inboundSyncMode: string;
   inboundTags: string[];
+  key?: string;
   lastError: string;
   lastHeartbeat: number;
   latencyMs: number;
@@ -1357,6 +1358,7 @@ export interface Node {
   outboundTag: string;
   panelVersion: string;
   parentGuid?: string;
+  parentKey?: string;
   pinnedCertSha256: string;
   port: number;
   remark: string;
@@ -1563,6 +1565,7 @@ export interface NodeView {
   inboundCount: number;
   inboundSyncMode: string;
   inboundTags: string[];
+  key?: string;
   lastError: string;
   lastHeartbeat: number;
   latencyMs: number;
@@ -1576,6 +1579,7 @@ export interface NodeView {
   outboundTag: string;
   panelVersion: string;
   parentGuid?: string;
+  parentKey?: string;
   pinnedCertSha256: string;
   port: number;
   remark: string;

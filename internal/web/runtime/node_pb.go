@@ -1268,6 +1268,7 @@ func NodeSummaryListToProto(list []model.NodeSummary) *nodepb.NodeSummaryList {
 			BasePath:      n.BasePath,
 			Telemetry:     NodeTelemetryToProto(n.Telemetry),
 			Instance:      n.Instance,
+			Key:           n.Key,
 		}
 		for _, server := range n.Below {
 			item.Below = append(item.Below, &nodepb.ServerRef{Guid: server.Guid, Instance: server.Instance})
@@ -1307,6 +1308,7 @@ func NodeSummaryListFromProto(pb *nodepb.NodeSummaryList) []model.NodeSummary {
 			BasePath:      n.BasePath,
 			Telemetry:     NodeTelemetryFromProto(n.Telemetry),
 			Instance:      n.Instance,
+			Key:           n.Key,
 		}
 		for _, server := range n.Below {
 			item.Below = append(item.Below, model.ServerRef{Guid: server.GetGuid(), Instance: server.GetInstance()})

@@ -65,6 +65,9 @@ export const NodeRecordSchema = z
     guid: z.string().optional(),
     parentGuid: z.string().optional(),
     transitive: z.boolean().optional(),
+    // Unique in the tree, where copies of a server share a GUID.
+    key: z.string().optional(),
+    parentKey: z.string().optional(),
   })
   .loose();
 

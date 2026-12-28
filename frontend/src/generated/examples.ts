@@ -1581,6 +1581,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "inboundTags": [
       ""
     ],
+    "key": "",
     "lastError": "",
     "lastHeartbeat": 1700000000,
     "latencyMs": 42,
@@ -1593,6 +1594,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundTag": "",
     "panelVersion": "v3.x.x",
     "parentGuid": "",
+    "parentKey": "",
     "pinnedCertSha256": "",
     "port": 2053,
     "remark": "",
@@ -1872,6 +1874,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "inboundTags": [
       "in-443-tcp"
     ],
+    "key": "node-guid",
     "lastError": "",
     "lastHeartbeat": 1700000000,
     "latencyMs": 42,
@@ -1885,6 +1888,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundTag": "direct",
     "panelVersion": "v3.x.x",
     "parentGuid": "",
+    "parentKey": "",
     "pinnedCertSha256": "",
     "port": 2053,
     "remark": "Primary edge",

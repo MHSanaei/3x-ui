@@ -478,6 +478,7 @@ message NodeSummary {
   optional NodeTelemetry telemetry = 16;
   repeated ServerRef below = 17;
   string instance = 18;
+  string key = 19;
 }
 
 message ServerRef {

@@ -1046,6 +1046,10 @@ type Node struct {
 	// read-only projections (Id == 0, not persisted) — never edited or deployed.
 	ParentGuid string `json:"parentGuid,omitempty" gorm:"-"`
 	Transitive bool   `json:"transitive,omitempty" gorm:"-"`
+	// Key tells the nodes of a tree apart, as copies of a server share its GUID. It is what an inbound of
+	// the node names as its origin.
+	Key       string `json:"key,omitempty" gorm:"-"`
+	ParentKey string `json:"parentKey,omitempty" gorm:"-"`
 
 	CreatedAt int64 `json:"createdAt" gorm:"autoCreateTime:milli" example:"1700000000"`
 	UpdatedAt int64 `json:"updatedAt" gorm:"autoUpdateTime:milli" example:"1700000000"`
@@ -1074,6 +1078,8 @@ type NodeSummary struct {
 	Enabled   *bool          `json:"enabled,omitempty"`
 	BasePath  string         `json:"basePath,omitempty"`
 	Telemetry *NodeTelemetry `json:"telemetry,omitempty"`
+	// Key is what its inbounds name as their origin where that is not its GUID, which another server has too.
+	Key string `json:"key,omitempty"`
 	// Instance is the process that answers as this node now, empty while that is not known.
 	Instance string `json:"instance,omitempty"`
 	// Below lists the enabled servers under this node, however many levels down.

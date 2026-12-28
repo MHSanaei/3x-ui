@@ -5761,6 +5761,10 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "key": {
+        "description": "Key tells the nodes of a tree apart, as copies of a server share its GUID. It is what an inbound of\nthe node names as its origin.",
+        "type": "string"
+      },
       "lastError": {
         "type": "string"
       },
@@ -5810,6 +5814,9 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "parentGuid": {
         "description": "ParentGuid + Transitive are set only when a node is surfaced as part of a\nnode tree (#4983): direct nodes carry the master panel's own GUID, a\ntransitive sub-node carries its parent node's GUID. Transitive nodes are\nread-only projections (Id == 0, not persisted) — never edited or deployed.",
+        "type": "string"
+      },
+      "parentKey": {
         "type": "string"
       },
       "pinnedCertSha256": {
@@ -6815,6 +6822,10 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "key": {
+        "example": "node-guid",
+        "type": "string"
+      },
       "lastError": {
         "type": "string"
       },
@@ -6876,6 +6887,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "parentGuid": {
+        "type": "string"
+      },
+      "parentKey": {
         "type": "string"
       },
       "pinnedCertSha256": {

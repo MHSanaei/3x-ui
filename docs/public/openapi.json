@@ -5787,6 +5787,10 @@
             },
             "type": "array"
           },
+          "key": {
+            "description": "Key tells the nodes of a tree apart, as copies of a server share its GUID. It is what an inbound of\nthe node names as its origin.",
+            "type": "string"
+          },
           "lastError": {
             "type": "string"
           },
@@ -5836,6 +5840,9 @@
           },
           "parentGuid": {
             "description": "ParentGuid + Transitive are set only when a node is surfaced as part of a\nnode tree (#4983): direct nodes carry the master panel's own GUID, a\ntransitive sub-node carries its parent node's GUID. Transitive nodes are\nread-only projections (Id == 0, not persisted) — never edited or deployed.",
+            "type": "string"
+          },
+          "parentKey": {
             "type": "string"
           },
           "pinnedCertSha256": {
@@ -6841,6 +6848,10 @@
             },
             "type": "array"
           },
+          "key": {
+            "example": "node-guid",
+            "type": "string"
+          },
           "lastError": {
             "type": "string"
           },
@@ -6902,6 +6913,9 @@
             "type": "string"
           },
           "parentGuid": {
+            "type": "string"
+          },
+          "parentKey": {
             "type": "string"
           },
           "pinnedCertSha256": {
@@ -18866,6 +18880,7 @@
                       "inboundTags": [
                         "in-443-tcp"
                       ],
+                      "key": "node-guid",
                       "lastError": "",
                       "lastHeartbeat": 1700000000,
                       "latencyMs": 42,
@@ -18879,6 +18894,7 @@
                       "outboundTag": "direct",
                       "panelVersion": "v3.x.x",
                       "parentGuid": "",
+                      "parentKey": "",
                       "pinnedCertSha256": "",
                       "port": 2053,
                       "remark": "Primary edge",
@@ -19176,6 +19192,7 @@
                     "inboundTags": [
                       "in-443-tcp"
                     ],
+                    "key": "node-guid",
                     "lastError": "",
                     "lastHeartbeat": 1700000000,
                     "latencyMs": 42,
@@ -19189,6 +19206,7 @@
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
                     "parentGuid": "",
+                    "parentKey": "",
                     "pinnedCertSha256": "",
                     "port": 2053,
                     "remark": "Primary edge",
@@ -19341,6 +19359,7 @@
                     "inboundTags": [
                       "in-443-tcp"
                     ],
+                    "key": "node-guid",
                     "lastError": "",
                     "lastHeartbeat": 1700000000,
                     "latencyMs": 42,
@@ -19354,6 +19373,7 @@
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
                     "parentGuid": "",
+                    "parentKey": "",
                     "pinnedCertSha256": "",
                     "port": 2053,
                     "remark": "Primary edge",
@@ -25887,6 +25907,7 @@
                   "inboundTags": [
                     "in-443-tcp"
                   ],
+                  "key": "node-guid",
                   "lastError": "",
                   "lastHeartbeat": 1700000000,
                   "latencyMs": 42,
@@ -25900,6 +25921,7 @@
                   "outboundTag": "direct",
                   "panelVersion": "v3.x.x",
                   "parentGuid": "",
+                  "parentKey": "",
                   "pinnedCertSha256": "",
                   "port": 2053,
                   "remark": "Primary edge",
