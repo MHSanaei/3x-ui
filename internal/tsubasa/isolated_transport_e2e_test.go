@@ -30,15 +30,17 @@ func TestIsolatedAdvancedTransports(t *testing.T) {
 	for _, tc := range []struct {
 		name, server, client string
 		end, peerPort        int
+		want                 bool
 	}{
-		{"faketcp-faketcp", "faketcp", "faketcp", 15300, 15300},
-		{"auto-udp", "auto", "udp", 15300, 15300},
-		{"auto-faketcp", "auto", "faketcp", 15300, 15300},
-		{"range-udp-first", "udp", "udp", 15302, 15300},
-		{"range-udp-last", "udp", "udp", 15302, 15302},
-		{"range-faketcp-last", "faketcp", "faketcp", 15302, 15302},
-		{"range-auto-udp-first", "auto", "udp", 15302, 15300},
-		{"range-auto-faketcp-last", "auto", "faketcp", 15302, 15302},
+		{"faketcp-faketcp", "faketcp", "faketcp", 15300, 15300, true},
+		{"auto-udp", "auto", "udp", 15300, 15300, true},
+		{"auto-faketcp", "auto", "faketcp", 15300, 15300, true},
+		{"range-udp-first", "udp", "udp", 15302, 15300, true},
+		{"range-udp-last", "udp", "udp", 15302, 15302, true},
+		{"range-faketcp-last", "faketcp", "faketcp", 15302, 15302, true},
+		{"range-auto-udp-first", "auto", "udp", 15302, 15300, true},
+		{"range-auto-faketcp-last", "auto", "faketcp", 15302, 15302, true},
+		{"range-outside-udp-denied", "udp", "udp", 15302, 15303, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
@@ -65,7 +67,11 @@ func TestIsolatedAdvancedTransports(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := InboundDraft{ID: 1, Enable: true, Binary: binary, ListenIP: "192.0.2.1", Port: 15300, Settings: string(raw)}
+			listen := "192.0.2.1"
+			if tc.end != 15300 {
+				listen = "" // verify wildcard range never redirects outside its bounds
+			}
+			d := InboundDraft{ID: 1, Enable: true, Binary: binary, ListenIP: listen, Port: 15300, Settings: string(raw)}
 			if err := c.Reconcile(ctx, d, time.Now()); err != nil {
 				t.Fatal(err)
 			}
@@ -90,17 +96,26 @@ func TestIsolatedAdvancedTransports(t *testing.T) {
 					<-done
 				}
 			}()
-			until := time.Now().Add(25 * time.Second)
+			timeout := 25 * time.Second
+			if !tc.want {
+				timeout = 5 * time.Second
+			}
+			until := time.Now().Add(timeout)
 			for time.Now().Before(until) {
 				pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
 				err := exec.CommandContext(pctx, "ip", "netns", "exec", "peer", "ping", "-c", "1", "-W", "1", "10.253.0.1").Run()
 				pcancel()
 				if err == nil {
+					if !tc.want {
+						t.Fatal("wildcard range accepted a client outside the reserved ports")
+					}
 					return
 				}
 				time.Sleep(250 * time.Millisecond)
 			}
-			t.Fatal("no traffic through isolated transport tunnel")
+			if tc.want {
+				t.Fatal("no traffic through isolated transport tunnel")
+			}
 		})
 	}
 }

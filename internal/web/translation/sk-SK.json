@@ -311,6 +311,12 @@
     },
     "inbounds": {
       "tsubasa": {
+        "tunnelAddressV6": "Súkromné IPv6 tunela (/64, voliteľné)",
+        "tunnelAddressV6Help": "Voliteľná ULA adresa fd00::/8 s prefixom /64. Každý klient musí mať pevnú IPv4 a jedinečnú IPv6. Prístup k internetu IPv6 vyžaduje skutočné smerovanie a presmerovanie na serveri; nie je zaručený.",
+        "fixedAddressV6": "Pevná IPv6 adresa",
+        "fixedAddressV6Help": "Zadajte jedinečnú IPv6 hostiteľa v /64 servera, nie adresu servera ani podsiete. Voliteľná prípona /128.",
+        "removeIPv6": "Vymazať IPv6 v koncepte",
+        "ipv6Required": "Nastavte súkromné IPv6 /64 servera alebo výslovne odstráňte IPv6 adresy klientov.",
         "portEnd": "Koncový port (voliteľný)",
         "portEndHelp": "Pre jeden port ponechajte prázdne alebo rovné počiatočnému. Inkluzívny rozsah môže obsahovať najviac 32 portov. Klientom sa zdieľa prvý port a celý rozsah musí byť dostupný na serveri.",
         "portRangeInvalid": "Koncový port musí byť aspoň počiatočný, najviac 65535, a rozsah môže obsahovať najviac 32 portov.",
@@ -346,7 +352,7 @@
         "reorderHelp": "Riadenie zmeny poradia paketov.",
         "idleSeconds": "Čas nečinnosti (sekundy)",
         "idleSecondsHelp": "Neaktívni klienti toku môžu prejsť do režimu spánku namiesto okamžitého odpojenia (1–86400 sekúnd).",
-        "warning": "Požiadavky na server: Linux, rozhranie TUN a dôveryhodný spustiteľný súbor Tsubasa. Kompatibilní klienti sa môžu pripojiť z Windowsu, macOS alebo iných podporovaných systémov. V režime proxy nie je TUN na strane klienta potrebný. Podporuje sa jedno prichádzajúce pripojenie na serveri panela; vzdialené uzly nie sú podporované. Zapnutie tunela môže zmeniť smerovanie a NAT servera.",
+        "warning": "Požiadavky na server: Linux, rozhranie TUN a dôveryhodný spustiteľný súbor Tsubasa. Kompatibilní klienti sa môžu pripojiť z Windowsu, macOS alebo iných podporovaných systémov. V režime proxy nie je TUN na strane klienta potrebný. Podporuje sa jedno prichádzajúce pripojenie na serveri panela; vzdialené uzly nie sú podporované. Zapnutie tunela môže zmeniť smerovanie a NAT servera. Spravovaný režim vypína rozsiahle automatické pravidlá vstupného firewallu a presmerovanie nepoužívaných portov. Správca musí otvoriť iba vybrané porty a nastaviť obmedzenia rýchlosti na hostiteľovi. Brána naďalej pridáva cielené pravidlá preposielania a NAT; smerovanie a obmedzenia súkromných sietí Xray sa nepreberajú.",
         "limits": "Meranie prenosu dát, kvóty, obmedzenia IP, pravidelné vynulovanie ani platnosť od prvého použitia nie sú podporované.",
         "tunnelAddress": "Súkromná adresa IPv4 tunela (/16 až /30)",
         "fixedAddress": "Jedinečná adresa IPv4 klienta v tejto podsieti",

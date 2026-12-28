@@ -47,12 +47,12 @@ func TestServerOptionsTOML(t *testing.T) {
 	if !strings.HasSuffix(string(b), want) {
 		t.Fatal("advanced options missing from prepared config")
 	}
-	for _, required := range []string{"mode = \"server\"", "gateway = true", "streams = true", "fec = true", "multi = true", "peers = ", "control = \"unix:"} {
+	for _, required := range []string{"mode = \"server\"", "gateway = true", "firewall = false", "streams = true", "fec = true", "multi = true", "peers = ", "control = \"unix:"} {
 		if !strings.Contains(string(b), required) {
 			t.Errorf("required config missing: %s", required)
 		}
 	}
-	if strings.Contains(string(b), cfg.Clients[0].Password) || strings.Contains(string(b), "firewall =") || strings.Contains(string(b), "client-to-client =") {
+	if strings.Contains(string(b), cfg.Clients[0].Password) || strings.Contains(string(b), "firewall = true") || strings.Contains(string(b), "client-to-client =") {
 		t.Fatal("server options modified safety or secret handling")
 	}
 }

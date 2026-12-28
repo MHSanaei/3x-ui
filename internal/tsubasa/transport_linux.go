@@ -86,9 +86,6 @@ func checkStartedTransport(cfg Config, pid int) error {
 		return err
 	}
 	transport := cfg.Server.transport()
-	if transport == "udp" && first == last {
-		return nil
-	}
 	if pid <= 0 {
 		return errors.New("Tsubasa process is not running")
 	}

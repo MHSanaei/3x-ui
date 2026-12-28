@@ -311,6 +311,12 @@
     },
     "inbounds": {
       "tsubasa": {
+        "tunnelAddressV6": "IPv6 đường hầm riêng (/64, tùy chọn)",
+        "tunnelAddressV6Help": "Địa chỉ ULA tùy chọn từ fd00::/8 với tiền tố /64. Mỗi máy khách cần một IPv4 cố định và một IPv6 duy nhất. Truy cập Internet IPv6 cần tuyến và chuyển tiếp máy chủ thực tế; không được đảm bảo.",
+        "fixedAddressV6": "Địa chỉ IPv6 cố định",
+        "fixedAddressV6Help": "Nhập một địa chỉ máy IPv6 duy nhất trong /64 của máy chủ, không phải địa chỉ máy chủ hay mạng con. Chấp nhận hậu tố /128 tùy chọn.",
+        "removeIPv6": "Xóa IPv6 trong bản nháp",
+        "ipv6Required": "Đặt IPv6 /64 riêng của máy chủ hoặc xóa rõ ràng các địa chỉ IPv6 máy khách.",
         "portEnd": "Cổng cuối (tùy chọn)",
         "portEndHelp": "Để trống hoặc bằng cổng đầu để dùng một cổng. Phạm vi tính cả hai đầu tối đa 32 cổng. Cổng đầu được chia sẻ với máy khách và toàn bộ phạm vi phải khả dụng trên máy chủ.",
         "portRangeInvalid": "Cổng cuối không được nhỏ hơn cổng đầu, không vượt quá 65535 và phạm vi tối đa 32 cổng.",
@@ -346,7 +352,7 @@
         "reorderHelp": "Điều khiển việc sắp xếp lại gói tin.",
         "idleSeconds": "Thời gian chờ không hoạt động (giây)",
         "idleSecondsHelp": "Máy khách luồng không hoạt động có thể ngủ thay vì ngắt kết nối ngay (1–86400 giây).",
-        "warning": "Yêu cầu máy chủ: Linux, giao diện TUN và tệp thực thi Tsubasa đáng tin cậy. Máy khách tương thích có thể kết nối từ Windows, macOS hoặc các hệ điều hành khác được hỗ trợ. Ở chế độ proxy, máy khách không cần bật TUN. Hỗ trợ một kết nối đến trên máy chủ của bảng điều khiển; không hỗ trợ nút từ xa. Bật đường hầm có thể thay đổi định tuyến và NAT của máy chủ.",
+        "warning": "Yêu cầu máy chủ: Linux, giao diện TUN và tệp thực thi Tsubasa đáng tin cậy. Máy khách tương thích có thể kết nối từ Windows, macOS hoặc các hệ điều hành khác được hỗ trợ. Ở chế độ proxy, máy khách không cần bật TUN. Hỗ trợ một kết nối đến trên máy chủ của bảng điều khiển; không hỗ trợ nút từ xa. Bật đường hầm có thể thay đổi định tuyến và NAT của máy chủ. Chế độ được quản lý tắt các quy tắc tường lửa đầu vào tự động trên diện rộng và chuyển hướng cổng không sử dụng. Quản trị viên phải chỉ mở các cổng đã chọn và cấu hình giới hạn tốc độ trên máy chủ. Cổng mạng vẫn thêm các quy tắc chuyển tiếp và NAT có mục tiêu; định tuyến và hạn chế mạng riêng của Xray không được kế thừa.",
         "limits": "Không hỗ trợ thống kê lưu lượng, hạn mức, giới hạn IP, đặt lại định kỳ hoặc tính thời hạn từ lần dùng đầu tiên.",
         "tunnelAddress": "IPv4 riêng của đường hầm (/16 đến /30)",
         "fixedAddress": "IPv4 riêng cho từng máy khách trong mạng con này",

@@ -311,6 +311,12 @@
     },
     "inbounds": {
       "tsubasa": {
+        "tunnelAddressV6": "IPv6 terowongan privat (/64, opsional)",
+        "tunnelAddressV6Help": "Alamat ULA opsional dari fd00::/8 dengan prefiks /64. Setiap klien harus memiliki IPv4 tetap dan IPv6 unik. Akses Internet IPv6 memerlukan rute dan penerusan server aktual; tidak dijamin.",
+        "fixedAddressV6": "Alamat IPv6 tetap",
+        "fixedAddressV6Help": "Masukkan host IPv6 unik dalam /64 server, bukan alamat server atau subnet. Akhiran /128 opsional diterima.",
+        "removeIPv6": "Hapus konfigurasi IPv6 dalam draf",
+        "ipv6Required": "Tetapkan IPv6 /64 privat server atau hapus alamat IPv6 klien secara eksplisit.",
         "portEnd": "Port akhir (opsional)",
         "portEndHelp": "Kosongkan atau samakan dengan port awal untuk satu port. Rentang inklusif maksimal 32 port. Port pertama dibagikan ke klien dan seluruh rentang harus tersedia di server.",
         "portRangeInvalid": "Port akhir minimal port awal, maksimal 65535, dengan rentang hingga 32 port.",
@@ -346,7 +352,7 @@
         "reorderHelp": "Mengontrol pengurutan ulang paket.",
         "idleSeconds": "Batas waktu diam (detik)",
         "idleSecondsHelp": "Klien aliran yang tidak aktif dapat tidur alih-alih langsung terputus (1–86400 detik).",
-        "warning": "Persyaratan server: Linux, antarmuka TUN, dan berkas biner Tsubasa tepercaya. Klien yang kompatibel dapat terhubung dari Windows, macOS, atau sistem lain yang didukung. TUN di sisi klien tidak diperlukan dalam mode proksi. Satu inbound pada server panel didukung; node jarak jauh tidak didukung. Mengaktifkan terowongan dapat mengubah rute dan NAT server.",
+        "warning": "Persyaratan server: Linux, antarmuka TUN, dan berkas biner Tsubasa tepercaya. Klien yang kompatibel dapat terhubung dari Windows, macOS, atau sistem lain yang didukung. TUN di sisi klien tidak diperlukan dalam mode proksi. Satu inbound pada server panel didukung; node jarak jauh tidak didukung. Mengaktifkan terowongan dapat mengubah rute dan NAT server. Mode terkelola menonaktifkan aturan firewall masuk otomatis yang luas dan pengalihan port yang tidak digunakan. Administrator harus membuka hanya port yang dipilih dan mengatur batas laju pada host. Gateway tetap menambahkan aturan penerusan dan NAT yang terarah; perutean dan pembatasan jaringan privat Xray tidak diwarisi.",
         "limits": "Penghitungan trafik, kuota, batas IP, pengaturan ulang berkala, dan masa berlaku sejak pemakaian pertama tidak didukung.",
         "tunnelAddress": "IPv4 privat terowongan (/16 hingga /30)",
         "fixedAddress": "IPv4 klien yang unik di subnet ini",

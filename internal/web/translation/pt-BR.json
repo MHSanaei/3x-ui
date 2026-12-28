@@ -311,6 +311,12 @@
     },
     "inbounds": {
       "tsubasa": {
+        "tunnelAddressV6": "IPv6 privado do túnel (/64, opcional)",
+        "tunnelAddressV6Help": "Endereço ULA opcional de fd00::/8 com prefixo /64. Cada cliente precisa de IPv4 fixo e IPv6 único. Acesso à Internet IPv6 exige rota e encaminhamento reais no servidor; não é garantido.",
+        "fixedAddressV6": "Endereço IPv6 fixo",
+        "fixedAddressV6Help": "Informe um host IPv6 único dentro do /64 do servidor, diferente do endereço do servidor e da sub-rede. Sufixo /128 opcional.",
+        "removeIPv6": "Limpar IPv6 no rascunho",
+        "ipv6Required": "Configure IPv6 /64 privado no servidor ou remova explicitamente os IPv6 dos clientes.",
         "portEnd": "Porta final (opcional)",
         "portEndHelp": "Deixe em branco ou igual à inicial para uma única porta. O intervalo inclusivo pode ter até 32 portas. A primeira é compartilhada com clientes e todo o intervalo deve estar disponível no servidor.",
         "portRangeInvalid": "A porta final deve ser igual ou maior que a inicial, até 65535, abrangendo no máximo 32 portas.",
@@ -346,7 +352,7 @@
         "reorderHelp": "Controla a reordenação de pacotes.",
         "idleSeconds": "Tempo limite de inatividade (segundos)",
         "idleSecondsHelp": "Clientes de fluxo inativos podem entrar em suspensão em vez de desconectar imediatamente (1–86400 segundos).",
-        "warning": "Requisitos do servidor: Linux, uma interface TUN e um executável Tsubasa confiável. Clientes compatíveis podem se conectar pelo Windows, macOS ou outros sistemas suportados. No modo proxy, não é necessário ativar TUN no cliente. Uma entrada no servidor do painel é permitida; nós remotos não são suportados. Ativar o túnel pode alterar as rotas e o NAT do servidor.",
+        "warning": "Requisitos do servidor: Linux, uma interface TUN e um executável Tsubasa confiável. Clientes compatíveis podem se conectar pelo Windows, macOS ou outros sistemas suportados. No modo proxy, não é necessário ativar TUN no cliente. Uma entrada no servidor do painel é permitida; nós remotos não são suportados. Ativar o túnel pode alterar as rotas e o NAT do servidor. O modo gerenciado desativa regras automáticas abrangentes de firewall de entrada e o redirecionamento de portas não utilizadas. O administrador deve abrir apenas as portas selecionadas e configurar limites de taxa no host. O gateway ainda adiciona regras específicas de encaminhamento e NAT; o roteamento e as restrições de rede privada do Xray não são herdados.",
         "limits": "Não há suporte para medição de tráfego, cotas, limites de IP, redefinições periódicas ou validade a partir do primeiro uso.",
         "tunnelAddress": "IPv4 privado do túnel (/16 a /30)",
         "fixedAddress": "IPv4 exclusivo do cliente nesta sub-rede",

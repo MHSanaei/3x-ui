@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { ClientFormSchema } from '@/schemas/client';
+import { formatIPv6, parseIPv6 } from '@/lib/hosts/host-cidr';
 
 const ipv4 = z.ipv4();
 
@@ -23,6 +24,73 @@ function tunnelSubnet(value: string) {
   return { network, broadcast, server };
 }
 
+const ipv6 = z.ipv6();
+
+function strictIPv6(value: string): bigint | null {
+  // The shared helper also accepts bracketed/trimmed addresses; the wire format does not.
+  if (value !== value.trim() || !ipv6.safeParse(value).success) return null;
+  return parseIPv6(value);
+}
+
+function tunnelSubnetV6(value: string) {
+  const [host, prefix, ...extra] = value.split('/');
+  if (extra.length || prefix !== '64') return null;
+  const server = strictIPv6(host);
+  if (server === null || server >> 120n !== 0xfdn) return null;
+  const network = (server >> 64n) << 64n;
+  if (server === network) return null;
+  return { network, server };
+}
+
+export const TsubasaFixedV4Schema = z
+  .string()
+  .refine(
+    (value) => ipv4.safeParse(value.replace(/\/32$/, '')).success,
+    'pages.inbounds.tsubasa.fixedAddress',
+  );
+
+export const TsubasaFixedV6Schema = z
+  .string()
+  .refine(
+    (value) => strictIPv6(value.replace(/\/128$/, '')) !== null,
+    'pages.inbounds.tsubasa.fixedAddressV6',
+  );
+
+const allowedIPsSchema = z.preprocess(
+  (value) =>
+    Array.isArray(value) && value.length === 2 && value[1] === '' ? value.slice(0, 1) : value,
+  z
+    .array(z.string())
+    .min(1, 'pages.inbounds.tsubasa.fixedAddress')
+    .max(2, 'pages.inbounds.tsubasa.fixedAddressV6')
+    .superRefine((addresses, ctx) => {
+      if (!TsubasaFixedV4Schema.safeParse(addresses[0]).success)
+        ctx.addIssue({ code: 'custom', path: [0], message: 'pages.inbounds.tsubasa.fixedAddress' });
+      if (addresses.length === 2 && !TsubasaFixedV6Schema.safeParse(addresses[1]).success)
+        ctx.addIssue({
+          code: 'custom',
+          path: [1],
+          message: 'pages.inbounds.tsubasa.fixedAddressV6',
+        });
+    })
+    .transform((addresses) => {
+      if (addresses.length === 1) return addresses;
+      const address = strictIPv6(addresses[1].replace(/\/128$/, ''));
+      return address === null ? addresses : [addresses[0], formatIPv6(address)];
+    }),
+);
+
+const tunnelAddressV6Schema = z.preprocess(
+  (value) => (value === '' || value === null ? undefined : value),
+  z
+    .string()
+    .refine(tunnelSubnetV6, 'pages.inbounds.tsubasa.tunnelAddressV6')
+    .transform((value) => {
+      const subnet = tunnelSubnetV6(value);
+      return subnet ? `${formatIPv6(subnet.server)}/64` : value;
+    })
+    .optional(),
+);
 export const TsubasaClientSchema = z.object({
   email: ClientFormSchema.shape.email,
   password: z
@@ -33,16 +101,7 @@ export const TsubasaClientSchema = z.object({
         /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(value),
       'pages.inbounds.tsubasa.password',
     ),
-  allowedIPs: z
-    .array(
-      z
-        .string()
-        .refine(
-          (value) => ipv4.safeParse(value.replace(/\/32$/, '')).success,
-          'pages.inbounds.tsubasa.fixedAddress',
-        ),
-    )
-    .length(1, 'pages.inbounds.tsubasa.fixedAddress'),
+  allowedIPs: allowedIPsSchema,
   enable: z.boolean(),
   expiryTime: z.number().int().min(0, 'pages.inbounds.tsubasa.limits').default(0),
 });
@@ -188,11 +247,12 @@ const OptionalLinkSettingsSchema = TsubasaLinkSettingsSchema.optional()
 export const TsubasaInboundSettingsSchema = z
   .object({
     tunnelAddress: z.string().refine(tunnelSubnet, 'pages.inbounds.tsubasa.tunnelAddress'),
+    tunnelAddressV6: tunnelAddressV6Schema,
     clients: z.array(TsubasaClientSchema).max(64),
     server: OptionalServerSettingsSchema,
     link: OptionalLinkSettingsSchema,
   })
-  .superRefine(({ tunnelAddress, clients, server, link }, ctx) => {
+  .superRefine(({ tunnelAddress, tunnelAddressV6, clients, server, link }, ctx) => {
     if (server?.transport === 'faketcp' && link?.mode === 'quic') {
       ctx.addIssue({
         code: 'custom',
@@ -202,6 +262,8 @@ export const TsubasaInboundSettingsSchema = z
     }
     const subnet = tunnelSubnet(tunnelAddress);
     if (!subnet) return;
+    const subnetV6 = tunnelAddressV6 ? tunnelSubnetV6(tunnelAddressV6) : null;
+    const addressesV6 = new Set<bigint>();
     const emails = new Set<string>();
     const addresses = new Set<number>();
     const passwords = new Set<string>();
@@ -229,6 +291,32 @@ export const TsubasaInboundSettingsSchema = z
           code: 'custom',
           path: ['clients', index, 'allowedIPs', 0],
           message: 'pages.inbounds.tsubasa.fixedAddress',
+        });
+      }
+      // All stored peers participate, even disabled/expired peers; a hidden collision must not
+      // become active merely because a peer is re-enabled later.
+      const addressV6 = client.allowedIPs[1] ? strictIPv6(client.allowedIPs[1]) : null;
+      if (subnetV6) {
+        if (
+          addressV6 === null ||
+          (addressV6 >> 64n) << 64n !== subnetV6.network ||
+          addressV6 === subnetV6.network ||
+          addressV6 === subnetV6.server ||
+          addressesV6.has(addressV6)
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['clients', index, 'allowedIPs', 1],
+            message: 'pages.inbounds.tsubasa.fixedAddressV6',
+          });
+        } else {
+          addressesV6.add(addressV6);
+        }
+      } else if (client.allowedIPs.length > 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['clients', index, 'allowedIPs', 1],
+          message: 'pages.inbounds.tsubasa.ipv6Required',
         });
       }
       emails.add(client.email);

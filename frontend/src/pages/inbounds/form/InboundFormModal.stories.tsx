@@ -138,6 +138,12 @@ export const Tsubasa: Story = {
     await userEvent.type(dialog.getByPlaceholderText('10.253.0.2/32'), '10.253.0.2/32');
     await expect(dialog.getByDisplayValue('10.253.0.1/24')).toBeVisible();
     await expect(dialog.getByDisplayValue('10.253.0.2/32')).toBeVisible();
+    await userEvent.type(
+      dialog.getByLabelText('Private tunnel IPv6 (/64, optional)'),
+      'fd12:3456:789a::1/64',
+    );
+    await userEvent.type(dialog.getByLabelText('Fixed IPv6 address'), 'fd12:3456:789a::2');
+    await expect(dialog.getByDisplayValue('fd12:3456:789a::2')).toBeVisible();
     await userEvent.click(dialog.getByRole('button', { name: 'Advanced server options' }));
     await waitFor(() =>
       expect(dialog.getByRole('spinbutton', { name: 'UDP payload ceiling (bytes)' })).toBeVisible(),

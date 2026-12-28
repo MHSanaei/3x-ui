@@ -59,6 +59,69 @@ func TestTsubasaShareLink(t *testing.T) {
 	}
 }
 
+func TestTsubasaDualStackShareLink(t *testing.T) {
+	inbound := &model.Inbound{
+		Enable: true, Listen: "198.51.100.1", Port: 15300, Protocol: model.Tsubasa,
+		Settings: `{"tunnelAddress":"10.9.0.1/24","tunnelAddressV6":"fd09::1/64","server":{"portEnd":15303},"clients":[{"email":"laptop@x","enable":true,"password":"dual-stack-test-secret","allowedIPs":["10.9.0.2/32","fd09:0:0:0:0:0:0:2/128"]},{"email":"off@x","enable":false,"password":"different-test-secret","allowedIPs":["10.9.0.3","fd09::3"]}]}`,
+	}
+	s := &SubService{}
+	u, err := url.Parse(s.GetLink(inbound, "laptop@x"))
+	if err != nil || u.Scheme != "tsubasa" || u.Port() != "15300" || u.Query().Get("ip") != "10.9.0.2/24,fd09::2/64" {
+		t.Fatal("dual-stack URI must use first port and canonical ordered addresses")
+	}
+	for _, invalid := range []struct{ before, after string }{
+		{"fd09:0:0:0:0:0:0:2/128", "fd09::1/128"},
+		{"fd09:0:0:0:0:0:0:2/128", "fd0a::2/128"},
+		{"fd09:0:0:0:0:0:0:2/128", "fd09::2/64"},
+		{"fd09::3", "fd09::2"},
+		{`,"fd09:0:0:0:0:0:0:2/128"`, ""},
+	} {
+		clone := *inbound
+		clone.Settings = strings.Replace(clone.Settings, invalid.before, invalid.after, 1)
+		if s.GetLink(&clone, "laptop@x") != "" {
+			t.Fatal("invalid dual-stack roster produced a share link")
+		}
+	}
+}
+
+func TestTsubasaDualStackAuthorizationRechecksCurrentPeer(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "tsubasa_dual_auth.db"))
+	service.InvalidateAllInboundMeta()
+	db := database.GetDB()
+	inbound := model.Inbound{
+		Protocol: model.Tsubasa, Tag: "tsubasa-dual-auth", Enable: true, Port: 15300,
+		Settings: `{"tunnelAddress":"10.9.0.1/24","tunnelAddressV6":"fd09::1/64"}`,
+	}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	record := model.ClientRecord{
+		Email: "laptop@x", SubID: "dual-auth", Enable: true,
+		Password: "dual-stack-test-secret", AllowedIPs: "10.9.0.2/32,fd09:0:0:0:0:0:0:2/128",
+	}
+	if err := db.Create(&record).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: record.Id, InboundId: inbound.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	authorized := *record.ToClient()
+	peer := tsubasa.Client{Password: record.Password, IP: "10.9.0.2", IPv6: "fd09::2"}
+	s := NewLinkProvider().build("example.com")
+	if !s.tsubasaClientStillAuthorized(inbound.Id, authorized, peer) {
+		t.Fatal("authorized canonical dual-stack peer was rejected")
+	}
+	for _, replacement := range []string{"10.9.0.2/32,fd09::3/128", "10.9.0.2/32", "10.9.0.3/32,fd09::2/128"} {
+		if err := db.Model(&model.ClientRecord{}).Where("id = ?", record.Id).
+			Update("wg_allowed_ips", replacement).Error; err != nil {
+			t.Fatal(err)
+		}
+		if s.tsubasaClientStillAuthorized(inbound.Id, authorized, peer) {
+			t.Fatal("cached credentials authorized a stale fixed address")
+		}
+	}
+}
+
 func TestTsubasaAdvancedShareLinkProfiles(t *testing.T) {
 	inbound := &model.Inbound{
 		Enable: true, Listen: "198.51.100.1", Port: 15300, Protocol: model.Tsubasa,
@@ -197,6 +260,7 @@ func TestTsubasaSubscriptionUsesOnlyAuthorizedRosterClient(t *testing.T) {
 		`,"link":{"mode":"quic","hostname":"vpn.example.net","fallbackIPv4":"93.184.216.34"}`,
 		`,"server":{"transport":"faketcp"}`,
 		`,"server":{"transport":"auto"}`,
+		`,"server":{"portEnd":15303}`,
 	} {
 		advanced := strings.TrimSuffix(inbound.Settings, "}") + suffix + "}"
 		if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Update("settings", advanced).Error; err != nil {

@@ -20,20 +20,24 @@ import (
 	"unicode"
 )
 
-// Client identifies one independently authenticated client and its fixed tunnel IPv4.
-type Client struct{ Name, Password, IP string }
+// Client identifies one independently authenticated client and its fixed tunnel addresses.
+type Client struct {
+	Name, Password, IP string
+	IPv6               string `json:"ipv6,omitempty"`
+}
 
-// Config deliberately supports only one UDP port, one IPv4 subnet and opt-in gateway.
+// Config describes a bounded listener, private IPv4 and optional ULA IPv6 subnet, and gateway.
 // A caller must obtain and trust the external binary independently.
 type Config struct {
-	Binary        string
-	ListenIP      string
-	Port          int
-	TunnelAddress string
-	Gateway       bool
-	Clients       []Client
-	Server        *ServerOptions `json:"server,omitempty"`
-	Link          *LinkOptions   `json:"link,omitempty"`
+	Binary          string
+	ListenIP        string
+	Port            int
+	TunnelAddress   string
+	TunnelAddressV6 string `json:"tunnelAddressV6,omitempty"`
+	Gateway         bool
+	Clients         []Client
+	Server          *ServerOptions `json:"server,omitempty"`
+	Link            *LinkOptions   `json:"link,omitempty"`
 }
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -68,6 +72,10 @@ func (c Config) validateRoster(requireClients bool) error {
 	if err != nil || !p.Addr().Is4() || p.Bits() > 30 || p.Bits() < 16 {
 		return errors.New("tunnel address must be an IPv4 /16 through /30 prefix")
 	}
+	v6, err := parseTunnelIPv6(c.TunnelAddressV6)
+	if err != nil {
+		return err
+	}
 	network := p.Masked()
 	server := p.Addr()
 	// Restrict tunnel routes to private IPv4. A public subnet risks hijacking host traffic.
@@ -96,6 +104,15 @@ func (c Config) validateRoster(requireClients bool) error {
 			return errors.New("invalid or duplicate client tunnel address")
 		}
 		ips[a] = true
+		if v6.IsValid() {
+			a6, e := netip.ParseAddr(cl.IPv6)
+			if e != nil || !a6.Is6() || a6.Is4In6() || a6.Zone() != "" || !v6.Contains(a6) || a6 == v6.Addr() || a6 == v6.Masked().Addr() || ips[a6] {
+				return errors.New("invalid or duplicate client tunnel IPv6 address")
+			}
+			ips[a6] = true
+		} else if cl.IPv6 != "" {
+			return errors.New("Tsubasa client IPv6 requires an IPv6 tunnel network")
+		}
 	}
 	return nil
 }
@@ -131,7 +148,15 @@ func Prepare(root string, c Config) (*Prepared, error) {
 	if last != first {
 		port += "-" + strconv.Itoa(last)
 	}
-	config := fmt.Sprintf("mode = \"server\"\nlisten = %s\ntun-addr = %s\ngateway = %t\nstreams = true\nfec = true\nmulti = true\npeers = %s\ncontrol = %s\n", strconv.Quote(net.JoinHostPort(c.ListenIP, port)), strconv.Quote(c.TunnelAddress), c.Gateway, strconv.Quote(p.PeersPath), strconv.Quote("unix:"+p.SocketPath))
+	tunAddress := c.TunnelAddress
+	if c.TunnelAddressV6 != "" {
+		v6, err := parseTunnelIPv6(c.TunnelAddressV6)
+		if err != nil {
+			return nil, err
+		}
+		tunAddress += "," + v6.String()
+	}
+	config := fmt.Sprintf("mode = \"server\"\nlisten = %s\ntun-addr = %s\ngateway = %t\nfirewall = false\nstreams = true\nfec = true\nmulti = true\npeers = %s\ncontrol = %s\n", strconv.Quote(net.JoinHostPort(c.ListenIP, port)), strconv.Quote(tunAddress), c.Gateway, strconv.Quote(p.PeersPath), strconv.Quote("unix:"+p.SocketPath))
 	linkTOML, err := c.Link.ServerTOML()
 	if err != nil {
 		return nil, err
@@ -139,7 +164,12 @@ func Prepare(root string, c Config) (*Prepared, error) {
 	config += c.Server.toml() + linkTOML
 	var peers strings.Builder
 	for _, cl := range c.Clients {
-		fmt.Fprintf(&peers, "[%s]\npassword = %s\nips = [%s]\n\n", cl.Name, strconv.Quote(cl.Password), strconv.Quote(cl.IP))
+		addresses := strconv.Quote(cl.IP)
+		if cl.IPv6 != "" {
+			a6, _ := netip.ParseAddr(cl.IPv6)
+			addresses += ", " + strconv.Quote(a6.String())
+		}
+		fmt.Fprintf(&peers, "[%s]\npassword = %s\nips = [%s]\n\n", cl.Name, strconv.Quote(cl.Password), addresses)
 	}
 	if err = os.WriteFile(p.ConfigPath, []byte(config), 0o600); err != nil {
 		return nil, err
@@ -219,7 +249,7 @@ func (p *Prepared) Links(ctx context.Context, publicHost string) ([]string, erro
 		}
 		key := u.User.Username()
 		cl, known := byPassword[key]
-		if !known || seen[key] || (strings.TrimSpace(label) != "" && strings.TrimSpace(label) != cl.Name) || u.Query().Get("ip") != cl.IP+"/"+strconv.Itoa(prefix.Bits()) {
+		if !known || seen[key] || (strings.TrimSpace(label) != "" && strings.TrimSpace(label) != cl.Name) || u.Query().Get("ip") != cl.AddressQuery(prefix.Bits()) {
 			return nil, errors.New("external Tsubasa link does not match the configured client")
 		}
 		seen[key] = true
@@ -252,22 +282,36 @@ func (m *Manager) Start(ctx context.Context, p *Prepared) error {
 	cmd.Env = cleanEnv()
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("could not launch external Tsubasa binary: %w", err)
-	}
-	m.cmd = cmd
-	m.done = make(chan struct{})
-	done := m.done
+	started := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
+		release := prepareOwnedChild(cmd)
+		defer release()
+		err := cmd.Start()
+		started <- err
+		if err != nil {
+			return
+		}
 		_ = cmd.Wait()
 		m.mu.Lock()
 		m.cmd = nil
 		close(done)
 		m.mu.Unlock()
 	}()
+	if err := <-started; err != nil {
+		return fmt.Errorf("could not launch external Tsubasa binary: %w", err)
+	}
+	m.cmd = cmd
+	m.done = done
 	return nil
 }
 func (m *Manager) Running() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cmd != nil }
+func (m *Manager) doneSignal() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.done
+}
+
 func (m *Manager) pid() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()

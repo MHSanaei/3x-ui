@@ -561,3 +561,168 @@ describe('Tsubasa port range', () => {
     });
   });
 });
+
+describe('Tsubasa fixed IPv6 peers', () => {
+  const tunnelAddressV6 = 'FD12:3456:789A:0:0:0:0:1/64';
+  const alice = { ...client, allowedIPs: ['10.253.0.2/32', 'FD12:3456:789A:0::2/128'] };
+  const bob = {
+    ...client,
+    email: 'bob',
+    password: 'test-password-5678',
+    allowedIPs: ['10.253.0.3', 'fd12:3456:789a::3'],
+  };
+  const parse = (server: unknown, clients: unknown[]) =>
+    TsubasaInboundSettingsSchema.safeParse({ ...settings, tunnelAddressV6: server, clients });
+
+  it('preserves legacy IPv4-only settings and canonicalizes fixed IPv6 after IPv4', () => {
+    expect(JSON.parse(JSON.stringify(TsubasaInboundSettingsSchema.parse(settings)))).toEqual(
+      settings,
+    );
+    const values = TsubasaInboundSettingsSchema.parse({
+      ...settings,
+      tunnelAddressV6,
+      clients: [alice, bob],
+    });
+    expect(values.tunnelAddressV6).toBe('fd12:3456:789a::1/64');
+    expect(values.clients.map((peer) => peer.allowedIPs)).toEqual([
+      ['10.253.0.2/32', 'fd12:3456:789a::2'],
+      ['10.253.0.3', 'fd12:3456:789a::3'],
+    ]);
+    const form = rawInboundToFormValues({ protocol: 'tsubasa', port: 15300, settings: values });
+    expect(JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).settings)).toEqual(
+      values,
+    );
+  });
+
+  it('rejects unsafe prefixes, missing or reordered IPs and duplicate aliases even for disabled clients', () => {
+    expect(parse(tunnelAddressV6, [alice, bob]).success).toBe(true);
+    for (const subnet of [
+      'fc00::1/64',
+      '2001:db8::1/64',
+      'fe80::1/64',
+      'fd12:3456:789a::/64',
+      'fd12:3456:789a::1/63',
+      'fd12:3456:789a::1/65',
+      'fd12:3456:789a::1',
+      '[fd12:3456:789a::1]/64',
+    ])
+      expect(parse(subnet, [alice]).success, subnet).toBe(false);
+    for (const ip of [
+      'fd12:3456:789a::1',
+      'fd12:3456:789a::',
+      'fd12:3456:789b::2',
+      'fd12:3456:789a::2/64',
+      'fd12:3456:789a::2%eth0',
+      'fe80::2',
+      '10.253.0.2',
+      'fd12:3456:789a:0:0:0:0:2/128',
+    ])
+      expect(
+        parse(tunnelAddressV6, [alice, { ...bob, allowedIPs: [bob.allowedIPs[0], ip] }]).success,
+        ip,
+      ).toBe(false);
+    expect(parse(tunnelAddressV6, [client]).success).toBe(false);
+    expect(parse(undefined, [alice]).success).toBe(false);
+    expect(
+      parse(tunnelAddressV6, [{ ...alice, allowedIPs: [...alice.allowedIPs].reverse() }]).success,
+    ).toBe(false);
+    expect(
+      parse(tunnelAddressV6, [{ ...alice, allowedIPs: [...alice.allowedIPs, 'fd12:3456:789a::5'] }])
+        .success,
+    ).toBe(false);
+  });
+
+  it('requires explicit removal when changing a dual-stack draft back to IPv4-only', async () => {
+    const inbound = new DBInbound({
+      id: 41,
+      protocol: 'tsubasa',
+      tsubasaRevision: 'revision1',
+      enable: false,
+      port: 15300,
+      settings: { ...settings, tunnelAddressV6, clients: [alice, bob] },
+    });
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="edit"
+          dbInbound={inbound}
+          dbInbounds={[]}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    const ipv6 = modal.getByLabelText('Private tunnel IPv6 (/64, optional)');
+    expect(ipv6).toHaveAccessibleDescription(
+      /actual server route and forwarding; it is not guaranteed/,
+    );
+    await user.clear(ipv6);
+    expect(modal.getAllByLabelText('Fixed IPv6 address')).toHaveLength(2);
+    expect(modal.getByDisplayValue(alice.allowedIPs[1])).toBeVisible();
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(screen.getByText(/Set a private server IPv6 \/64 or explicitly remove/)).toBeVisible(),
+    );
+    expect(post.mock.calls.some(([url]) => url === '/panel/api/inbounds/update/41')).toBe(false);
+    await user.click(modal.getByRole('button', { name: 'Clear IPv6 configuration in draft' }));
+    expect(modal.queryByLabelText('Fixed IPv6 address')).toBeNull();
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/update/41',
+    )?.[1] as Record<string, unknown>;
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      ...settings,
+      clients: [client, { ...bob, allowedIPs: [bob.allowedIPs[0]] }],
+    });
+  });
+
+  it('adds a fixed IPv6 assignment through the actual modal without changing IPv4', async () => {
+    const inbound = new DBInbound({
+      id: 41,
+      protocol: 'tsubasa',
+      tsubasaRevision: 'revision1',
+      enable: false,
+      port: 15300,
+      settings,
+    });
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="edit"
+          dbInbound={inbound}
+          dbInbounds={[]}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    expect(modal.queryByLabelText('Fixed IPv6 address')).toBeNull();
+    await user.type(modal.getByLabelText('Private tunnel IPv6 (/64, optional)'), tunnelAddressV6);
+    await user.type(modal.getByLabelText('Fixed IPv6 address'), alice.allowedIPs[1]);
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/update/41',
+    )?.[1] as Record<string, unknown>;
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      ...settings,
+      tunnelAddressV6: 'fd12:3456:789a::1/64',
+      clients: [{ ...client, allowedIPs: ['10.253.0.2/32', 'fd12:3456:789a::2'] }],
+    });
+  });
+});

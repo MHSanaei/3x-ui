@@ -40,10 +40,11 @@ type RosterClient struct {
 }
 
 type InboundSettings struct {
-	TunnelAddress string         `json:"tunnelAddress"`
-	Clients       []RosterClient `json:"clients"`
-	Server        *ServerOptions `json:"server,omitempty"`
-	Link          *LinkOptions   `json:"link,omitempty"`
+	TunnelAddress   string         `json:"tunnelAddress"`
+	TunnelAddressV6 string         `json:"tunnelAddressV6,omitempty"`
+	Clients         []RosterClient `json:"clients"`
+	Server          *ServerOptions `json:"server,omitempty"`
+	Link            *LinkOptions   `json:"link,omitempty"`
 }
 
 func stablePeerName(email string) string {
@@ -87,7 +88,14 @@ func activeRoster(d InboundDraft, now time.Time) (Config, bool, error) {
 	if err := json.Unmarshal([]byte(d.Settings), &s); err != nil {
 		return Config{}, false, errors.New("invalid Tsubasa settings JSON")
 	}
-	c := Config{Binary: d.Binary, ListenIP: d.ListenIP, Port: d.Port, TunnelAddress: s.TunnelAddress, Gateway: true, Server: s.Server, Link: s.Link}
+	c := Config{Binary: d.Binary, ListenIP: d.ListenIP, Port: d.Port, TunnelAddress: s.TunnelAddress, TunnelAddressV6: s.TunnelAddressV6, Gateway: true, Server: s.Server, Link: s.Link}
+	v6, err := parseTunnelIPv6(c.TunnelAddressV6)
+	if err != nil {
+		return Config{}, false, err
+	}
+	if v6.IsValid() {
+		c.TunnelAddressV6 = v6.String()
+	}
 	if c.Server != nil && c.Server.Transport == "udp" {
 		c.Server.Transport = ""
 	}
@@ -108,21 +116,11 @@ func activeRoster(d InboundDraft, now time.Time) (Config, bool, error) {
 		if cl.ExpiryTime < 0 || cl.TotalGB != 0 || cl.LimitIP != 0 || cl.Reset != 0 || cl.ResetMax != 0 || cl.ResetDay != 0 || cl.ResetWeekday != 0 || (cl.TrafficReset != "" && cl.TrafficReset != "never") {
 			return Config{}, false, errors.New("Tsubasa does not support quotas, IP limits, recurring reset or first-use expiry")
 		}
-		if len(cl.AllowedIPs) != 1 {
-			return Config{}, false, errors.New("Tsubasa requires exactly one fixed IPv4 per client")
-		}
-		a, err := netip.ParseAddr(cl.AllowedIPs[0])
+		ipv4, ipv6, err := ParseClientAddresses(cl.AllowedIPs, v6.IsValid())
 		if err != nil {
-			p, e := netip.ParsePrefix(cl.AllowedIPs[0])
-			if e != nil || p.Bits() != 32 {
-				return Config{}, false, errors.New("invalid Tsubasa client address")
-			}
-			a = p.Addr()
+			return Config{}, false, err
 		}
-		if !a.Is4() {
-			return Config{}, false, errors.New("Tsubasa supports IPv4 only")
-		}
-		peer := Client{Name: stablePeerName(cl.Email), Password: cl.Password, IP: a.String()}
+		peer := Client{Name: stablePeerName(cl.Email), Password: cl.Password, IP: ipv4, IPv6: ipv6}
 		all = append(all, peer)
 		if cl.Enable && (cl.ExpiryTime == 0 || cl.ExpiryTime > now.UnixMilli()) {
 			active = append(active, peer)

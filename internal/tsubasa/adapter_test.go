@@ -12,7 +12,7 @@ import (
 
 func sample(t *testing.T) Config {
 	t.Helper()
-	return Config{Binary: filepath.Join(t.TempDir(), "tsubasa-tun"), Port: 15300, TunnelAddress: "10.9.0.1/24", Clients: []Client{{"laptop", "test-secret-12345", "10.9.0.2"}, {"phone", "test-secret-67890", "10.9.0.3"}}}
+	return Config{Binary: filepath.Join(t.TempDir(), "tsubasa-tun"), Port: 15300, TunnelAddress: "10.9.0.1/24", Clients: []Client{{Name: "laptop", Password: "test-secret-12345", IP: "10.9.0.2"}, {Name: "phone", Password: "test-secret-67890", IP: "10.9.0.3"}}}
 }
 
 func TestPreparePrivateFiles(t *testing.T) {
@@ -34,7 +34,7 @@ func TestPreparePrivateFiles(t *testing.T) {
 	}
 	conf, _ := os.ReadFile(p.ConfigPath)
 	peers, _ := os.ReadFile(p.PeersPath)
-	for _, want := range []string{`mode = "server"`, `listen = ":15300"`, `tun-addr = "10.9.0.1/24"`, `gateway = false`, `streams = true`, `fec = true`, `multi = true`, `control = "unix:`} {
+	for _, want := range []string{`mode = "server"`, `listen = ":15300"`, `tun-addr = "10.9.0.1/24"`, `gateway = false`, `firewall = false`, `streams = true`, `fec = true`, `multi = true`, `control = "unix:`} {
 		if !strings.Contains(string(conf), want) {
 			t.Fatalf("missing config field %s", want)
 		}

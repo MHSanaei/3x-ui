@@ -88,11 +88,12 @@ func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string
 	// A persisted advanced profile is only safe to advertise once its
 	// matching runtime (including the pinned fallback) is ready. A stale
 	// request cache must never advertise a previously configured profile.
-	if inbound.Id > 0 && (!settings.Link.IsDefault() || transport != "" && transport != "udp") &&
-		!s.tsubasaAdvancedProfileStillReady(roster) {
+	advancedRange := settings.Server != nil && settings.Server.PortEnd != nil && *settings.Server.PortEnd != inbound.Port
+	if inbound.Id > 0 && (!settings.Link.IsDefault() || transport != "" && transport != "udp" ||
+		settings.TunnelAddressV6 != "" || advancedRange) && !s.tsubasaAdvancedProfileStillReady(roster) {
 		return ""
 	}
-	params.Set("ip", peer.IP+"/"+strconv.Itoa(bits))
+	params.Set("ip", peer.AddressQuery(bits))
 	// The upstream URI uses only a username (the password), not a
 	// conventional user:password pair; encode reserved symbols accordingly.
 	return "tsubasa://" + encodeUserinfo(peer.Password) + "@" + net.JoinHostPort(host, strconv.Itoa(inbound.Port)) +
@@ -133,19 +134,11 @@ func (s *SubService) tsubasaClientStillAuthorized(inboundID int, authorized mode
 			(current.ExpiryTime > 0 && current.ExpiryTime <= now) || current.TotalGB != 0 ||
 			current.LimitIP != 0 || current.Reset != 0 || current.ResetDay != 0 ||
 			current.ResetWeekday != 0 || current.ResetMax != 0 ||
-			(current.TrafficReset != "" && current.TrafficReset != "never") ||
-			len(current.AllowedIPs) != 1 {
+			(current.TrafficReset != "" && current.TrafficReset != "never") {
 			return false
 		}
-		addr, err := netip.ParseAddr(current.AllowedIPs[0])
-		if err != nil {
-			prefix, err := netip.ParsePrefix(current.AllowedIPs[0])
-			if err != nil || prefix.Bits() != 32 {
-				return false
-			}
-			addr = prefix.Addr()
-		}
-		return addr.Is4() && addr.String() == peer.IP
+		ipv4, ipv6, err := tsubasa.ParseClientAddresses(current.AllowedIPs, peer.IPv6 != "")
+		return err == nil && ipv4 == peer.IP && ipv6 == peer.IPv6
 	}
 	return false
 }

@@ -9,6 +9,7 @@ import { NativeSelect } from '@/components/form/NativeSelect';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import {
   TsubasaClientSchema,
+  TsubasaFixedV4Schema,
   TsubasaInboundSettingsSchema,
   TSUBASA_SERVER_LIMITS,
   TsubasaServerSettingsSchema,
@@ -186,6 +187,8 @@ export default function TsubasaFields() {
   const { control, setValue } = useFormContext<{ settings: TsubasaInboundSettings }>();
   const { fields, append, remove } = useFieldArray({ control, name: 'settings.clients' });
   const clients = useWatch({ control, name: 'settings.clients' });
+  const tunnelAddressV6 = useWatch({ control, name: 'settings.tunnelAddressV6' });
+  const hasClientIPv6 = clients?.some((client) => !!client.allowedIPs[1]) ?? false;
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <FormField
@@ -195,6 +198,32 @@ export default function TsubasaFields() {
       >
         <Input dir="ltr" placeholder="10.253.0.1/24" />
       </FormField>
+      <FormField
+        name="settings.tunnelAddressV6"
+        label={t('pages.inbounds.tsubasa.tunnelAddressV6')}
+        tooltip={t('pages.inbounds.tsubasa.tunnelAddressV6Help')}
+        rules={{ validate: rhfZodValidate(TsubasaInboundSettingsSchema.shape.tunnelAddressV6) }}
+      >
+        <Input dir="ltr" placeholder="fd12:3456:789a::1/64" />
+      </FormField>
+      {hasClientIPv6 && (
+        <Form.Item>
+          <Button
+            danger
+            onClick={() => {
+              setValue('settings.tunnelAddressV6', '', { shouldDirty: true });
+              clients?.forEach((client, index) => {
+                setValue(`settings.clients.${index}.allowedIPs`, client.allowedIPs.slice(0, 1), {
+                  shouldDirty: true,
+                  shouldValidate: true,
+                });
+              });
+            }}
+          >
+            {t('pages.inbounds.tsubasa.removeIPv6')}
+          </Button>
+        </Form.Item>
+      )}{' '}
       <TsubasaServerOptions />
       {fields.map((field, index) => {
         const name = `settings.clients.${index}`;
@@ -228,10 +257,19 @@ export default function TsubasaFields() {
             <FormField
               name={`${name}.allowedIPs.0`}
               label={t('pages.inbounds.tsubasa.fixedAddress')}
-              rules={{ validate: rhfZodValidate(TsubasaClientSchema.shape.allowedIPs.element) }}
+              rules={{ validate: rhfZodValidate(TsubasaFixedV4Schema) }}
             >
               <Input dir="ltr" placeholder="10.253.0.2/32" />
             </FormField>
+            {(tunnelAddressV6 || hasClientIPv6) && (
+              <FormField
+                name={`${name}.allowedIPs.1`}
+                label={t('pages.inbounds.tsubasa.fixedAddressV6')}
+                tooltip={t('pages.inbounds.tsubasa.fixedAddressV6Help')}
+              >
+                <Input dir="ltr" placeholder="fd12:3456:789a::2" />
+              </FormField>
+            )}{' '}
             <FormField name={`${name}.enable`} label={t('enable')} valueProp="checked">
               <Switch />
             </FormField>

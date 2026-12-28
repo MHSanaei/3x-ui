@@ -311,6 +311,12 @@
     },
     "inbounds": {
       "tsubasa": {
+        "tunnelAddressV6": "Private tunnel IPv6 (/64, optional)",
+        "tunnelAddressV6Help": "Optional fd00::/8 ULA address with /64 prefix. Each client must then have one fixed IPv4 and one unique IPv6. Internet IPv6 access requires an actual server route and forwarding; it is not guaranteed.",
+        "fixedAddressV6": "Fixed IPv6 address",
+        "fixedAddressV6Help": "Enter one unique IPv6 host in the server's /64, not the server or subnet address. An optional /128 suffix is accepted.",
+        "removeIPv6": "Clear IPv6 configuration in draft",
+        "ipv6Required": "Set a private server IPv6 /64 or explicitly remove the client IPv6 addresses.",
         "portEnd": "End port (optional)",
         "portEndHelp": "Leave blank or equal to the start for one port. The inclusive range can contain up to 32 ports. The first port is shared with clients, and the entire range must be available on the server.",
         "portRangeInvalid": "End port must be at least the start port, at most 65535, and cover at most 32 ports.",
@@ -346,7 +352,7 @@
         "reorderHelp": "Control packet reordering.",
         "idleSeconds": "Idle timeout (seconds)",
         "idleSecondsHelp": "Inactive streaming clients may sleep rather than immediately disconnect (1–86400 seconds).",
-        "warning": "Server requirements: Linux, a TUN interface and a trusted Tsubasa executable. Compatible clients can connect from Windows, macOS or other supported systems. Client-side TUN is not required in proxy mode. One inbound on the panel server is supported; remote nodes are not supported. Enabling the tunnel may change server routes and NAT.",
+        "warning": "Server requirements: Linux, a TUN interface and a trusted Tsubasa executable. Compatible clients can connect from Windows, macOS or other supported systems. Client-side TUN is not required in proxy mode. One inbound on the panel server is supported; remote nodes are not supported. Enabling the tunnel may change server routes and NAT. Managed mode disables broad automatic ingress firewall rules and unused-port redirection. Administrators must open only the selected ports and configure host rate limits. The gateway still adds targeted forwarding and NAT rules; Xray routing and private-network restrictions are not inherited.",
         "limits": "Traffic accounting, quotas, IP limits, recurring resets and expiry from first use are unavailable.",
         "tunnelAddress": "Private tunnel IPv4 (/16 to /30)",
         "fixedAddress": "Unique client IPv4 in this subnet",

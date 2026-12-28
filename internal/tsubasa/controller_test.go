@@ -19,6 +19,7 @@ func TestControllerReconcileAndRevoke(t *testing.T) {
 	c := NewController(root)
 	c.probe = func(context.Context, *Prepared) error { return nil }
 	c.preflight = func(Config) error { return nil }
+	c.transportReady = func(Config, int) error { return nil }
 	c.resolveBinary = func(path string) (string, error) { return path, nil }
 	c.verifyVersion = func(context.Context, string) error { return nil }
 	defer c.Stop(context.Background())

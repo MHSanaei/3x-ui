@@ -24,19 +24,20 @@ import (
 // private runtime root and the administrator's trusted absolute executable path.
 // It deliberately has no database or frontend dependencies.
 type Controller struct {
-	mu            sync.Mutex
-	root          string
-	manager       Manager
-	prepared      *Prepared
-	fingerprint   [32]byte
-	probe         func(context.Context, *Prepared) error
-	preflight     func(Config) error
-	resolveBinary func(string) (string, error)
-	verifyVersion func(context.Context, string) error
+	mu             sync.Mutex
+	root           string
+	manager        Manager
+	prepared       *Prepared
+	fingerprint    [32]byte
+	probe          func(context.Context, *Prepared) error
+	preflight      func(Config) error
+	transportReady func(Config, int) error
+	resolveBinary  func(string) (string, error)
+	verifyVersion  func(context.Context, string) error
 }
 
 func NewController(privateRoot string) *Controller {
-	return &Controller{root: privateRoot, probe: waitReady, preflight: checkHostPrerequisites, resolveBinary: ResolveTrustedBinary, verifyVersion: checkBinaryVersion}
+	return &Controller{root: privateRoot, probe: waitReady, preflight: checkHostPrerequisites, transportReady: checkStartedTransport, resolveBinary: ResolveTrustedBinary, verifyVersion: checkBinaryVersion}
 }
 
 func waitReady(ctx context.Context, p *Prepared) error {
@@ -102,7 +103,7 @@ func (c *Controller) Reconcile(ctx context.Context, d InboundDraft, now time.Tim
 		e = c.probe(healthCtx, c.prepared)
 		cancel()
 		if e == nil {
-			e = checkStartedTransport(cfg, c.manager.pid())
+			e = c.transportReady(cfg, c.manager.pid())
 		}
 		if e == nil {
 			return nil
@@ -156,11 +157,19 @@ func (c *Controller) Reconcile(ctx context.Context, d InboundDraft, now time.Tim
 	c.fingerprint = fp
 	readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	childDone := c.manager.doneSignal()
+	go func() {
+		select {
+		case <-childDone:
+			cancel()
+		case <-readyCtx.Done():
+		}
+	}()
 	if e = c.probe(readyCtx, p); e != nil {
 		_ = c.stopLocked(context.Background())
 		return e
 	}
-	if e = waitStartedTransport(readyCtx, cfg, &c.manager); e != nil {
+	if e = waitStartedTransport(readyCtx, cfg, &c.manager, c.transportReady); e != nil {
 		_ = c.stopLocked(context.Background())
 		return e
 	}
@@ -194,9 +203,9 @@ func (c *Controller) Running() bool { return c.manager.Running() }
 // Upstream opens its control endpoint before the actual wire listener; wait
 // within the existing readiness deadline rather than treating an early socket
 // response as proof that the configured transport or range is available.
-func waitStartedTransport(ctx context.Context, cfg Config, manager *Manager) error {
+func waitStartedTransport(ctx context.Context, cfg Config, manager *Manager, check func(Config, int) error) error {
 	for {
-		err := checkStartedTransport(cfg, manager.pid())
+		err := check(cfg, manager.pid())
 		if err == nil {
 			return nil
 		}
@@ -258,6 +267,9 @@ func checkHostPrerequisites(cfg Config) error {
 		return errors.New("cannot inspect host addresses for Tsubasa subnet conflicts")
 	}
 	if err := checkNetworkConflicts(p, cfg.Link, addresses); err != nil {
+		return err
+	}
+	if err := checkIPv6Prerequisites(cfg, addresses); err != nil {
 		return err
 	}
 	return checkTransportPrerequisites(cfg)

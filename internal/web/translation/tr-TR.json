@@ -311,6 +311,12 @@
     },
     "inbounds": {
       "tsubasa": {
+        "tunnelAddressV6": "Özel tünel IPv6 (/64, isteğe bağlı)",
+        "tunnelAddressV6Help": "/64 öneki olan isteğe bağlı fd00::/8 ULA adresi. Her istemcinin sabit IPv4 ve benzersiz IPv6 adresi olmalıdır. IPv6 internet erişimi gerçek sunucu rotası ve iletimi gerektirir; garanti edilmez.",
+        "fixedAddressV6": "Sabit IPv6 adresi",
+        "fixedAddressV6Help": "Sunucunun /64 ağı içinde sunucu veya alt ağ adresi olmayan benzersiz bir IPv6 adresi girin. /128 soneki isteğe bağlıdır.",
+        "removeIPv6": "Taslak IPv6 yapılandırmasını temizle",
+        "ipv6Required": "Sunucuya özel IPv6 /64 ayarlayın veya istemci IPv6 adreslerini açıkça kaldırın.",
         "portEnd": "Bitiş portu (isteğe bağlı)",
         "portEndHelp": "Tek port için boş bırakın veya başlangıç portuna eşitleyin. Uçlar dahil aralık en fazla 32 port içerebilir. İlk port istemcilerle paylaşılır; aralığın tamamı sunucuda kullanılabilir olmalıdır.",
         "portRangeInvalid": "Bitiş portu başlangıçtan küçük veya 65535'ten büyük olmamalı ve aralık en fazla 32 port içermelidir.",
@@ -346,7 +352,7 @@
         "reorderHelp": "Paketlerin yeniden sıralanmasını denetler.",
         "idleSeconds": "Boşta kalma zaman aşımı (saniye)",
         "idleSecondsHelp": "Etkin olmayan akış istemcileri hemen bağlantıyı kesmek yerine uykuya geçebilir (1–86400 saniye).",
-        "warning": "Sunucu gereksinimleri: Linux, TUN arayüzü ve güvenilir bir Tsubasa yürütülebilir dosyası. Uyumlu istemciler Windows, macOS veya diğer desteklenen sistemlerden bağlanabilir. Proxy modunda istemci tarafında TUN gerekmez. Panel sunucusunda bir gelen bağlantı desteklenir; uzak düğümler desteklenmez. Tüneli etkinleştirmek sunucunun yönlendirme ve NAT ayarlarını değiştirebilir.",
+        "warning": "Sunucu gereksinimleri: Linux, TUN arayüzü ve güvenilir bir Tsubasa yürütülebilir dosyası. Uyumlu istemciler Windows, macOS veya diğer desteklenen sistemlerden bağlanabilir. Proxy modunda istemci tarafında TUN gerekmez. Panel sunucusunda bir gelen bağlantı desteklenir; uzak düğümler desteklenmez. Tüneli etkinleştirmek sunucunun yönlendirme ve NAT ayarlarını değiştirebilir. Yönetilen mod, kapsamlı otomatik gelen trafik güvenlik duvarı kurallarını ve kullanılmayan bağlantı noktalarının yönlendirilmesini devre dışı bırakır. Yönetici yalnızca seçilen bağlantı noktalarını açmalı ve ana makinede hız sınırlarını yapılandırmalıdır. Ağ geçidi yine de belirli iletim ve NAT kuralları ekler; Xray yönlendirmesi ve özel ağ kısıtlamaları devralınmaz.",
         "limits": "Trafik ölçümü, kotalar, IP sınırları, düzenli sıfırlama ve ilk kullanımda başlayan süre desteklenmez.",
         "tunnelAddress": "Tünelin özel IPv4 adresi (/16 ile /30 arası)",
         "fixedAddress": "Bu alt ağdaki benzersiz istemci IPv4 adresi",
