@@ -2,13 +2,16 @@ package service
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 // #4983: a transitive sub-node learned from a direct node must surface as its
@@ -184,6 +187,40 @@ func TestNodeTreeShowsCopiesOfAServer(t *testing.T) {
 	want[2] = "other-guid/sub again: 2"
 	if got := rows(); !slices.Equal(got, want) {
 		t.Fatalf("tree of a node that is down = %q, want %q", got, want)
+	}
+}
+
+// A heartbeat that outlasts an edit of its node asked again at the address it had read before, and the panel
+// went on using that one.
+func TestLateHeartbeatKeepsTheNewAddress(t *testing.T) {
+	setupConflictDB(t)
+	manager := useEgressManager(t)
+	former, formerHits := egressTarget(t)
+	current, currentHits := egressTarget(t)
+	node := egressNode(t, former, "")
+	sampled := reloadNode(t, node.Id)
+	parsed, err := url.Parse(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.Port, err = strconv.Atoi(parsed.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&NodeService{}).Update(node.Id, node); err != nil {
+		t.Fatal(err)
+	}
+	(&NodeService{}).RefreshDescendants(t.Context(), sampled)
+	before := formerHits.Load()
+	rt, err := manager.RuntimeFor(&node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.(*runtime.Remote).ListInboundOptions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if formerHits.Load() != before || currentHits.Load() == 0 {
+		t.Fatalf("after the edit the former address was asked %d times, the current one %d", formerHits.Load()-before, currentHits.Load())
 	}
 }
 

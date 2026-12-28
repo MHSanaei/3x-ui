@@ -106,7 +106,8 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 	if mgr == nil {
 		return
 	}
-	rt, err := mgr.RemoteFor(n)
+	// The heartbeat read n before it asked the node, which may have been given another address since.
+	rt, err := ScheduledRemote(ctx, mgr, n)
 	if err != nil {
 		return
 	}
