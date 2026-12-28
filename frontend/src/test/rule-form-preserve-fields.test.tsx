@@ -507,7 +507,7 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
   it('rejects ambiguous inline edits to complex array matchers with an Advanced JSON error while still allowing preserve or clear', async () => {
     mockUserSuggestions();
     const onConfirm = vi.fn();
-    const complexMatcher = 'regexp:^[ab,]+[.]example$';
+    const complexMatcher = 'regexp:^a,b[.]example$';
 
     renderWithProviders(
       <RuleFormModal
@@ -535,7 +535,7 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onConfirm.mock.calls[0][0].domain).toEqual([complexMatcher]);
 
-    // Attempting an inline text edit fails validation rather than splitting inside [ab,].
+    // Attempting an inline text edit fails validation rather than splitting at the bare comma.
     const domainInput = screen.getByPlaceholderText('google.com, geosite:cn') as HTMLInputElement;
     fireEvent.change(domainInput, { target: { value: `${complexMatcher}, geosite:cn` } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
@@ -547,6 +547,36 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     expect(onConfirm).toHaveBeenCalledTimes(2);
     expect(onConfirm.mock.calls[1][0]).not.toHaveProperty('domain');
+  });
+
+  it('allows inline edits when commas are inside a regexp character class', async () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+    const classMatcher = 'regexp:^[ab,]+[.]example$';
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domain: [classMatcher],
+          port: '443',
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const domainInput = screen.getByPlaceholderText('google.com, geosite:cn') as HTMLInputElement;
+    fireEvent.change(domainInput, { target: { value: `${classMatcher}, geosite:cn` } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm.mock.calls[0][0].domain).toEqual([classMatcher, 'geosite:cn']);
   });
 
   it('preserves untouched empty string and [""] matchers distinct from []/absent and guards inline edits', async () => {
