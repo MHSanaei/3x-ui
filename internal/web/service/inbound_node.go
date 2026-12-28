@@ -1171,32 +1171,29 @@ func adoptedWireConfigChanged(c, snapIb *model.Inbound) bool {
 }
 
 func nodeInboundConfigUpdates(c, snapIb *model.Inbound) map[string]any {
-	// A reset made here is newer than the one the node last reported.
-	lastReset := max(c.LastTrafficResetTime, snapIb.LastTrafficResetTime)
-	if !adoptedWireConfigChanged(c, snapIb) && c.LastTrafficResetTime == lastReset {
+	if !adoptedWireConfigChanged(c, snapIb) {
 		return nil
 	}
 	strategy, addr := adoptedShareAddress(c, snapIb)
 	excluded, noFlow := adoptedFlags(c, snapIb)
 	updates := map[string]any{
-		"exclude_from_sub":        excluded,
-		"disable_flow":            noFlow,
-		"share_addr_strategy":     strategy,
-		"share_addr":              addr,
-		"enable":                  snapIb.Enable,
-		"remark":                  snapIb.Remark,
-		"sub_sort_index":          normalizeSubSortIndex(snapIb.SubSortIndex),
-		"listen":                  snapIb.Listen,
-		"port":                    snapIb.Port,
-		"protocol":                snapIb.Protocol,
-		"total":                   snapIb.Total,
-		"expiry_time":             snapIb.ExpiryTime,
-		"stream_settings":         snapIb.StreamSettings,
-		"sniffing":                snapIb.Sniffing,
-		"traffic_reset":           snapIb.TrafficReset,
-		"traffic_reset_day":       normalizeTrafficResetDay(snapIb.TrafficResetDay),
-		"traffic_reset_zone":      cmp.Or(snapIb.TrafficResetZone, c.TrafficResetZone),
-		"last_traffic_reset_time": lastReset,
+		"exclude_from_sub":    excluded,
+		"disable_flow":        noFlow,
+		"share_addr_strategy": strategy,
+		"share_addr":          addr,
+		"enable":              snapIb.Enable,
+		"remark":              snapIb.Remark,
+		"sub_sort_index":      normalizeSubSortIndex(snapIb.SubSortIndex),
+		"listen":              snapIb.Listen,
+		"port":                snapIb.Port,
+		"protocol":            snapIb.Protocol,
+		"total":               snapIb.Total,
+		"expiry_time":         snapIb.ExpiryTime,
+		"stream_settings":     snapIb.StreamSettings,
+		"sniffing":            snapIb.Sniffing,
+		"traffic_reset":       snapIb.TrafficReset,
+		"traffic_reset_day":   normalizeTrafficResetDay(snapIb.TrafficResetDay),
+		"traffic_reset_zone":  cmp.Or(snapIb.TrafficResetZone, c.TrafficResetZone),
 	}
 	if snapIb.PreserveClientTraffic != nil && c.PreservesClientTraffic() != snapIb.PreservesClientTraffic() {
 		updates["preserve_client_traffic"] = snapIb.PreservesClientTraffic()

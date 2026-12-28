@@ -6,7 +6,9 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func moment(t *testing.T, value string) time.Time {
@@ -191,6 +193,45 @@ func TestResetsMissedWhileThePanelWasDown(t *testing.T) {
 				t.Fatalf("the period began twice: %d left of 70", got)
 			}
 		})
+	}
+}
+
+// A backup is put back, and a node tells of the reset it made by itself before this panel makes up for its own.
+func TestNodesOwnResetIsNotTakenForThePanels(t *testing.T) {
+	initResetJobDB(t)
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{}))
+	t.Cleanup(func() { runtime.SetManager(nil) })
+	db := database.GetDB()
+	node := &model.Node{Name: "n", Address: "127.0.0.1", Port: 9, AllowPrivateAddress: true, Enable: true, Status: "online", Guid: "g", InboundSyncMode: "all"}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	report := func(used, epoch int64, resetAt string) {
+		t.Helper()
+		snap := &runtime.TrafficSnapshot{StructuralRevision: resetAt, Inbounds: []*model.Inbound{{
+			Id: 7, Tag: "in-1", Port: 443, Protocol: model.VLESS, Enable: true, StreamSettings: `{"network":"tcp"}`, TrafficReset: "daily",
+			Settings:             `{"clients":[{"email":"c","id":"11111111-1111-4111-8111-111111111111","enable":true,"subId":"s-c","totalGB":1000}],"decryption":"none"}`,
+			LastTrafficResetTime: moment(t, resetAt).UnixMilli(), Up: used, CounterEpoch: epoch,
+			ClientStats: []xray.ClientTraffic{{Email: "c", Enable: true, Up: used, Total: 1000, CounterEpoch: epoch}},
+		}}}
+		if _, err := (&service.InboundService{}).SetRemoteTraffic(node.Id, snap, false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(900, 1, "2026-07-01T00:00:01Z")
+	if err := service.SetTrafficResetsRunAt(moment(t, "2026-07-01T18:00:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	report(50, 2, "2026-07-02T00:00:01Z")
+	NewPeriodicTrafficResetJob(time.UTC).runAt(moment(t, "2026-07-02T09:07:00Z"))
+	report(150, 2, "2026-07-02T00:00:01Z")
+	var ib model.Inbound
+	if err := db.Take(&ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	// What the node had counted since midnight goes with the late reset; yesterday's 900 must not stay.
+	if client := trafficFor(t, "c").Up; ib.Up != 100 || client != 100 {
+		t.Fatalf("after the missed reset the inbound has used %d and its client %d, want 100", ib.Up, client)
 	}
 }
 
