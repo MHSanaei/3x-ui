@@ -1120,8 +1120,20 @@ func (s *InboundService) GetNodeInboundTrafficTotals() (map[string][2]int64, err
 	return out, nil
 }
 
+// adoptedShareAddress is the share address set on the node, or else the panel's own. "node" does not replace
+// that: it is also what a node reports that never took the panel's choice.
+func adoptedShareAddress(c, snapIb *model.Inbound) (strategy, addr string) {
+	set := model.Inbound{Protocol: snapIb.Protocol, ShareAddrStrategy: snapIb.ShareAddrStrategy, ShareAddr: snapIb.ShareAddr}
+	if err := normalizeInboundShareAddressStrict(&set); err != nil || strings.TrimSpace(snapIb.ShareAddrStrategy) == "" ||
+		set.ShareAddrStrategy == "node" || set.ShareAddrStrategy == "custom" && set.ShareAddr == "" {
+		return c.ShareAddrStrategy, c.ShareAddr
+	}
+	return set.ShareAddrStrategy, set.ShareAddr
+}
+
 func adoptedWireConfigChanged(c, snapIb *model.Inbound) bool {
-	return c.Enable != snapIb.Enable ||
+	strategy, addr := adoptedShareAddress(c, snapIb)
+	return c.ShareAddrStrategy != strategy || c.ShareAddr != addr || c.Enable != snapIb.Enable ||
 		c.Remark != snapIb.Remark ||
 		c.SubSortIndex != normalizeSubSortIndex(snapIb.SubSortIndex) ||
 		c.Listen != snapIb.Listen ||
@@ -1142,7 +1154,10 @@ func nodeInboundConfigUpdates(c, snapIb *model.Inbound) map[string]any {
 	if !adoptedWireConfigChanged(c, snapIb) && c.LastTrafficResetTime == lastReset {
 		return nil
 	}
+	strategy, addr := adoptedShareAddress(c, snapIb)
 	updates := map[string]any{
+		"share_addr_strategy":     strategy,
+		"share_addr":              addr,
 		"enable":                  snapIb.Enable,
 		"remark":                  snapIb.Remark,
 		"sub_sort_index":          normalizeSubSortIndex(snapIb.SubSortIndex),
@@ -1177,6 +1192,7 @@ func adoptedWireInbound(c, snapIb *model.Inbound, adoptedSettings string) *model
 	a.Protocol = snapIb.Protocol
 	a.Total = snapIb.Total
 	a.ExpiryTime = snapIb.ExpiryTime
+	a.ShareAddrStrategy, a.ShareAddr = adoptedShareAddress(c, snapIb)
 	a.Settings = adoptedSettings
 	a.StreamSettings = snapIb.StreamSettings
 	a.Sniffing = snapIb.Sniffing
@@ -1901,10 +1917,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					NodeCounterUp:         snapIb.Up,
 					NodeCounterDown:       snapIb.Down,
 					NodeCounterEpoch:      snapIb.CounterEpoch,
-					ShareAddrStrategy:     "node",
 					DisableFlow:           snapIb.DisableFlow,
 					PreserveClientTraffic: snapIb.PreserveClientTraffic,
 				}
+				newIb.ShareAddrStrategy, newIb.ShareAddr = adoptedShareAddress(&model.Inbound{ShareAddrStrategy: "node"}, snapIb)
 				if err := tx.Create(&newIb).Error; err != nil {
 					if isNodeSerializationFailure(err) {
 						return false, err
