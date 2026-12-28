@@ -790,6 +790,9 @@ func ScopeNodeSnapshot(ctx context.Context, n *model.Node, snap *runtime.Traffic
 	if err := holdBackOwnInbounds(n, snap); err != nil {
 		return err
 	}
+	if err := holdBackSharedInbounds(database.GetDB().WithContext(ctx), n, snap); err != nil {
+		return err
+	}
 	if n.InboundSyncMode != "selected" {
 		return nil
 	}

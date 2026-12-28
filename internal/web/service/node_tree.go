@@ -171,6 +171,7 @@ func (s *NodeService) PruneNodeDescendants(nodes []*model.Node) {
 	for nodeID := range nodeDescendantsCache {
 		if active, registered := enabled[nodeID]; !registered {
 			delete(nodeDescendantsCache, nodeID)
+			serversApart.forget(nodeID)
 		} else if !active {
 			for i, summary := range nodeDescendantsCache[nodeID] {
 				nodeDescendantsCache[nodeID][i] = unavailableDescendant(summary)
