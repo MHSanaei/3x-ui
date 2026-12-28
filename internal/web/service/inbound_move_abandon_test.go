@@ -42,6 +42,10 @@ func (n *syncedNode) holdForMove(fencedID int) (held *atomic.Bool) {
 		case strings.HasSuffix(r.URL.Path, "/inboundMovePeer/identity"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": peer})
 		case strings.HasSuffix(r.URL.Path, "/inboundMovePeer/apply"):
+			if code := n.releaseAnswer.Load(); code != 0 {
+				w.WriteHeader(int(code))
+				return
+			}
 			var req runtime.InboundMovePeerRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Step != string(inboundmove.AbandonMove) {
 				w.WriteHeader(http.StatusBadRequest)
@@ -75,6 +79,30 @@ func (n *syncedNode) holdForMove(fencedID int) (held *atomic.Bool) {
 		n.t.Fatal(err)
 	}
 	return held
+}
+
+// loseServerAt starts the move and has its other server stop answering at the step.
+func (n *syncedNode) loseServerAt(plan inboundmove.Plan, step inboundmove.Step) model.InboundMoveJob {
+	n.t.Helper()
+	db, ctx := database.GetDB(), n.t.Context()
+	job, err := n.svc.ReserveInboundMove(ctx, plan)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
+		n.t.Fatal(err)
+	}
+	driver := &inboundMoveDriverProbe{}
+	for job.PendingStep = string(inboundmove.ReserveSource); job.PendingStep != string(step); {
+		if job, err = advanceInboundMove(ctx, db, driver, job.OperationID, job.Epoch); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+	driver.loseReply = true
+	if _, err := advanceInboundMove(ctx, db, driver, job.OperationID, job.Epoch); err == nil {
+		n.t.Fatal("the lost server answered")
+	}
+	return job
 }
 
 // A move whose other server is gone for good kept the inbound, both nodes and restores locked for ever: every
@@ -138,26 +166,10 @@ func TestGivingUpAMoveWithALostServer(t *testing.T) {
 				}
 			}
 			held := n.holdForMove(1)
-			job, err := n.svc.ReserveInboundMove(ctx, plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
-				t.Fatal(err)
-			}
-			driver := &inboundMoveDriverProbe{}
-			for job.PendingStep = string(inboundmove.ReserveSource); job.PendingStep != string(tc.stuckAt); {
-				if job, err = advanceInboundMove(ctx, db, driver, job.OperationID, job.Epoch); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if tc.onOwner != nil {
 				n.remote.change(1, tc.onOwner)
 			}
-			driver.loseReply = true
-			if _, err := advanceInboundMove(ctx, db, driver, job.OperationID, job.Epoch); err == nil {
-				t.Fatal("the lost server answered")
-			}
+			job := n.loseServerAt(plan, tc.stuckAt)
 			if err := new(NodeService).SetEnable(other.Id, false); !errors.Is(err, inboundmove.ErrReserved) {
 				t.Fatalf("the lost node was not locked: %v", err)
 			}
@@ -195,6 +207,59 @@ func TestGivingUpAMoveWithALostServer(t *testing.T) {
 				if got := n.remote.inbounds(); len(got) != 2 || got[0].Listen+got[1].Listen != "127.0.0.1" {
 					t.Errorf("an edit after giving up did not reach the node: %+v", got)
 				}
+			}
+		})
+	}
+}
+
+// An older build knows no release, and one whose token was replaced refuses it: asking on every pass kept the
+// node pending for good. It is asked once more when it comes back as another build.
+func TestARefusedReleaseDoesNotKeepTheNodePending(t *testing.T) {
+	for _, tc := range []struct {
+		code        int
+		wantPending bool
+	}{
+		{http.StatusBadRequest, false},
+		{http.StatusForbidden, false},
+		{http.StatusConflict, false},
+		{http.StatusTooManyRequests, true},
+		{http.StatusServiceUnavailable, true},
+	} {
+		t.Run(strconv.Itoa(tc.code), func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil, identityInbound("in-443-tcp", 443, "moved", oursUUID, 700))
+			db, ctx := database.GetDB(), t.Context()
+			lost := model.Node{Name: "lost", Address: "192.0.2.1", Port: 2053, Enable: true, Status: "online", Guid: uuid.NewString()}
+			if err := db.Create(&lost).Error; err != nil {
+				t.Fatal(err)
+			}
+			held := n.holdForMove(1)
+			n.releaseAnswer.Store(int32(tc.code))
+			inbound := n.row("moved")
+			job := n.loseServerAt(inboundmove.Plan{
+				OperationID: uuid.NewString(), InboundID: inbound.Id, SourceNodeID: n.node.Id, DestinationNodeID: lost.Id,
+				SnapshotDigest: strings.Repeat("a", 64), KeepDisabled: true,
+				SourceBinding:      model.InboundMoveHostBinding{InboundID: 1, Resource: "tag:in-443-tcp"},
+				DestinationBinding: model.InboundMoveHostBinding{Resource: "tag:in-443-tcp"},
+			}, inboundmove.StageDestination)
+			if err := ChangeDisabledInboundMove(ctx, inbound.UserId, job.OperationID, "abandon"); err != nil {
+				t.Fatal(err)
+			}
+			n.sync()
+			row := reloadNode(t, n.node.Id)
+			if row.ConfigDirty != tc.wantPending {
+				t.Fatalf("pending = %v after the refusal, want %v", row.ConfigDirty, tc.wantPending)
+			}
+			n.releaseAnswer.Store(0)
+			patch := HeartbeatPatch{Status: "online", LastHeartbeat: time.Now().Unix(), Guid: row.Guid, PanelVersion: "v9.9.9"}
+			if applied, err := (&NodeService{}).updateHeartbeat(ctx, row.Id, row, true, patch); err != nil || !applied {
+				t.Fatalf("heartbeat applied = %v, %v", applied, err)
+			}
+			n.sync()
+			if held.Load() {
+				t.Error("the upgraded node was not asked again")
+			}
+			if reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the node stays pending after it let go")
 			}
 		})
 	}

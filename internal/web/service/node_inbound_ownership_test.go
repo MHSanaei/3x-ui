@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,8 @@ type syncedNode struct {
 	clientCalls []string
 	// claims are what the updates named as changed: the parts, then the clients.
 	claims []string
+	// releaseAnswer is the status the node refuses to let go of a given-up move with; 0 is that it does.
+	releaseAnswer atomic.Int32
 }
 
 func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbound) *syncedNode {

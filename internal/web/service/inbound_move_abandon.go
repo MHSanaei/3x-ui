@@ -11,6 +11,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -77,6 +78,7 @@ func settleAbandonedMoveTx(tx *gorm.DB, job model.InboundMoveJob, moved bool) er
 }
 
 // releaseAbandonedMoves tells a node to let go of the inbounds of moves given up while it could not be reached.
+// One that refuses for good still owes it, but is not pending for it: remindOfAbandonedMoves has it asked again.
 func releaseAbandonedMoves(ctx context.Context, rt *runtime.Remote, n *model.Node) error {
 	db := database.GetDB()
 	jobs, err := inboundmove.OwedReleases(ctx, db, n.Id, n.Guid)
@@ -87,9 +89,16 @@ func releaseAbandonedMoves(ctx context.Context, rt *runtime.Remote, n *model.Nod
 	if err != nil {
 		return err
 	}
+	settle := func(err error) error {
+		if !runtime.InboundMovePeerRefused(err) {
+			return err
+		}
+		logger.Warningf("node %s refuses to %v", n.Name, err)
+		return nil
+	}
 	peer, err := rt.IdentifyInboundMovePeer(ctx)
 	if err != nil {
-		return fmt.Errorf("release abandoned inbound moves: %w", err)
+		return settle(fmt.Errorf("release abandoned inbound moves: %w", err))
 	}
 	var errs []error
 	for _, job := range jobs {
@@ -107,10 +116,19 @@ func releaseAbandonedMoves(ctx context.Context, rt *runtime.Remote, n *model.Nod
 			err = submitTrafficWrite(func() error { return inboundmove.AcceptRelease(ctx, db, job.Epoch, role) })
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("release abandoned move of inbound %d: %w", job.InboundID, err))
+			errs = append(errs, settle(fmt.Errorf("release abandoned move of inbound %d: %w", job.InboundID, err)))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// remindOfAbandonedMoves has a node that came back, perhaps as another build, asked again for what it owes.
+func remindOfAbandonedMoves(ctx context.Context, nodeID int, guid string) error {
+	jobs, err := inboundmove.OwedReleases(ctx, database.GetDB(), nodeID, guid)
+	if err != nil || len(jobs) == 0 {
+		return err
+	}
+	return new(NodeService).MarkNodeDirty(nodeID)
 }
 
 // releaseAbandonedMoveParticipant is this panel's side of releaseAbandonedMoves.

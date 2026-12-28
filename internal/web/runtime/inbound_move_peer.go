@@ -174,6 +174,21 @@ func (r *Remote) ReleaseInboundMovePeer(ctx context.Context, req InboundMovePeer
 	return err
 }
 
+// InboundMovePeerRefused reports that the participant will not do what it was asked however often it is asked:
+// its build, its credential or the connection to it has to change first.
+func InboundMovePeerRefused(err error) bool {
+	for _, refusal := range []error{ErrInboundMovePeerUnsupported, ErrInboundMovePeerConflict, ErrInboundMovePeerTLS} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	var status *remoteHTTPError
+	if errors.As(err, &status) && slices.Contains([]int{http.StatusUnauthorized, http.StatusRequestTimeout, http.StatusTooManyRequests}, status.code) {
+		return false
+	}
+	return AnsweredByNode(err)
+}
+
 func (r *Remote) CheckInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) error {
 	_, err := r.inboundMovePeerStatus(ctx, "/preflight", req)
 	return err

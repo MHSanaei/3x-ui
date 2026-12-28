@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -1493,6 +1494,9 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 	}
 	if p.Status == "online" && (old.Status != "online" || peerChanged || (p.PanelVersion != "" && p.PanelVersion != old.PanelVersion)) {
 		RearmNodeReplicaRetirements(id)
+		if err := remindOfAbandonedMoves(ctx, id, cmp.Or(p.Guid, old.Guid)); err != nil {
+			logger.Warningf("node %d: ask again for the inbound moves given up: %v", id, err)
+		}
 	}
 	if p.Status == "online" {
 		now := time.Unix(p.LastHeartbeat, 0)
