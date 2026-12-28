@@ -1713,6 +1713,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 
 	var conflictingTags, resolvedTags []string
+	adoptionWaits := false
 	var oversizeTags map[string]string
 	var claimInputs nodeClaimInputs
 	if !skipStructure {
@@ -1896,6 +1897,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if !ok {
 				// A tag outside the selection is in the snapshot only as a renamed managed inbound.
 				if _, selected := picked[snapIb.Tag]; dirty || !selected {
+					continue
+				}
+				if snap.HostGroupsUnknown {
+					adoptionWaits = true
 					continue
 				}
 				// The node will need this tag for an inbound of the panel that still has another one there.
@@ -2805,7 +2810,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		if err != nil {
 			return false, err
 		}
-		if authority.adopt && locked.InboundsAdoptedAt == 0 && !moving {
+		if authority.adopt && locked.InboundsAdoptedAt == 0 && !moving && !adoptionWaits {
 			if err := tx.Model(&model.Node{}).Where("id = ? AND inbounds_adopted_at = 0", nodeID).
 				UpdateColumn("inbounds_adopted_at", time.Now().Unix()).Error; err != nil {
 				return false, err

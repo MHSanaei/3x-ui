@@ -1751,6 +1751,8 @@ type TrafficSnapshot struct {
 	// HostGroups carries the node's per-inbound host overrides (TLS/SNI/
 	// fingerprint), fetched only when the snapshot holds a not-yet-adopted tag.
 	HostGroups []*entity.HostGroup
+	// HostGroupsUnknown keeps the merge from adopting an inbound, as its host rows are only taken over then.
+	HostGroupsUnknown bool
 }
 
 // FetchHostGroups pulls the node's host overrides so a freshly adopted inbound
