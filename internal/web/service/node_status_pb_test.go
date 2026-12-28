@@ -87,6 +87,7 @@ func TestServerStatusProtoRoundTripAndTelemetryParity(t *testing.T) {
 	}{
 		{"normal full status", func(*Status) {}},
 		{"container scope hides physical cores", func(s *Status) { s.ResourceScope = "cgroup" }},
+		{"speeds of counters that went back", func(s *Status) { s.NetIO.Up, s.NetIO.Down = math.MaxUint64, maxNodeReading }},
 		{"unavailable cpu and net", func(s *Status) { s.UnavailableMetrics = []string{"cpu", "netUp", "loads"} }},
 		{"cpu over 100 clamped to nil", func(s *Status) { s.Cpu = 140 }},
 		{"mem used exceeds total clears mem", func(s *Status) { s.Mem.Current = s.Mem.Total + 1 }},

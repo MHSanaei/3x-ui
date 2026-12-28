@@ -80,6 +80,22 @@ func (m nodeStatusMetrics) telemetry(received time.Time) *model.NodeTelemetry {
 		NetUp:             readNodeMetric[uint64](network.Up, unavailable, "netUp"),
 		NetDown:           readNodeMetric[uint64](network.Down, unavailable, "netDown"),
 	}
+	return soundTelemetry(sample)
+}
+
+// maxNodeReading is the largest whole number a browser takes. A counter that went back made an older node
+// report a speed near 2^64, and the page refused the whole list for it.
+const maxNodeReading = 1<<53 - 1
+
+// soundTelemetry drops from sample what cannot have been measured.
+func soundTelemetry(sample *model.NodeTelemetry) *model.NodeTelemetry {
+	for _, reading := range []**uint64{
+		&sample.MemUsedBytes, &sample.MemTotalBytes, &sample.MemAvailableBytes, &sample.UptimeSecs, &sample.NetUp, &sample.NetDown,
+	} {
+		if *reading != nil && **reading > maxNodeReading {
+			*reading = nil
+		}
+	}
 	if sample.CpuPct != nil && *sample.CpuPct > 100 {
 		sample.CpuPct = nil
 	}

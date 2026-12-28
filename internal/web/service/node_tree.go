@@ -116,7 +116,12 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 	}
 	now := time.Now().UnixMilli()
 	for i := range summaries {
-		if sample := summaries[i].Telemetry; sample != nil && sample.SampleAgeMillis != nil {
+		sample := summaries[i].Telemetry
+		if sample == nil {
+			continue
+		}
+		soundTelemetry(sample)
+		if sample.SampleAgeMillis != nil {
 			sample.SampledAt = now - min(max(0, *sample.SampleAgeMillis), nodeTelemetryFreshness.Milliseconds())
 		}
 	}

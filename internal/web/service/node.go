@@ -1507,7 +1507,9 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		if !slices.Contains(p.UnavailableMetrics, "cpu") && (p.Telemetry == nil || p.Telemetry.CpuPct != nil) {
 			nodeMetrics.append(nodeMetricKey(id, "cpu"), now, p.CpuPct)
 		}
-		nodeMetrics.append(nodeMetricKey(id, "mem"), now, p.MemPct)
+		if p.Telemetry == nil || p.Telemetry.MemUsedBytes != nil {
+			nodeMetrics.append(nodeMetricKey(id, "mem"), now, p.MemPct)
+		}
 		if !slices.Contains(p.UnavailableMetrics, "netUp") {
 			nodeMetrics.append(nodeMetricKey(id, "netUp"), now, float64(p.NetUp))
 		}

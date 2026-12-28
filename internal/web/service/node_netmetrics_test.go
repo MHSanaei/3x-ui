@@ -249,6 +249,42 @@ func TestProbeDistinguishesMissingNetworkMetricsFromZero(t *testing.T) {
 	if err != nil || patch.NetDown != 250 || !slices.Equal(patch.UnavailableMetrics, []string{"netUp"}) {
 		t.Fatalf("one invalid rate should not hide the valid direction: %+v, %v", patch, err)
 	}
+	// What an older node reported once its counters had gone back: no database column holds it, nor a page.
+	setBody(`{"success":true,"obj":{"panelGuid":"legacy","netIO":{"up":18446744073709551000,"down":250}}}`)
+	if patch, err = svc.Probe(context.Background(), n); err != nil {
+		t.Fatal(err)
+	}
+	patch.Status = "online"
+	if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+		t.Fatalf("the heartbeat was lost with one speed: %v", err)
+	}
+	if stored := reloadNode(t, n.Id); stored.NetUp != 0 || stored.NetDown != 250 || !slices.Equal(stored.UnavailableMetrics, []string{"netUp"}) {
+		t.Fatalf("stored up=%d down=%d unavailable=%v, want only the valid direction", stored.NetUp, stored.NetDown, stored.UnavailableMetrics)
+	}
+}
+
+// A node that could not read its memory did not have it empty.
+func TestMemoryHistoryKeepsOnlyReadings(t *testing.T) {
+	svc, n, setBody := availabilityNodeFixture(t, `{"success":true,"obj":{"cpu":5,"mem":{"current":0,"total":0},"unavailableMetrics":["mem"]}}`)
+	points := func() int {
+		t.Helper()
+		patch, err := svc.Probe(context.Background(), n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch.Status = "online"
+		if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+			t.Fatal(err)
+		}
+		return len(svc.AggregateNodeMetric(n.Id, "mem", 2, 60))
+	}
+	if got := points(); got != 0 {
+		t.Fatalf("%d memory points without a reading", got)
+	}
+	setBody(`{"success":true,"obj":{"cpu":5,"mem":{"current":1,"total":2}}}`)
+	if got := points(); got != 1 {
+		t.Fatalf("%d memory points after a reading, want 1", got)
+	}
 }
 
 func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
