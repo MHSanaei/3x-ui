@@ -311,6 +311,9 @@
     },
     "inbounds": {
       "tsubasa": {
+        "portEnd": "End port (optional)",
+        "portEndHelp": "Leave blank or equal to the start for one port. The inclusive range can contain up to 32 ports. The first port is shared with clients, and the entire range must be available on the server.",
+        "portRangeInvalid": "End port must be at least the start port, at most 65535, and cover at most 32 ports.",
         "transportOptions": "Transport and share links",
         "transport": "Server transport",
         "transportHelp": "FakeTCP and Auto require TCP/raw-socket privileges. Auto reserves and verifies both TCP and UDP listeners; startup fails if either listener is unavailable.",

@@ -252,6 +252,10 @@ func inboundSummaryMetadata(ib *model.Inbound, proj *inboundSummaryProjection) i
 		// Report the configured transport. Running only means the sidecar is
 		// up; auto does not prove FakeTCP was available at bind time.
 		row.Network = tsubasaConfiguredTransport(ib.Settings)
+		span := inboundPortSpan(ib)
+		if span.first == ib.Port && span.last > span.first && span.last-span.first < 32 {
+			row.TsubasaPortEnd = new(span.last)
+		}
 		return row
 	}
 	var stream summaryStreamSettings

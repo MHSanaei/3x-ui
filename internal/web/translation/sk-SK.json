@@ -311,6 +311,9 @@
     },
     "inbounds": {
       "tsubasa": {
+        "portEnd": "Koncový port (voliteľný)",
+        "portEndHelp": "Pre jeden port ponechajte prázdne alebo rovné počiatočnému. Inkluzívny rozsah môže obsahovať najviac 32 portov. Klientom sa zdieľa prvý port a celý rozsah musí byť dostupný na serveri.",
+        "portRangeInvalid": "Koncový port musí byť aspoň počiatočný, najviac 65535, a rozsah môže obsahovať najviac 32 portov.",
         "transportOptions": "Transport a zdieľané odkazy",
         "transport": "Transport servera",
         "transportHelp": "FakeTCP a Auto vyžadujú oprávnenia TCP/raw socket. Auto rezervuje a overí oba poslucháče TCP a UDP; spustenie zlyhá, ak je jeden nedostupný.",

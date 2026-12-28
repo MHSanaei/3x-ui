@@ -311,6 +311,9 @@
     },
     "inbounds": {
       "tsubasa": {
+        "portEnd": "Port akhir (opsional)",
+        "portEndHelp": "Kosongkan atau samakan dengan port awal untuk satu port. Rentang inklusif maksimal 32 port. Port pertama dibagikan ke klien dan seluruh rentang harus tersedia di server.",
+        "portRangeInvalid": "Port akhir minimal port awal, maksimal 65535, dengan rentang hingga 32 port.",
         "transportOptions": "Transport dan tautan berbagi",
         "transport": "Transport server",
         "transportHelp": "FakeTCP dan Auto memerlukan izin TCP dan soket mentah. Auto mencadangkan dan memverifikasi listener TCP dan UDP; startup gagal jika salah satunya tidak tersedia.",

@@ -311,6 +311,9 @@
     },
     "inbounds": {
       "tsubasa": {
+        "portEnd": "Porta final (opcional)",
+        "portEndHelp": "Deixe em branco ou igual à inicial para uma única porta. O intervalo inclusivo pode ter até 32 portas. A primeira é compartilhada com clientes e todo o intervalo deve estar disponível no servidor.",
+        "portRangeInvalid": "A porta final deve ser igual ou maior que a inicial, até 65535, abrangendo no máximo 32 portas.",
         "transportOptions": "Transporte e links de compartilhamento",
         "transport": "Transporte do servidor",
         "transportHelp": "FakeTCP e Auto exigem permissões TCP e de socket bruto. Auto reserva e verifica os dois listeners TCP e UDP; a inicialização falha se um deles não estiver disponível.",

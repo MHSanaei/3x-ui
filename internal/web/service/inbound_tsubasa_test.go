@@ -177,3 +177,11 @@ func TestTsubasaLinkProfileReadyFailsClosedWhileReconciling(t *testing.T) {
 		t.Fatal("advanced link exported during runtime reconciliation")
 	}
 }
+
+func TestTsubasaStatusDoesNotWaitForReconciliation(t *testing.T) {
+	tsubasaRuntime.Lock()
+	defer tsubasaRuntime.Unlock()
+	if TsubasaRunning() {
+		t.Fatal("runtime is not confirmed running while reconciliation is in flight")
+	}
+}

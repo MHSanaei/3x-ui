@@ -82,8 +82,9 @@ func livePanelListeners() ([]panelListener, error) {
 // claims reports whether the TCP bind of an inbound hosted on this panel lands on
 // the listener's socket; a node-hosted row binds on another machine.
 func (l panelListener) claims(ib *model.Inbound) bool {
-	return ib.NodeID == nil && ib.Port == l.port &&
-		inboundTransports(ib.Protocol, ib.StreamSettings, ib.Settings)&transportTCP != 0 &&
+	span := inboundPortSpan(ib)
+	return ib.NodeID == nil && span.contains(l.port) &&
+		collisionTransports(ib, span)&transportTCP != 0 &&
 		listenOverlaps(l.bind, inboundBindAddr(ib))
 }
 
@@ -116,16 +117,33 @@ func checkPanelListenersFreeFrom(db *gorm.DB, current, next []panelListener) err
 		ports = append(ports, l.port)
 	}
 	var rows []*model.Inbound
-	if err := db.Model(model.Inbound{}).Where("node_id IS NULL AND port IN ?", ports).
+	if err := db.Model(model.Inbound{}).Where("node_id IS NULL AND (port IN ? OR protocol = ?)", ports, model.Tsubasa).
 		Order("id").Find(&rows).Error; err != nil {
 		return err
 	}
 	for _, row := range rows {
 		// A collision that predates the change must not hold every later save hostage.
-		if panelListenerClaiming(current, row) != nil {
+		// Preserve that scalar rule, but a Tsubasa range must not let a second
+		// listener newly collide just because another one already overlaps.
+		if row.Protocol != model.Tsubasa && panelListenerClaiming(current, row) != nil {
 			continue
 		}
-		if l := panelListenerClaiming(next, row); l != nil {
+		for _, l := range next {
+			if !l.claims(row) {
+				continue
+			}
+			if row.Protocol == model.Tsubasa {
+				already := false
+				for _, old := range current {
+					if old.name == l.name && old.port == l.port && old.claims(row) {
+						already = true
+						break
+					}
+				}
+				if already {
+					continue
+				}
+			}
 			return common.NewErrorf("the panel's %s cannot use port %d: it is already used by inbound %s on %s",
 				l.name, l.port, inboundLabel(row.Remark, row.Tag, row.Id), listenLabel(row.Listen))
 		}
@@ -146,7 +164,7 @@ func (s *SettingService) PanelListenerCollisions() ([]string, error) {
 	}
 	var rows []*model.Inbound
 	if err := database.GetDB().Model(model.Inbound{}).
-		Where("node_id IS NULL AND enable = ? AND port IN ?", true, ports).
+		Where("node_id IS NULL AND enable = ? AND (port IN ? OR protocol = ?)", true, ports, model.Tsubasa).
 		Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}

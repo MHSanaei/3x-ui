@@ -732,3 +732,26 @@ func TestTsubasaInboundSummaryConfiguredTransport(t *testing.T) {
 		}
 	}
 }
+
+func TestTsubasaInboundSummaryPortRange(t *testing.T) {
+	for _, tc := range []struct {
+		settings string
+		want     int
+	}{
+		{`{}`, 0},
+		{`{"server":{"portEnd":15300}}`, 0},
+		{`{"server":{"portEnd":15307}}`, 15307},
+		{`{"server":{"portEnd":15331}}`, 15331},
+		{`{"server":{"portEnd":15332}}`, 0},
+		{`{"server":{"portEnd":"bad"}}`, 0},
+	} {
+		row := inboundSummaryMetadata(&model.Inbound{Protocol: model.Tsubasa, Port: 15300, Settings: tc.settings}, nil)
+		got := 0
+		if row.TsubasaPortEnd != nil {
+			got = *row.TsubasaPortEnd
+		}
+		if got != tc.want {
+			t.Fatalf("settings %s: got %d want %d", tc.settings, got, tc.want)
+		}
+	}
+}

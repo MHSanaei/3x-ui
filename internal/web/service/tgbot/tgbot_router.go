@@ -1199,15 +1199,19 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		// One report per tap, not one message per client: a large panel would
 		// otherwise burst past Telegram's rate limit.
 		var report strings.Builder
-		_, needRestart, err := t.clientService.BulkResetTrafficWithRestart(&t.inboundService, emails)
+		_, needRestart, skipped, err := t.clientService.BulkResetSupportedTrafficWithRestart(&t.inboundService, emails)
 		if needRestart {
 			t.xrayService.SetToNeedRestart()
 		}
 		for _, email := range emails {
-			if err == nil {
+			clientErr := err
+			if skipErr := skipped[email]; skipErr != nil {
+				clientErr = skipErr
+			}
+			if clientErr == nil {
 				report.WriteString(t.I18nBot("tgbot.messages.SuccessResetTraffic", "ClientEmail=="+email))
 			} else {
-				report.WriteString(t.I18nBot("tgbot.messages.FailedResetTraffic", "ClientEmail=="+email, "ErrorMessage=="+err.Error()))
+				report.WriteString(t.I18nBot("tgbot.messages.FailedResetTraffic", "ClientEmail=="+email, "ErrorMessage=="+clientErr.Error()))
 			}
 			report.WriteString("\r\n\r\n")
 		}

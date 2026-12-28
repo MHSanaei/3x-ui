@@ -235,7 +235,10 @@ func PauseTsubasaRuntime(ctx context.Context) error {
 }
 
 func TsubasaRunning() bool {
-	tsubasaRuntime.Lock()
+	// The inbound list must not block on core startup or database reconciliation.
+	if !tsubasaRuntime.TryLock() {
+		return false
+	}
 	defer tsubasaRuntime.Unlock()
 	return tsubasaRuntime.active && tsubasaRuntime.controller != nil && tsubasaRuntime.controller.Running()
 }

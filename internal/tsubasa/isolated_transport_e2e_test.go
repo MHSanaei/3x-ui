@@ -5,6 +5,7 @@ package tsubasa
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,12 +27,20 @@ func TestIsolatedAdvancedTransports(t *testing.T) {
 	if binary == "" {
 		t.Fatal("supply official upstream binary")
 	}
-	for _, tc := range []struct{ server, client string }{
-		{"faketcp", "faketcp"},
-		{"auto", "udp"},
-		{"auto", "faketcp"},
+	for _, tc := range []struct {
+		name, server, client string
+		end, peerPort        int
+	}{
+		{"faketcp-faketcp", "faketcp", "faketcp", 15300, 15300},
+		{"auto-udp", "auto", "udp", 15300, 15300},
+		{"auto-faketcp", "auto", "faketcp", 15300, 15300},
+		{"range-udp-first", "udp", "udp", 15302, 15300},
+		{"range-udp-last", "udp", "udp", 15302, 15302},
+		{"range-faketcp-last", "faketcp", "faketcp", 15302, 15302},
+		{"range-auto-udp-first", "auto", "udp", 15302, 15300},
+		{"range-auto-faketcp-last", "auto", "faketcp", 15302, 15302},
 	} {
-		t.Run(tc.server+"-"+tc.client, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 			defer cancel()
 			root, err := os.MkdirTemp("", "ts-wire-")
@@ -48,7 +57,7 @@ func TestIsolatedAdvancedTransports(t *testing.T) {
 				TunnelAddress: "10.253.0.1/24",
 				Clients:       []RosterClient{{Email: "fixture@example.invalid", Password: password, AllowedIPs: []string{"10.253.0.2/32"}, Enable: true}},
 				Server: &ServerOptions{
-					Transport: tc.server, MaxRateMbps: &maxRate, ConnWindowMiB: &memory,
+					Transport: tc.server, PortEnd: &tc.end, MaxRateMbps: &maxRate, ConnWindowMiB: &memory,
 					MTU: &mtu, IdleSeconds: &idle, TailRepair: &tail, Reorder: &reorder,
 				},
 			}
@@ -64,7 +73,7 @@ func TestIsolatedAdvancedTransports(t *testing.T) {
 				t.Fatal("started server configuration did not match")
 			}
 			cmd := exec.CommandContext(ctx, "ip", "netns", "exec", "peer", binary, "-mode", "client",
-				"-transport", tc.client, "-tun-addr", "10.253.0.2/24", "-server", "192.0.2.1:15300",
+				"-transport", tc.client, "-tun-addr", "10.253.0.2/24", "-server", fmt.Sprintf("192.0.2.1:%d", tc.peerPort),
 				"-routes", "10.253.0.0/24", "-fec", "-obfs")
 			cmd.Env = append(os.Environ(), "TSUBASA_PASSWORD="+password)
 			if err := cmd.Start(); err != nil {

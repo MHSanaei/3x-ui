@@ -311,6 +311,9 @@
     },
     "inbounds": {
       "tsubasa": {
+        "portEnd": "Bitiş portu (isteğe bağlı)",
+        "portEndHelp": "Tek port için boş bırakın veya başlangıç portuna eşitleyin. Uçlar dahil aralık en fazla 32 port içerebilir. İlk port istemcilerle paylaşılır; aralığın tamamı sunucuda kullanılabilir olmalıdır.",
+        "portRangeInvalid": "Bitiş portu başlangıçtan küçük veya 65535'ten büyük olmamalı ve aralık en fazla 32 port içermelidir.",
         "transportOptions": "Taşıma ve paylaşım bağlantıları",
         "transport": "Sunucu taşıması",
         "transportHelp": "FakeTCP ve Otomatik, TCP/ham soket izinleri gerektirir. Otomatik hem TCP hem UDP dinleyicisini ayırıp doğrular; biri kullanılamazsa başlatma başarısız olur.",

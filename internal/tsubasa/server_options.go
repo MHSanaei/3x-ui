@@ -21,6 +21,7 @@ type ServerOptions struct {
 	IdleSeconds *int   `json:"idleSeconds,omitempty"`
 	Reorder     *bool  `json:"reorder,omitempty"`
 	Transport   string `json:"transport,omitempty"`
+	PortEnd     *int   `json:"portEnd,omitempty"`
 }
 
 // UnmarshalJSON rejects unknown advanced settings instead of silently ignoring
@@ -48,7 +49,7 @@ func (o *ServerOptions) UnmarshalJSON(data []byte) error {
 
 func (o *ServerOptions) empty() bool {
 	return o == nil || (o.MaxRateMbps == nil && o.ConnWindowMiB == nil && o.TailRepair == nil &&
-		o.MTU == nil && o.IdleSeconds == nil && o.Reorder == nil && o.transport() == "udp")
+		o.MTU == nil && o.IdleSeconds == nil && o.Reorder == nil && o.PortEnd == nil && o.transport() == "udp")
 }
 
 func (o *ServerOptions) transport() string {
@@ -115,4 +116,18 @@ func (o *ServerOptions) toml() string {
 		fmt.Fprintf(&b, "transport = %q\n", o.transport())
 	}
 	return b.String()
+}
+
+// ListenPortRange validates an optional inclusive range. The first port
+// retains its ordinary inbound/share-link meaning. A narrow range is reserved
+// as a single resource rather than silently overlapping other inbounds.
+func ListenPortRange(start int, server *ServerOptions) (first, last int, err error) {
+	end := start
+	if server != nil && server.PortEnd != nil {
+		end = *server.PortEnd
+	}
+	if start < 1 || start > 65535 || end < start || end > 65535 || end-start+1 > 32 {
+		return 0, 0, errors.New("Tsubasa listen range must contain 1 to 32 ports within 1..65535")
+	}
+	return start, end, nil
 }

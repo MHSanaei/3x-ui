@@ -5,8 +5,12 @@ package tsubasa
 import "errors"
 
 func checkTransportPrerequisites(cfg Config) error {
-	if cfg.Server.transport() != "udp" {
-		return errors.New("Tsubasa FakeTCP requires a Linux server")
+	first, last, err := ListenPortRange(cfg.Port, cfg.Server)
+	if err != nil {
+		return err
+	}
+	if cfg.Server.transport() != "udp" || first != last {
+		return errors.New("Tsubasa advanced listening configuration requires a Linux server")
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import {
   readStreamHints,
   tsubasaStatusKey,
+  inboundPortLabel,
   tsubasaTransportLabel,
   networkLabel,
   networkL4,
@@ -114,7 +115,7 @@ export default function InboundStatsModal({
           </div>
           <div className="stat-row">
             <span className="stat-label">{t('pages.inbounds.port')}</span>
-            <Tag>{record.port}</Tag>
+            <Tag>{inboundPortLabel(record)}</Tag>
           </div>
           {hasActiveNode && (
             <div className="stat-row">

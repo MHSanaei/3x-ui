@@ -588,3 +588,34 @@ func TestPortForwardTCPConnectionsAreCapped(t *testing.T) {
 	close(release)
 	waitPortForwardSlots(t, portForwardTCPSlots, held)
 }
+
+func TestForwardedPortOwnerInRange(t *testing.T) {
+	inst := amneziawg.Instance{Peers: []amneziawg.Peer{
+		peerWithPortsAndIPs("missing@x", "44000-44010"),
+		peerWithPortsAndIPs("first@x", "44003,44005", "10.8.1.2/32"),
+		peerWithPortsAndIPs("second@x", "44004,44007", "10.8.1.3/32"),
+	}}
+	for _, tc := range []struct {
+		first, last int
+		email       string
+		port        int
+	}{
+		{44000, 44002, "", 0},
+		{44000, 44006, "first@x", 44003},
+		{44004, 44004, "second@x", 44004},
+		{44005, 44007, "first@x", 44005},
+		{44006, 44008, "second@x", 44007},
+		{1, 65535, "first@x", 44003},
+	} {
+		email, port, ok := ForwardedPortOwnerInRange(inst, tc.first, tc.last)
+		if email != tc.email || port != tc.port || ok != (tc.email != "") {
+			t.Fatalf("%+v: got %q,%d,%v", tc, email, port, ok)
+		}
+		if tc.first == tc.last {
+			scalar, scalarOK := ForwardedPortOwner(inst, tc.first)
+			if scalar != email || scalarOK != ok {
+				t.Fatalf("scalar differs: %q %t", scalar, scalarOK)
+			}
+		}
+	}
+}

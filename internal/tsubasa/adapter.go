@@ -52,8 +52,8 @@ func (c Config) validateRoster(requireClients bool) error {
 	if err := c.Link.ValidateTransport(c.Server.transport()); err != nil {
 		return err
 	}
-	if c.Port < 1 || c.Port > 65535 {
-		return errors.New("invalid UDP port")
+	if _, _, err := ListenPortRange(c.Port, c.Server); err != nil {
+		return err
 	}
 	if c.ListenIP != "" {
 		a, err := netip.ParseAddr(c.ListenIP)
@@ -123,7 +123,15 @@ func Prepare(root string, c Config) (*Prepared, error) {
 	}()
 	// Upstream's documented flags are represented as TOML keys. No shared password
 	// is written or passed through the environment. Control is local Unix socket only.
-	config := fmt.Sprintf("mode = \"server\"\nlisten = %s\ntun-addr = %s\ngateway = %t\nstreams = true\nfec = true\nmulti = true\npeers = %s\ncontrol = %s\n", strconv.Quote(net.JoinHostPort(c.ListenIP, strconv.Itoa(c.Port))), strconv.Quote(c.TunnelAddress), c.Gateway, strconv.Quote(p.PeersPath), strconv.Quote("unix:"+p.SocketPath))
+	first, last, err := ListenPortRange(c.Port, c.Server)
+	if err != nil {
+		return nil, err
+	}
+	port := strconv.Itoa(first)
+	if last != first {
+		port += "-" + strconv.Itoa(last)
+	}
+	config := fmt.Sprintf("mode = \"server\"\nlisten = %s\ntun-addr = %s\ngateway = %t\nstreams = true\nfec = true\nmulti = true\npeers = %s\ncontrol = %s\n", strconv.Quote(net.JoinHostPort(c.ListenIP, port)), strconv.Quote(c.TunnelAddress), c.Gateway, strconv.Quote(p.PeersPath), strconv.Quote("unix:"+p.SocketPath))
 	linkTOML, err := c.Link.ServerTOML()
 	if err != nil {
 		return nil, err

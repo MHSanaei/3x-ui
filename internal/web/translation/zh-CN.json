@@ -311,6 +311,9 @@
     },
     "inbounds": {
       "tsubasa": {
+        "portEnd": "结束端口（可选）",
+        "portEndHelp": "留空或与起始端口相同即为单端口。端口范围包含首尾，最多 32 个端口。仅向客户端分享首个端口，服务器上必须有整个范围可用。",
+        "portRangeInvalid": "结束端口不得小于起始端口，不得超过 65535，且范围最多包含 32 个端口。",
         "transportOptions": "传输方式与分享链接",
         "transport": "服务端传输方式",
         "transportHelp": "FakeTCP 和自动模式需要 TCP/原始套接字权限。自动模式会预留并验证 TCP 和 UDP 两种监听；任一监听不可用时，核心启动失败。",

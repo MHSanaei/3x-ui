@@ -91,6 +91,9 @@ func activeRoster(d InboundDraft, now time.Time) (Config, bool, error) {
 	if c.Server != nil && c.Server.Transport == "udp" {
 		c.Server.Transport = ""
 	}
+	if c.Server != nil && c.Server.PortEnd != nil && *c.Server.PortEnd == c.Port {
+		c.Server.PortEnd = nil
+	}
 	if c.Server.empty() {
 		c.Server = nil
 	}

@@ -375,6 +375,11 @@ export function formValuesToWirePayload(
   options: { omitClients?: boolean } = {},
 ): WireInboundPayload {
   const settingsPruned = (pruneEmpty(values.settings ?? {}) ?? {}) as Record<string, unknown>;
+  if (values.protocol === 'tsubasa') {
+    const server = settingsPruned.server as Record<string, unknown> | undefined;
+    if (server?.portEnd === values.port) delete server.portEnd;
+    if (server && Object.keys(server).length === 0) delete settingsPruned.server;
+  }
   if (options.omitClients && values.protocol !== 'tsubasa') {
     delete settingsPruned.clients;
   } else if (Array.isArray(settingsPruned.clients)) {

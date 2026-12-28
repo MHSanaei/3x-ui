@@ -28,6 +28,7 @@ export function summaryToInbound(row: InboundSummaryRow) {
     ...row,
     tsubasaAvailable: row.tsubasaAvailable ?? undefined,
     tsubasaRunning: row.tsubasaRunning ?? undefined,
+    tsubasaPortEnd: row.tsubasaPortEnd ?? undefined,
     settings: { network: row.network, allowedNetwork: row.network, udp: row.udpSupported },
     streamSettings: { network: row.network, security: row.security },
   });

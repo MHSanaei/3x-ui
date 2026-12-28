@@ -311,6 +311,9 @@
     },
     "inbounds": {
       "tsubasa": {
+        "portEnd": "Puerto final (opcional)",
+        "portEndHelp": "Déjelo vacío o igual al inicial para un solo puerto. El rango inclusivo puede contener hasta 32 puertos. El primero se comparte con los clientes y todo el rango debe estar disponible en el servidor.",
+        "portRangeInvalid": "El puerto final debe ser igual o mayor al inicial, no superar 65535 y abarcar como máximo 32 puertos.",
         "transportOptions": "Transporte y enlaces",
         "transport": "Transporte del servidor",
         "transportHelp": "FakeTCP y Auto requieren permisos TCP y de socket sin procesar. Auto reserva y verifica ambos receptores TCP y UDP; el inicio falla si falta alguno.",

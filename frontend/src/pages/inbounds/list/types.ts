@@ -31,6 +31,7 @@ export interface DBInboundRecord extends ProtocolFlags {
   protocol: string;
   tsubasaAvailable?: boolean;
   tsubasaRunning?: boolean;
+  tsubasaPortEnd?: number;
   up: number;
   down: number;
   total: number;

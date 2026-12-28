@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { validTsubasaPortRange } from '@/schemas/protocols/inbound/tsubasa';
 
 import { InboundPortSchema, SniffingSchema } from '@/schemas/primitives';
 import { InboundSettingsSchema } from '@/schemas/protocols/inbound';
@@ -113,6 +114,13 @@ export const InboundFormSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema
   .and(InboundSettingsSchema)
   .superRefine((form, ctx) => {
     if (form.protocol === 'tsubasa') {
+      if (!validTsubasaPortRange(form.port, form.settings.server?.portEnd)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['settings', 'server', 'portEnd'],
+          message: 'pages.inbounds.tsubasa.portRangeInvalid',
+        });
+      }
       if (
         form.port === 0 ||
         (form.listen !== '' && !z.union([z.ipv4(), z.ipv6()]).safeParse(form.listen).success)

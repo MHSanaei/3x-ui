@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 // already expected of the administrator-owned service. Never grant capabilities.
 func checkTransportPrerequisites(cfg Config) error {
 	if cfg.Server.transport() == "udp" {
-		return nil
+		return checkTransportPorts(cfg)
 	}
 	status, err := os.ReadFile("/proc/self/status")
 	if err != nil || !hasFakeTCPCapabilities(string(status)) {
@@ -40,40 +41,61 @@ func hasFakeTCPCapabilities(status string) bool {
 // Probe availability without modifying the host. The child must subsequently
 // bind its own port; these listeners are closed before launch.
 func checkTransportPorts(cfg Config) error {
-	transport := cfg.Server.transport()
-	if transport == "udp" {
-		return nil
-	}
-	addr := net.JoinHostPort(cfg.ListenIP, strconv.Itoa(cfg.Port))
-	var lc net.ListenConfig
-	tcp, err := lc.Listen(context.Background(), "tcp", addr)
+	first, last, err := ListenPortRange(cfg.Port, cfg.Server)
 	if err != nil {
-		return fmt.Errorf("Tsubasa TCP port is unavailable: %w", err)
+		return err
 	}
-	defer tcp.Close()
-	if transport == "auto" {
-		udp, err := lc.ListenPacket(context.Background(), "udp", addr)
-		if err != nil {
-			return fmt.Errorf("Tsubasa UDP port is unavailable: %w", err)
+	transport := cfg.Server.transport()
+	if transport == "udp" && first == last {
+		return nil // unchanged legacy behavior
+	}
+	// Hold every socket until all requested ports have been checked. Their
+	// protocol and address scope follows the conservative reservation rule.
+	var held []io.Closer
+	defer func() {
+		for _, listener := range held {
+			_ = listener.Close()
 		}
-		_ = udp.Close()
+	}()
+	var lc net.ListenConfig
+	for port := first; port <= last; port++ {
+		addr := net.JoinHostPort(cfg.ListenIP, strconv.Itoa(port))
+		if transport == "faketcp" || transport == "auto" {
+			tcp, err := lc.Listen(context.Background(), "tcp", addr)
+			if err != nil {
+				return fmt.Errorf("Tsubasa TCP port %d is unavailable: %w", port, err)
+			}
+			held = append(held, tcp)
+		}
+		if transport == "udp" || transport == "auto" {
+			udp, err := lc.ListenPacket(context.Background(), "udp", addr)
+			if err != nil {
+				return fmt.Errorf("Tsubasa UDP port %d is unavailable: %w", port, err)
+			}
+			held = append(held, udp)
+		}
 	}
 	return nil
 }
 
-// Confirm the child, not a competing process, owns a TCP listening socket on
-// the requested port. Upstream auto may otherwise silently fall back to UDP.
+// Confirm the child, not a competing process, owns every applicable socket
+// in the requested range. Upstream auto may otherwise fall back to UDP.
 func checkStartedTransport(cfg Config, pid int) error {
-	if cfg.Server.transport() == "udp" {
+	first, last, err := ListenPortRange(cfg.Port, cfg.Server)
+	if err != nil {
+		return err
+	}
+	transport := cfg.Server.transport()
+	if transport == "udp" && first == last {
 		return nil
 	}
 	if pid <= 0 {
-		return errors.New("Tsubasa FakeTCP process is not running")
+		return errors.New("Tsubasa process is not running")
 	}
 	proc := filepath.Join("/proc", strconv.Itoa(pid))
 	entries, err := os.ReadDir(filepath.Join(proc, "fd"))
 	if err != nil {
-		return errors.New("cannot inspect Tsubasa FakeTCP listener ownership")
+		return errors.New("cannot inspect Tsubasa listener ownership")
 	}
 	owned := make(map[string]bool)
 	for _, entry := range entries {
@@ -85,23 +107,35 @@ func checkStartedTransport(cfg Config, pid int) error {
 			owned[strings.TrimSuffix(inode, "]")] = true
 		}
 	}
-	owns := func(protocol, state string) bool {
+	// Read each procfs table just once. All ports must be owned in at least
+	// one family; a configured IPv4/IPv6 address is enforced by the child.
+	ownsAll := func(protocol, state string) bool {
+		var tables []string
 		for _, table := range []string{protocol, protocol + "6"} {
 			data, err := os.ReadFile(filepath.Join(proc, "net", table))
-			if err != nil {
-				continue // IPv6 tables may be unavailable
-			}
-			if ownsSocketPort(string(data), cfg.Port, state, owned) {
-				return true
+			if err == nil {
+				tables = append(tables, string(data))
 			}
 		}
-		return false
+		for port := first; port <= last; port++ {
+			found := false
+			for _, data := range tables {
+				if ownsSocketPort(data, port, state, owned) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
 	}
-	if !owns("tcp", "0A") {
-		return errors.New("Tsubasa FakeTCP did not establish its configured TCP listener")
+	if (transport == "faketcp" || transport == "auto") && !ownsAll("tcp", "0A") {
+		return errors.New("Tsubasa did not establish every configured TCP listener")
 	}
-	if cfg.Server.transport() == "auto" && !owns("udp", "07") {
-		return errors.New("Tsubasa auto transport did not establish its configured UDP listener")
+	if (transport == "udp" || transport == "auto") && !ownsAll("udp", "07") {
+		return errors.New("Tsubasa did not establish every configured UDP listener")
 	}
 	return nil
 }

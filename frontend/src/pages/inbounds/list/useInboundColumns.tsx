@@ -25,6 +25,7 @@ import { InboundSpeedTag, isActiveSpeed } from './InboundSpeedTag';
 import {
   readStreamHints,
   tsubasaStatusKey,
+  inboundPortLabel,
   tsubasaTransportLabel,
   networkLabel,
   networkL4,
@@ -356,6 +357,7 @@ export function useInboundColumns({
         align: 'center',
         width: 80,
         sorter: (a, b) => a.port - b.port,
+        render: (_, record) => inboundPortLabel(record),
       },
       {
         title: t('pages.inbounds.protocol'),

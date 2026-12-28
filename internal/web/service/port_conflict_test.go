@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/op/go-logging"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -1177,6 +1178,175 @@ func TestTsubasaSinglePortTagTransport(t *testing.T) {
 		tag, err := svc.resolveInboundTag(ib, 0)
 		if err != nil || tag != tc.want {
 			t.Fatalf("%s: got %q err=%v want %q", tc.mode, tag, err, tc.want)
+		}
+	}
+}
+
+func TestTsubasaPortSpan(t *testing.T) {
+	for _, tc := range []struct {
+		settings string
+		want     portSpan
+	}{
+		{``, portSpan{15300, 15300}},
+		{`{}`, portSpan{15300, 15300}},
+		{`{"server":{"portEnd":15300}}`, portSpan{15300, 15300}},
+		{`{"server":{"portEnd":15307}}`, portSpan{15300, 15307}},
+		{`{"server":{"portEnd":15331}}`, portSpan{15300, 15331}},
+		{`{"server":{"transport":"invalid","portEnd":15307}}`, portSpan{15300, 15307}},
+		{`{"server":{"unknown":true,"portEnd":15307}}`, portSpan{15300, 15307}},
+		{`{"server":{"portEnd":15332}}`, portSpan{1, 65535}},
+		{`{"server":{"portEnd":15299}}`, portSpan{1, 65535}},
+		{`{"server":{"portEnd":"bad"}}`, portSpan{1, 65535}},
+		{`{"server":{"portEnd":65536}}`, portSpan{1, 65535}},
+		{`invalid`, portSpan{1, 65535}},
+	} {
+		ib := &model.Inbound{Protocol: model.Tsubasa, Port: 15300, Settings: tc.settings}
+		if got := inboundPortSpan(ib); got != tc.want {
+			t.Fatalf("settings %s span=%v want=%v", tc.settings, got, tc.want)
+		}
+	}
+}
+
+func TestTsubasaRangePortConflictsBothDirections(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+	for i, tc := range []struct {
+		mode     string
+		protocol model.Protocol
+		want     transportBits
+	}{
+		{"udp", model.VLESS, 0},
+		{"udp", model.Hysteria, transportUDP},
+		{"faketcp", model.VLESS, transportTCP},
+		{"faketcp", model.Hysteria, 0},
+		{"auto", model.VLESS, transportTCP},
+		{"auto", model.Hysteria, transportUDP},
+	} {
+		t.Run(tc.mode+"/"+string(tc.protocol), func(t *testing.T) {
+			port := 42000 + i*30
+			rangeSettings := func(last int) string {
+				return `{"server":{"transport":"` + tc.mode + `","portEnd":` + strconv.Itoa(last) + `}}`
+			}
+			seedInboundConflict(t, "scalar-"+strconv.Itoa(port), "0.0.0.0", port+2, tc.protocol, `{}`, `{}`)
+			candidate := &model.Inbound{Protocol: model.Tsubasa, Port: port, Listen: "::", Settings: rangeSettings(port + 4)}
+			got, err := svc.checkPortConflict(candidate, 0)
+			if err != nil || (tc.want == 0 && got != nil) || (tc.want != 0 && (got == nil || got.Transports != tc.want || got.Port != port+2)) {
+				t.Fatalf("range after scalar: conflict=%v err=%v", got, err)
+			}
+			// Reverse direction: the stored start is not the conflicting scalar.
+			candidate.Port = port + 10
+			candidate.Settings = rangeSettings(port + 14)
+			candidate.Tag = "range-" + strconv.Itoa(port)
+			if err := db.Create(candidate).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(candidate).Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, offset := range []int{9, 10, 12, 14, 15} {
+				regular := &model.Inbound{Protocol: tc.protocol, Port: port + offset, Listen: "127.0.0.1"}
+				want := tc.want
+				if offset < 10 || offset > 14 {
+					want = 0
+				}
+				got, err = svc.checkPortConflict(regular, 0)
+				if err != nil || (want == 0 && got != nil) || (want != 0 && (got == nil || got.Transports != want || got.Port != regular.Port)) {
+					t.Fatalf("scalar %d after disabled range: conflict=%v err=%v want bits=%b", regular.Port, got, err, want)
+				}
+			}
+			if got, err := svc.checkPortConflict(candidate, candidate.Id); err != nil || got != nil {
+				t.Fatalf("edit own range: %v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestTsubasaRangesOverlapAndNodeScope(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+	row := &model.Inbound{Protocol: model.Tsubasa, Port: 43000, Listen: "0.0.0.0", Tag: "range-local", Settings: `{"server":{"transport":"auto","portEnd":43007}}`}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		start, end int
+		mode       string
+		want       int
+	}{
+		{42998, 43002, "udp", 43000}, {43006, 43010, "faketcp", 43006}, {43002, 43004, "auto", 43002}, {43008, 43012, "auto", 0},
+	} {
+		inbound := &model.Inbound{Protocol: model.Tsubasa, Port: tc.start, Listen: "::", Settings: `{"server":{"transport":"` + tc.mode + `","portEnd":` + strconv.Itoa(tc.end) + `}}`}
+		got, err := svc.checkPortConflict(inbound, 0)
+		if err != nil || (tc.want == 0 && got != nil) || (tc.want != 0 && (got == nil || got.Port != tc.want)) {
+			t.Fatalf("%+v: conflict %v err %v", tc, got, err)
+		}
+	}
+	remote := &model.Inbound{Protocol: model.VLESS, Port: 43004, NodeID: new(9)}
+	if got, err := svc.checkPortConflict(remote, 0); err != nil || got != nil {
+		t.Fatalf("different host collides: %v %v", got, err)
+	}
+	// A broken restored range must not be treated as an unclaimed scalar.
+	if err := db.Model(row).Update("settings", `{"server":{"transport":"udp","portEnd":"bad"}}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	remote.NodeID = nil
+	remote.Port = 43100
+	if got, err := svc.checkPortConflict(remote, 0); err != nil || got == nil || got.Transports != transportTCP || got.Port != 43100 {
+		t.Fatalf("malformed range failed closed: conflict=%v err=%v", got, err)
+	}
+}
+
+func TestTsubasaRangeReservedListeners(t *testing.T) {
+	setupConflictDB(t)
+	svc := &InboundService{}
+	for _, port := range []int{reservedAPIPort(), amneziawgnet.EgressPort(), 2053, 2096} {
+		for _, mode := range []string{"udp", "faketcp", "auto"} {
+			inbound := &model.Inbound{Protocol: model.Tsubasa, Port: port - 2, Listen: "::", Settings: `{"server":{"transport":"` + mode + `","portEnd":` + strconv.Itoa(port+2) + `}}`}
+			got, err := svc.checkPortConflict(inbound, 0)
+			if err != nil || (mode == "udp" && got != nil) || (mode != "udp" && (got == nil || got.Port != port || got.Transports != transportTCP)) {
+				t.Fatalf("interior port %d mode %s: conflict=%v err=%v", port, mode, got, err)
+			}
+		}
+	}
+}
+
+func TestTsubasaRangeRelayConflictsBothDirections(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	seedInboundConflict(t, "awg-range", "0.0.0.0", 51820, model.AmneziaWG, "", amneziawgRoutedSettings)
+	seedInboundConflict(t, "tuic-range", "0.0.0.0", 8443, model.TUIC, "", `{"clients":[{"uuid":"u","password":"p","email":"e"}]}`)
+	for _, tc := range []struct {
+		tag     string
+		relay   func(int) int
+		reverse func(*gorm.DB, int) (*portConflictDetail, error)
+	}{
+		{"awg-range", amneziawgnet.SOCKSPortForInbound, checkAmneziawgnetSocksReverseConflict},
+		{"tuic-range", tuic.RelayPortForInbound, checkTuicRelayReverseConflict},
+	} {
+		var owner model.Inbound
+		if err := db.Where("tag = ?", tc.tag).First(&owner).Error; err != nil {
+			t.Fatal(err)
+		}
+		port := tc.relay(owner.Id)
+		candidate := &model.Inbound{Protocol: model.Tsubasa, Port: port - 1, Listen: "::", Settings: `{"server":{"transport":"auto","portEnd":` + strconv.Itoa(port+1) + `}}`}
+		got, err := (&InboundService{}).checkPortConflict(candidate, 0)
+		if err != nil || got == nil || got.InboundID != owner.Id || got.Port != port {
+			t.Fatalf("relay %s range conflict=%v err=%v", tc.tag, got, err)
+		}
+		// Seed a conflicting Tsubasa row directly, to test the relay check when
+		// the ordinary owner is created/updated second.
+		candidate.Tag = "reserved-" + tc.tag
+		if err := db.Create(candidate).Error; err != nil {
+			t.Fatal(err)
+		}
+		got, err = tc.reverse(db, owner.Id)
+		if err != nil || got == nil || got.InboundID != candidate.Id || got.Port != port {
+			t.Fatalf("reverse relay %s range conflict=%v err=%v", tc.tag, got, err)
+		}
+		if err := db.Delete(candidate).Error; err != nil {
+			t.Fatal(err)
 		}
 	}
 }

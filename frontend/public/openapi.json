@@ -5253,6 +5253,10 @@
             "nullable": true,
             "type": "boolean"
           },
+          "tsubasaPortEnd": {
+            "nullable": true,
+            "type": "integer"
+          },
           "tsubasaRunning": {
             "nullable": true,
             "type": "boolean"
@@ -9938,6 +9942,7 @@
                       "trafficReset": "",
                       "trafficResetDay": 0,
                       "tsubasaAvailable": null,
+                      "tsubasaPortEnd": null,
                       "tsubasaRunning": null,
                       "udpSupported": false,
                       "up": 0

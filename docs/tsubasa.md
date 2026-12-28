@@ -5,11 +5,17 @@ This integration manages an independently installed [Tsubasa](https://github.com
 ## Scope and requirements
 
 - An administrator explicitly configures `XUI_TSUBASA_BINARY` in the panel service environment as an absolute path to a trusted, executable, root- or service-owner-owned file. The file and ancestor directories cannot be writable by other accounts.
-- A Linux host with an administrator-provisioned TUN device and the network privileges required by the external executable. Enabling a gateway changes IP forwarding, routes and NAT on that host; assess existing networking and use a disposable host for initial evaluation. No automatic firewall or system setup is provided by the panel.
-- One optional local inbound, a UDP listener, and a non-overlapping private IPv4 tunnel prefix (/16 through /30). Each configured client has a unique password, fixed IP address and optional absolute expiry. Saving the inbound with no active clients leaves the core stopped.
+- A Linux host with an administrator-provisioned TUN device and the network privileges required by the external executable. Enabling a gateway changes IP forwarding, routes and NAT on that host. The external core manages its own firewall rules; these are not the panel’s Xray routing or private-network blocks. Authorized tunnel users can reach private network destinations unless the operator separately restricts access, including host-originated streams. Assess existing networking and use a disposable host for initial evaluation. Do not enable the tunnel on a host whose private services must be isolated without an explicit host-level policy.
+- One optional local inbound, a UDP, FakeTCP or automatic listener, and a non-overlapping private IPv4 tunnel prefix (/16 through /30). An optional contiguous range can reserve up to 32 ports; sharing links still use the first port, and the core negotiates the other ports. FakeTCP and automatic transport require Linux raw-socket privileges; automatic mode reserves and verifies both transports, and fails closed if either is unavailable. Each configured client has a unique password, fixed IP address and optional absolute expiry. Saving the inbound with no active clients leaves the core stopped.
+- Optional server parameters include aggregate outgoing stream rate, connection window, tail repair, wire MTU, idle timeout and packet reordering. Unset parameters retain the official binary defaults. The aggregate stream rate is not a per-client quota or a cap on all tunnel traffic.
+- Default sharing links use TLS obfuscation. An explicit QUIC profile requires an operator-authorized public hostname and pinned public IPv4 endpoint; it does not imply a guarantee against network filtering.
 - The panel runs a separate managed process and checks its local Unix control socket. Changing the active configuration restarts only that managed core. This may interrupt connected clients. Invalid configuration is not applied, and a failed replacement or expired roster stops the owned core. Review logs if status does not become running.
 - `tsubasa://` links are for a compatible client and are not translated into Xray or Clash configurations. Treat these links as credentials. The raw subscription can provide compatible links; the other export formats omit Tsubasa rather than producing an unsupported proxy.
 - Traffic quotas, traffic statistics, recurring resets, first-use expiry, IP tracking, multi-node/remote inbounds, Xray routing/fallbacks, and protocol conversion are not supported. The UI and API must reject unsupported settings instead of pretending to enforce them.
+
+## Rollback
+
+Before downgrading to a release that does not recognize Tsubasa, disable or remove the Tsubasa inbound. Otherwise an older panel may attempt to hand its unknown protocol to Xray and prevent existing inbounds from starting.
 
 ## Testing
 

@@ -188,3 +188,37 @@ func TestAddInboundRefusesARelayPortAnAmneziaWGPeerForwards(t *testing.T) {
 		}
 	}
 }
+
+func TestTsubasaRangeForwardedPortBothDirections(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+	seedInboundConflict(t, "awg-forward", "0.0.0.0", 51820, model.AmneziaWG, "",
+		awgRelayWindowSettingsWithForward(t, "awg-forward", "44004"))
+	for _, mode := range []string{"udp", "faketcp", "auto"} {
+		inbound := &model.Inbound{Protocol: model.Tsubasa, Port: 44000, Listen: "127.0.0.2", Settings: `{"server":{"transport":"` + mode + `","portEnd":44007}}`}
+		got, err := svc.checkPortConflict(inbound, 0)
+		if err != nil || got == nil || got.Port != 44004 || got.ForwardedBy != "awg-forward@relay-window" {
+			t.Fatalf("mode %s: got=%v err=%v", mode, got, err)
+		}
+	}
+	// The pre-existing forward's own edit must not seize an interior port of a
+	// disabled Tsubasa range. This is the reverse collision check.
+	row := &model.Inbound{Protocol: model.Tsubasa, Port: 44100, Tag: "ts-range", Enable: false, Settings: `{"server":{"transport":"auto","portEnd":44107}}`}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(row).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := svc.loadPortConflictContext(db, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hit := svc.checkForwardedPortsConflict(ctx, "44104"); !strings.Contains(hit, "ts-range") || !strings.Contains(hit, "44104") {
+		t.Fatalf("interior reserved port must conflict, got %q", hit)
+	}
+	if hit := svc.checkForwardedPortsConflict(ctx, "44108"); hit != "" {
+		t.Fatalf("adjacent port should stay free, got %q", hit)
+	}
+}

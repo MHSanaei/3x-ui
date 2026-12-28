@@ -129,6 +129,7 @@ export const Tsubasa: Story = {
     const dialog = within(await page.findByRole('dialog', { name: 'Add Inbound' }));
     const protocol = dialog.getByRole('combobox', { name: 'Protocol' });
     await userEvent.selectOptions(protocol, 'tsubasa');
+    await userEvent.type(dialog.getByRole('spinbutton', { name: 'End port (optional)' }), '15331');
     await expect(dialog.getByRole('switch', { name: 'Enabled' })).not.toBeChecked();
     await expect(dialog.queryByRole('tab', { name: 'Stream' })).toBeNull();
     await userEvent.click(dialog.getByRole('tab', { name: 'Protocol' }));

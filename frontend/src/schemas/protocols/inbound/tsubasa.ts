@@ -63,7 +63,20 @@ const optionalServerInt = (key: keyof typeof TSUBASA_SERVER_LIMITS) => {
   return optionalCleared(z.number().int().min(min).max(max));
 };
 
+export function validTsubasaPortRange(start: number, end: number | undefined): boolean {
+  return (
+    end === undefined ||
+    (Number.isInteger(start) &&
+      Number.isInteger(end) &&
+      start >= 1 &&
+      end >= start &&
+      end <= 65535 &&
+      end - start < 32)
+  );
+}
+
 export const TsubasaServerSettingsSchema = z.strictObject({
+  portEnd: optionalCleared(z.number().int().min(1).max(65535)),
   transport: optionalCleared(z.enum(['udp', 'faketcp', 'auto'])).transform((value) =>
     value === 'udp' ? undefined : value,
   ),

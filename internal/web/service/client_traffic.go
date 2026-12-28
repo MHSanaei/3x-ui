@@ -89,6 +89,32 @@ func (s *ClientService) BulkResetTrafficWithRestart(inboundSvc *InboundService, 
 	return s.bulkResetTraffic(inboundSvc, emails, false)
 }
 
+// BulkResetSupportedTrafficWithRestart is for the panel-wide reset action: unsupported
+// local tunnel clients must not prevent resetting the remaining clients.
+func (s *ClientService) BulkResetSupportedTrafficWithRestart(inboundSvc *InboundService, emails []string) (int, bool, map[string]error, error) {
+	clean := trimmedUniqueEmails(emails)
+	skipped := make(map[string]error)
+	for _, batch := range chunkStrings(clean, sqlInChunk) {
+		var local []string
+		if err := tsubasaClientEmails(database.GetDB()).Where("c.email IN ?", batch).Scan(&local).Error; err != nil {
+			return 0, false, nil, err
+		}
+		for _, email := range local {
+			skipped[email] = errTsubasaTraffic
+		}
+	}
+	supported := make([]string, 0, len(clean))
+	for _, email := range clean {
+		if skipped[email] == nil {
+			supported = append(supported, email)
+		}
+	}
+	// bulkResetTraffic rechecks support within its write transaction; a
+	// concurrent membership change cannot accidentally reset a tunnel client.
+	affected, restart, err := s.BulkResetTrafficWithRestart(inboundSvc, supported)
+	return affected, restart, skipped, err
+}
+
 // BulkResetTrafficOnSchedule is BulkResetTrafficWithRestart for a reset cycle, which the clients' nodes run too.
 func (s *ClientService) BulkResetTrafficOnSchedule(inboundSvc *InboundService, emails []string) (int, bool, error) {
 	return s.bulkResetTraffic(inboundSvc, emails, true)

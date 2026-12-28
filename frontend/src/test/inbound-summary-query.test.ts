@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { inboundSummarySchema, summaryTableState } from '@/pages/inbounds/summaryQuery';
+import {
+  inboundSummarySchema,
+  summaryTableState,
+  summaryToInbound,
+} from '@/pages/inbounds/summaryQuery';
+import { inboundPortLabel } from '@/pages/inbounds/list/helpers';
 
 const row = {
   id: 1,
@@ -41,5 +46,20 @@ describe('summary-first readiness contract', () => {
   it('preserves unknown online without converting it to zero', () => {
     expect(inboundSummarySchema.parse([row])[0]?.online).toBeNull();
     expect(inboundSummarySchema.safeParse([{ ...row, online: -1 }]).success).toBe(false);
+  });
+
+  it('preserves Tsubasa configured port range in compact rows', () => {
+    const [summary] = inboundSummarySchema.parse([
+      {
+        ...row,
+        protocol: 'tsubasa',
+        port: 15300,
+        network: 'auto',
+        tsubasaPortEnd: 15331,
+      },
+    ]);
+    expect(inboundPortLabel(summaryToInbound(summary))).toBe('15300–15331');
+    const [legacy] = inboundSummarySchema.parse([{ ...row, protocol: 'tsubasa', port: 15300 }]);
+    expect(inboundPortLabel(summaryToInbound(legacy))).toBe('15300');
   });
 });

@@ -370,18 +370,20 @@ type portConflictContext struct {
 }
 
 // loadPortConflictContext loads every enabled inbound on the server the given one runs
-// on -- this panel for a nil nodeID, else a node -- plus this panel's own port.
+// on -- this panel for a nil nodeID, else a node -- plus this panel's own port
+// and any reserved local Tsubasa range, even when disabled.
 func (s *InboundService) loadPortConflictContext(db *gorm.DB, nodeID *int, inboundID int) (portConflictContext, error) {
 	var ctx portConflictContext
-	q := db.Model(model.Inbound{}).Where("enable = ?", true)
+	q := db.Model(model.Inbound{})
 	if nodeID != nil {
 		ctx.onNode = true
-		q = q.Where("node_id = ?", *nodeID)
+		q = q.Where("enable = ? AND node_id = ?", true, *nodeID)
 	} else {
 		if webPort, err := (&SettingService{}).GetListenPort(); err == nil {
 			ctx.webPort = webPort
 		}
-		q = q.Where("node_id IS NULL")
+		// A disabled Tsubasa range still reserves every port until removed.
+		q = q.Where("node_id IS NULL AND (enable = ? OR protocol = ?)", true, model.Tsubasa)
 	}
 	onServer, err := inboundsOnServer(db, nodeID, inboundID)
 	if err != nil {
@@ -433,13 +435,29 @@ func (s *InboundService) checkForwardedPortsConflict(ctx portConflictContext, fo
 	if ctx.webPort > 0 && amneziawg.ForwardedPortsInclude(forwardedPorts, ctx.webPort) {
 		return fmt.Sprintf("the panel's own port (%d)", ctx.webPort)
 	}
+	var expanded []int
 	for _, ib := range ctx.inbounds {
-		if amneziawg.ForwardedPortsInclude(forwardedPorts, ib.Port) {
+		port, hit := ib.Port, false
+		if ib.Protocol == model.Tsubasa {
+			if expanded == nil {
+				expanded = amneziawg.ExpandForwardedPorts(forwardedPorts)
+			}
+			span := inboundPortSpan(ib)
+			for _, candidate := range expanded {
+				if span.contains(candidate) {
+					port, hit = candidate, true
+					break
+				}
+			}
+		} else {
+			hit = amneziawg.ForwardedPortsInclude(forwardedPorts, ib.Port)
+		}
+		if hit {
 			name := ib.Remark
 			if name == "" {
 				name = ib.Tag
 			}
-			return fmt.Sprintf("inbound '%s' (#%d, port %d)", name, ib.Id, ib.Port)
+			return fmt.Sprintf("inbound '%s' (#%d, port %d)", name, ib.Id, port)
 		}
 		if ctx.onNode {
 			continue

@@ -46,6 +46,38 @@ func TestAcceptGlobalTraffic_SideTableOnly(t *testing.T) {
 	}
 }
 
+func TestAcceptGlobalTrafficSkipsLocalTsubasaIdentities(t *testing.T) {
+	db := initTrafficTestDB(t)
+	ordinary := mkInbound(t, 15301, model.VLESS, `{"clients":[]}`)
+	tunnel := mkInbound(t, 15300, model.Tsubasa, tsubasaTestSettings)
+	rec := model.ClientRecord{Email: "tunnel-linked", Enable: true}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: tunnel.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Protect current membership and retained traffic rows even if the other
+	// reference has not yet been updated; a mixed push must not block others.
+	seedClientRow(t, "ordinary", ordinary.Id, 1, 2, 0)
+	seedClientRow(t, "tunnel-linked", ordinary.Id, 3, 4, 0)
+	seedClientRow(t, "tunnel-retained", tunnel.Id, 5, 6, 0)
+	if err := (&InboundService{}).AcceptGlobalTraffic("master", []*xray.ClientTraffic{
+		{Email: "ordinary", Up: 900, Down: 800},
+		{Email: "tunnel-linked", Up: 999, Down: 999},
+		{Email: "tunnel-retained", Up: 999, Down: 999},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var rows []model.ClientGlobalTraffic
+	if err := db.Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Email != "ordinary" || rows[0].Up != 900 || rows[0].Down != 800 {
+		t.Fatalf("unexpected global traffic rows: %+v", rows)
+	}
+}
+
 func TestAcceptGlobalTraffic_OverwriteAndMultiMaster(t *testing.T) {
 	db := initTrafficTestDB(t)
 	svc := &InboundService{}

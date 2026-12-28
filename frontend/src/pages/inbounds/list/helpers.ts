@@ -1,3 +1,4 @@
+import { validTsubasaPortRange } from '@/schemas/protocols/inbound/tsubasa';
 import { tsubasaConfiguredTransport } from '@/lib/xray/inbound-tag';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 import type { HostRecord } from '@/schemas/api/host';
@@ -102,6 +103,21 @@ export function tsubasaTransportLabel(
     default:
       return 'Unknown';
   }
+}
+export function inboundPortLabel(
+  record: Pick<DBInboundRecord, 'protocol' | 'port' | 'settings' | 'tsubasaPortEnd'>,
+): string {
+  const start = record.port;
+  if (record.protocol !== 'tsubasa') return String(start);
+  const server = coerceInboundJsonField(record.settings).server;
+  const savedEnd =
+    server && typeof server === 'object' && !Array.isArray(server)
+      ? (server as Record<string, unknown>).portEnd
+      : undefined;
+  const end = savedEnd ?? record.tsubasaPortEnd;
+  return typeof end === 'number' && end > start && validTsubasaPortRange(start, end)
+    ? `${start}–${end}`
+    : String(start);
 }
 export function tsubasaStatusKey(record: DBInboundRecord) {
   if (record.tsubasaAvailable === false) return 'pages.inbounds.tsubasa.unavailable';

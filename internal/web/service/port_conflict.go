@@ -201,12 +201,93 @@ func streamV6Only(streamSettings string) bool {
 	return stream.Sockopt.V6Only
 }
 
+// portSpan is an inclusive port reservation. Ordinary inbounds retain their
+// single-port behavior; a local Tsubasa sidecar may reserve a short range.
+type portSpan struct{ first, last int }
+
+func (r portSpan) contains(port int) bool {
+	return port >= r.first && port <= r.last
+}
+
+func (r portSpan) overlap(other portSpan) (int, bool) {
+	first := max(r.first, other.first)
+	return first, first <= min(r.last, other.last)
+}
+
+// inboundPortSpan shares runtime range validation. A restored record with a
+// damaged server option should still reserve its known range, even when an
+// unrelated option is invalid. If the range itself cannot be established, reserve
+// all valid ports rather than letting a new inbound claim any of them. No caller
+// expands this conservative span into a list of ports.
+func inboundPortSpan(ib *model.Inbound) portSpan {
+	single := portSpan{ib.Port, ib.Port}
+	if ib.Protocol != model.Tsubasa {
+		return single
+	}
+	unknown := portSpan{1, 65535}
+	if ib.Port < 1 || ib.Port > 65535 {
+		return unknown
+	}
+	if ib.Settings == "" {
+		return single
+	}
+	var parsed struct {
+		Server *tsubasa.ServerOptions `json:"server"`
+	}
+	if err := json.Unmarshal([]byte(ib.Settings), &parsed); err == nil && strings.TrimSpace(ib.Settings) != "null" {
+		if first, last, err := tsubasa.ListenPortRange(ib.Port, parsed.Server); err == nil {
+			return portSpan{first, last}
+		}
+		return unknown
+	}
+	// Preserve the interval of older or malformed settings whose unrelated
+	// fields failed strict ServerOptions parsing (e.g. an unknown transport).
+	var raw struct {
+		Server json.RawMessage `json:"server"`
+	}
+	if err := json.Unmarshal([]byte(ib.Settings), &raw); err != nil || strings.TrimSpace(ib.Settings) == "null" {
+		return unknown
+	}
+	if len(raw.Server) == 0 || string(raw.Server) == "null" {
+		return single
+	}
+	var rangeOnly struct {
+		PortEnd json.RawMessage `json:"portEnd"`
+	}
+	if err := json.Unmarshal(raw.Server, &rangeOnly); err != nil {
+		return unknown
+	}
+	if len(rangeOnly.PortEnd) == 0 {
+		return single
+	}
+	var end int
+	if err := json.Unmarshal(rangeOnly.PortEnd, &end); err != nil {
+		return unknown
+	}
+	first, last, err := tsubasa.ListenPortRange(ib.Port, &tsubasa.ServerOptions{PortEnd: &end})
+	if err != nil {
+		return unknown
+	}
+	return portSpan{first, last}
+}
+
+// collisionTransports keeps an undecodable reservation conservative even when a
+// stored transport happens to parse: a valid Tsubasa range can never be this wide.
+func collisionTransports(ib *model.Inbound, span portSpan) transportBits {
+	if ib.Protocol == model.Tsubasa && span == (portSpan{1, 65535}) {
+		return transportTCP | transportUDP
+	}
+	return inboundTransports(ib.Protocol, ib.StreamSettings, ib.Settings)
+}
+
 // sharedTransports are the transports on which two inbounds would bind the same socket.
 func sharedTransports(a, b *model.Inbound) transportBits {
-	if a.Port != b.Port || !listenOverlaps(inboundBindAddr(a), inboundBindAddr(b)) {
+	spanA, spanB := inboundPortSpan(a), inboundPortSpan(b)
+	_, ok := spanA.overlap(spanB)
+	if !ok || !listenOverlaps(inboundBindAddr(a), inboundBindAddr(b)) {
 		return 0
 	}
-	return inboundTransports(a.Protocol, a.StreamSettings, a.Settings) & inboundTransports(b.Protocol, b.StreamSettings, b.Settings)
+	return collisionTransports(a, spanA) & collisionTransports(b, spanB)
 }
 
 func listenOverlaps(a, b bindAddr) bool {
@@ -347,30 +428,33 @@ func (s *InboundService) checkPortConflict(inbound *model.Inbound, ignoreId int)
 }
 
 func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*portConflictDetail, error) {
-	newBits := inboundTransports(inbound.Protocol, inbound.StreamSettings, inbound.Settings)
+	span := inboundPortSpan(inbound)
+	newBits := collisionTransports(inbound, span)
 
 	// The internal Xray API inbound (tag "api", loopback TCP) isn't a DB row,
 	// so a local user inbound reusing its port would leave Xray binding the
 	// port twice (#5304). Nodes run their own Xray, so this only applies to
 	// the local panel.
-	if inbound.NodeID == nil && inbound.Port == reservedAPIPort() &&
+	apiPort := reservedAPIPort()
+	if inbound.NodeID == nil && span.contains(apiPort) &&
 		newBits&transportTCP != 0 && listenOverlaps(loopbackBind, inboundBindAddr(inbound)) {
 		return &portConflictDetail{
 			Tag:        "api",
 			Listen:     "127.0.0.1",
-			Port:       inbound.Port,
+			Port:       apiPort,
 			Transports: transportTCP,
 		}, nil
 	}
 
 	// Egress SOCKS server holds loopback EgressPort when AWG outbounds are
 	// active; conflict check prevents inbounds from colliding with it.
-	if inbound.NodeID == nil && inbound.Port == amneziawgnet.EgressPort() &&
+	egressPort := amneziawgnet.EgressPort()
+	if inbound.NodeID == nil && span.contains(egressPort) &&
 		newBits&transportTCP != 0 && listenOverlaps(loopbackBind, inboundBindAddr(inbound)) {
 		return &portConflictDetail{
 			Tag:        "amneziawg-egress",
 			Listen:     "127.0.0.1",
-			Port:       inbound.Port,
+			Port:       egressPort,
 			Transports: transportTCP,
 		}, nil
 	}
@@ -456,7 +540,7 @@ func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*po
 	}
 
 	var candidates []*model.Inbound
-	q := db.Model(model.Inbound{}).Where("port = ?", inbound.Port)
+	q := db.Model(model.Inbound{}).Where("(port BETWEEN ? AND ? OR protocol = ?)", span.first, span.last, model.Tsubasa)
 	if ignoreId > 0 {
 		q = q.Where("id != ?", ignoreId)
 	}
@@ -476,12 +560,13 @@ func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*po
 		if shared == 0 {
 			continue
 		}
+		port, _ := span.overlap(inboundPortSpan(c))
 		return &portConflictDetail{
 			InboundID:  c.Id,
 			Remark:     c.Remark,
 			Tag:        c.Tag,
 			Listen:     c.Listen,
-			Port:       c.Port,
+			Port:       port,
 			Transports: shared,
 		}, nil
 	}
@@ -514,7 +599,8 @@ func amneziawgForwardedPortOwner(db *gorm.DB, inbound *model.Inbound, ignoreId i
 		if !ok {
 			continue
 		}
-		email, forwards := amneziawgnet.ForwardedPortOwner(instance, inbound.Port)
+		span := inboundPortSpan(inbound)
+		email, port, forwards := amneziawgnet.ForwardedPortOwnerInRange(instance, span.first, span.last)
 		if !forwards {
 			continue
 		}
@@ -525,7 +611,7 @@ func amneziawgForwardedPortOwner(db *gorm.DB, inbound *model.Inbound, ignoreId i
 			// the forward binds :port on every interface, wherever the
 			// candidate asked to listen.
 			Listen:      "",
-			Port:        inbound.Port,
+			Port:        port,
 			ForwardedBy: email,
 		}, nil
 	}
@@ -549,7 +635,8 @@ func checkAmneziawgnetSocksConflict(db *gorm.DB, inbound *model.Inbound, ignoreI
 		if amneziawgKernelMode(c) {
 			continue
 		}
-		if amneziawgnet.SOCKSPortForInbound(c.Id) != inbound.Port {
+		relayPort := amneziawgnet.SOCKSPortForInbound(c.Id)
+		if !inboundPortSpan(inbound).contains(relayPort) {
 			continue
 		}
 		return &portConflictDetail{
@@ -557,7 +644,7 @@ func checkAmneziawgnetSocksConflict(db *gorm.DB, inbound *model.Inbound, ignoreI
 			Remark:     c.Remark,
 			Tag:        c.Tag,
 			Listen:     "127.0.0.1",
-			Port:       inbound.Port,
+			Port:       relayPort,
 			Transports: newBits,
 		}, nil
 	}
@@ -614,7 +701,7 @@ func checkAmneziawgnetSocksReverseConflict(db *gorm.DB, id int) (*portConflictDe
 	relayPort := amneziawgnet.SOCKSPortForInbound(id)
 	var candidates []*model.Inbound
 	if err := db.Model(model.Inbound{}).
-		Where("port = ? AND node_id IS NULL AND id != ?", relayPort, id).
+		Where("(port = ? OR protocol = ?) AND node_id IS NULL AND id != ?", relayPort, model.Tsubasa, id).
 		Find(&candidates).Error; err != nil {
 		return nil, err
 	}
@@ -622,7 +709,7 @@ func checkAmneziawgnetSocksReverseConflict(db *gorm.DB, id int) (*portConflictDe
 		if amneziawgKernelMode(c) {
 			continue
 		}
-		if !listenOverlaps(loopbackBind, inboundBindAddr(c)) {
+		if !inboundPortSpan(c).contains(relayPort) || !listenOverlaps(loopbackBind, inboundBindAddr(c)) {
 			continue
 		}
 		return &portConflictDetail{
@@ -663,7 +750,8 @@ func checkTuicRelayConflict(db *gorm.DB, inbound *model.Inbound, ignoreId int, n
 		if _, ok := tuic.InstanceFromInbound(c); !ok {
 			continue
 		}
-		if tuic.RelayPortForInbound(c.Id) != inbound.Port {
+		relayPort := tuic.RelayPortForInbound(c.Id)
+		if !inboundPortSpan(inbound).contains(relayPort) {
 			continue
 		}
 		return &portConflictDetail{
@@ -671,7 +759,7 @@ func checkTuicRelayConflict(db *gorm.DB, inbound *model.Inbound, ignoreId int, n
 			Remark:     c.Remark,
 			Tag:        c.Tag,
 			Listen:     "127.0.0.1",
-			Port:       inbound.Port,
+			Port:       relayPort,
 			Transports: newBits,
 		}, nil
 	}
@@ -719,12 +807,12 @@ func checkTuicRelayReverseConflict(db *gorm.DB, id int) (*portConflictDetail, er
 	relayPort := tuic.RelayPortForInbound(id)
 	var candidates []*model.Inbound
 	if err := db.Model(model.Inbound{}).
-		Where("port = ? AND node_id IS NULL AND id != ?", relayPort, id).
+		Where("(port = ? OR protocol = ?) AND node_id IS NULL AND id != ?", relayPort, model.Tsubasa, id).
 		Find(&candidates).Error; err != nil {
 		return nil, err
 	}
 	for _, c := range candidates {
-		if !listenOverlaps(loopbackBind, inboundBindAddr(c)) {
+		if !inboundPortSpan(c).contains(relayPort) || !listenOverlaps(loopbackBind, inboundBindAddr(c)) {
 			continue
 		}
 		return &portConflictDetail{

@@ -1,3 +1,4 @@
+import { TsubasaServerSettingsSchema } from '@/schemas/protocols/inbound/tsubasa';
 import { NativeSelect } from '@/components/form/NativeSelect';
 import { useEffect, useRef, useState, useId } from 'react';
 import type { KeyboardEvent } from 'react';
@@ -185,6 +186,7 @@ function firstRhfValidationIssue(
 }
 
 function tabForValidationPath(path: PropertyKey[]): string {
+  if (path[0] === 'settings' && path[1] === 'server' && path[2] === 'portEnd') return 'basic';
   if (path[0] === 'settings') return 'protocol';
   if (path[0] === 'sniffing') return 'sniffing';
   if (path[0] === 'streamSettings') {
@@ -892,6 +894,16 @@ export default function InboundFormModal({
       >
         <InputNumber min={isUdsListen ? 0 : 1} max={65535} />
       </FormField>
+      {protocol === Protocols.TSUBASA && (
+        <FormField
+          name="settings.server.portEnd"
+          label={t('pages.inbounds.tsubasa.portEnd')}
+          tooltip={t('pages.inbounds.tsubasa.portEndHelp')}
+          rules={{ validate: rhfZodValidate(TsubasaServerSettingsSchema.shape.portEnd) }}
+        >
+          <InputNumber min={1} max={65535} precision={0} placeholder={String(wPort ?? '')} />
+        </FormField>
+      )}
 
       {protocol !== Protocols.TSUBASA && (
         <>

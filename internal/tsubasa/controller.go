@@ -193,7 +193,7 @@ func (c *Controller) Running() bool { return c.manager.Running() }
 
 // Upstream opens its control endpoint before the actual wire listener; wait
 // within the existing readiness deadline rather than treating an early socket
-// response as proof that FakeTCP or auto transport is available.
+// response as proof that the configured transport or range is available.
 func waitStartedTransport(ctx context.Context, cfg Config, manager *Manager) error {
 	for {
 		err := checkStartedTransport(cfg, manager.pid())
@@ -235,7 +235,7 @@ func (c *Controller) MatchesConfig(d InboundDraft, now time.Time) bool {
 }
 
 // checkHostPrerequisites never creates a TUN device or changes routes.
-// Non-default wire transports briefly probe port availability before launch.
+// Non-default wire transports and port ranges briefly probe port availability.
 // The sidecar may
 // only run on a host which has been explicitly configured by its administrator.
 func checkHostPrerequisites(cfg Config) error {

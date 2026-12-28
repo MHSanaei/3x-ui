@@ -311,6 +311,9 @@
     },
     "inbounds": {
       "tsubasa": {
+        "portEnd": "Cổng cuối (tùy chọn)",
+        "portEndHelp": "Để trống hoặc bằng cổng đầu để dùng một cổng. Phạm vi tính cả hai đầu tối đa 32 cổng. Cổng đầu được chia sẻ với máy khách và toàn bộ phạm vi phải khả dụng trên máy chủ.",
+        "portRangeInvalid": "Cổng cuối không được nhỏ hơn cổng đầu, không vượt quá 65535 và phạm vi tối đa 32 cổng.",
         "transportOptions": "Giao vận và liên kết chia sẻ",
         "transport": "Giao vận máy chủ",
         "transportHelp": "FakeTCP và Tự động yêu cầu quyền TCP/socket thô. Tự động dành riêng và kiểm tra cả bộ lắng nghe TCP và UDP; khởi động thất bại nếu một trong hai không khả dụng.",

@@ -669,3 +669,45 @@ func TestPanelListenerCannotMoveOntoTsubasaTCP(t *testing.T) {
 		}
 	}
 }
+
+func TestPanelListenerCannotMoveOntoTsubasaRange(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	row := &model.Inbound{Protocol: model.Tsubasa, Tag: "range", Port: 43100, Enable: false, Settings: `{"server":{"transport":"auto","portEnd":43107}}`}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(row).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	listener := func(name string, port int) panelListener {
+		return panelListener{name: name, port: port, bind: bindAddr{listen: "127.0.0.1"}}
+	}
+	current := []panelListener{listener(webListenerName, 43101)}
+	for _, tc := range []struct {
+		name string
+		next []panelListener
+		want bool
+	}{
+		{"outside", []panelListener{listener(webListenerName, 43108)}, false},
+		{"interior", []panelListener{listener(webListenerName, 43104)}, true},
+		{"unchanged", current, false},
+		{"additional subscription", []panelListener{current[0], listener(subListenerName, 43106)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkPanelListenersFreeFrom(db, current, tc.next)
+			if (err != nil) != tc.want {
+				t.Fatalf("err=%v want conflict=%t", err, tc.want)
+			}
+		})
+	}
+	// Stored collision diagnostics must report the actual interior port.
+	if err := db.Model(row).Update("enable", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedPanelSettings(t, map[string]string{"webPort": "43104"})
+	collisions, err := (&SettingService{}).PanelListenerCollisions()
+	if err != nil || len(collisions) != 1 || !strings.Contains(collisions[0], "43104") {
+		t.Fatalf("collisions=%v err=%v", collisions, err)
+	}
+}

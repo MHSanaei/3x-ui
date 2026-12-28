@@ -77,6 +77,36 @@ func TestBulkResetTrafficZeroesUsageAndReenables(t *testing.T) {
 	}
 }
 
+func TestBulkResetSupportedTrafficSkipsTsubasaWithoutBlockingOtherClients(t *testing.T) {
+	setupBulkDB(t)
+	svc := &ClientService{}
+	db := database.GetDB()
+	ordinary := mkInbound(t, 15301, model.VLESS, `{"clients":[]}`)
+	tunnel := mkInbound(t, 15300, model.Tsubasa, tsubasaTestSettings)
+	if err := svc.SyncInbound(db, ordinary.Id, []model.Client{{Email: "ordinary", ID: "11111111-1111-1111-1111-111111111111", Enable: true}}); err != nil {
+		t.Fatal(err)
+	}
+	rec := model.ClientRecord{Email: "local-tunnel", Enable: true}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: tunnel.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	mkTraffic(t, ordinary.Id, "ordinary", 10, 20, 0, 0, true)
+	mkTraffic(t, tunnel.Id, "local-tunnel", 30, 40, 0, 0, true)
+	affected, _, skipped, err := svc.BulkResetSupportedTrafficWithRestart(&InboundService{}, []string{"ordinary", "local-tunnel"})
+	if err != nil || affected != 1 || skipped["local-tunnel"] != errTsubasaTraffic || skipped["ordinary"] != nil {
+		t.Fatalf("mixed reset: affected=%d skipped=%v err=%v", affected, skipped, err)
+	}
+	if tr := trafficOf(t, "ordinary"); tr.Up != 0 || tr.Down != 0 {
+		t.Fatalf("ordinary traffic not reset: %+v", tr)
+	}
+	if tr := trafficOf(t, "local-tunnel"); tr.Up != 30 || tr.Down != 40 {
+		t.Fatalf("unsupported tunnel traffic changed: %+v", tr)
+	}
+}
+
 func TestDelDepletedRemovesOnlyDepleted(t *testing.T) {
 	setupBulkDB(t)
 	svc := &ClientService{}

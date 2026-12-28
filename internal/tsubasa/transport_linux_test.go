@@ -3,8 +3,10 @@
 package tsubasa
 
 import (
+	"io"
 	"net"
 	"os"
+	"strconv"
 	"testing"
 )
 
@@ -65,5 +67,73 @@ func TestFakeTCPListenerOwnership(t *testing.T) {
 	cfg.Server.Transport = "faketcp"
 	if err = checkTransportPorts(cfg); err != nil {
 		t.Fatalf("UDP-only conflict affects TCP-only mode: %v", err)
+	}
+}
+
+func TestRangeListenerOwnershipAndConflict(t *testing.T) {
+	for _, transport := range []string{"udp", "faketcp"} {
+		t.Run(transport, func(t *testing.T) {
+			bind := func(port int) (io.Closer, int, error) {
+				addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+				if transport == "udp" {
+					l, err := net.ListenPacket("udp4", addr)
+					if err != nil {
+						return nil, 0, err
+					}
+					return l, l.LocalAddr().(*net.UDPAddr).Port, nil
+				}
+				l, err := net.Listen("tcp4", addr)
+				if err != nil {
+					return nil, 0, err
+				}
+				return l, l.Addr().(*net.TCPAddr).Port, nil
+			}
+			var first, last io.Closer
+			var end int
+			for attempt := 0; attempt < 32; attempt++ {
+				l, port, err := bind(0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if port < 2 {
+					_ = l.Close()
+					continue
+				}
+				f, _, err := bind(port - 1)
+				if err != nil {
+					_ = l.Close()
+					continue
+				}
+				first, last, end = f, l, port
+				break
+			}
+			if first == nil || last == nil {
+				t.Fatal("could not obtain isolated adjacent socket fixture")
+			}
+			defer last.Close()
+			defer first.Close()
+			cfg := Config{ListenIP: "127.0.0.1", Port: end - 1, Server: &ServerOptions{Transport: transport, PortEnd: &end}}
+			if err := checkStartedTransport(cfg, os.Getpid()); err != nil {
+				t.Fatalf("owned full range failed: %v", err)
+			}
+			_ = last.Close()
+			if err := checkStartedTransport(cfg, os.Getpid()); err == nil {
+				t.Fatal("range accepted with its last listener missing")
+			}
+			l, _, err := bind(end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			_ = first.Close()
+			if err := checkTransportPorts(cfg); err == nil {
+				t.Fatal("collision on last port missed")
+			}
+			f, _, err := bind(end - 1)
+			if err != nil {
+				t.Fatalf("earlier checked socket not released after collision: %v", err)
+			}
+			_ = f.Close()
+		})
 	}
 }

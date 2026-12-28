@@ -72,9 +72,6 @@ func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
-			if err := rejectTsubasaClients(tx, emails, errTsubasaTraffic); err != nil {
-				return err
-			}
 			current, err := loadGlobalTrafficBindings(tx, emails)
 			if err != nil {
 				return err
@@ -158,7 +155,10 @@ func loadGlobalTrafficBindings(db *gorm.DB, emails []string) (map[string]globalT
 		if err := db.Table("client_traffics AS ct").
 			Select("ct.id, ct.email, COALESCE(c.snapshot_revision, '') AS snapshot_revision").
 			Joins("LEFT JOIN clients AS c ON c.email = ct.email").
-			Where("ct.email IN ?", batch).Scan(&rows).Error; err != nil {
+			Where("ct.email IN ?", batch).
+			Where("ct.email NOT IN (?)", tsubasaClientEmails(db)).
+			Where("(ct.inbound_id IS NULL OR ct.inbound_id NOT IN (?))", db.Model(&model.Inbound{}).Select("id").Where("protocol = ?", model.Tsubasa)).
+			Scan(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range rows {

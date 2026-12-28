@@ -16,7 +16,7 @@ import { InboundFormSchema } from '@/schemas/forms/inbound-form';
 import { buildRowActionsMenu } from '@/pages/inbounds/list/RowActions';
 import { parseLinkParts } from '@/lib/xray/link-label';
 import { composeInboundTag } from '@/lib/xray/inbound-tag';
-import { tsubasaTransportLabel } from '@/pages/inbounds/list/helpers';
+import { inboundPortLabel, tsubasaTransportLabel } from '@/pages/inbounds/list/helpers';
 import { renderWithProviders } from './test-utils';
 const client = {
   email: 'alice',
@@ -469,6 +469,95 @@ describe('Tsubasa transport and link settings', () => {
       clients: [],
       server: { transport: 'auto' },
       link,
+    });
+  });
+});
+
+describe('Tsubasa port range', () => {
+  it.each([undefined, 'faketcp', 'auto'] as const)(
+    'accepts inclusive range of up to 32 ports, independent of transport (%s)',
+    (transport) => {
+      const form = (port: number, portEnd: unknown) =>
+        rawInboundToFormValues({
+          protocol: 'tsubasa',
+          port,
+          settings: { ...settings, server: { transport, portEnd } },
+        });
+      for (const end of [undefined, null, 15300, 15301, 15331])
+        expect(InboundFormSchema.safeParse(form(15300, end)).success, String(end)).toBe(true);
+      for (const end of [0, 15299, 15332, 65536, 15300.5, '15301'])
+        expect(InboundFormSchema.safeParse(form(15300, end)).success, String(end)).toBe(false);
+      expect(InboundFormSchema.safeParse(form(65504, 65535)).success).toBe(true);
+      expect(InboundFormSchema.safeParse(form(65503, 65535)).success).toBe(false);
+      for (const end of [undefined, null, 15300]) {
+        const wire = formValuesToWirePayload(InboundFormSchema.parse(form(15300, end)));
+        const expected = transport ? { ...settings, server: { transport } } : settings;
+        expect(JSON.parse(wire.settings)).toEqual(expected);
+      }
+      const wire = formValuesToWirePayload(InboundFormSchema.parse(form(15300, 15331)));
+      expect(JSON.parse(wire.settings)).toEqual({
+        ...settings,
+        server: transport ? { transport, portEnd: 15331 } : { portEnd: 15331 },
+      });
+    },
+  );
+
+  it('displays the valid full range but retains the first port for the tag and ordinary inbounds', () => {
+    const base = { protocol: 'tsubasa', port: 15300, settings: {} };
+    expect(inboundPortLabel(base)).toBe('15300');
+    expect(inboundPortLabel({ ...base, settings: { server: { portEnd: 15331 } } })).toBe(
+      '15300–15331',
+    );
+    expect(inboundPortLabel({ ...base, tsubasaPortEnd: 15331 })).toBe('15300–15331');
+    expect(inboundPortLabel({ ...base, tsubasaPortEnd: 65535 })).toBe('15300');
+    expect(inboundPortLabel({ ...base, protocol: 'vless', tsubasaPortEnd: 15331 })).toBe('15300');
+    expect(
+      composeInboundTag({ ...base, settings: { server: { portEnd: 15331 } }, nodeId: null }),
+    ).toBe('in-15300-udp');
+  });
+
+  it('checks the range on actual modal submission and sends only the configured end port', async () => {
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="add"
+          dbInbound={null}
+          dbInbounds={[]}
+          tsubasaAvailable
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.selectOptions(modal.getByRole('combobox', { name: 'Protocol' }), 'tsubasa');
+    const portEnd = modal.getByRole('spinbutton', { name: 'End port (optional)' });
+    expect(portEnd).toHaveAccessibleDescription(/first port is shared/);
+    await user.type(portEnd, '15332');
+    await user.click(modal.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(screen.getByText(/End port must be at least the start port/)).toBeVisible(),
+    );
+    expect(post.mock.calls.some(([url]) => url === '/panel/api/inbounds/add')).toBe(false);
+    await user.clear(portEnd);
+    await user.type(portEnd, '15331');
+    await user.click(modal.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/add', expect.anything()),
+    );
+    const body = post.mock.calls.find(([url]) => url === '/panel/api/inbounds/add')?.[1] as Record<
+      string,
+      unknown
+    >;
+    expect(body.port).toBe(15300);
+    expect(body.tag).toBe('in-15300-udp');
+    expect(JSON.parse(String(body.settings))).toEqual({
+      tunnelAddress: '10.253.0.1/24',
+      clients: [],
+      server: { portEnd: 15331 },
     });
   });
 });
