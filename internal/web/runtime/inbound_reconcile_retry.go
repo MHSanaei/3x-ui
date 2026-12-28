@@ -79,7 +79,9 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 		sentFp = wireFingerprint(wireInbound(sent, r.node.Id))
 	}
 	keepsTag := held != nil && (alias || r.node.TagThere(held.Tag) == r.node.TagThere(sent.Tag))
-	if keepsTag && pushed && previous.fingerprint == sentFp && previous.inboundID == ib.Id {
+	// The stored baseline follows what the node changed itself, this memory of the last push may not have.
+	stillThere := ib.NodeDeliveredFp == "" || ib.NodeDeliveredFp == sentFp
+	if keepsTag && pushed && stillThere && previous.fingerprint == sentFp && previous.inboundID == ib.Id {
 		return false, nil
 	}
 	if now().Before(retry.next) {

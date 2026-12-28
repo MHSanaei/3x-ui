@@ -94,11 +94,16 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 	return n
 }
 
-// sync applies what is owed and merges two polls, as a few ticks of the job do. Each call starts with a
-// new runtime, so a refused push is tried again at once.
+// sync is a tick with a new runtime, so a refused push is tried again at once.
 func (n *syncedNode) sync() {
 	n.t.Helper()
 	runtime.GetManager().InvalidateNode(n.node.Id)
+	n.tick()
+}
+
+// tick applies what is owed and merges two polls, as a few passes of the job do.
+func (n *syncedNode) tick() {
+	n.t.Helper()
 	row := reloadNode(n.t, n.node.Id)
 	if row.ConfigDirty {
 		_, _, err := n.svc.ReconcileScheduledNode(n.t.Context(), runtime.GetManager(), row, n.fence)
@@ -204,6 +209,26 @@ func (n *syncedNode) panel() string {
 		out = append(out, fmt.Sprintf("%d:%s:%d", row.Port, row.Remark, row.Up))
 	}
 	return strings.Join(out, " ")
+}
+
+// What the panel remembers to have pushed is no proof that the node still has it: the node was changed since.
+func TestEditBackToWhatTheNodeWasOnceSent(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	setTotal := func(total int64) { n.edit("a", func(ib *model.Inbound) { ib.Total = total }) }
+	setTotal(100)
+	n.tick()
+	// Without the zone the poll that takes the change over owes the node a push at once.
+	n.remote.change(1, func(ib *model.Inbound) { ib.Total, ib.TrafficResetZone = 200, "" })
+	n.tick()
+	if got := n.row("a").Total; got != 200 {
+		t.Fatalf("panel took over a total of %d, want 200", got)
+	}
+	setTotal(100)
+	n.tick()
+	if here, there := n.row("a").Total, n.remote.inbounds()[0].Total; here != 100 || there != 100 {
+		t.Fatalf("after the edit the panel has %d and the node %d, want 100", here, there)
+	}
 }
 
 // A panel may only change what it put on a node, and has to find it again after any mix of edits, lost

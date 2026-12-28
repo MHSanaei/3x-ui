@@ -32,8 +32,9 @@ func TestAdoptInboundAliasPushesRowEditedAfterLastDelivery(t *testing.T) {
 		t.Fatalf("pushes after adoption=%d, want 1", got)
 	}
 
-	// The delivered fingerprint must follow the pushed payload so the next
-	// reconcile of the now-converged row skips instead of re-pushing forever.
+	// The service stores what was delivered after each push; the next reconcile then
+	// skips the now-converged row instead of re-pushing forever.
+	edited.NodeDeliveredFp = InboundWireFingerprint(edited, r.node.Id)
 	if pushed, err := r.ReconcileInbound(context.Background(), edited, holding(7, edited.Tag)); err != nil || pushed {
 		t.Fatalf("reconcile after the push: pushed=%v err=%v, want skip", pushed, err)
 	}
