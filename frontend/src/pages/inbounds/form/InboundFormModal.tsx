@@ -771,7 +771,15 @@ export default function InboundFormModal({
         </FormField>
       )}
 
-      <FormField name="protocol" label={t('pages.inbounds.protocol')}>
+      <FormField
+        name="protocol"
+        label={t('pages.inbounds.protocol')}
+        tooltip={
+          protocol === Protocols.TSUBASA
+            ? `${t('pages.inbounds.tsubasa.warning')} ${t('pages.inbounds.tsubasa.limits')}`
+            : undefined
+        }
+      >
         <NativeSelect
           id="protocol"
           disabled={mode === 'edit'}
@@ -1366,14 +1374,6 @@ export default function InboundFormModal({
             wrapperCol={{ sm: { span: 14 } }}
             labelWrap
           >
-            {protocol === Protocols.TSUBASA && (
-              <Alert
-                type="warning"
-                showIcon
-                title={t('pages.inbounds.tsubasa.warning')}
-                description={t('pages.inbounds.tsubasa.limits')}
-              />
-            )}
             <Tabs
               className="inbound-form-tabs"
               activeKey={activeTab}
