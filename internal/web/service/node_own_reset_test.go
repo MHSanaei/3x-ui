@@ -213,9 +213,34 @@ func TestScheduleStampThatCoversAClient(t *testing.T) {
 	}
 }
 
+// pollNode merges a sample the way the traffic job does, which refuses it when the node changed meanwhile.
+func pollNode(t *testing.T, svc *InboundService, nodeID int, snap *runtime.TrafficSnapshot, adopt bool) {
+	t.Helper()
+	var node model.Node
+	if err := database.GetDB().Take(&node, nodeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := (&NodeConfigFence{}).Capture(t.Context(), &node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	move, err := ReadNodeMovePollStamp(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.MergeScheduledNodeTraffic(t.Context(), &node, snap, svc.BeginNodeOnlinePoll(node.Id), time.Now(), move, stamp, adopt, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A calendar plan ends at the panel's midnight. A node in another time zone renews to its own midnight, which
 // can be hours away, and taking that over would spend a prepaid period on those hours.
 func TestCalendarPlanRenewsOnThePanelsCalendar(t *testing.T) {
+	t.Run("the node is polled in between", func(t *testing.T) { testCalendarPlan(t, false) })
+	t.Run("the node was cut off", func(t *testing.T) { testCalendarPlan(t, true) })
+}
+
+func testCalendarPlan(t *testing.T, cutOff bool) {
 	db := initTrafficTestDB(t)
 	useTestRuntimeManager(t).SetLocalRuntimeOverride(&coreReAddProbe{})
 	if err := (&SettingService{}).saveSetting("timeLocation", "UTC"); err != nil {
@@ -243,15 +268,20 @@ func TestCalendarPlanRenewsOnThePanelsCalendar(t *testing.T) {
 		t.Helper()
 		ib := hosted(expiry, count, used)
 		ib.Id = 7
-		if _, err := svc.setRemoteTrafficLocked(node.Id, &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{&ib}}, false, false); err != nil {
+		snap := &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{&ib}}
+		if cutOff {
+			pollNode(t, svc, node.Id, snap, true)
+		} else if _, err := svc.setRemoteTrafficLocked(node.Id, snap, false, false); err != nil {
 			t.Fatal(err)
 		}
 	}
 	report(ended, 0, 900)
 
 	early := ended.Add(210 * time.Minute)
-	report(early, 1, 10)
-	report(early, 1, 30)
+	if !cutOff {
+		report(early, 1, 10)
+		report(early, 1, 30)
+	}
 	maintainPlans(t, svc)
 	report(early, 1, 40)
 

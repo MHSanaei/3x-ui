@@ -2564,11 +2564,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err := settleScheduledInboundResets(tx, resetThere, resetPushed); err != nil {
 		return false, err
 	}
-	if otherDeadline {
-		if err := (&NodeService{}).MarkNodeDirtyTx(tx, nodeID); err != nil {
-			return false, err
-		}
-	}
 	if err := closeNodePeriods(tx, slices.Sorted(maps.Keys(renewals)), nodeID); err != nil {
 		return false, err
 	}
@@ -2599,6 +2594,12 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				UpdateColumn("inbounds_adopted_at", time.Now().Unix()).Error; err != nil {
 				return false, err
 			}
+		}
+	}
+	// Only now: the check above takes a node marked in the meantime for one whose sample is out of date.
+	if otherDeadline {
+		if err := (&NodeService{}).MarkNodeDirtyTx(tx, nodeID); err != nil {
+			return false, err
 		}
 	}
 	if err := tx.Commit().Error; err != nil {
