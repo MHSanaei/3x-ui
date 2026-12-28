@@ -3,6 +3,7 @@ package database
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -47,18 +48,33 @@ func ClearRosterRemovalsTx(tx *gorm.DB, inboundID int, emails []string) error {
 	return nil
 }
 
-// AckRosterRemovalsTx drops the rows a delivered push carried.
+// AckRosterRemovalsTx settles the rows a delivered push carried.
 func AckRosterRemovalsTx(tx *gorm.DB, inboundID int, mark int64) error {
 	if mark <= 0 {
 		return nil
 	}
-	return tx.Where("inbound_id = ? AND id <= ?", inboundID, mark).Delete(&model.NodeRosterRemoval{}).Error
+	return settleRosterRemovals(tx, "inbound_id = ? AND id <= ?", inboundID, mark)
 }
 
-// ConfirmRosterRemovalsTx drops the rows whose email the node no longer lists.
+func settleRosterRemovals(tx *gorm.DB, which string, args ...any) error {
+	if err := tx.Where("email = ''").Where(which, args...).Delete(&model.NodeRosterRemoval{}).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.NodeRosterRemoval{}).Where("settled_at = 0").Where(which, args...).
+		UpdateColumn("settled_at", time.Now().UnixMilli()).Error
+}
+
+// ReopenRosterRemovalsTx asks again for every removal the node had taken before it went back in time.
+func ReopenRosterRemovalsTx(tx *gorm.DB, nodeID int) error {
+	return tx.Model(&model.NodeRosterRemoval{}).Where("settled_at > 0").
+		Where("inbound_id IN (?)", tx.Model(&model.Inbound{}).Select("id").Where("node_id = ?", nodeID)).
+		UpdateColumn("settled_at", 0).Error
+}
+
+// ConfirmRosterRemovalsTx settles the rows whose email the node no longer lists.
 func ConfirmRosterRemovalsTx(tx *gorm.DB, inboundID int, listed map[string]struct{}) error {
 	var rows []model.NodeRosterRemoval
-	if err := tx.Where("inbound_id = ?", inboundID).Find(&rows).Error; err != nil {
+	if err := tx.Where("inbound_id = ? AND settled_at = 0", inboundID).Find(&rows).Error; err != nil {
 		return err
 	}
 	ids := make([]int64, 0, len(rows))
@@ -68,7 +84,7 @@ func ConfirmRosterRemovalsTx(tx *gorm.DB, inboundID int, listed map[string]struc
 		}
 	}
 	for batch := range slices.Chunk(ids, replicaBatchChunk) {
-		if err := tx.Where("id IN ?", batch).Delete(&model.NodeRosterRemoval{}).Error; err != nil {
+		if err := settleRosterRemovals(tx, "id IN ?", batch); err != nil {
 			return err
 		}
 	}
@@ -80,6 +96,10 @@ func ClearInboundRosterRemovalsTx(tx *gorm.DB, inboundID int) error {
 	return tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeRosterRemoval{}).Error
 }
 
-func pruneOrphanedRosterRemovals() error {
-	return db.Exec("DELETE FROM node_roster_removals WHERE inbound_id NOT IN (SELECT id FROM inbounds)").Error
+// rosterRemovalKeptFor is how old a backup may be for a node to be told of the removals it forgot.
+const rosterRemovalKeptFor = 180 * 24 * time.Hour
+
+func pruneRosterRemovals() error {
+	return db.Exec("DELETE FROM node_roster_removals WHERE inbound_id NOT IN (SELECT id FROM inbounds) OR settled_at > 0 AND settled_at < ?",
+		time.Now().Add(-rosterRemovalKeptFor).UnixMilli()).Error
 }

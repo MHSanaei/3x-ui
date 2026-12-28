@@ -316,7 +316,7 @@ func initModels() error {
 	if err := pruneOrphanedClientInbounds(); err != nil {
 		return err
 	}
-	if err := pruneOrphanedRosterRemovals(); err != nil {
+	if err := pruneRosterRemovals(); err != nil {
 		return err
 	}
 	if err := pruneOrphanedHosts(); err != nil {

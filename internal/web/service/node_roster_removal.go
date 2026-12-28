@@ -57,7 +57,7 @@ func scopeRosterTx(tx *gorm.DB, inbounds ...*model.Inbound) error {
 	byInbound := make(map[int][]model.NodeRosterRemoval)
 	for _, batch := range chunkInts(uniqueInts(ids), sqlInChunk) {
 		var rows []model.NodeRosterRemoval
-		if err := tx.Where("inbound_id IN ?", batch).Order("id").Find(&rows).Error; err != nil {
+		if err := tx.Where("inbound_id IN ? AND settled_at = 0", batch).Order("id").Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, row := range rows {
@@ -87,7 +87,7 @@ func scopeRosterTx(tx *gorm.DB, inbounds ...*model.Inbound) error {
 
 func inboundsWithRosterRemovals(tx *gorm.DB, nodeID int) (map[int]struct{}, error) {
 	var ids []int
-	if err := tx.Model(&model.NodeRosterRemoval{}).Distinct("inbound_id").
+	if err := tx.Model(&model.NodeRosterRemoval{}).Distinct("inbound_id").Where("settled_at = 0").
 		Where("inbound_id IN (?)", tx.Model(&model.Inbound{}).Select("id").Where("node_id = ?", nodeID)).
 		Pluck("inbound_id", &ids).Error; err != nil {
 		return nil, err

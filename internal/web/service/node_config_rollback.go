@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -38,6 +39,9 @@ func (s *NodeService) NoteConfigSequence(ctx context.Context, node *model.Node, 
 			return err
 		}
 		if err := reopenNodeInboundDeletesTx(tx, node.Id); err != nil {
+			return err
+		}
+		if err := database.ReopenRosterRemovalsTx(tx, node.Id); err != nil {
 			return err
 		}
 		return s.MarkNodeDirtyTx(tx, node.Id)

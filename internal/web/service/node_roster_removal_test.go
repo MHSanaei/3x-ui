@@ -16,7 +16,7 @@ import (
 func recordedRemovals(t *testing.T, inboundID int) []string {
 	t.Helper()
 	emails := []string{}
-	if err := database.GetDB().Model(&model.NodeRosterRemoval{}).Where("inbound_id = ?", inboundID).
+	if err := database.GetDB().Model(&model.NodeRosterRemoval{}).Where("inbound_id = ? AND settled_at = 0", inboundID).
 		Order("email").Pluck("email", &emails).Error; err != nil {
 		t.Fatalf("recorded removals: %v", err)
 	}
@@ -166,6 +166,26 @@ func detachGone(t *testing.T, ib *model.Inbound) {
 func TestReconcilePushSendsRemovalsAndAcknowledgesThem(t *testing.T) {
 	f, ib := setupRosterMaster(t)
 	detachGone(t, ib)
+
+	reconcileRosterNode(t, ib)
+
+	wantScope(t, lastUpdate(t, f), "gone@x")
+	wantRemovals(t, ib.Id)
+}
+
+// The node of the backup serves the client again, and keeps one it made itself unless the push names it.
+func TestRestoredNodeIsToldOfTheRemovalsItHadTaken(t *testing.T) {
+	f, ib := setupRosterMaster(t)
+	detachGone(t, ib)
+	reconcileRosterNode(t, ib)
+	wantRemovals(t, ib.Id)
+	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", *ib.NodeID).Update("config_sequence", 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&NodeService{}).NoteConfigSequence(t.Context(), reloadNode(t, *ib.NodeID), 50); err != nil {
+		t.Fatal(err)
+	}
+	wantRemovals(t, ib.Id, "gone@x")
 
 	reconcileRosterNode(t, ib)
 
