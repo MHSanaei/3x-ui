@@ -301,6 +301,11 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			pushed, err = rt.ReconcileAlias(pushCtx, runtimeIb, *match.at)
 		}
 		if err != nil {
+			if match.at == nil {
+				if err := s.recordUnansweredAdd(ctx, rt, view.links, ib, err, dbGen); err != nil {
+					fail(ib, "record the attempt to add", err)
+				}
+			}
 			fail(ib, "reconcile", err)
 			continue
 		}
@@ -362,6 +367,25 @@ func (s *InboundService) recordNodeDelivery(ctx context.Context, rt *runtime.Rem
 		return persistInboundLink(ctx, guard)
 	}
 	return persistInboundDeliveredFingerprint(ctx, guard, runtime.InboundWireFingerprint(ib, *ib.NodeID))
+}
+
+// recordUnansweredAdd keeps the tag ib was sent under when the node did not say whether it took ib, so that
+// the copy is found there after another edit. A refusal means there is none.
+func (s *InboundService) recordUnansweredAdd(ctx context.Context, rt *runtime.Remote, links nodeInboundLinks, ib *model.Inbound,
+	failure error, dbGen uint64,
+) error {
+	link := model.NodeInboundLink{InboundId: ib.Id, NodeId: *ib.NodeID, Tag: links.nodeTag(ib)}
+	switch {
+	case errors.Is(failure, runtime.ErrInboundPushUnanswered):
+		link.Tag, link.RemoteTag = ib.Tag, strings.TrimPrefix(ib.Tag, links.prefix)
+	case !runtime.AnsweredByNode(failure):
+		return nil
+	}
+	if links.byInbound[ib.Id].RemoteTag == link.RemoteTag {
+		return nil
+	}
+	guard := deliveredFingerprintGuard{inboundID: ib.Id, nodeID: *ib.NodeID, generation: dbGen, remote: rt, links: links, link: &link}
+	return persistInboundLink(context.WithoutCancel(ctx), guard)
 }
 
 // OnlyNodeReconcileCoolingDown reports whether reconciliation made no new

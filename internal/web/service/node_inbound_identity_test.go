@@ -81,9 +81,9 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		if old := n.rows[id]; old != nil {
 			next.Up, next.Down, next.NodeID, next.OriginNodeGuid = old.Up, old.Down, old.NodeID, old.OriginNodeGuid
 		}
-		n.rows[id] = next
+		n.rows[id], n.nextID = next, max(n.nextID, id+1)
 		if n.lose != nil && n.lose(next) {
-			return nil, fmt.Errorf("lost the answer about %s", next.Tag)
+			panic(http.ErrAbortHandler)
 		}
 		return next, nil
 	}
@@ -112,9 +112,6 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			reply(w, n.rows[id], nil)
 		case "add":
 			row, err := store(r, n.nextID)
-			if err == nil {
-				n.nextID++
-			}
 			reply(w, row, err)
 		case "update":
 			row, err := store(r, id)

@@ -16,6 +16,19 @@ import (
 
 type inboundReconcileAttemptKey struct{}
 
+// ErrInboundPushUnanswered marks a push that was sent and got no answer: the node may have taken it.
+var ErrInboundPushUnanswered = errors.New("no answer from the node")
+
+// AnsweredByNode reports that err is the node's own answer, and not one of a proxy before it or none at all.
+func AnsweredByNode(err error) bool {
+	var refused *remoteAPIError
+	var rejection wirecodec.InboundConfigRejection
+	var tooLarge *InboundConfigTooLargeError
+	var status *remoteHTTPError
+	return errors.As(err, &refused) || errors.As(err, &rejection) || errors.As(err, &tooLarge) ||
+		errors.As(err, &status) && status.code < http.StatusInternalServerError
+}
+
 // ErrInboundReconcileCoolingDown keeps the desired revision dirty without
 // logging the same rejection on ticks that did not make an attempt.
 var ErrInboundReconcileCoolingDown = errors.New("inbound config retry is cooling down")
@@ -92,8 +105,15 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 	if err == nil {
 		return true, nil
 	}
+	unanswered := attempted && !AnsweredByNode(err)
 	if ctxErr := ctx.Err(); ctxErr != nil && (!attempted || !errors.Is(ctxErr, context.DeadlineExceeded)) {
+		if unanswered {
+			return false, fmt.Errorf("%w: %w", ErrInboundPushUnanswered, ctxErr)
+		}
 		return false, ctxErr
+	}
+	if unanswered {
+		err = fmt.Errorf("%w: %w", ErrInboundPushUnanswered, err)
 	}
 	if generation != database.ConnectionGeneration() {
 		return false, context.Canceled

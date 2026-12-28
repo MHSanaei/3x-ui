@@ -510,6 +510,60 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "445:a:700 444:b:5 443:private:3",
 		},
 		{
+			name: "it moves to another port after the answer to its creation was lost", rows: []model.Inbound{a},
+			steps: func(n *syncedNode) {
+				n.remote.lose = func(ib *model.Inbound) bool { return ib.Remark == "new" }
+				n.add("new", 445, heldUUID)
+				n.sync()
+				n.remote.lose = nil
+				n.movePort("new", 446)
+			},
+			wantNode: "1:in-443-tcp:443:a:700 2:in-446-tcp:446:new:0", wantPanel: "443:a:700 446:new:0",
+		},
+		{
+			name: "one with a tag of its own moves to another port after that", rows: []model.Inbound{a},
+			steps: func(n *syncedNode) {
+				n.remote.lose = func(ib *model.Inbound) bool { return ib.Remark == "new" }
+				fresh := identityInbound("edge", 445, "new", heldUUID, 0)
+				fresh.NodeID, fresh.UserId = &n.node.Id, 1
+				if _, _, err := n.svc.AddInbound(&fresh); err != nil {
+					n.t.Fatal(err)
+				}
+				n.sync()
+				n.remote.lose = nil
+				n.edit("new", func(ib *model.Inbound) { ib.Port = 446 })
+			},
+			wantNode: "1:in-443-tcp:443:a:700 2:edge:446:new:0", wantPanel: "443:a:700 446:new:0",
+		},
+		{
+			name: "it is deleted after the answer to its creation was lost", rows: []model.Inbound{a},
+			steps: func(n *syncedNode) {
+				n.remote.lose = func(ib *model.Inbound) bool { return ib.Remark == "new" }
+				n.add("new", 445, heldUUID)
+				n.sync()
+				n.remote.lose = nil
+				n.remove("new")
+			},
+			wantNode: "1:in-443-tcp:443:a:700", wantPanel: "443:a:700",
+		},
+		{
+			name: "it moves to another port after the node refused it and took its place for the same client", rows: []model.Inbound{a},
+			steps: func(n *syncedNode) {
+				n.remote.refuse = func(*model.Inbound) bool { panic(http.ErrAbortHandler) }
+				n.add("new", 445, heldUUID)
+				n.sync()
+				n.remote.refuse = func(ib *model.Inbound) bool { return ib.Port == 445 }
+				n.sync()
+				n.remote.mu.Lock()
+				private := identityInbound("in-445-tcp", 445, "private", heldUUID, 3)
+				private.Id = n.remote.nextID
+				n.remote.rows[private.Id], n.remote.nextID = &private, private.Id+1
+				n.remote.mu.Unlock()
+				n.movePort("new", 446)
+			},
+			wantNode: "1:in-443-tcp:443:a:700 2:in-445-tcp:445:private:3 3:in-446-tcp:446:new:0", wantPanel: "443:a:700 446:new:0 445:private:3",
+		},
+		{
 			name: "switched off right after the node moved it", rows: []model.Inbound{a, b},
 			steps:    func(n *syncedNode) { nodeMovesOnly(n); disable(n) },
 			wantNode: "1:in-443-tcp:443:a:700:off 2:in-444-tcp:444:b:5", wantPanel: "443:a:700 444:b:5",

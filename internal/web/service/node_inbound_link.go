@@ -182,8 +182,11 @@ func saveNodeInboundLinks(tx *gorm.DB, nodeID int, known nodeInboundLinks, repor
 	var changed []model.NodeInboundLink
 	var ids []int
 	for _, link := range reported {
-		if link.RemoteId > 0 && known.byInbound[link.InboundId] != link {
-			changed = append(changed, link)
+		if known.byInbound[link.InboundId] == link {
+			continue
+		}
+		changed = append(changed, link)
+		if link.RemoteId > 0 {
 			ids = append(ids, link.RemoteId)
 		}
 	}

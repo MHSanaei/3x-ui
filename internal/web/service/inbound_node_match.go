@@ -76,10 +76,16 @@ func (v *nodeInboundView) recognises(ctx context.Context, ib *model.Inbound, hel
 	return v.shares(ctx, ib, held)
 }
 
+// shares compares the config itself. An inbound the node never confirmed can serve the same clients as one of
+// the node's own, so it also has to be where it was sent, or where it is to be.
 func (v *nodeInboundView) shares(ctx context.Context, ib *model.Inbound, held *runtime.RemoteInboundOption) (bool, error) {
 	copied, err := v.content(ctx, held.Id)
-	if err != nil || copied == nil || !ib.KnownToNode() && listenerOf(ib) != listenerOf(copied) {
+	if err != nil || copied == nil {
 		return false, err
+	}
+	sentAs := v.links.byInbound[ib.Id].RemoteTag
+	if !ib.KnownToNode() && listenerOf(ib) != listenerOf(copied) && (sentAs == "" || sentAs != held.Tag) {
+		return false, nil
 	}
 	if sharesInboundIdentity(ib, copied) {
 		return true, nil
