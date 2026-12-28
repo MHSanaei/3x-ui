@@ -205,7 +205,7 @@ func (r *Remote) ResolveInboundMoveSource(ctx context.Context, inbound *model.In
 	}
 	id, _ := r.InboundID(inbound)
 	at := slices.IndexFunc(options, func(option RemoteInboundOption) bool {
-		return option.Id == id && (option.Tag == inbound.Tag || option.Tag == stripNodeInboundTagPrefix(r.node.Id, inbound.Tag))
+		return option.Id == id && (option.Tag == inbound.Tag || option.Tag == r.node.TagThere(inbound.Tag))
 	})
 	if at < 0 || options[at].Protocol != inbound.Protocol || options[at].Port != inbound.Port || options[at].Listen != inbound.Listen {
 		return RemoteInboundOption{}, ErrInboundMovePeerConflict

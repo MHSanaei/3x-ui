@@ -1491,7 +1491,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 
-	prefix := nodeTagPrefix(&nodeID)
+	prefix := model.NodeTagPrefix(nodeID)
 	links := nodeInboundLinks{node: model.Node{Id: nodeID, Guid: nodeRow.Guid}, prefix: prefix, ownKey: selfKey}
 	var owedDeletes []model.NodePendingInboundDelete
 	if !skipStructure {

@@ -200,7 +200,7 @@ func InboundListFromProto(pb *nodepb.InboundList) []*model.Inbound {
 func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.InboundConfigPushRequest {
 	tag := ib.Tag
 	if remoteNodeID > 0 {
-		tag = stripNodeInboundTagPrefix(remoteNodeID, tag)
+		tag = strings.TrimPrefix(tag, model.NodeTagPrefix(remoteNodeID))
 	}
 	shareAddrStrategy := strings.TrimSpace(ib.ShareAddrStrategy)
 	switch shareAddrStrategy {

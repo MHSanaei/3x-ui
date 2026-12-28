@@ -111,7 +111,7 @@ func readNodeMoveFences(db *gorm.DB, nodeID int) (nodeMoveFences, error) {
 		tags:      make(map[string]struct{}, len(rows)*2),
 		listeners: make(map[nodeMoveListener]struct{}, len(rows)),
 	}
-	prefix := nodeTagPrefix(&nodeID)
+	prefix := model.NodeTagPrefix(nodeID)
 	for _, row := range rows {
 		if row.JobTag == "" && row.CurrentTag == "" {
 			return nodeMoveFences{}, inboundmove.ErrIdentityMismatch

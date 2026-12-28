@@ -336,25 +336,6 @@ func TestWireInboundDefaultsShareAddressStrategy(t *testing.T) {
 	}
 }
 
-func TestStripNodeInboundTagPrefix(t *testing.T) {
-	cases := []struct {
-		nodeID int
-		tag    string
-		want   string
-	}{
-		{2, "n2-in-443-tcp", "in-443-tcp"},
-		{2, "in-443-tcp", "in-443-tcp"},
-		{2, "my-custom", "my-custom"},
-		{2, "n3-in-443-tcp", "n3-in-443-tcp"},
-		{0, "n2-in-443-tcp", "n2-in-443-tcp"},
-	}
-	for _, c := range cases {
-		if got := stripNodeInboundTagPrefix(c.nodeID, c.tag); got != c.want {
-			t.Fatalf("stripNodeInboundTagPrefix(%d, %q) = %q, want %q", c.nodeID, c.tag, got, c.want)
-		}
-	}
-}
-
 func TestWireInboundStripsNodeTagOnPush(t *testing.T) {
 	values := wireInbound(&model.Inbound{Tag: "n2-in-443-tcp"}, 2)
 	if got := values.Get("tag"); got != "in-443-tcp" {

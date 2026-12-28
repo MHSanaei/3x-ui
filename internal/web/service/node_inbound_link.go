@@ -31,7 +31,7 @@ func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
 	links := nodeInboundLinks{
 		db:        db,
 		node:      model.Node{Id: nodeID},
-		prefix:    nodeTagPrefix(&nodeID),
+		prefix:    model.NodeTagPrefix(nodeID),
 		byInbound: make(map[int]model.NodeInboundLink, len(rows)),
 		byRemote:  make(map[int]model.NodeInboundLink, len(rows)),
 	}
@@ -271,7 +271,7 @@ func (l nodeInboundLinks) misnames(c, reported *model.Inbound, reportedTags map[
 // followNodeRename gives a panel inbound the tag its node now uses, keeping the n<id>- form it had.
 // A taken tag leaves the row as it is: the listener still pairs the two.
 func followNodeRename(tx *gorm.DB, nodeID int, c *model.Inbound, reportedTag string) (oldTag string, err error) {
-	prefix := nodeTagPrefix(&nodeID)
+	prefix := model.NodeTagPrefix(nodeID)
 	tag := reportedTag
 	if strings.HasPrefix(c.Tag, prefix) || strings.HasPrefix(tag, prefix) {
 		tag = prefix + tag

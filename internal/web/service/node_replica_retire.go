@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -170,79 +169,4 @@ func checkManagedReplicaEligibility(tx *gorm.DB, s *ClientService, record *model
 		return runtime.ReplicaConflictHasMemberships
 	}
 	return nil
-}
-
-// VerifyNodeReplicaRetirement verifies that the retired replica is absent from
-// storage, downstream queues, legacy memberships, and the running Xray core.
-func (s *XrayService) VerifyNodeReplicaRetirement(ctx context.Context, email string) (bool, error) {
-	mgr := runtime.GetManager()
-	if mgr == nil {
-		return false, nil
-	}
-	verifier, ok := mgr.Local().(interface {
-		VerifyClientAbsent(context.Context, string) (bool, error)
-		ClientCredentialEpoch() [5]uint64
-	})
-	if !ok {
-		return false, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	db := database.GetDB().WithContext(ctx)
-	process := currentXrayProcess()
-	if process == nil || pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() {
-		return false, nil
-	}
-	appliedConfig := process.GetConfig()
-	credentialEpoch := verifier.ClientCredentialEpoch()
-	for _, epoch := range credentialEpoch {
-		if epoch%2 != 0 {
-			return false, nil
-		}
-	}
-	absent, err := verifier.VerifyClientAbsent(ctx, email)
-	if err != nil {
-		return false, err
-	}
-	if err := readNodeSnapshot(db, func(tx *gorm.DB) error {
-		var blocked string
-		if err := tx.Raw(
-			"SELECT CASE "+
-				"WHEN EXISTS(SELECT 1 FROM clients WHERE email = ?) THEN 'desired_record_present' "+
-				"WHEN EXISTS(SELECT 1 FROM node_pending_client_deletes WHERE email = ?) THEN 'child_delete_pending' "+
-				"WHEN EXISTS(SELECT 1 FROM node_pending_replica_retirements WHERE email = ? AND recovery_state IN ('', ?)) THEN 'child_delete_pending' "+
-				"WHEN EXISTS(SELECT 1 FROM node_pending_replica_retirements WHERE email = ? AND recovery_state NOT IN ('', ?)) THEN 'child_replica_conflict' "+
-				"ELSE '' END",
-			email, email, email, replicaRetireStateUnsupported, email, replicaRetireStateUnsupported,
-		).Scan(&blocked).Error; err != nil {
-			return err
-		}
-		if blocked == string(runtime.ReplicaConflictChildConflict) {
-			return runtime.ReplicaConflictChildConflict
-		}
-		if blocked != "" {
-			return runtime.DeletePendingReason(blocked)
-		}
-		legacyMemberships, err := (&ClientService{}).findInboundIdsByClientEmail(tx, email)
-		if err != nil {
-			return err
-		}
-		if len(legacyMemberships) != 0 {
-			return runtime.ReplicaConflictHasMemberships
-		}
-		return nil
-	}); err != nil {
-		return false, err
-	}
-	if !absent {
-		s.SetToNeedReconcile()
-		return false, runtime.DeleteRuntimeRemnant
-	}
-	if !lock.TryLock() {
-		return false, nil
-	}
-	defer lock.Unlock()
-	return process == currentXrayProcess() && appliedConfig == process.GetConfig() &&
-		pendingXrayRestart.Load() == nil && !isNeedXrayReconcile.Load() &&
-		credentialEpoch == verifier.ClientCredentialEpoch(), ctx.Err()
 }

@@ -727,7 +727,7 @@ func (s nodeSelection) has(tag string) bool {
 // can be there in its other form: older builds pushed n<id>-x and selected by either.
 func (s nodeSelection) picks(n *model.Node, origins map[string]string) map[string]struct{} {
 	picked := make(map[string]struct{})
-	prefix := nodeTagPrefix(&n.Id)
+	prefix := model.NodeTagPrefix(n.Id)
 	for tag, origin := range origins {
 		if s.has(tag) {
 			picked[tag] = struct{}{}

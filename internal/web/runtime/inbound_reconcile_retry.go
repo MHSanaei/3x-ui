@@ -83,7 +83,7 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 	if sent != ib {
 		sentFp = wireFingerprint(wireInbound(sent, r.node.Id))
 	}
-	keepsTag := held == nil || alias || stripNodeInboundTagPrefix(r.node.Id, held.Tag) == stripNodeInboundTagPrefix(r.node.Id, sent.Tag)
+	keepsTag := held == nil || alias || r.node.TagThere(held.Tag) == r.node.TagThere(sent.Tag)
 	if keepsTag && existsOnNode && pushed && previous.fingerprint == sentFp && previous.inboundID == ib.Id {
 		return false, nil
 	}

@@ -884,22 +884,6 @@ func recordedRemoteID(ctx context.Context, ib *model.Inbound) (int, error) {
 	return link.RemoteId, err
 }
 
-// nodeInboundTagPrefix is the central-panel alias for an inbound on nodeID.
-// Kept in sync with service.nodeTagPrefix (port_conflict.go); duplicated here
-// so runtime does not import service.
-func nodeInboundTagPrefix(nodeID int) string {
-	return fmt.Sprintf("n%d-", nodeID)
-}
-
-// stripNodeInboundTagPrefix removes the central-only n<id>- prefix before
-// pushing an inbound to the node so Xray keeps its original tag and routing.
-func stripNodeInboundTagPrefix(nodeID int, tag string) string {
-	if stripped, ok := strings.CutPrefix(tag, nodeInboundTagPrefix(nodeID)); ok {
-		return stripped
-	}
-	return tag
-}
-
 func (r *Remote) ListInboundOptions(ctx context.Context) ([]RemoteInboundOption, error) {
 	list, err := r.loadInboundCatalog(ctx, nil)
 	return slices.Clone(list), err
@@ -1076,7 +1060,7 @@ func (r *Remote) RecordAdoptedInbound(ib *model.Inbound) {
 // ForgetPushedInbound drops the volatile reconcile-skip fingerprint so the next
 // reconcile re-sends the inbound; durable delivery baselines stay intact in DB.
 func (r *Remote) ForgetPushedInbound(tag string) {
-	prefix := nodeInboundTagPrefix(r.node.Id)
+	prefix := model.NodeTagPrefix(r.node.Id)
 	bare := strings.TrimPrefix(tag, prefix)
 	r.mu.Lock()
 	delete(r.pushedFP, bare)
@@ -1091,7 +1075,7 @@ func (r *Remote) ForgetInbound(tag string) {
 }
 
 func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
-	prefix := nodeInboundTagPrefix(r.node.Id)
+	prefix := model.NodeTagPrefix(r.node.Id)
 	bare := strings.TrimPrefix(tag, prefix)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1978,7 +1962,7 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	v.Set("streamSettings", compactConfigJSON(sanitizeStreamSettingsForRemote(ib.StreamSettings)))
 	tag := ib.Tag
 	if remoteNodeID > 0 {
-		tag = stripNodeInboundTagPrefix(remoteNodeID, tag)
+		tag = strings.TrimPrefix(tag, model.NodeTagPrefix(remoteNodeID))
 	}
 	v.Set("tag", tag)
 	v.Set("sniffing", compactConfigJSON(ib.Sniffing))
