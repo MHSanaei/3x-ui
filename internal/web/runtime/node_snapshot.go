@@ -250,7 +250,7 @@ func (r *Remote) learnCaps(ctx context.Context) error {
 	if known() {
 		return nil
 	}
-	if _, err := r.do(ctx, http.MethodGet, "panel/api/server/status", nil); err != nil && !known() && !nodeEndpointUnsupported(err) {
+	if _, err := r.do(ctx, http.MethodGet, "panel/api/server/status", nil); err != nil && !known() && !NodeEndpointUnsupported(err) {
 		return err
 	}
 	return nil
@@ -388,7 +388,7 @@ func (r *Remote) fetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 			return nil, fmt.Errorf("split snapshot exceeded transfer cap (next retry %s): %w",
 				nextRetry.UTC().Format(time.RFC3339), err)
 		}
-		if wasSplit || !nodeEndpointUnsupported(err) {
+		if wasSplit || !NodeEndpointUnsupported(err) {
 			return nil, err
 		}
 		r.snapshotUnsupportedUntil = r.now().Add(5 * time.Minute)

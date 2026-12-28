@@ -1814,7 +1814,8 @@ func (r *Remote) FetchHostGroups(ctx context.Context) ([]*entity.HostGroup, erro
 	return groups, nil
 }
 
-func nodeEndpointUnsupported(err error) bool {
+// NodeEndpointUnsupported reports the answer of a node that is too old to have the route.
+func NodeEndpointUnsupported(err error) bool {
 	var status *remoteHTTPError
 	return errors.As(err, &status) &&
 		(status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
@@ -1870,7 +1871,7 @@ func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapsh
 			_ = decodeCappedValues(envTree.Obj, &snap.OnlineTree, maxNodeMapValues)
 		}
 	}
-	if nodeEndpointUnsupported(err) {
+	if NodeEndpointUnsupported(err) {
 		envOnlines, err := r.do(ctx, http.MethodPost, "panel/api/clients/onlines", nil)
 		if err != nil {
 			logger.Warning("remote", r.node.Name, "onlines fetch failed:", err)
@@ -1896,7 +1897,7 @@ func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapsh
 
 	envActiveInbounds, err := r.do(ctx, http.MethodPost, "panel/api/clients/activeInbounds", nil)
 	if err != nil {
-		snap.LegacyInboundActivity = nodeEndpointUnsupported(err)
+		snap.LegacyInboundActivity = NodeEndpointUnsupported(err)
 		logger.Debugf("remote %s active inbounds fetch failed: %v", r.node.Name, err)
 	} else if envActiveInbounds.pb != nil {
 		if m := envActiveInbounds.pb.GetStringListMap(); m != nil {

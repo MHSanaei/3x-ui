@@ -124,8 +124,11 @@ func (s *NodeService) nodeConflict(ctx context.Context, n *model.Node, patch Hea
 		egress = mgr
 	}
 	below, err := runtime.NewRemote(n, egress).GetDescendants(ctx)
-	if err != nil {
+	if runtime.NodeEndpointUnsupported(err) {
 		return nil
+	}
+	if err != nil {
+		return &NodeConflictError{fmt.Sprintf("could not read which nodes that panel has, so whether its clients would be counted twice is not known; try again: %v", err)}
 	}
 	conflict, err := nodeLinkConflict(n, model.ServerRef{Guid: patch.Guid, Instance: patch.instance}, below)
 	if err != nil {

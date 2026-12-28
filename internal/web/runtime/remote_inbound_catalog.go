@@ -103,8 +103,7 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundO
 		}
 	}()
 	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/catalog", nil)
-	var status *remoteHTTPError
-	legacy := errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
+	legacy := NodeEndpointUnsupported(err)
 	if legacy {
 		env, err = r.do(ctx, http.MethodGet, "panel/api/inbounds/list", nil)
 	}

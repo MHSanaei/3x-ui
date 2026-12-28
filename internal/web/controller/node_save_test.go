@@ -28,7 +28,11 @@ import (
 // panelStub answers a node probe as the panel process instance with panelGuid guid.
 func panelStub(t *testing.T, instance, guid string, probes *atomic.Int32) (host string, port int) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/server/descendants") {
+			http.NotFound(w, r)
+			return
+		}
 		if probes != nil {
 			probes.Add(1)
 		}
@@ -238,6 +242,35 @@ func TestAddNodeRefusesAServerReachedOnASecondWay(t *testing.T) {
 		if ok != (tc.refusal == "") || !strings.Contains(msg, tc.refusal) {
 			t.Errorf("%s: accepted=%t %q, want refusal %q", tc.name, ok, msg, tc.refusal)
 		}
+	}
+}
+
+// A panel whose list of nodes could not be read passed for one that has none, a ring included.
+func TestAddNodeRefusesAPanelThatDoesNotSayWhatIsBelowIt(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	host, port := panelStub(t, "unread-1", "unread-guid", nil)
+	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
+	proxy, answer := httputil.NewSingleHostReverseProxy(target), http.StatusInternalServerError
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/server/descendants") && answer != http.StatusNotFound {
+			w.WriteHeader(answer)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	node := map[string]any{"name": "node", "address": "127.0.0.1", "port": srv.Listener.Addr().(*net.TCPAddr).Port}
+	if ok, msg := postNode(t, engine, "/add", node); ok || !strings.Contains(msg, "could not read which nodes that panel has") {
+		t.Fatalf("a panel that fails to list its nodes: accepted=%t %q", ok, msg)
+	}
+	answer = http.StatusNotFound
+	if ok, msg := postNode(t, engine, "/add", node); !ok {
+		t.Fatalf("a panel too old to list them: %s", msg)
+	}
+	answer = http.StatusInternalServerError
+	node["apiToken"] = "rotated"
+	if ok, msg := postNode(t, engine, "/update/1", node); !ok {
+		t.Fatalf("a new token for a node that is running: %s", msg)
 	}
 }
 

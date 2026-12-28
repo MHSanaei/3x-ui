@@ -118,8 +118,7 @@ func (r *Remote) IdentifyInboundMovePeer(ctx context.Context) (InboundMovePeerId
 	}
 	env, err := r.doRequest(ctx, http.MethodGet, InboundMovePeerPath+"/identity", nil, true)
 	if err != nil {
-		var status *remoteHTTPError
-		if errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed) {
+		if NodeEndpointUnsupported(err) {
 			return peer, ErrInboundMovePeerUnsupported
 		}
 		return peer, err
