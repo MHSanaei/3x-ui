@@ -518,7 +518,7 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	switch b := body.(type) {
 	case nil:
 	case proto.Message:
-		buf, perr := proto.Marshal(b)
+		buf, perr := wirecodec.MarshalProtobuf(b)
 		if perr != nil {
 			return nil, fmt.Errorf("marshal protobuf body: %w", perr)
 		}
