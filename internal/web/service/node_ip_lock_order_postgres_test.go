@@ -568,7 +568,7 @@ func testFlatIPReporterLifecycleCommit(t *testing.T, change string) {
 			replacement.Port++
 			mutationDone <- nodes.Update(node.Id, &replacement)
 		case "guid":
-			mutationDone <- nodes.UpdateHeartbeat(node.Id, HeartbeatPatch{Guid: "new-guid", Status: "online", LastHeartbeat: now})
+			mutationDone <- nodes.UpdateHeartbeat(node.Id, HeartbeatPatch{Guid: "new-guid", Status: "online", ProbedAt: now})
 		}
 	}()
 	var mutationExited bool

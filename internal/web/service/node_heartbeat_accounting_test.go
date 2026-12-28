@@ -94,7 +94,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		canceled, cancel := context.WithCancel(t.Context())
 		cancel()
 		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(canceled, sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(), UptimeSecs: 450,
+			Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(), UptimeSecs: 450,
 		})
 		if !errors.Is(err, context.Canceled) || updated {
 			t.Fatalf("canceled heartbeat: updated=%t err=%v", updated, err)
@@ -104,7 +104,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		poll := process.BeginNodeOnlinePoll(sampled.Id)
 		poll.Publish(process, map[string][]string{sampled.Guid: {scheduledSharedEmail}}, nil, sampled.Guid, 1, time.Now(), "")
 		updated, err = (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(), LatencyMs: 17, UptimeSecs: 450,
+			Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(), LatencyMs: 17, UptimeSecs: 450,
 		})
 		if err != nil || !updated {
 			t.Fatalf("normal heartbeat failed: updated=%t err=%v", updated, err)
@@ -115,7 +115,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 
 		// Uptime regression invalidates online polls.
 		updated, err = (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(), LatencyMs: 18, UptimeSecs: 5,
+			Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(), LatencyMs: 18, UptimeSecs: 5,
 		})
 		if err != nil || !updated {
 			t.Fatalf("restart heartbeat failed: updated=%t err=%v", updated, err)
@@ -129,7 +129,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatal(err)
 		}
 		updated, err = (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "offline", LastError: "stale", LastHeartbeat: time.Now().Unix(),
+			Status: "offline", LastError: "stale", ProbedAt: time.Now().Unix(),
 		})
 		if err != nil || updated {
 			t.Fatalf("disabled node accepted stale heartbeat: updated=%t err=%v", updated, err)
@@ -164,7 +164,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		process := useOnlineTestProcess(t)
 		baseTS := time.Now().Unix()
 		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
-			"last_heartbeat": baseTS + 10, "uptime_secs": uint64(500), "scheme": "http",
+			"last_heartbeat": baseTS + 10, "last_probe_at": baseTS + 10, "uptime_secs": uint64(500), "scheme": "http",
 			"address": "127.0.0.1", "port": 2053, "base_path": "/", "api_token": "token", "allow_private_address": true,
 		}).Error; err != nil {
 			t.Fatal(err)
@@ -178,7 +178,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 
 		// Delayed older probes (scheduled and manual) are rejected atomically without side effects.
 		for _, manual := range []bool{false, true} {
-			patch := HeartbeatPatch{Status: "offline", Guid: "old-guid", LastHeartbeat: baseTS + 5, UptimeSecs: 2}
+			patch := HeartbeatPatch{Status: "offline", Guid: "old-guid", ProbedAt: baseTS + 5, UptimeSecs: 2}
 			var updated bool
 			if manual {
 				updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), sampled, patch)
@@ -195,7 +195,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 
 		// Newer observation with lower uptime is a real reboot and invalidates online polls.
 		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 15, UptimeSecs: 3,
+			Status: "online", Guid: sampled.Guid, ProbedAt: baseTS + 15, UptimeSecs: 3,
 		})
 		if err != nil || !updated {
 			t.Fatalf("reboot probe rejected: updated=%t err=%v", updated, err)
@@ -213,7 +213,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatal(err)
 		}
 		updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), disabled, HeartbeatPatch{
-			Status: "online", Guid: disabled.Guid, LastHeartbeat: baseTS + 20, UptimeSecs: 8,
+			Status: "online", Guid: disabled.Guid, ProbedAt: baseTS + 20, UptimeSecs: 8,
 		})
 		if err != nil || !updated {
 			t.Fatalf("disabled manual probe failed: updated=%t err=%v", updated, err)
@@ -222,7 +222,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatal(err)
 		}
 		updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), disabled, HeartbeatPatch{
-			Status: "offline", LastHeartbeat: baseTS + 25,
+			Status: "offline", ProbedAt: baseTS + 25,
 		})
 		if err != nil || updated {
 			t.Fatalf("edited disabled node accepted stale manual probe: updated=%t err=%v", updated, err)
@@ -234,7 +234,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		process := useOnlineTestProcess(t)
 		baseTS := time.Now().Unix()
 		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
-			"last_heartbeat": baseTS, "uptime_secs": uint64(100), "scheme": "http",
+			"last_heartbeat": baseTS, "last_probe_at": baseTS, "uptime_secs": uint64(100), "scheme": "http",
 			"address": "127.0.0.1", "port": 2053, "base_path": "/", "api_token": "token", "allow_private_address": true,
 		}).Error; err != nil {
 			t.Fatal(err)
@@ -298,7 +298,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		go func() {
 			defer close(bExited)
 			u, e := (&NodeService{}).UpdateHeartbeatForEnrollment(context.WithValue(t.Context(), pauseKey{}, true), sampled, HeartbeatPatch{
-				Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 10, UptimeSecs: 150,
+				Status: "online", Guid: sampled.Guid, ProbedAt: baseTS + 10, UptimeSecs: 150,
 			})
 			bDone <- res{u, e}
 		}()
@@ -308,7 +308,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatal("probe B did not reach the update hook")
 		}
 		updatedA, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 5, UptimeSecs: 200,
+			Status: "online", Guid: sampled.Guid, ProbedAt: baseTS + 5, UptimeSecs: 200,
 		})
 		if err != nil || !updatedA {
 			t.Fatalf("earlier probe A failed: updated=%t err=%v", updatedA, err)
@@ -357,7 +357,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		go func() {
 			defer close(exited)
 			u, e := (&NodeService{}).UpdateHeartbeatForEnrollment(context.WithValue(t.Context(), pauseKey{}, true), sampled, HeartbeatPatch{
-				Status: "offline", Guid: "stale-guid", LastHeartbeat: baseTS + 12, UptimeSecs: 5,
+				Status: "offline", Guid: "stale-guid", ProbedAt: baseTS + 12, UptimeSecs: 5,
 			})
 			staleDone <- res{u, e}
 		}()
@@ -370,7 +370,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatal("stale probe did not read its predecessor")
 		}
 		updatedNewer, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 20, UptimeSecs: 250,
+			Status: "online", Guid: sampled.Guid, ProbedAt: baseTS + 20, UptimeSecs: 250,
 		})
 		if err != nil || !updatedNewer {
 			t.Fatalf("newer probe failed: updated=%t err=%v", updatedNewer, err)
@@ -399,7 +399,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 
 		// Case 3: equal-second observation with lower uptime succeeds and detects reboot against exact predecessor.
 		updatedEq, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 20, UptimeSecs: 10,
+			Status: "online", Guid: sampled.Guid, ProbedAt: baseTS + 20, UptimeSecs: 10,
 		})
 		if err != nil || !updatedEq {
 			t.Fatalf("equal-second reboot failed: updated=%t err=%v", updatedEq, err)
@@ -421,7 +421,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		if err := setInboundDeliveredFingerprintTx(db, otherInbound.Id, other.Id, baseline); err != nil {
 			t.Fatal(err)
 		}
-		swap := HeartbeatPatch{Status: "online", Guid: "replacement-guid", LastHeartbeat: baseTS + 21, UptimeSecs: 20}
+		swap := HeartbeatPatch{Status: "online", Guid: "replacement-guid", ProbedAt: baseTS + 21, UptimeSecs: 20}
 		clearErr := errors.New("injected baseline clear failure")
 		const clearHook = "test:heartbeat_baseline_clear_failure"
 		if err := db.Callback().Raw().Before("gorm:raw").Register(clearHook, func(tx *gorm.DB) {
@@ -482,7 +482,7 @@ func TestHeldBackReportSurvivesStatusHeartbeatAndClearsOnRecovery(t *testing.T) 
 	heartbeat := func(ts int64, state, xrayErr string) {
 		t.Helper()
 		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: ts, XrayState: state, XrayError: xrayErr,
+			Status: "online", Guid: sampled.Guid, ProbedAt: ts, XrayState: state, XrayError: xrayErr,
 		})
 		if err != nil || !updated {
 			t.Fatalf("heartbeat at %d: updated=%t err=%v", ts, updated, err)

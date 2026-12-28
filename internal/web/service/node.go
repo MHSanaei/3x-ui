@@ -40,11 +40,12 @@ import (
 )
 
 type HeartbeatPatch struct {
-	Online             *xray.NodeOnlineReport
-	OnlineReportBytes  int
-	SupportsOnline     bool
-	Status             string
-	LastHeartbeat      int64
+	Online            *xray.NodeOnlineReport
+	OnlineReportBytes int
+	SupportsOnline    bool
+	Status            string
+	// ProbedAt is when the probe began (unix seconds), and orders the results.
+	ProbedAt           int64
 	LatencyMs          int
 	XrayVersion        string
 	PanelVersion       string
@@ -1347,7 +1348,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		"unavailable_metrics": string(unavailable),
 		"telemetry":           string(telemetry),
 		"status":              p.Status,
-		"last_heartbeat":      p.LastHeartbeat,
+		"last_probe_at":       p.ProbedAt,
 		"latency_ms":          p.LatencyMs,
 		"xray_version":        p.XrayVersion,
 		"panel_version":       p.PanelVersion,
@@ -1359,6 +1360,9 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		"last_error":          p.LastError,
 		"xray_state":          p.XrayState,
 		"xray_error":          p.XrayError,
+	}
+	if p.Status == "online" {
+		updates["last_heartbeat"] = p.ProbedAt
 	}
 	// Only learn the GUID; never clear a known one if an old build reports none.
 	if p.Guid != "" {
@@ -1384,8 +1388,8 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 				matches = runtime.SameNodeEnrollment(sampled, &old)
 			}
 			// No probe lasts this long: a stamp further ahead means the clock was set back, not that a newer one won.
-			clockSetBack := old.LastHeartbeat > time.Now().Add(heartbeatClockSlack).Unix()
-			outdated := p.LastHeartbeat > 0 && p.LastHeartbeat < old.LastHeartbeat && !clockSetBack
+			clockSetBack := old.LastProbeAt > time.Now().Add(heartbeatClockSlack).Unix()
+			outdated := p.ProbedAt > 0 && p.ProbedAt < old.LastProbeAt && !clockSetBack
 			if !matches || outdated {
 				return false, nil
 			}
@@ -1395,8 +1399,8 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 				var rows int64
 				err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
 					q := nodeBindingWhere(tx, old, storedToken).Where(
-						"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
-						old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
+						"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
+						old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
 					)
 					if requireEnabled {
 						q = q.Where("enable = ?", true)
@@ -1421,8 +1425,8 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 				continue
 			}
 			q := nodeBindingWhere(db, old, storedToken).Where(
-				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
-				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
+				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
+				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
 			)
 			if requireEnabled {
 				q = q.Where("enable = ?", true)
@@ -1441,7 +1445,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		}
 	} else {
 		if p.Guid != "" || p.Status == "online" {
-			if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_heartbeat").First(&old, id).Error; err != nil {
+			if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_probe_at").First(&old, id).Error; err != nil {
 				return false, err
 			}
 		}
@@ -1499,7 +1503,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		}
 	}
 	if p.Status == "online" {
-		now := time.Unix(p.LastHeartbeat, 0)
+		now := time.Unix(p.ProbedAt, 0)
 		if !slices.Contains(p.UnavailableMetrics, "cpu") && (p.Telemetry == nil || p.Telemetry.CpuPct != nil) {
 			nodeMetrics.append(nodeMetricKey(id, "cpu"), now, p.CpuPct)
 		}
@@ -1695,7 +1699,7 @@ func (s *NodeService) probeWithEgress(ctx context.Context, n *model.Node, online
 		if mgr := runtime.GetManager(); mgr != nil {
 			var err error
 			if proxyURL, err = mgr.NodeEgressProxyURL(n.Id, n.OutboundTag); err != nil {
-				return HeartbeatPatch{LastHeartbeat: time.Now().Unix(), LastError: err.Error()}, err
+				return HeartbeatPatch{ProbedAt: time.Now().Unix(), LastError: err.Error()}, err
 			}
 		}
 	}
@@ -1720,14 +1724,14 @@ func (s *NodeService) ProbeCandidate(ctx context.Context, n *model.Node) (Heartb
 				err = nil
 			}
 			if err != nil {
-				patch = HeartbeatPatch{LastHeartbeat: patch.LastHeartbeat, LatencyMs: patch.LatencyMs, LastError: err.Error()}
+				patch = HeartbeatPatch{ProbedAt: patch.ProbedAt, LatencyMs: patch.LatencyMs, LastError: err.Error()}
 			}
 		}
 	}
 	if n.OutboundTag == "" {
 		check("")
 	} else if refused := s.withOutboundBridge(n.Id, n.OutboundTag, check); refused != nil {
-		return HeartbeatPatch{LastHeartbeat: time.Now().Unix(), LastError: refused.Error()}, refused
+		return HeartbeatPatch{ProbedAt: time.Now().Unix(), LastError: refused.Error()}, refused
 	}
 	return patch, err
 }
@@ -1871,7 +1875,7 @@ const maxProbeBodyBytes = 1 << 20 // 1 MiB
 const maxPanelGuidLen = 64
 
 func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
-	patch := HeartbeatPatch{LastHeartbeat: time.Now().Unix()}
+	patch := HeartbeatPatch{ProbedAt: time.Now().Unix()}
 
 	addr, err := netsafe.NormalizeHost(n.Address)
 	if err != nil {

@@ -55,7 +55,7 @@ func TestUpdateHeartbeatStoresNetMetrics(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 
-	patch := HeartbeatPatch{Status: "online", LastHeartbeat: time.Now().Unix(), NetUp: 111, NetDown: 222}
+	patch := HeartbeatPatch{Status: "online", ProbedAt: time.Now().Unix(), NetUp: 111, NetDown: 222}
 	if err := s.UpdateHeartbeat(n.Id, patch); err != nil {
 		t.Fatalf("UpdateHeartbeat: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 		if (err != nil) != wantErr {
 			t.Fatalf("probe = %v, want error=%t", err, wantErr)
 		}
-		patch.LastHeartbeat = at
+		patch.ProbedAt = at
 		if err == nil {
 			patch.Status = "online"
 		} else {
@@ -364,7 +364,7 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 	var change func() error
 	if err := db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
 		updates, _ := tx.Statement.Dest.(map[string]any)
-		if change != nil && tx.RowsAffected == 1 && updates["last_heartbeat"] != nil {
+		if change != nil && tx.RowsAffected == 1 && updates["last_probe_at"] != nil {
 			mutate := change
 			change = nil
 			_ = tx.AddError(mutate())
@@ -430,7 +430,7 @@ func TestManualProbeDoesNotEnrollDisabledNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	if stored.Enable || stored.Status != "online" || stored.Guid != "disabled-peer" ||
-		stored.NetUp != 19 || stored.NetDown != 23 || stored.LastHeartbeat != patch.LastHeartbeat {
+		stored.NetUp != 19 || stored.NetDown != 23 || stored.LastHeartbeat != patch.ProbedAt {
 		t.Fatalf("manual heartbeat was not stored on the disabled node: enabled=%t status=%q guid=%q up=%d down=%d heartbeat=%d",
 			stored.Enable, stored.Status, stored.Guid, stored.NetUp, stored.NetDown, stored.LastHeartbeat)
 	}

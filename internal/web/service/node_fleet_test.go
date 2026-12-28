@@ -82,7 +82,7 @@ func TestNodeHeartbeatPublishesTelemetry(t *testing.T) {
 	if partial["logicalCores"] != float64(2) || partial["load15"] != float64(0) {
 		t.Fatalf("lost valid partial metrics: %v", partial)
 	}
-	if err := svc.UpdateHeartbeat(node.Id, HeartbeatPatch{Status: "offline", LastHeartbeat: time.Now().Unix()}); err != nil {
+	if err := svc.UpdateHeartbeat(node.Id, HeartbeatPatch{Status: "offline", ProbedAt: time.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
 	view, err := svc.GetViewById(node.Id)

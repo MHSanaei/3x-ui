@@ -987,17 +987,17 @@ type Node struct {
 	// Observed-state only — never user-edited.
 	Guid string `json:"guid" gorm:"column:guid;index"`
 
-	// Heartbeat-updated fields. UpdatedAt advances on every probe even when
-	// the row is otherwise unchanged so the UI's "last seen" tooltip is
-	// truthful without us having to read LastHeartbeat separately.
-	Status        string  `json:"status" gorm:"default:unknown" example:"online"` // online|offline|unknown
-	LastHeartbeat int64   `json:"lastHeartbeat" example:"1700000000"`             // unix seconds, 0 = never
-	LatencyMs     int     `json:"latencyMs" example:"42"`
-	XrayVersion   string  `json:"xrayVersion" example:"25.10.31"`
-	PanelVersion  string  `json:"panelVersion" gorm:"column:panel_version" example:"v3.x.x"`
-	CpuPct        float64 `json:"cpuPct" example:"23.5"`
-	MemPct        float64 `json:"memPct" example:"45.1"`
-	UptimeSecs    uint64  `json:"uptimeSecs" example:"86400"`
+	// Heartbeat-updated fields. LastHeartbeat is the last probe the node answered.
+	Status        string `json:"status" gorm:"default:unknown" example:"online"` // online|offline|unknown
+	LastHeartbeat int64  `json:"lastHeartbeat" example:"1700000000"`             // unix seconds, 0 = never
+	// LastProbeAt is the last probe, answered or not; a build that does not know it leaves it behind LastHeartbeat.
+	LastProbeAt  int64   `json:"-" gorm:"column:last_probe_at;not null;default:0"`
+	LatencyMs    int     `json:"latencyMs" example:"42"`
+	XrayVersion  string  `json:"xrayVersion" example:"25.10.31"`
+	PanelVersion string  `json:"panelVersion" gorm:"column:panel_version" example:"v3.x.x"`
+	CpuPct       float64 `json:"cpuPct" example:"23.5"`
+	MemPct       float64 `json:"memPct" example:"45.1"`
+	UptimeSecs   uint64  `json:"uptimeSecs" example:"86400"`
 	// Nil on legacy rows and responses: zero remains a valid measured value.
 	UnavailableMetrics []string       `json:"unavailableMetrics,omitempty" gorm:"serializer:json;column:unavailable_metrics"`
 	Telemetry          *NodeTelemetry `json:"telemetry,omitempty" gorm:"serializer:json;type:text"`

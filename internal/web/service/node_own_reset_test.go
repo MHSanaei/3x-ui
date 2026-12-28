@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -237,6 +239,45 @@ func TestResetThatThePanelMissed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Going back to 3.13.0 and forward again leaves the epochs of the first run behind, which that build neither
+// reads nor writes: a reset it saw was taken for a new one, and what it had counted was added once more.
+func TestUsageAfterAnOlderBuildRanInBetween(t *testing.T) {
+	p := newCutOffPanel(t, true, 900)
+	db := database.GetDB()
+	probed := time.Now().Unix()
+	if _, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), reloadNode(t, p.node.Id), HeartbeatPatch{Status: "online", ProbedAt: probed}); err != nil {
+		t.Fatal(err)
+	}
+	p.rt.begin(300, 300)
+	for _, stored := range []struct {
+		table  any
+		values map[string]any
+	}{
+		{&model.Inbound{}, map[string]any{"up": 300}},
+		{&model.NodeClientTraffic{}, map[string]any{"up": 300}},
+		{&xray.ClientTraffic{}, map[string]any{"up": 300}},
+		{&model.Node{}, map[string]any{"last_heartbeat": probed + 60}},
+	} {
+		if err := db.Model(stored.table).Where("1 = 1").UpdateColumns(stored.values).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := database.InitDB(filepath.Join(os.Getenv("XUI_DB_FOLDER"), "x-ui.db")); err != nil {
+		t.Fatal(err)
+	}
+	p.tick()
+	p.wants(300, 300)
+	p.rt.client, p.rt.inbound = 350, 350
+	p.tick()
+	p.wants(350, 350)
+	if err := database.InitDB(filepath.Join(os.Getenv("XUI_DB_FOLDER"), "x-ui.db")); err != nil {
+		t.Fatal(err)
+	}
+	p.rt.begin(20, 20)
+	p.tick()
+	p.wants(370, 370)
 }
 
 // The link can break between the calls of one scheduled reset. The node stamps its inbound with every reset

@@ -250,7 +250,7 @@ func TestARefusedReleaseDoesNotKeepTheNodePending(t *testing.T) {
 				t.Fatalf("pending = %v after the refusal, want %v", row.ConfigDirty, tc.wantPending)
 			}
 			n.releaseAnswer.Store(0)
-			patch := HeartbeatPatch{Status: "online", LastHeartbeat: time.Now().Unix(), Guid: row.Guid, PanelVersion: "v9.9.9"}
+			patch := HeartbeatPatch{Status: "online", ProbedAt: time.Now().Unix(), Guid: row.Guid, PanelVersion: "v9.9.9"}
 			if applied, err := (&NodeService{}).updateHeartbeat(ctx, row.Id, row, true, patch); err != nil || !applied {
 				t.Fatalf("heartbeat applied = %v, %v", applied, err)
 			}

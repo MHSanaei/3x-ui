@@ -209,6 +209,22 @@ func migrateNodeCounterColumns(tx *gorm.DB) error {
 	return nil
 }
 
+// restartNodeCountersAfterAnOlderBuild has the usage of a node counted as after a first upgrade once a build
+// that keeps no counter epochs has counted it: from the epochs left here, what it added would be added again.
+func restartNodeCountersAfterAnOlderBuild(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		older := "last_heartbeat > last_probe_at"
+		polled := func() *gorm.DB { return tx.Model(&model.Node{}).Select("id").Where(older) }
+		if err := tx.Model(&model.NodeClientTraffic{}).Where("node_id IN (?)", polled()).UpdateColumn("counter_epoch", 0).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Inbound{}).Where("node_id IN (?)", polled()).UpdateColumn("node_counter_epoch", 0).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.Node{}).Where(older).UpdateColumn("last_probe_at", gorm.Expr("last_heartbeat")).Error
+	})
+}
+
 // Deletions queued before the column carry only the record identity.
 func migrateNodePendingClientDeleteNodeIdentitiesColumn(tx *gorm.DB) error {
 	migrator := tx.Migrator()
@@ -382,6 +398,9 @@ func initModels() error {
 			log.Printf("Error resyncing postgres sequences: %v", err)
 			return err
 		}
+	}
+	if err := restartNodeCountersAfterAnOlderBuild(db); err != nil {
+		return err
 	}
 	if err := migrateClientInboundIncarnationColumn(); err != nil {
 		return err

@@ -5843,7 +5843,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "status": {
-        "description": "Heartbeat-updated fields. UpdatedAt advances on every probe even when\nthe row is otherwise unchanged so the UI's \"last seen\" tooltip is\ntruthful without us having to read LastHeartbeat separately.\nonline|offline|unknown",
+        "description": "Heartbeat-updated fields. LastHeartbeat is the last probe the node answered.\nonline|offline|unknown",
         "example": "online",
         "type": "string"
       },

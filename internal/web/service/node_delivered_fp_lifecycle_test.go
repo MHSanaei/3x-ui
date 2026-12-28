@@ -845,7 +845,7 @@ func TestAliasDeliveredBaselineRejectsSupersededClientDelivery(t *testing.T) {
 						t.Fatal(err)
 					}
 					if updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(ctx, sampled, HeartbeatPatch{
-						Status: "online", Guid: "replacement-guid", LastHeartbeat: time.Now().Unix(),
+						Status: "online", Guid: "replacement-guid", ProbedAt: time.Now().Unix(),
 					}); err != nil || !updated {
 						t.Fatalf("peer swap: updated=%t err=%v", updated, err)
 					}
