@@ -93,6 +93,10 @@ func ReleaseAbandoned(ctx context.Context, db *gorm.DB, p ParticipantRequest) (r
 		}
 		err := locked(tx).Where("operation_id = ? AND role = ?", p.OperationID, p.Role).Take(&receipt).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// Nobody else can have a reservation here, or make one later: there is nothing to free or to remember.
+			if enrolled, err := isEnrolledPeer(tx, p); err != nil || !enrolled {
+				return err
+			}
 			// A newer move of this inbound already refuses a reservation that arrives late.
 			if receipt, err = sealUnreservedParticipant(tx, p); errors.Is(err, ErrPeerRecovery) {
 				receipt, err = model.InboundMoveParticipant{}, nil
@@ -110,6 +114,13 @@ func ReleaseAbandoned(ctx context.Context, db *gorm.DB, p ParticipantRequest) (r
 		return tx.Model(&receipt).Update("active_resource", nil).Error
 	})
 	return receipt, err
+}
+
+func isEnrolledPeer(tx *gorm.DB, p ParticipantRequest) (bool, error) {
+	var rows int64
+	err := tx.Model(&model.InboundMovePeer{}).
+		Where("coordinator_guid = ? AND credential_digest = ?", p.CoordinatorGUID, p.Authority.CredentialDigest).Count(&rows).Error
+	return rows != 0, err
 }
 
 // HeldElsewhere is a reservation on this panel that another panel's move holds.

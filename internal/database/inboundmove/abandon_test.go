@@ -76,3 +76,29 @@ func TestReleaseAbandonedRefusesAReservationThatArrivesLater(t *testing.T) {
 		t.Fatalf("an older move's release freed the running one: %+v, %v", held, err)
 	}
 }
+
+// Such a receipt outlives the move: it refuses the coordinator's later ones and keeps older backups from being restored.
+func TestReleaseAbandonedStoresNothingForAPanelThatIsNotEnrolled(t *testing.T) {
+	openMoveDB(t)
+	ctx, db := t.Context(), database.GetDB()
+	p := newParticipantRequest()
+	p.Role, p.KeepDisabled, p.ExpectedLocalID, p.Authority = inboundmove.Destination, true, 0, testMoveAuthority()
+	releaseStores := func(name string, request inboundmove.ParticipantRequest, want int64) {
+		t.Helper()
+		var stored int64
+		if _, err := inboundmove.ReleaseAbandoned(ctx, db, request); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err := db.Model(&model.InboundMoveParticipant{}).Count(&stored).Error; err != nil || stored != want {
+			t.Errorf("%s: %d receipts stored, want %d (%v)", name, stored, want, err)
+		}
+	}
+	releaseStores("before any enrollment", p, 0)
+	if err := inboundmove.EnrollPeer(ctx, db, p.CoordinatorGUID, p.Authority); err != nil {
+		t.Fatal(err)
+	}
+	stranger := p
+	stranger.Authority.CredentialDigest = strings.Repeat("f", 64)
+	releaseStores("another credential", stranger, 0)
+	releaseStores("the enrolled panel", p, 1)
+}
