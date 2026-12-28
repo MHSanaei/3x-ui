@@ -4321,6 +4321,7 @@ type NodeSummary struct {
 	Enabled       *bool                  `protobuf:"varint,14,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
 	BasePath      string                 `protobuf:"bytes,15,opt,name=base_path,json=basePath,proto3" json:"base_path,omitempty"`
 	Telemetry     *NodeTelemetry         `protobuf:"bytes,16,opt,name=telemetry,proto3,oneof" json:"telemetry,omitempty"`
+	Below         []string               `protobuf:"bytes,17,rep,name=below,proto3" json:"below,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4463,6 +4464,13 @@ func (x *NodeSummary) GetBasePath() string {
 func (x *NodeSummary) GetTelemetry() *NodeTelemetry {
 	if x != nil {
 		return x.Telemetry
+	}
+	return nil
+}
+
+func (x *NodeSummary) GetBelow() []string {
+	if x != nil {
+		return x.Below
 	}
 	return nil
 }
@@ -6706,7 +6714,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\a_load15B\x0e\n" +
 	"\f_uptime_secsB\t\n" +
 	"\a_net_upB\v\n" +
-	"\t_net_down\"\x9d\x04\n" +
+	"\t_net_down\"\xb3\x04\n" +
 	"\vNodeSummary\x12\x12\n" +
 	"\x04guid\x18\x01 \x01(\tR\x04guid\x12\x1f\n" +
 	"\vparent_guid\x18\x02 \x01(\tR\n" +
@@ -6728,7 +6736,8 @@ const file_node_wire_proto_rawDesc = "" +
 	"xray_error\x18\r \x01(\tR\txrayError\x12\x1d\n" +
 	"\aenabled\x18\x0e \x01(\bH\x00R\aenabled\x88\x01\x01\x12\x1b\n" +
 	"\tbase_path\x18\x0f \x01(\tR\bbasePath\x12E\n" +
-	"\ttelemetry\x18\x10 \x01(\v2\".wirecodec.nodepb.v1.NodeTelemetryH\x01R\ttelemetry\x88\x01\x01B\n" +
+	"\ttelemetry\x18\x10 \x01(\v2\".wirecodec.nodepb.v1.NodeTelemetryH\x01R\ttelemetry\x88\x01\x01\x12\x14\n" +
+	"\x05below\x18\x11 \x03(\tR\x05belowB\n" +
 	"\n" +
 	"\b_enabledB\f\n" +
 	"\n" +

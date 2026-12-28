@@ -24,10 +24,16 @@ func (s *NodeService) LocalDescendants() ([]model.NodeSummary, error) {
 	if err := db.Model(model.Node{}).Order("id asc").Find(&nodes).Error; err != nil {
 		return nil, err
 	}
+	nodeDescendantsMu.RLock()
+	defer nodeDescendantsMu.RUnlock()
 	out := make([]model.NodeSummary, 0, len(nodes))
 	for _, n := range nodes {
 		if n.Guid == "" {
 			continue
+		}
+		var below []string
+		if n.Enable {
+			below = serversBelow(nodeDescendantsCache[n.Id], selfGuid)
 		}
 		out = append(out, model.NodeSummary{
 			Guid:          n.Guid,
@@ -46,6 +52,7 @@ func (s *NodeService) LocalDescendants() ([]model.NodeSummary, error) {
 			BasePath:      n.BasePath,
 			Enabled:       &n.Enable,
 			Telemetry:     liveNodeTelemetry(n, time.Now()),
+			Below:         below,
 		})
 	}
 	return out, nil
@@ -56,18 +63,26 @@ var (
 	nodeDescendantsCache = map[int][]model.NodeSummary{}
 )
 
-// warnedMutualNode holds the nodes already warned about, so a standing pair is logged once.
-var warnedMutualNode sync.Map
+// warnedNodeLinks holds what was last logged about each node, so a standing conflict is logged once.
+var warnedNodeLinks sync.Map
 
-// warnOnMutualNode logs a pair saved before such an entry was refused: it keeps running, but a client on
-// both panels has each one's usage added to the other's.
-func warnOnMutualNode(n *model.Node, below []model.NodeSummary) {
-	if !managesThisPanel(n.Guid, below) {
-		warnedMutualNode.Delete(n.Id)
+// warnOnLinkConflict logs what a save would refuse now: such nodes were saved before, or the node was given
+// the server afterwards. They keep running, as only the operator knows which entry to remove.
+func warnOnLinkConflict(n *model.Node, below []model.NodeSummary) {
+	if len(below) == 0 {
+		warnedNodeLinks.Delete(n.Id)
 		return
 	}
-	if _, warned := warnedMutualNode.LoadOrStore(n.Id, struct{}{}); !warned {
-		logger.Warningf("node %d (%s) also has this panel as a node: a client on both panels is counted again and again; remove one of the two entries", n.Id, n.Name)
+	conflict, err := nodeLinkConflict(n, n.Guid, below)
+	if err != nil {
+		return
+	}
+	if conflict == nil {
+		warnedNodeLinks.Delete(n.Id)
+		return
+	}
+	if last, _ := warnedNodeLinks.Swap(n.Id, conflict.Error()); last != conflict.Error() {
+		logger.Warningf("node %d (%s): %v; remove one of the entries", n.Id, n.Name, conflict)
 	}
 }
 
@@ -97,7 +112,7 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 			sample.SampledAt = now - min(max(0, *sample.SampleAgeMillis), nodeTelemetryFreshness.Milliseconds())
 		}
 	}
-	warnOnMutualNode(n, summaries)
+	warnOnLinkConflict(n, summaries)
 	nodeDescendantsMu.Lock()
 	defer nodeDescendantsMu.Unlock()
 	if ctx.Err() != nil || generation != database.ConnectionGeneration() {

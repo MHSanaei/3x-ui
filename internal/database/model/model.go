@@ -1063,6 +1063,8 @@ type NodeSummary struct {
 	Enabled   *bool          `json:"enabled,omitempty"`
 	BasePath  string         `json:"basePath,omitempty"`
 	Telemetry *NodeTelemetry `json:"telemetry,omitempty"`
+	// Below lists the GUIDs of the enabled servers under this node, however many levels down.
+	Below []string `json:"below,omitempty"`
 }
 
 type ClientReverse struct {

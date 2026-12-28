@@ -17,8 +17,10 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -185,6 +187,8 @@ func TestAddNodeRefusesAPanelThatHasThisOneAsItsNode(t *testing.T) {
 		{"enabled there", "other", model.NodeSummary{Guid: own, Enabled: &on}, false},
 		{"reported by an older build", "older", model.NodeSummary{Guid: own}, false},
 		{"switched off there", "paused", model.NodeSummary{Guid: own, Enabled: &off}, true},
+		{"below one of its nodes", "ring", model.NodeSummary{Guid: "middle", Enabled: &on, Below: []string{"fourth", own}}, false},
+		{"below a node switched off there", "open ring", model.NodeSummary{Guid: "middle", Enabled: &off, Below: []string{own}}, true},
 		{"another panel is its node", "chain", model.NodeSummary{Guid: "third", Enabled: &on}, true},
 		{"a clone that has this panel's GUID itself", own, model.NodeSummary{Guid: own, Enabled: &on}, true},
 	} {
@@ -193,6 +197,68 @@ func TestAddNodeRefusesAPanelThatHasThisOneAsItsNode(t *testing.T) {
 		if ok != tc.ok || !ok && !strings.Contains(msg, "each other's node") {
 			t.Errorf("%s: accepted=%t %q, want accepted=%t", tc.name, ok, msg, tc.ok)
 		}
+	}
+}
+
+// A server this panel reaches directly and through a node, or through two nodes, reports a client's usage on
+// both ways, and each is added.
+func TestAddNodeRefusesAServerReachedOnASecondWay(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
+	t.Cleanup(func() { runtime.SetManager(nil) })
+	svc := &service.NodeService{}
+	t.Cleanup(func() { svc.PruneNodeDescendants(nil) })
+	on, off := true, false
+	host, port := nodeOwnerStub(t, "middle", "middle-guid", model.NodeSummary{Guid: "leaf", Enabled: &on, Below: []string{"deep"}}, model.NodeSummary{Guid: "idle", Enabled: &off})
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "middle", "address": host, "port": port}); !ok {
+		t.Fatalf("add: %s", msg)
+	}
+	svc.RefreshDescendants(t.Context(), &storedNodes(t)[0])
+	for _, tc := range []struct {
+		name, guid string
+		below      []model.NodeSummary
+		refusal    string
+	}{
+		{"the server its node has", "leaf", nil, "node 1 (middle) already has that server below it"},
+		{"a server two levels down", "deep", nil, "node 1 (middle) already has that server below it"},
+		{"a panel that has the node", "above", []model.NodeSummary{{Guid: "middle-guid", Enabled: &on}}, "that panel already has node 1 (middle) below it"},
+		{"a panel that shares a server with it", "beside", []model.NodeSummary{{Guid: "deep"}}, "that panel and node 1 (middle) have a server in common"},
+		{"the server its node has switched off", "idle", nil, ""},
+		{"a panel with nodes of its own", "apart", []model.NodeSummary{{Guid: "other", Enabled: &on}}, ""},
+	} {
+		host, port := nodeOwnerStub(t, tc.name, tc.guid, tc.below...)
+		ok, msg := postNode(t, engine, "/add", map[string]any{"name": tc.name, "address": host, "port": port})
+		if ok != (tc.refusal == "") || !strings.Contains(msg, tc.refusal) {
+			t.Errorf("%s: accepted=%t %q, want refusal %q", tc.name, ok, msg, tc.refusal)
+		}
+	}
+}
+
+// A node can be given the server after both were saved, which no save here sees.
+func TestAServerGivenToANodeLaterIsLoggedOnce(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
+	t.Cleanup(func() { runtime.SetManager(nil) })
+	svc := &service.NodeService{}
+	t.Cleanup(func() { svc.PruneNodeDescendants(nil) })
+	below := []model.NodeSummary{{Guid: "elsewhere"}}
+	host, port := nodeOwnerStub(t, "later-1", "later-middle", below...)
+	leafHost, leafPort := panelStub(t, "later-2", "later-leaf", nil)
+	for _, node := range []map[string]any{{"name": "later-m", "address": host, "port": port}, {"name": "later-l", "address": leafHost, "port": leafPort}} {
+		if ok, msg := postNode(t, engine, "/add", node); !ok {
+			t.Fatalf("add %s: %s", node["name"], msg)
+		}
+	}
+	warnings := func() int {
+		svc.RefreshDescendants(t.Context(), &storedNodes(t)[0])
+		return strings.Count(strings.Join(logger.GetLogs(1000, "WARNING"), "\n"), "node 1 (later-m): that panel already has node 2 (later-l) below it")
+	}
+	if n := warnings(); n != 0 {
+		t.Fatalf("%d warnings before the node has the server", n)
+	}
+	below[0].Guid = "later-leaf"
+	if first, second := warnings(), warnings(); first != 1 || second != 1 {
+		t.Fatalf("%d warnings after the first look and %d after the second, want one in all", first, second)
 	}
 }
 

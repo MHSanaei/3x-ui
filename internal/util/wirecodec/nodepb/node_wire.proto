@@ -465,6 +465,7 @@ message NodeSummary {
   optional bool enabled = 14;
   string base_path = 15;
   optional NodeTelemetry telemetry = 16;
+  repeated string below = 17;
 }
 
 message NodeSummaryList {

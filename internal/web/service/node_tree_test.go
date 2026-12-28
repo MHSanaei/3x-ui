@@ -1,6 +1,8 @@
 package service
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -105,5 +107,40 @@ func TestNodeTreeViewReportsMasterRelativeHeartbeatAge(t *testing.T) {
 	}
 	if unprobed.HeartbeatAgeMillis != nil {
 		t.Fatal("unprobed node has a heartbeat age")
+	}
+}
+
+// A panel only asks its direct nodes, so a ring of three shows when each names the servers further down.
+func TestLocalDescendantsNameTheServersFurtherDown(t *testing.T) {
+	setupConflictDB(t)
+	self, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	below := []model.NodeSummary{
+		{Guid: "third", Below: []string{"fourth", self}},
+		{Guid: "idle", Enabled: &off, Below: []string{"under-idle"}},
+		{Guid: self, Below: []string{"removed-long-ago"}},
+		{Guid: "fourth"},
+	}
+	nodeDescendantsMu.Lock()
+	for id, enabled := range map[int]bool{1: true, 2: false} {
+		nodeDescendantsCache[id] = below
+		if err := database.GetDB().Create(&model.Node{Id: id, Name: fmt.Sprint("n", id), Address: "192.0.2.1", Port: 2053, ApiToken: "t", Guid: fmt.Sprint("guid-", id), Enable: enabled}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	nodeDescendantsMu.Unlock()
+	t.Cleanup(func() { (&NodeService{}).PruneNodeDescendants(nil) })
+	if err := database.GetDB().Model(&model.Node{}).Where("id = 2").Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&NodeService{}).LocalDescendants()
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%d summaries, %v", len(got), err)
+	}
+	if !slices.Equal(got[0].Below, []string{"third", "fourth"}) || got[1].Below != nil {
+		t.Fatalf("below the running node %v, below the one switched off %v; want [third fourth] and none", got[0].Below, got[1].Below)
 	}
 }

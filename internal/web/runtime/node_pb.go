@@ -1253,6 +1253,7 @@ func NodeSummaryListToProto(list []model.NodeSummary) *nodepb.NodeSummaryList {
 			XrayError:     n.XrayError,
 			BasePath:      n.BasePath,
 			Telemetry:     NodeTelemetryToProto(n.Telemetry),
+			Below:         n.Below,
 		}
 		if n.Enabled != nil {
 			v := *n.Enabled
@@ -1288,6 +1289,7 @@ func NodeSummaryListFromProto(pb *nodepb.NodeSummaryList) []model.NodeSummary {
 			XrayError:     n.XrayError,
 			BasePath:      n.BasePath,
 			Telemetry:     NodeTelemetryFromProto(n.Telemetry),
+			Below:         n.Below,
 		}
 		if n.Enabled != nil {
 			v := *n.Enabled

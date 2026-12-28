@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -20,7 +21,7 @@ func (e *NodeConflictError) Error() string { return e.reason }
 
 var (
 	ErrNodeIsThisPanel      error = &NodeConflictError{"this address is this panel itself; a panel cannot be its own node"}
-	ErrNodeManagesThisPanel error = &NodeConflictError{"that panel already has this panel as a node; two panels that are each other's node would count the same usage again and again"}
+	ErrNodeManagesThisPanel error = &NodeConflictError{"that panel already has this panel as a node, directly or through its own nodes; panels that are each other's node would count the same usage again and again"}
 )
 
 // nodeInstanceTTL outlives several missed heartbeats, so a disabled or removed node stops counting.
@@ -100,19 +101,68 @@ func (s *NodeService) nodeConflict(ctx context.Context, n *model.Node, patch Hea
 	if err != nil {
 		return nil
 	}
-	if managesThisPanel(patch.Guid, below) {
-		return ErrNodeManagesThisPanel
+	conflict, err := nodeLinkConflict(n, patch.Guid, below)
+	if err != nil {
+		return err
 	}
-	return nil
+	return conflict
 }
 
-// managesThisPanel reports that the panel guid has this one among its enabled nodes.
+// nodeLinkConflict says why the panel guid, with the servers below it, may not be n next to this panel's
+// other nodes: a server reached over two ways has its clients counted twice, and in a ring without end.
+func nodeLinkConflict(n *model.Node, guid string, below []model.NodeSummary) (conflict, err error) {
+	if managesThisPanel(guid, below) {
+		return ErrNodeManagesThisPanel, nil
+	}
+	var others []model.Node
+	if err := database.GetDB().Select("id", "name", "guid").Where("enable = ? AND id <> ?", true, n.Id).Order("id").Find(&others).Error; err != nil {
+		return nil, err
+	}
+	brought := serversBelow(below, guid)
+	twice := func(format string, args ...any) error {
+		return &NodeConflictError{fmt.Sprintf(format, args...) + "; a client there would be counted twice"}
+	}
+	nodeDescendantsMu.RLock()
+	defer nodeDescendantsMu.RUnlock()
+	for _, other := range others {
+		if other.Guid != "" && slices.Contains(brought, other.Guid) {
+			return twice("that panel already has node %d (%s) below it", other.Id, other.Name), nil
+		}
+		held := serversBelow(nodeDescendantsCache[other.Id], other.Guid)
+		if guid != "" && slices.Contains(held, guid) {
+			return twice("node %d (%s) already has that server below it", other.Id, other.Name), nil
+		}
+		if slices.ContainsFunc(brought, func(server string) bool { return slices.Contains(held, server) }) {
+			return twice("that panel and node %d (%s) have a server in common below them", other.Id, other.Name), nil
+		}
+	}
+	return nil, nil
+}
+
+// serversBelow lists the GUIDs of the enabled servers in below and under them. What is reported under the
+// panel at itself is left out: in a ring it would come around for as long as the ring stands.
+func serversBelow(below []model.NodeSummary, itself string) []string {
+	var guids []string
+	seen := map[string]bool{"": true, itself: true}
+	for _, node := range below {
+		if node.Guid == itself || node.Enabled != nil && !*node.Enabled {
+			continue
+		}
+		for _, guid := range append([]string{node.Guid}, node.Below...) {
+			if !seen[guid] {
+				seen[guid] = true
+				guids = append(guids, guid)
+			}
+		}
+	}
+	return guids
+}
+
+// managesThisPanel reports that the panel guid has this one below it, at any depth.
 func managesThisPanel(guid string, below []model.NodeSummary) bool {
 	own, err := (&SettingService{}).GetPanelGuid()
 	if err != nil || own == "" || guid == own {
 		return false
 	}
-	return slices.ContainsFunc(below, func(node model.NodeSummary) bool {
-		return node.Guid == own && (node.Enabled == nil || *node.Enabled)
-	})
+	return slices.Contains(serversBelow(below, guid), own)
 }
