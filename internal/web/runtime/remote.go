@@ -662,6 +662,7 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 		}
 	}
 	if err != nil {
+		err = netsafe.WithoutRequestURL(err)
 		if inboundPush {
 			return nil, &remoteRequestError{inboundConfigTransportError{method, path, remoteIOError(err)}}
 		}

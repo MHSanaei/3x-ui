@@ -1936,7 +1936,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	resp, err := client.Do(req)
 	if err != nil {
 		// Stored, shown and sent with alerts, while the base path is what hides the node's panel.
-		err = WithoutRequestURL(err)
+		err = netsafe.WithoutRequestURL(err)
 		patch.LastError = err.Error()
 		return patch, err
 	}
