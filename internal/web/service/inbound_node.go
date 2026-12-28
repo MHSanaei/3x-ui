@@ -383,10 +383,14 @@ func (s *InboundService) recordNodeDelivery(ctx context.Context, rt *runtime.Rem
 	at *runtime.RemoteInboundOption, pushed bool, dbGen uint64,
 ) error {
 	link := model.NodeInboundLink{InboundId: ib.Id, NodeId: *ib.NodeID, RemoteTag: strings.TrimPrefix(ib.Tag, links.prefix), Tag: ib.Tag}
-	if id, known := rt.InboundID(ib); known {
-		link.RemoteId = id
-	} else if at != nil {
+	// ib's tag can be that of another inbound there, so it only leads to a copy this pass has made.
+	if at != nil {
 		link.RemoteId = at.Id
+		if !pushed {
+			link.RemoteTag = at.Tag
+		}
+	} else if id, known := rt.InboundID(ib); known {
+		link.RemoteId = id
 	}
 	guard := deliveredFingerprintGuard{inboundID: ib.Id, nodeID: *ib.NodeID, generation: dbGen, remote: rt, rosterMark: ib.RosterRemovalMark}
 	if link.RemoteId > 0 && links.byInbound[ib.Id] != link {
@@ -1496,15 +1500,23 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	prefix := model.NodeTagPrefix(nodeID)
 	links := nodeInboundLinks{node: model.Node{Id: nodeID, Guid: nodeRow.Guid}, prefix: prefix, ownKey: selfKey}
 	var owedDeletes []model.NodePendingInboundDelete
-	if !skipStructure {
+	tagToCentral := cachedAliases
+	// pairInbounds is what a poll that goes over the structure needs, also one that turns out to only later.
+	pairInbounds := func() error {
 		if links, err = loadNodeInboundLinks(readDB, nodeID); err != nil {
-			return false, err
+			return err
 		}
 		if owedDeletes, err = loadNodeInboundDeletes(readDB, nodeID); err != nil {
+			return err
+		}
+		tagToCentral = links.pair(central, snap.Inbounds)
+		return nil
+	}
+	if !skipStructure {
+		if err := pairInbounds(); err != nil {
 			return false, err
 		}
 	}
-	tagToCentral := links.pair(central, snap.Inbounds)
 
 	var centralClientStats []xray.ClientTraffic
 	if len(fences.inbounds) > 0 {
@@ -1686,6 +1698,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		lifecycleRevision = snapshotLifecycleRevision(lifecycleRows)
 		if skipStructure && cached.lifecycleRevision != lifecycleRevision {
 			skipStructure = false
+			if err := pairInbounds(); err != nil {
+				return false, err
+			}
 		}
 	}
 	if replay != nil {
@@ -1697,9 +1712,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			checked: true, master: masterRevision, lifecycle: lifecycleRevision,
 			dirty: dirty, dirtyAt: nodeRow.ConfigDirtyAt, owedResets: maps.Clone(owedResets),
 		}
-	}
-	if skipStructure {
-		maps.Copy(tagToCentral, cachedAliases)
 	}
 
 	// The host rows the node's inbounds already hold count against this merge's adoption.
