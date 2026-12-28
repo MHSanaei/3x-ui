@@ -807,10 +807,16 @@ export const sections: readonly Section[] = [
             name: 'traffics',
             in: 'body (json)',
             type: 'object[]',
-            desc: 'Client traffic rows; only email/up/down are read.',
+            desc: 'Client traffic rows; only email/up/down are read, and resetCount with judgesByEpoch.',
+          },
+          {
+            name: 'judgesByEpoch',
+            in: 'body (json)',
+            type: 'boolean',
+            desc: 'The master tells a renewal the node made itself by counterEpoch. Only then does the node take over a higher resetCount of a prepaid plan.',
           },
         ],
-        body: '{\n  "masterGuid": "9f6c2d-…",\n  "traffics": [\n    { "email": "alice", "up": 1048576, "down": 2097152 }\n  ]\n}',
+        body: '{\n  "masterGuid": "9f6c2d-…",\n  "traffics": [\n    { "email": "alice", "up": 1048576, "down": 2097152, "resetCount": 2 }\n  ],\n  "judgesByEpoch": true\n}',
         response: '{\n  "success": true\n}',
       },
       {

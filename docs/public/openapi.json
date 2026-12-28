@@ -11185,12 +11185,17 @@
                     "items": {
                       "type": "object"
                     },
-                    "description": "Client traffic rows; only email/up/down are read."
+                    "description": "Client traffic rows; only email/up/down are read, and resetCount with judgesByEpoch."
+                  },
+                  "judgesByEpoch": {
+                    "type": "boolean",
+                    "description": "The master tells a renewal the node made itself by counterEpoch. Only then does the node take over a higher resetCount of a prepaid plan."
                   }
                 },
                 "required": [
                   "masterGuid",
-                  "traffics"
+                  "traffics",
+                  "judgesByEpoch"
                 ]
               },
               "example": {
@@ -11199,9 +11204,11 @@
                   {
                     "email": "alice",
                     "up": 1048576,
-                    "down": 2097152
+                    "down": 2097152,
+                    "resetCount": 2
                   }
-                ]
+                ],
+                "judgesByEpoch": true
               }
             }
           }

@@ -643,6 +643,7 @@ const maxPushedClientTraffics = 1 << 18
 func (a *InboundController) pushClientTraffics(c *gin.Context) {
 	var masterGuid string
 	var traffics []*xray.ClientTraffic
+	var judgesByEpoch bool
 	if isProtobufRequest(c) {
 		var pbReq nodepb.PushClientTrafficsRequest
 		if err := readProtoBody(c, wirecodec.MaxDecodedConfigBytes, &pbReq, func(raw []byte) error {
@@ -651,7 +652,7 @@ func (a *InboundController) pushClientTraffics(c *gin.Context) {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 			return
 		}
-		masterGuid = pbReq.MasterGuid
+		masterGuid, judgesByEpoch = pbReq.MasterGuid, pbReq.JudgesByEpoch
 		if len(pbReq.Traffics) > 0 {
 			traffics = make([]*xray.ClientTraffic, len(pbReq.Traffics))
 			for i, item := range pbReq.Traffics {
@@ -661,8 +662,9 @@ func (a *InboundController) pushClientTraffics(c *gin.Context) {
 		}
 	} else {
 		var req struct {
-			MasterGuid string          `json:"masterGuid"`
-			Traffics   json.RawMessage `json:"traffics"`
+			MasterGuid    string          `json:"masterGuid"`
+			Traffics      json.RawMessage `json:"traffics"`
+			JudgesByEpoch bool            `json:"judgesByEpoch"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -674,7 +676,15 @@ func (a *InboundController) pushClientTraffics(c *gin.Context) {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 			return
 		}
-		masterGuid = req.MasterGuid
+		masterGuid, judgesByEpoch = req.MasterGuid, req.JudgesByEpoch
+	}
+	if !judgesByEpoch {
+		// Up to v3.13.0 a master takes a higher count for a renewal this node made by itself.
+		for _, traffic := range traffics {
+			if traffic != nil {
+				traffic.ResetCount = 0
+			}
+		}
 	}
 	if err := a.inboundService.AcceptGlobalTraffic(masterGuid, traffics); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)

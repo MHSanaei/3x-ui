@@ -1905,8 +1905,9 @@ func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapsh
 // other master's) delta accounting over the node snapshot stays intact.
 func (r *Remote) PushGlobalClientTraffics(ctx context.Context, masterGuid string, traffics []*xray.ClientTraffic) error {
 	var payload any = map[string]any{
-		"masterGuid": masterGuid,
-		"traffics":   traffics,
+		"masterGuid":    masterGuid,
+		"traffics":      traffics,
+		"judgesByEpoch": true,
 	}
 	if r.nodeSupportsProtobuf() {
 		items := make([]*nodepb.ClientTraffic, len(traffics))
@@ -1916,8 +1917,9 @@ func (r *Remote) PushGlobalClientTraffics(ctx context.Context, masterGuid string
 			}
 		}
 		payload = &nodepb.PushClientTrafficsRequest{
-			MasterGuid: masterGuid,
-			Traffics:   items,
+			MasterGuid:    masterGuid,
+			Traffics:      items,
+			JudgesByEpoch: true,
 		}
 	}
 	_, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/pushClientTraffics", payload)

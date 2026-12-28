@@ -240,6 +240,8 @@ message GuardedRemarkResult {
 message PushClientTrafficsRequest {
   string master_guid = 1;
   repeated ClientTraffic traffics = 2;
+  // The master tells a renewal of the node by its counter epoch, so the node may take over reset_count.
+  bool judges_by_epoch = 3;
 }
 
 // Client management requests and responses.

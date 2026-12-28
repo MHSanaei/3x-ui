@@ -2291,9 +2291,11 @@ func (x *GuardedRemarkResult) GetDeleteFenceBlocked() bool {
 }
 
 type PushClientTrafficsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	MasterGuid    string                 `protobuf:"bytes,1,opt,name=master_guid,json=masterGuid,proto3" json:"master_guid,omitempty"`
-	Traffics      []*ClientTraffic       `protobuf:"bytes,2,rep,name=traffics,proto3" json:"traffics,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	MasterGuid string                 `protobuf:"bytes,1,opt,name=master_guid,json=masterGuid,proto3" json:"master_guid,omitempty"`
+	Traffics   []*ClientTraffic       `protobuf:"bytes,2,rep,name=traffics,proto3" json:"traffics,omitempty"`
+	// The master tells a renewal of the node by its counter epoch, so the node may take over reset_count.
+	JudgesByEpoch bool `protobuf:"varint,3,opt,name=judges_by_epoch,json=judgesByEpoch,proto3" json:"judges_by_epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2340,6 +2342,13 @@ func (x *PushClientTrafficsRequest) GetTraffics() []*ClientTraffic {
 		return x.Traffics
 	}
 	return nil
+}
+
+func (x *PushClientTrafficsRequest) GetJudgesByEpoch() bool {
+	if x != nil {
+		return x.JudgesByEpoch
+	}
+	return false
 }
 
 // Client management requests and responses.
@@ -6538,11 +6547,12 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12.\n" +
 	"\x13delete_fence_emails\x18\x03 \x03(\tR\x11deleteFenceEmails\"G\n" +
 	"\x13GuardedRemarkResult\x120\n" +
-	"\x14delete_fence_blocked\x18\x01 \x01(\bR\x12deleteFenceBlocked\"|\n" +
+	"\x14delete_fence_blocked\x18\x01 \x01(\bR\x12deleteFenceBlocked\"\xa4\x01\n" +
 	"\x19PushClientTrafficsRequest\x12\x1f\n" +
 	"\vmaster_guid\x18\x01 \x01(\tR\n" +
 	"masterGuid\x12>\n" +
-	"\btraffics\x18\x02 \x03(\v2\".wirecodec.nodepb.v1.ClientTrafficR\btraffics\"!\n" +
+	"\btraffics\x18\x02 \x03(\v2\".wirecodec.nodepb.v1.ClientTrafficR\btraffics\x12&\n" +
+	"\x0fjudges_by_epoch\x18\x03 \x01(\bR\rjudgesByEpoch\"!\n" +
 	"\rClientReverse\x12\x10\n" +
 	"\x03tag\x18\x01 \x01(\tR\x03tag\"\x84\x02\n" +
 	"\x0fWireguardDevice\x12\x0e\n" +
