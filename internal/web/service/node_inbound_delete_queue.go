@@ -18,6 +18,16 @@ import (
 // recordNodeInboundDeleteTx notes that ib's node must drop its copy, and in ib which one it is, in the
 // transaction that deletes the row and before the link goes: absence alone does not tell a deletion.
 func recordNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound) error {
+	return storeNodeInboundDeleteTx(tx, ib, 0)
+}
+
+// recordNodeInboundMovedTx notes, while ib is still on its node, that the move takes the copy away from there:
+// a backup of the node from before the move would run it again.
+func recordNodeInboundMovedTx(tx *gorm.DB, ib *model.Inbound) error {
+	return storeNodeInboundDeleteTx(tx, ib, time.Now().UnixMilli())
+}
+
+func storeNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound, settledAt int64) error {
 	if ib.NodeID == nil || ib.Tag == "" {
 		return nil
 	}
@@ -30,7 +40,7 @@ func recordNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound) error {
 	row := model.NodePendingInboundDelete{
 		NodeId: *ib.NodeID, RemoteId: link.RemoteId, RemoteTag: link.RemoteTag, Tag: ib.Tag,
 		Port: listener.port, Protocol: listener.protocol, Listen: listener.listen,
-		Identity: inboundIdentity(ib), Origin: ib.OriginNodeGuid,
+		Identity: inboundIdentity(ib), Origin: ib.OriginNodeGuid, SettledAt: settledAt,
 	}
 	if link.Tag != "" {
 		row.Tag = link.Tag
