@@ -3264,7 +3264,7 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 	var applyRouting func(*xray.XrayAPI) error
 	if diff.RoutingConfig != nil {
 		var err error
-		applyRouting, err = xray.PrepareApplyRoutingConfig(diff.RoutingConfig)
+		applyRouting, err = xray.PrepareApplyRoutingConfig(withOpenBridges(process, diff.RoutingConfig))
 		if err != nil {
 			return hotApplyFailure{step: "prepare_routing", err: err}
 		}

@@ -1778,10 +1778,50 @@ func (s *NodeService) withOutboundBridge(nodeID int, outboundTag string, fn func
 // outboundBridge is one withOutboundBridge call's temporary inbound and leading
 // routing rule, tied to the core process it was built in.
 type outboundBridge struct {
-	proc       *xray.Process
-	api        xray.XrayAPI
-	inboundTag string
-	proxyURL   string
+	proc        *xray.Process
+	api         xray.XrayAPI
+	inboundTag  string
+	outboundTag string
+	proxyURL    string
+}
+
+// openBridges is guarded by the package lock. The core takes its routing only as a whole, so whoever sets it
+// has to carry the rules of every bridge a probe is using.
+var openBridges []*outboundBridge
+
+func (b *outboundBridge) forget() {
+	openBridges = slices.DeleteFunc(openBridges, func(open *outboundBridge) bool { return open == b })
+}
+
+// withOpenBridges puts the rules of the bridges open in proc before those of config, whose balancers they may use.
+func withOpenBridges(proc *xray.Process, config json_util.RawMessage) []byte {
+	routing := map[string]any{}
+	if len(config) > 0 && json.Unmarshal(config, &routing) != nil {
+		return config
+	}
+	var leading []any
+	for _, bridge := range openBridges {
+		if bridge.proc != proc {
+			continue
+		}
+		target := "outboundTag"
+		if routingTagIsBalancer(routing, bridge.outboundTag) {
+			target = "balancerTag"
+		}
+		leading = append(leading, map[string]any{"type": "field", "inboundTag": []any{bridge.inboundTag}, target: bridge.outboundTag})
+	}
+	if len(leading) == 0 && len(config) > 0 {
+		return config
+	}
+	rules, _ := routing["rules"].([]any)
+	if leading = append(leading, rules...); len(leading) > 0 {
+		routing["rules"] = leading
+	}
+	combined, err := json.Marshal(routing)
+	if err != nil {
+		return config
+	}
+	return combined
 }
 
 // openOutboundBridge holds the package lock, like every change to the running
@@ -1818,28 +1858,7 @@ func openOutboundBridge(nodeID int, outboundTag string) *outboundBridge {
 		return nil
 	}
 
-	cfg := proc.GetConfig()
-	routing := map[string]any{}
-	if len(cfg.RouterConfig) > 0 {
-		_ = json.Unmarshal(cfg.RouterConfig, &routing)
-	}
-	rules, _ := routing["rules"].([]any)
-	rule := map[string]any{
-		"type":       "field",
-		"inboundTag": []any{tag},
-	}
-	if routingTagIsBalancer(routing, outboundTag) {
-		rule["balancerTag"] = outboundTag
-	} else {
-		rule["outboundTag"] = outboundTag
-	}
-	routing["rules"] = append([]any{rule}, rules...)
-	routingJSON, err := json.Marshal(routing)
-	if err != nil {
-		return nil
-	}
-
-	bridge := &outboundBridge{proc: proc, inboundTag: tag, proxyURL: fmt.Sprintf("socks5://127.0.0.1:%d", port)}
+	bridge := &outboundBridge{proc: proc, inboundTag: tag, outboundTag: outboundTag, proxyURL: fmt.Sprintf("socks5://127.0.0.1:%d", port)}
 	if err := bridge.api.Init(apiPort); err != nil {
 		return nil
 	}
@@ -1847,7 +1866,10 @@ func openOutboundBridge(nodeID int, outboundTag string) *outboundBridge {
 		bridge.api.Close()
 		return nil
 	}
-	if err := bridge.api.ApplyRoutingConfig(routingJSON); err != nil {
+	openBridges = append(openBridges, bridge)
+	cfg := proc.GetConfig()
+	if err := bridge.api.ApplyRoutingConfig(withOpenBridges(proc, cfg.RouterConfig)); err != nil {
+		bridge.forget()
 		bridge.removeInbound()
 		bridge.api.Close()
 		return nil
@@ -1862,15 +1884,12 @@ func (b *outboundBridge) close() {
 	defer b.api.Close()
 	lock.Lock()
 	defer lock.Unlock()
+	b.forget()
 	if XrayProcess() != b.proc {
 		return
 	}
 	cfg := b.proc.GetConfig()
-	restore := cfg.RouterConfig
-	if len(restore) == 0 {
-		restore = []byte("{}")
-	}
-	if err := b.api.ApplyRoutingConfig(restore); err != nil {
+	if err := b.api.ApplyRoutingConfig(withOpenBridges(b.proc, cfg.RouterConfig)); err != nil {
 		logger.Warning("restore routing after node bridge failed:", err)
 	}
 	balancerOverrides.reapply(b.proc, &b.api, cfg)
