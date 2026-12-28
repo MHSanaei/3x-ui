@@ -237,6 +237,23 @@ func SnapshotFetchFailure(err error) string {
 	}
 }
 
+// learnCaps asks a node nothing was asked yet what it can do: the endpoints from before the snapshot tell no
+// counter epochs. It shares no request with a config sync, which may hang.
+func (r *Remote) learnCaps(ctx context.Context) error {
+	known := func() bool {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		return r.nodeCaps != nil
+	}
+	if known() {
+		return nil
+	}
+	if _, err := r.do(ctx, http.MethodGet, "panel/api/server/status", nil); err != nil && !known() && !nodeEndpointUnsupported(err) {
+		return err
+	}
+	return nil
+}
+
 func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > maxSnapshotFetchTimeout {
 		var cancel context.CancelFunc
@@ -262,6 +279,9 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	}
 	defer func() { <-r.snapshotGate }()
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := r.learnCaps(ctx); err != nil {
 		return nil, err
 	}
 	r.mu.RLock()
