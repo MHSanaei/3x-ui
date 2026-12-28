@@ -634,14 +634,31 @@ func TestNodeGlobalTrafficHeartbeatChain(t *testing.T) {
 	for _, p := range []*panel{leaf, middle, root} {
 		p.call(http.MethodPost, "/panel/api/clients/del/"+email, nil)
 	}
-	for _, p := range []*panel{root, middle, leaf} {
-		eventually(t, 90*time.Second, p.name+" deletes chain client", func() (bool, string) {
+	// A local detach is not a completed bound deletion: the receiver may
+	// still be verifying old runtime credentials or waiting for a child.
+	// Finish deleting the old incarnation before testing a new incarnation's
+	// traffic, so this test cannot race an intentionally fenced stale delete.
+	for _, p := range []*panel{leaf, middle, root} {
+		eventually(t, 90*time.Second, p.name+" completes chain client deletion", func() (bool, string) {
 			for _, ib := range p.inbounds() {
 				if ib.client(email) != nil {
 					return false, fmt.Sprintf("%s retains %s", p.name, email)
 				}
 			}
-			return true, ""
+			db, closeDB := p.openDB(true)
+			defer closeDB()
+			var records, pendingDeletes, pendingRetirements int64
+			if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Count(&records).Error; err != nil {
+				return false, err.Error()
+			}
+			if err := db.Model(&model.NodePendingClientDelete{}).Where("email = ?", email).Count(&pendingDeletes).Error; err != nil {
+				return false, err.Error()
+			}
+			if err := db.Model(&model.NodePendingReplicaRetirement{}).Where("email = ?", email).Count(&pendingRetirements).Error; err != nil {
+				return false, err.Error()
+			}
+			return records == 0 && pendingDeletes == 0 && pendingRetirements == 0,
+				fmt.Sprintf("records=%d pending deletes=%d pending retirements=%d", records, pendingDeletes, pendingRetirements)
 		})
 	}
 	for _, p := range []*panel{leaf, middle, root} {
@@ -660,6 +677,7 @@ func TestNodeGlobalTrafficHeartbeatChain(t *testing.T) {
 		})
 	}
 	pushRoot(9, 8)
+	waitUsage(root, 9, 8)
 	waitUsage(middle, 9, 8)
 	waitUsage(leaf, 9, 8)
 }
