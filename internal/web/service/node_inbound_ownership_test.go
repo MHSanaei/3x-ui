@@ -678,14 +678,18 @@ func TestUpgradedPanelDropsWhatAPendingNodeStillHolds(t *testing.T) {
 	}
 	own := identityInbound("in-9000-tcp", 9000, "private", privateUUID, 5)
 	own.Id = 3
+	// It serves a client of this panel, but on a server the node only reports.
+	firstNode := 1
+	below := identityInbound("in-9001-tcp", 9001, "a", oursUUID, 6)
+	below.Id, below.NodeID, below.OriginNodeGuid = 4, &firstNode, "below-guid"
 	n.remote.mu.Lock()
-	n.remote.rows[3], n.remote.nextID = &own, 4
+	n.remote.rows[3], n.remote.rows[4], n.remote.nextID, n.remote.oldCatalog = &own, &below, 5, true
 	n.remote.mu.Unlock()
 	n.setStatus("online")
 	for range 3 {
 		n.sync()
 	}
-	if got, want := n.remote.state(), "3:in-9000-tcp:9000:private:5 4:in-8443-tcp:8443:a:0"; got != want {
+	if got, want := n.remote.state(), "3:in-9000-tcp:9000:private:5 4:in-9001-tcp:9001:a:6 5:in-8443-tcp:8443:a:0"; got != want {
 		t.Fatalf("node holds %q, want %q", got, want)
 	}
 	var waiting int64

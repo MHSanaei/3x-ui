@@ -250,6 +250,7 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 		rows                []model.Inbound
 		do                  []func(*syncedNode)
 		wantNode, wantPanel string
+		oldCatalog          bool
 		// replaced says that the panel's inbound of the node must not live on as the one below it.
 		replaced bool
 	}{
@@ -265,6 +266,12 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 		},
 		{
 			name: "one with the same client is not taken for a deleted one", mode: "selected", rows: []model.Inbound{own, below},
+			do:       []func(*syncedNode){gone(1), away(func(n *syncedNode) { n.remove("own") })},
+			wantNode: "2:below-custom:443:below:50", wantPanel: "",
+		},
+		{
+			name: "one with the same client on a node of an older build is not taken for a deleted one", mode: "selected",
+			rows: []model.Inbound{own, below}, oldCatalog: true,
 			do:       []func(*syncedNode){gone(1), away(func(n *syncedNode) { n.remove("own") })},
 			wantNode: "2:below-custom:443:below:50", wantPanel: "",
 		},
@@ -292,6 +299,7 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := newSyncedNode(t, tc.mode, []string{"in-443-tcp"}, tc.rows...)
 			was := n.row("own").Id
+			n.remote.oldCatalog = tc.oldCatalog
 			for _, do := range tc.do {
 				do(n)
 			}

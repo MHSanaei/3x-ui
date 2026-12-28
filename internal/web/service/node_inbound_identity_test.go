@@ -26,6 +26,8 @@ type inboundNode struct {
 	log    []string
 	// refuse and lose fail a write: before the node stores it, or after, as when the answer is lost.
 	refuse, lose func(*model.Inbound) bool
+	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
+	oldCatalog bool
 }
 
 func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httptest.Server) {
@@ -95,7 +97,11 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		case "catalog", "list":
 			list := make([]*model.Inbound, 0, len(n.rows))
 			for _, row := range n.rows {
-				list = append(list, row)
+				listed := *row
+				if verb == "catalog" && n.oldCatalog {
+					listed.OriginNodeGuid = ""
+				}
+				list = append(list, &listed)
 			}
 			slices.SortFunc(list, func(a, b *model.Inbound) int { return a.Id - b.Id })
 			reply(w, list, nil)

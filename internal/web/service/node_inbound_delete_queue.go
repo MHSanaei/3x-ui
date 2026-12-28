@@ -70,7 +70,8 @@ func reopenNodeInboundDeletesTx(tx *gorm.DB, nodeID int) error {
 // isDeletedCopy reports that ref, an inbound of the node, is the one row deletes. The node's id says so
 // with the tag or the listener; with only one of the two its config has to, which held reads.
 func (l nodeInboundLinks) isDeletedCopy(row *model.NodePendingInboundDelete, ref nodeInboundRef, held func() (*model.Inbound, error)) (bool, error) {
-	if _, inUse := l.byRemote[ref.id]; inUse || row.Tag == "" || l.elsewhere(&model.Inbound{OriginNodeGuid: row.Origin}, ref.origin) {
+	deleted := &model.Inbound{OriginNodeGuid: row.Origin}
+	if _, inUse := l.byRemote[ref.id]; inUse || row.Tag == "" || l.elsewhere(deleted, ref.origin) {
 		return false, nil
 	}
 	named := row.RemoteId > 0 && row.RemoteId == ref.id
@@ -82,7 +83,7 @@ func (l nodeInboundLinks) isDeletedCopy(row *model.NodePendingInboundDelete, ref
 		return false, nil
 	}
 	copied, err := held()
-	if err != nil || copied == nil {
+	if err != nil || copied == nil || l.elsewhere(deleted, copied.OriginNodeGuid) {
 		return false, err
 	}
 	return hasInboundIdentity(row.Identity, copied), nil
@@ -169,7 +170,8 @@ func (s *InboundService) recordUnrecordedDeletes(ctx context.Context, n *model.N
 		if err != nil {
 			return rows, err
 		}
-		if copied == nil {
+		// What a server below the node runs was never this panel's to put there.
+		if copied == nil || n.ServerBelow(copied.OriginNodeGuid) != "" {
 			continue
 		}
 		served, err := servesPanelClient(db, copied)
