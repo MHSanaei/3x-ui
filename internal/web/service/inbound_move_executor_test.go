@@ -241,32 +241,34 @@ func TestSourceRestoredFromBeforeAMoveDropsItsCopyAgain(t *testing.T) {
 	}
 }
 
-func TestInboundMoveDriverExcludesConcurrentRecoveryAndAbort(t *testing.T) {
-	operation := uuid.NewString()
-	release, err := acquireDisabledMoveDriver(operation)
+// Two of these on one move at once would send its servers contradicting steps.
+func TestAMoveThatIsBeingWorkedOnTakesNoOtherOrder(t *testing.T) {
+	db := initNodeSnapshotDB(t, t.TempDir()+"/move-orders.db")
+	inbound := model.Inbound{UserId: 1, Tag: "moving", Port: 443, Protocol: model.VLESS}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	job := model.InboundMoveJob{
+		OperationID: uuid.NewString(), InboundID: inbound.Id, DestinationNodeID: 1, KeepDisabled: true, Phase: inboundmove.RecoveryRequired,
+		CoordinatorIncarnation: inboundmove.CurrentIncarnation(), PendingStep: string(inboundmove.StageDestination),
+	}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireDisabledMoveDriver(job.OperationID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() {
-		unlock, err := acquireDisabledMoveDriver(operation)
-		if unlock != nil {
-			unlock()
-		}
-		done <- err
-	}()
-	if err := <-done; !errors.Is(err, inboundmove.ErrDispatchInProgress) {
-		t.Fatalf("same operation admitted concurrently: %v", err)
+	defer release()
+	for _, order := range []string{"recover", "cancel", "abandon"} {
+		t.Run(order, func(t *testing.T) {
+			if err := ChangeDisabledInboundMove(t.Context(), 1, job.OperationID, order); !errors.Is(err, inboundmove.ErrDispatchInProgress) {
+				t.Fatalf("the order ended with %v, want it refused", err)
+			}
+			var after model.InboundMoveJob
+			if err := db.Take(&after, job.Epoch).Error; err != nil || after != job {
+				t.Fatalf("the move is now %+v (%v), want %+v", after, err, job)
+			}
+		})
 	}
-	other, err := acquireDisabledMoveDriver(uuid.NewString())
-	if err != nil {
-		t.Fatalf("unrelated operation was blocked: %v", err)
-	}
-	other()
-	release()
-	again, err := acquireDisabledMoveDriver(operation)
-	if err != nil {
-		t.Fatalf("operation could not be retried: %v", err)
-	}
-	again()
 }
