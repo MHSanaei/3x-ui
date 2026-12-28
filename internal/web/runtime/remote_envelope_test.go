@@ -393,7 +393,7 @@ func TestInboundEnvelopeRejectedUpdateDoesNotAdvanceFingerprint(t *testing.T) {
 	maxSize.Store(int32(limit))
 	clock := time.Unix(123, 0)
 	reconcile := func() (bool, error) {
-		return r.reconcileInboundAt(ctx, &desired, true, func() time.Time { return clock })
+		return r.reconcileInboundAt(ctx, &desired, holding(7, desired.Tag), func() time.Time { return clock })
 	}
 	for i, origin := range []string{inboundConfigLimitReceiver, inboundConfigLimitPreflight} {
 		pushed, err := reconcile()
@@ -413,17 +413,17 @@ func TestInboundEnvelopeRejectedUpdateDoesNotAdvanceFingerprint(t *testing.T) {
 		clock = retry.next
 	}
 	old.Remark = "smaller edit"
-	if pushed, err := r.ReconcileInbound(ctx, &old, true); err != nil || !pushed || updates.Load() != 2 {
+	if pushed, err := r.ReconcileInbound(ctx, &old, holding(7, old.Tag)); err != nil || !pushed || updates.Load() != 2 {
 		t.Fatalf("smaller desired payload did not recover: pushed=%t err=%v", pushed, err)
 	}
 	maxSize.Store(0)
 	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 		t.Fatal(err)
 	}
-	if pushed, err := r.ReconcileInbound(ctx, &desired, true); err != nil || !pushed || updates.Load() != 3 {
+	if pushed, err := r.ReconcileInbound(ctx, &desired, holding(7, desired.Tag)); err != nil || !pushed || updates.Load() != 3 {
 		t.Fatalf("capability refresh did not unblock update: pushed=%t err=%v", pushed, err)
 	}
-	if pushed, err := r.ReconcileInbound(ctx, &desired, true); err != nil || pushed || updates.Load() != 3 {
+	if pushed, err := r.ReconcileInbound(ctx, &desired, holding(7, desired.Tag)); err != nil || pushed || updates.Load() != 3 {
 		t.Fatalf("success was not stamped: pushed=%t err=%v", pushed, err)
 	}
 }

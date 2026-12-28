@@ -1029,13 +1029,10 @@ func (r *Remote) ReconcileInboundRemark(ctx context.Context, target RemoteInboun
 	return err
 }
 
-// ReconcileInbound pushes ib only when its wire payload differs from the last
-// successful push, or when the node no longer reports the tag (existsOnNode
-// false) — a node that dropped/restarted must still be re-seeded. Returns
-// whether a push actually happened. This turns a full-fleet reconcile from "send
-// every inbound's full settings" into "send only what changed".
-func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, existsOnNode bool) (bool, error) {
-	return r.reconcileInboundAt(ctx, ib, existsOnNode, time.Now)
+// ReconcileInbound pushes ib over held, the node's copy of it, or makes it there when held is nil. It reports
+// whether it had to: a copy that already took this payload under this tag is left alone.
+func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, held *RemoteInboundOption) (bool, error) {
+	return r.reconcileInboundAt(ctx, ib, held, time.Now)
 }
 
 func (r *Remote) recordPushedInbound(ib *model.Inbound) {

@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,62 @@ func TestInboundDeletedOnTheNodeIsMadeAgainOnlyWithAnEdit(t *testing.T) {
 }
 
 // A node that lost every client gets all of them back, not only the ones changed here.
+// The node's copy can come back under a new id with its old tag. An edit owed for it has to reach that copy.
+func TestEditReachesACopyWithANewID(t *testing.T) {
+	a := identityInbound("in-443-tcp", 443, "a", oursUUID, 700)
+	b := identityInbound("in-444-tcp", 444, "b", heldUUID, 5)
+	for _, tc := range []struct {
+		name   string
+		remake func(n *syncedNode)
+	}{
+		{"deleted and made again on the node", func(n *syncedNode) {
+			n.remote.mu.Lock()
+			defer n.remote.mu.Unlock()
+			row := *n.remote.rows[1]
+			delete(n.remote.rows, 1)
+			row.Id = n.remote.nextID
+			n.remote.rows[row.Id], n.remote.nextID = &row, row.Id+1
+		}},
+		{"deleted on the node, and the answer to making it again is lost", func(n *syncedNode) {
+			n.remote.mu.Lock()
+			defer n.remote.mu.Unlock()
+			delete(n.remote.rows, 1)
+			lost := false
+			n.remote.lose = func(*model.Inbound) bool { first := !lost; lost = true; return first }
+		}},
+		{"imported on the node with other ids", func(n *syncedNode) {
+			n.remote.restore(3, b, a)
+			n.sequence, n.run = 3, "other/first/1"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil, a, b)
+			n.run = "data/first/10"
+			n.sequence++
+			n.sync()
+			n.setStatus("offline")
+			n.edit("a", func(ib *model.Inbound) { ib.Total = 777 })
+			n.setStatus("online")
+			tc.remake(n)
+			for range 3 {
+				n.sequence++
+				n.sync()
+			}
+			var totals []string
+			for _, ib := range n.remote.inbounds() {
+				totals = append(totals, fmt.Sprintf("%s:%d", ib.Remark, ib.Total))
+			}
+			slices.Sort(totals)
+			if got := strings.Join(totals, " "); got != "a:777 b:0" {
+				t.Errorf("the node has totals %q, want %q", got, "a:777 b:0")
+			}
+			if reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the node stays pending")
+			}
+		})
+	}
+}
+
 func TestNodeWithoutClientsIsSentAllOfThem(t *testing.T) {
 	n := newSyncedNode(t, "all", nil, identityInbound("in-443-tcp", 443, "a", oursUUID, 700))
 	n.remote.change(1, func(ib *model.Inbound) { ib.Settings = `{"clients":[],"decryption":"none"}` })

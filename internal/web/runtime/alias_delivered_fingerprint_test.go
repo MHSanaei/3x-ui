@@ -25,7 +25,7 @@ func TestAdoptInboundAliasPushesRowEditedAfterLastDelivery(t *testing.T) {
 	r.noteHeld(edited.Tag, 7)
 
 	r.AdoptInboundAlias(edited, RemoteInboundOption{Tag: "deployed-under-old-tag", Id: 7})
-	if pushed, err := r.ReconcileInbound(context.Background(), edited, true); err != nil || !pushed {
+	if pushed, err := r.ReconcileInbound(context.Background(), edited, holding(7, edited.Tag)); err != nil || !pushed {
 		t.Fatalf("reconcile after alias adoption on an edited row: pushed=%v err=%v, want push", pushed, err)
 	}
 	if got := counts.inboundUpdates.Load() + counts.adds.Load(); got != 1 {
@@ -34,7 +34,7 @@ func TestAdoptInboundAliasPushesRowEditedAfterLastDelivery(t *testing.T) {
 
 	// The delivered fingerprint must follow the pushed payload so the next
 	// reconcile of the now-converged row skips instead of re-pushing forever.
-	if pushed, err := r.ReconcileInbound(context.Background(), edited, true); err != nil || pushed {
+	if pushed, err := r.ReconcileInbound(context.Background(), edited, holding(7, edited.Tag)); err != nil || pushed {
 		t.Fatalf("reconcile after the push: pushed=%v err=%v, want skip", pushed, err)
 	}
 	if got := counts.inboundUpdates.Load() + counts.adds.Load(); got != 1 {
@@ -52,7 +52,7 @@ func TestAdoptInboundAliasStampsRowMatchingLastDelivery(t *testing.T) {
 	r.noteHeld(ib.Tag, 7)
 
 	r.AdoptInboundAlias(ib, RemoteInboundOption{Tag: "deployed-under-old-tag", Id: 7})
-	if pushed, err := r.ReconcileInbound(context.Background(), ib, true); err != nil || pushed {
+	if pushed, err := r.ReconcileInbound(context.Background(), ib, holding(7, ib.Tag)); err != nil || pushed {
 		t.Fatalf("reconcile after adoption of an unchanged row: pushed=%v err=%v, want skip", pushed, err)
 	}
 	if got := counts.inboundUpdates.Load() + counts.adds.Load(); got != 0 {
@@ -70,7 +70,7 @@ func TestAdoptInboundAliasKeepsStampWithoutDeliveredFingerprint(t *testing.T) {
 	r.noteHeld(ib.Tag, 7)
 
 	r.AdoptInboundAlias(ib, RemoteInboundOption{Tag: "deployed-under-old-tag", Id: 7})
-	if pushed, err := r.ReconcileInbound(context.Background(), ib, true); err != nil || pushed {
+	if pushed, err := r.ReconcileInbound(context.Background(), ib, holding(7, ib.Tag)); err != nil || pushed {
 		t.Fatalf("reconcile after adoption with no stored fingerprint: pushed=%v err=%v, want skip", pushed, err)
 	}
 	if got := counts.inboundUpdates.Load() + counts.adds.Load(); got != 0 {
@@ -99,7 +99,7 @@ func TestAdoptInboundAliasStillRoutesEstablishedAlias(t *testing.T) {
 	if id, err := r.resolveRemoteID(context.Background(), edited); err != nil || id != 7 {
 		t.Fatalf("established alias routes to id=%d err=%v, want 7", id, err)
 	}
-	if pushed, err := r.ReconcileInbound(context.Background(), edited, true); err != nil || !pushed {
+	if pushed, err := r.ReconcileInbound(context.Background(), edited, holding(7, edited.Tag)); err != nil || !pushed {
 		t.Fatalf("reconcile of the edited row: pushed=%v err=%v, want push", pushed, err)
 	}
 	if got := counts.inboundUpdates.Load() + counts.adds.Load(); got != 1 {

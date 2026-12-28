@@ -664,10 +664,10 @@ func TestInboundReconcilePushUsesExtendedTimeoutBoundedByContext(t *testing.T) {
 
 	// Reconcile Add/Update get up to inboundReconcileHTTPTimeout (25s).
 	rRec, recRec := newRecordedRemote()
-	if _, err := rRec.ReconcileInbound(context.Background(), ibAdd, false); err != nil {
+	if _, err := rRec.ReconcileInbound(context.Background(), ibAdd, nil); err != nil {
 		t.Fatalf("ReconcileInbound add: %v", err)
 	}
-	if _, err := rRec.ReconcileInbound(context.Background(), ibUpd, true); err != nil {
+	if _, err := rRec.ReconcileInbound(context.Background(), ibUpd, holding(42, ibUpd.Tag)); err != nil {
 		t.Fatalf("ReconcileInbound update: %v", err)
 	}
 	for _, path := range []string{"/panel/api/inbounds/add", "/panel/api/inbounds/update/42"} {
@@ -681,7 +681,7 @@ func TestInboundReconcilePushUsesExtendedTimeoutBoundedByContext(t *testing.T) {
 	rBound, recBound := newRecordedRemote()
 	shortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := rBound.ReconcileInbound(shortCtx, ibUpd, true); err != nil {
+	if _, err := rBound.ReconcileInbound(shortCtx, ibUpd, holding(42, ibUpd.Tag)); err != nil {
 		t.Fatalf("bounded ReconcileInbound: %v", err)
 	}
 	if d, ok := recBound.recorded("/panel/api/inbounds/update/42"); !ok || d > 3*time.Second+500*time.Millisecond {

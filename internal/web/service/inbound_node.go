@@ -312,11 +312,8 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		case match.at != nil && view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at) &&
 			len(ib.RemovedClients) == 0 && !runtime.InboundChangedSinceBase(runtimeIb, nodeID):
 			err = nil
-		case match.at == nil || view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at):
-			// An unchanged push can be skipped only when the node still holds the inbound.
-			pushed, err = rt.ReconcileInbound(pushCtx, runtimeIb, match.at != nil)
-		case view.links.renaming(ib) || !ib.KnownToNode() || view.links.sameTag(match.at.Tag, ib.Tag):
-			pushed, err = rt.RenameInbound(pushCtx, runtimeIb, *match.at)
+		case match.at == nil || view.links.renaming(ib) || !ib.KnownToNode() || view.links.sameTag(match.at.Tag, ib.Tag):
+			pushed, err = rt.ReconcileInbound(pushCtx, runtimeIb, match.at)
 		default:
 			logger.Debugf("inbound %q on node %s is %q here", match.at.Tag, n.Name, ib.Tag)
 			pushed, err = rt.ReconcileAlias(pushCtx, runtimeIb, *match.at)

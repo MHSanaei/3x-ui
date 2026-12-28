@@ -345,7 +345,8 @@ func TestMasterNodeContract(t *testing.T) {
 					if err := master.RemoveUser(ctx, ib, ""); err != nil {
 						return err
 					}
-					if _, err := master.ReconcileInbound(ctx, ib, true); err != nil {
+					row, _ := nodeRow(t, contractTag)
+					if _, err := master.ReconcileInbound(ctx, ib, &runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag}); err != nil {
 						return err
 					}
 					return master.UpdateInbound(ctx, ib, ib)
@@ -392,15 +393,15 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c0,c1,c2", got)
 					}
 				}},
-				{"RenameInbound moves the node's inbound in place", []string{"RenameInbound", "FetchInbounds", "InboundID"}, func() error {
+				{"ReconcileInbound moves the node's inbound in place", []string{"ReconcileInbound", "FetchInbounds", "InboundID"}, func() error {
 					row, ok := nodeRow(t, contractTag)
 					if !ok {
 						return fmt.Errorf("inbound %q is missing", contractTag)
 					}
-					held := runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag}
+					held := &runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag}
 					renamed := masterInbound("updated", false, "c0", "c1", "c2")
 					renamed.Tag, renamed.Port = contractTag+"-moved", renamed.Port+1
-					if pushed, err := master.RenameInbound(ctx, renamed, held); err != nil || !pushed {
+					if pushed, err := master.ReconcileInbound(ctx, renamed, held); err != nil || !pushed {
 						return fmt.Errorf("rename pushed=%t: %w", pushed, err)
 					}
 					if id, _ := master.InboundID(renamed); id != row.Id {
@@ -414,8 +415,8 @@ func TestMasterNodeContract(t *testing.T) {
 					if moved == nil || moved.Tag != renamed.Tag || moved.Port != renamed.Port || !strings.Contains(moved.Settings, "c2") {
 						return fmt.Errorf("node inbound %d after the rename = %+v", row.Id, moved)
 					}
-					back := runtime.RemoteInboundOption{Id: row.Id, Tag: renamed.Tag}
-					_, err = master.RenameInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), back)
+					back := &runtime.RemoteInboundOption{Id: row.Id, Tag: renamed.Tag}
+					_, err = master.ReconcileInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), back)
 					return err
 				}, func(t *testing.T) {
 					if _, stale := nodeRow(t, contractTag+"-moved"); stale {
@@ -436,7 +437,7 @@ func TestMasterNodeContract(t *testing.T) {
 					if held, _ := nodeRow(t, ib.Tag); held.Id != row.Id || held.Remark != "aliased" {
 						return fmt.Errorf("node inbound %d is %q, want %d changed", held.Id, held.Remark, row.Id)
 					}
-					_, err = master.RenameInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), runtime.RemoteInboundOption{Id: row.Id, Tag: ib.Tag})
+					_, err = master.ReconcileInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), &runtime.RemoteInboundOption{Id: row.Id, Tag: ib.Tag})
 					return err
 				}, func(t *testing.T) {
 					if ib, _ := nodeRow(t, contractTag); ib.Remark != "updated" {
@@ -458,7 +459,7 @@ func TestMasterNodeContract(t *testing.T) {
 					if moved, _ := nodeRow(t, aside.Tag); moved.Id != row.Id || moved.Port != aside.Port || moved.Enable {
 						return fmt.Errorf("the inbound set aside = %d on port %d, enabled %t", moved.Id, moved.Port, moved.Enable)
 					}
-					if _, err := master.RenameInbound(ctx, ib, runtime.RemoteInboundOption{Id: row.Id, Tag: aside.Tag}); err != nil {
+					if _, err := master.ReconcileInbound(ctx, ib, &runtime.RemoteInboundOption{Id: row.Id, Tag: aside.Tag}); err != nil {
 						return err
 					}
 					if back, _ := nodeRow(t, contractTag); back.Id != row.Id || back.Port != ib.Port || !back.Enable {
