@@ -2801,6 +2801,8 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	var runningBefore model.Inbound
 	var storedClientsSnapshot, newClientsSnapshot []model.Client
 	var committedState [32]byte
+	var switchedOff []string
+	var keptOff bool
 	var postCommitApply func()
 	var publishedReceipt, matchedReceipt *inboundPushReceipt
 
@@ -2868,6 +2870,12 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		var retained map[string]struct{}
 		if s.FromNodeSync && inbound.RosterScoped && inbound.Protocol == stored.Protocol {
 			if newClients, retained, err = s.keepUnremovedClients(tx, inbound, stored, fields, storedClients, newClients); err != nil {
+				return err
+			}
+		}
+		if s.FromNodeSync {
+			entries, _ := fields["clients"].([]any)
+			if newClients, switchedOff, keptOff, err = judgePushedSwitches(tx, strings.TrimSpace(s.MasterGuid), entries, newClients, storedClients); err != nil {
 				return err
 			}
 		}
@@ -2939,7 +2947,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				changed = true
 			}
 
-			if changed || kept || periodsMoved {
+			if changed || kept || periodsMoved || keptOff {
 				if inbound.Settings, err = encodeSettings(fields); err != nil {
 					return err
 				}
@@ -3199,7 +3207,8 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			storedClientsSnapshot = storedClients
 			newClientsSnapshot = newClients
 		}
-		if s.FromNodeSync && !mtprotoRoutesThroughXray(oldInbound) {
+		// A client kept off is judged again when the same push comes back.
+		if s.FromNodeSync && !keptOff && !mtprotoRoutesThroughXray(oldInbound) {
 			committedState = inboundPushStateSum(tx, oldInbound.Id)
 		}
 		return nil
@@ -3207,6 +3216,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if matchedReceipt != nil {
 			return
 		}
+		notePushedSwitchOffs(strings.TrimSpace(s.MasterGuid), switchedOff)
 		if committedState != ([32]byte{}) {
 			publishedReceipt = &inboundPushReceipt{
 				pushSum:        pushSum,

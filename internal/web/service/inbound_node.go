@@ -1775,6 +1775,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	owesConfig := false
 	coreChanges := newTrafficMutationBatch()
 	lifecycleLifted := false
+	// keptOffThere are clients the node has switched off that this panel allows.
+	var keptOffThere []string
 	var sweptTags []string
 	renamedTags := make(map[string]string)
 
@@ -2636,11 +2638,13 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			p, adopt := pendingAdopts[c.Id]
 			_, isNew := newInboundIDs[c.Id]
 			adoptedSettings := p.wireSettings
-			liftChanged := false
+			liftChanged, mayWait := false, false
+			var off []string
 			if adopt && !isNew {
 				// Use the staged traffic values before flushing their SQL updates (#6228).
 				if lifted, changed := liftClientLifecycleInSettingsCached(p.wireSettings, judged, &settingsCache); changed {
 					adoptedSettings, liftChanged = lifted, true
+					off, mayWait = clientsOnlyKeptOff(p.wireSettings, judged, &settingsCache)
 				}
 			}
 			updates := p.config
@@ -2724,7 +2728,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				detached[id] = struct{}{}
 			}
 			storedSettingsChanged = storedSettingsChanged || settingsChanged
-			lifecycleLifted = lifecycleLifted || liftChanged || rejoins
+			lifecycleLifted = lifecycleLifted || liftChanged && !mayWait || rejoins
+			keptOffThere = append(keptOffThere, off...)
 			// Stamp the un-lifted wire blob so reconciliation can push lifecycle lifts.
 			if adopt && !rejoins && (isNew || wireChanged) {
 				if wireForMemory == nil {
@@ -2926,6 +2931,13 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 
+	if len(keptOffThere) > 0 && !dirty {
+		if authority == nil || authority.fence.lifts.due(keptOffThere, observedAt) {
+			lifecycleLifted = true
+		} else {
+			logger.Debugf("setRemoteTraffic: node %d keeps %d clients off that are allowed here", nodeID, len(keptOffThere))
+		}
+	}
 	if lifecycleLifted && !dirty {
 		var already model.Node
 		if err := database.GetDB().Select("config_dirty", "config_dirty_at").Where("id = ?", nodeID).First(&already).Error; err == nil && already.ConfigDirty &&

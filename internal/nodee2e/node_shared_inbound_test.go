@@ -242,3 +242,48 @@ func TestReturningMasterKeepsNewerChangesOfTheOther(t *testing.T) {
 		}
 	}
 }
+
+// Only one of two panels cuts a client off. The other may say once more that it allows the client, but the two
+// must not take turns: each cut-off ends every session on the node.
+func TestPanelsThatDisagreeOnAClientDoNotTakeTurns(t *testing.T) {
+	bin := panelBinary(t)
+	first, second := newPanel(t, bin, "disagree-first"), newPanel(t, bin, "disagree-second")
+	node := newPanel(t, bin, "disagree-node")
+	for _, p := range []*panel{first, second, node} {
+		p.start()
+	}
+	port := freePort(t)
+	limited := vlessClient("limited")
+	limited["totalGB"] = 1_000_000
+	node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("shared", port, nil, limited, vlessClient("banned")))
+	adoptNodeInbound(t, first, node, port, 2)
+	adoptNodeInbound(t, second, node, port, 2)
+
+	on := func(p *panel, email string) bool {
+		ib, _ := p.inboundOnPort(port)
+		enabled, _ := ib.client(email)["enable"].(bool)
+		return enabled
+	}
+	// The second panel has usage of the first client from elsewhere, and its admin switches the other one off.
+	second.call(http.MethodPost, "/panel/api/clients/updateTraffic/limited", map[string]any{"upload": 2_000_000, "download": 0})
+	second.call(http.MethodPost, "/panel/api/clients/update/banned", map[string]any{"enable": false})
+	eventually(t, 40*time.Second, "the node cuts both clients off", func() (bool, string) {
+		l, b := on(node, "limited"), on(node, "banned")
+		return !l && !b, fmt.Sprintf("limited %v, banned %v", l, b)
+	})
+	for deadline := time.Now().Add(45 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		for _, email := range []string{"limited", "banned"} {
+			if on(node, email) {
+				t.Fatalf("%s is on again at the node", email)
+			}
+			if !on(first, email) {
+				t.Fatalf("%s is off at the panel that allows it", email)
+			}
+		}
+	}
+	// And it comes back as soon as the panel that kept it off allows it.
+	second.call(http.MethodPost, "/panel/api/clients/update/banned", map[string]any{"enable": true})
+	eventually(t, 30*time.Second, "the node switches the client on again", func() (bool, string) {
+		return on(node, "banned"), ""
+	})
+}

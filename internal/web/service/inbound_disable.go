@@ -165,6 +165,8 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 }
 
 func switchOffClientRecords(tx *gorm.DB, emails []string, now int64) error {
+	// Off by the limits here from now on, whoever switched the client off before.
+	forgetPushedSwitchOffs(emails)
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		if err := tx.Model(&model.ClientRecord{}).
 			Where("email IN ?", batch).

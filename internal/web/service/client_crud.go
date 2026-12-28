@@ -1469,6 +1469,20 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		updated.Enable = true
 	}
 
+	if s.FromNodeSync && updated.Enable != existing.Enable {
+		if updated.Enable {
+			judged := updated
+			judged.Email = existing.Email
+			kept, err := clientsKeptOff(database.GetDB(), strings.TrimSpace(s.MasterGuid), []model.Client{judged})
+			if err != nil {
+				return false, err
+			}
+			updated.Enable = len(kept) == 0
+		} else {
+			defer notePushedSwitchOffs(strings.TrimSpace(s.MasterGuid), []string{updated.Email})
+		}
+	}
+
 	if updated.Email != existing.Email {
 		var collisionCount int64
 		if err := database.GetDB().Model(&model.ClientRecord{}).

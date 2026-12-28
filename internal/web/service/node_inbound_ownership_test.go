@@ -41,6 +41,8 @@ type syncedNode struct {
 	clientCalls []string
 	// claims are what the updates named as changed: the parts, then the clients.
 	claims []string
+	// later is how far the clock of the polls is ahead.
+	later time.Duration
 	// releaseAnswer is the status the node refuses to let go of a given-up move with; 0 is that it does.
 	releaseAnswer atomic.Int32
 }
@@ -113,7 +115,12 @@ func (n *syncedNode) tick() {
 		row = reloadNode(n.t, n.node.Id)
 		stats := map[string]xray.ClientTraffic{}
 		for _, ib := range n.remote.inbounds() {
-			stats[ib.Remark] = xray.ClientTraffic{Enable: true, Up: ib.Up, Down: ib.Down}
+			clients, err := ParseInboundSettingsClients(ib.Settings)
+			if err != nil {
+				n.t.Fatal(err)
+			}
+			on := !slices.ContainsFunc(clients, func(c model.Client) bool { return c.Email == ib.Remark && !c.Enable })
+			stats[ib.Remark] = xray.ClientTraffic{Enable: on, Up: ib.Up, Down: ib.Down}
 		}
 		snap := n.remote.snapshot(stats)
 		snap.ConfigMark = model.ConfigMark{Sequence: n.sequence, Run: n.run}
@@ -135,7 +142,7 @@ func (n *syncedNode) tick() {
 		if err := ScopeNodeSnapshot(n.t.Context(), row, snap); err != nil {
 			n.t.Fatal(err)
 		}
-		if _, err := n.svc.MergeScheduledNodeTraffic(n.t.Context(), row, snap, n.svc.BeginNodeOnlinePoll(row.Id), time.Now(), move, authority, true, nil); err != nil {
+		if _, err := n.svc.MergeScheduledNodeTraffic(n.t.Context(), row, snap, n.svc.BeginNodeOnlinePoll(row.Id), time.Now().Add(n.later), move, authority, true, nil); err != nil {
 			n.t.Fatalf("merge: %v", err)
 		}
 	}
@@ -228,6 +235,43 @@ func TestEditBackToWhatTheNodeWasOnceSent(t *testing.T) {
 	n.tick()
 	if here, there := n.row("a").Total, n.remote.inbounds()[0].Total; here != 100 || there != 100 {
 		t.Fatalf("after the edit the panel has %d and the node %d, want 100", here, there)
+	}
+}
+
+// The node can have a reason of its own to keep a client off, as its clock or the count of another panel. The panel
+// says that it allows the client, and then says it again less and less often, not at every poll.
+func TestClientTheNodeKeepsOffIsNotPushedAtEveryPoll(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	n.sync()
+	cutOff := func() {
+		n.remote.change(1, func(ib *model.Inbound) {
+			ib.Settings = strings.NewReplacer(`"enable": true`, `"enable": false`, `"enable":true`, `"enable":false`).Replace(ib.Settings)
+		})
+	}
+	pushes := func(ticks int, every time.Duration) int {
+		t.Helper()
+		before := len(n.claims)
+		for range ticks {
+			cutOff()
+			n.tick()
+			n.later += every
+		}
+		return len(n.claims) - before
+	}
+	if got := pushes(4, 10*time.Second); got != 1 {
+		t.Fatalf("%d pushes in the first 40 seconds, want 1", got)
+	}
+	if got := pushes(360, 10*time.Second); got < 4 || got > 8 {
+		t.Fatalf("%d pushes in the hour after that, want a few", got)
+	}
+	if clients, err := ParseInboundSettingsClients(n.row("a").Settings); err != nil || !clients[0].Enable {
+		t.Fatalf("the panel has the client %+v, err %v, want it on", clients, err)
+	}
+	// What the panel changes itself does not wait.
+	n.edit("a", func(ib *model.Inbound) { ib.Total = 5 })
+	if got := pushes(1, 0); got != 1 {
+		t.Fatalf("%d pushes after an edit, want 1", got)
 	}
 }
 
