@@ -129,6 +129,20 @@ func countingFrom(last nodeTrafficCounter, lastEpoch int64, sample nodeTrafficCo
 	}
 }
 
+// endedPeriodInboundReset returns the reset a node owes again for an inbound it counts an ended period of. One
+// that is off here stays as it is: a reset would switch it on there.
+func endedPeriodInboundReset(c, reported *model.Inbound, nodeID int) (model.NodePendingInboundReset, bool) {
+	return model.NodePendingInboundReset{
+		InboundId: c.Id, NodeId: nodeID, QueuedAt: time.Now().UnixNano(), NodeUp: reported.Up, NodeDown: reported.Down,
+	}, c.Enable && countsEndedPeriod(c.NodeCounterEpoch, reported.CounterEpoch)
+}
+
+// offByItsCap reports an inbound of a node that its counters, and nothing else, keep off.
+func offByItsCap(reported *model.Inbound, now int64) bool {
+	return !reported.Enable && reported.Total > 0 && reported.Up+reported.Down >= reported.Total &&
+		(reported.ExpiryTime <= 0 || reported.ExpiryTime > now)
+}
+
 // foldNodeInboundCounters returns what a sample changes in the panel's own count of a node inbound, which
 // it only adds to: a reset on either side costs nothing then. began reports a copy that started from zero.
 func foldNodeInboundCounters(c, reported *model.Inbound, owed *model.NodePendingInboundReset, now int64) (updates map[string]any, began bool) {

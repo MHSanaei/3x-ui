@@ -115,6 +115,33 @@ func queueNodeResetsOn(tx *gorm.DB, emails []string, except int, kind model.Node
 	return ids, nil
 }
 
+// countsEndedPeriod reports counters from before a reset the node had made already: it runs a backup, and by
+// them it would end the period that runs now.
+func countsEndedPeriod(lastEpoch, epoch int64) bool {
+	return epoch > 0 && epoch < lastEpoch
+}
+
+// endedPeriodReset is the reset that is owed again by a node whose counters of a client are of an ended period.
+func endedPeriodReset(nodeID int, email string, counter nodeTrafficCounter, resetCount int, epoch int64) model.NodePendingReset {
+	return model.NodePendingReset{
+		NodeId: nodeID, Email: email, QueuedAt: time.Now().UnixNano(), NodeSeen: true,
+		NodeUp: counter.Up, NodeDown: counter.Down, NodeResetCount: resetCount, NodeCounterEpoch: epoch,
+	}
+}
+
+// queueEndedPeriodResets leaves a reset that waits already as it is.
+func queueEndedPeriodResets(tx *gorm.DB, clients []model.NodePendingReset, inbounds []model.NodePendingInboundReset) error {
+	if len(clients) > 0 {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(clients, 200).Error; err != nil {
+			return err
+		}
+	}
+	if len(inbounds) == 0 {
+		return nil
+	}
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(inbounds, 200).Error
+}
+
 // pendingNodeResets lists the resets a node still owes, by client.
 func pendingNodeResets(tx *gorm.DB, nodeID int) (map[string]model.NodePendingReset, error) {
 	var rows []model.NodePendingReset

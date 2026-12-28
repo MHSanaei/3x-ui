@@ -1450,10 +1450,19 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		return false, err
 	}
 	var resetThere, resetPushed []int
+	var endedPeriods []model.NodePendingReset
+	var endedInboundPeriods []model.NodePendingInboundReset
 	foldInboundCounters := func(c, reported *model.Inbound) map[string]any {
 		var owed *model.NodePendingInboundReset
 		if row, owes := owedInboundResets[c.Id]; owes {
 			owed = &row
+		} else if row, owes := endedPeriodInboundReset(c, reported, nodeID); owes {
+			owedInboundResets[c.Id] = row
+			endedInboundPeriods = append(endedInboundPeriods, row)
+		}
+		if _, owes := owedInboundResets[c.Id]; owes && c.Enable && offByItsCap(reported, now) {
+			// The reset takes those counts away and switches it on again.
+			reported.Enable = true
 		}
 		updates, began := foldNodeInboundCounters(c, reported, owed, now)
 		switch {
@@ -1895,14 +1904,16 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if deduped, changed := dedupeSettingsClientsCached(adoptedSettings, &settingsCache); changed {
 				adoptedSettings = deduped
 			}
-			updates := map[string]any{}
+			updates := foldInboundCounters(c, snapIb)
+			if updates == nil {
+				updates = map[string]any{}
+			}
 			protected := fences.protectsInbound(c)
 			if !dirty && !protected && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings, &settingsCache) {
 				degradedInbounds[c.Id] = c.Tag
 			} else if !dirty && !protected {
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
 			}
-			maps.Copy(updates, foldInboundCounters(c, snapIb))
 			// Physical-home attribution is independent of config-dirty state, so
 			// keep it current even while the node has pending offline edits. Writes
 			// once to backfill an existing row, then stays equal (#4983).
@@ -2171,6 +2182,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			}
 			if fromZero {
 				base = nodeTrafficCounter{}
+			}
+			// One the panel keeps off has to stay off, and a reset would switch it on there.
+			if row := statByEmail[cs.Email]; seen && !owes && row != nil && row.Enable && countsEndedPeriod(lastEpoch, cs.CounterEpoch) {
+				owedResets[cs.Email] = endedPeriodReset(nodeID, cs.Email, canon, nodeCount, cs.CounterEpoch)
+				endedPeriods = append(endedPeriods, owedResets[cs.Email])
 			}
 			// Until the node applies a reset it owes, its verdict rests on the
 			// pre-reset counters: only usage may move for this client.
@@ -2611,6 +2627,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		return false, err
 	}
 	if err := settleScheduledInboundResets(tx, resetThere, resetPushed); err != nil {
+		return false, err
+	}
+	if err := queueEndedPeriodResets(tx, endedPeriods, endedInboundPeriods); err != nil {
 		return false, err
 	}
 	if err := closeNodePeriods(tx, slices.Sorted(maps.Keys(renewals)), nodeID); err != nil {

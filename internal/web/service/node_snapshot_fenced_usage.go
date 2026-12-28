@@ -21,6 +21,7 @@ import (
 type fencedUsageMembership struct {
 	Membership                                                          legacyCounterMembership `gorm:"embedded"`
 	CreatedAt, LastOnline                                               int64
+	Allowed                                                             bool
 	Email, UUID, Password, Auth, Secret, PublicKey, PreSharedKey, SubID string
 	Devices                                                             []model.WireguardDevice `gorm:"serializer:json;column:wg_devices"`
 }
@@ -91,6 +92,8 @@ type fencedUsageCounter struct {
 	epoch                        int64
 	reported, matched            int
 	divergent                    bool
+	// allowed is a client this panel has not cut off.
+	allowed bool
 }
 
 func parseFencedUsageClients(snap *runtime.TrafficSnapshot) [][]model.Client {
@@ -162,7 +165,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 	}
 	var rows []fencedUsageMembership
 	if err := tx.Table("client_inbounds ci").
-		Select("ci.inbound_id, ci.client_id, ci.incarnation, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online").
+		Select("ci.inbound_id, ci.client_id, ci.incarnation, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online, ct.enable AS allowed").
 		Joins("JOIN clients c ON c.id = ci.client_id").
 		Joins("JOIN client_traffics ct ON ct.email = c.email").
 		Joins("JOIN inbounds i ON i.id = ci.inbound_id").
@@ -177,6 +180,8 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		byRemote[inbound.remote] = inbound.local
 	}
 	masterEntries := fencedInboundEntries{tx: tx}
+	var endedPeriods []model.NodePendingReset
+	var endedInboundPeriods []model.NodePendingInboundReset
 	members := make(map[int]map[string]fencedUsageMembership, len(byRemote))
 	expected := make(map[string]int)
 	for _, row := range rows {
@@ -199,6 +204,9 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		if local != nil {
 			matchedInbounds[remote.Tag] = local
 			if _, owed := owedInboundResets[local.Id]; !owed {
+				if row, owes := endedPeriodInboundReset(local, remote, node.Id); owes {
+					endedInboundPeriods = append(endedInboundPeriods, row)
+				}
 				if err := mergeFencedInboundCounters(tx, local, remote, now); err != nil {
 					return nil, model.Node{}, model.Node{}, err
 				}
@@ -238,6 +246,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 				cur.matched++
 				cur.lastOnline = max(cur.lastOnline, stat.LastOnline)
 				cur.storedLastOnline = member.LastOnline
+				cur.allowed = member.Allowed
 				if snap.StructuralRevision == "" {
 					cur.membership ^= member.Membership.fingerprint()
 				}
@@ -292,6 +301,9 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 			if seen {
 				up, down = max(0, sample.all.Up-from.Up), max(0, sample.all.Down-from.Down)
 			}
+			if seen && sample.allowed && countsEndedPeriod(base.CounterEpoch, sample.epoch) {
+				endedPeriods = append(endedPeriods, endedPeriodReset(node.Id, email, sample.all, base.ResetCount, sample.epoch))
+			}
 			if !seen || sample.all.Up != base.Up || sample.all.Down != base.Down || sample.epoch != base.CounterEpoch {
 				changes[email] = model.NodeClientTraffic{
 					NodeId: node.Id, Email: email, Up: sample.all.Up, Down: sample.all.Down, CounterEpoch: sample.epoch,
@@ -309,6 +321,9 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		return nil, model.Node{}, model.Node{}, err
 	}
 	if err := upsertNodeBaselines(tx, changes); err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	if err := queueEndedPeriodResets(tx, endedPeriods, endedInboundPeriods); err != nil {
 		return nil, model.Node{}, model.Node{}, err
 	}
 	if !nodeLockedInTx {
@@ -462,7 +477,7 @@ type fencedInboundMatch struct {
 
 func fencedUsageInbounds(tx *gorm.DB, nodeID int, nodeGuid string, snap *runtime.TrafficSnapshot, fences nodeMoveFences) (map[int]fencedInboundMatch, error) {
 	var inbounds []model.Inbound
-	if err := tx.Select("id", "tag", "port", "protocol", "listen", "origin_node_guid", "node_delivered_fp", "up", "down", "last_traffic_reset_time",
+	if err := tx.Select("id", "enable", "tag", "port", "protocol", "listen", "origin_node_guid", "node_delivered_fp", "up", "down", "last_traffic_reset_time",
 		"node_counter_up", "node_counter_down", "node_counter_epoch").
 		Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
 		return nil, err

@@ -55,10 +55,12 @@ type cutOffPanel struct {
 	tells bool
 	// pending is a node that still has to take the panel's config, of which only usage is read.
 	pending bool
-	node    *model.Node
-	ib      model.Inbound
-	svc     *InboundService
-	stamp   int64
+	// limits is a node that switches the client and the inbound off at 5000.
+	limits bool
+	node   *model.Node
+	ib     model.Inbound
+	svc    *InboundService
+	stamp  int64
 }
 
 func newCutOffPanel(t *testing.T, tells bool, used int64) *cutOffPanel {
@@ -86,6 +88,9 @@ func (p *cutOffPanel) tick() {
 	ib := identityInbound("in-443-tcp", 443, "a", oursUUID, p.rt.inbound)
 	ib.Id, ib.TrafficReset, ib.LastTrafficResetTime = 7, "daily", p.stamp
 	ib.ClientStats = []xray.ClientTraffic{{Email: "a", Enable: true, Up: p.rt.client, Total: 5000}}
+	if p.limits {
+		ib.Total, ib.Enable, ib.ClientStats[0].Enable = 5000, p.rt.inbound < 5000, p.rt.client < 5000
+	}
 	if p.tells {
 		ib.CounterEpoch, ib.ClientStats[0].CounterEpoch = p.rt.inboundEpoch, p.rt.clientEpoch
 	}
@@ -275,9 +280,71 @@ func TestUsageOfARestoredNode(t *testing.T) {
 			}
 			p.rt.client, p.rt.inbound, p.rt.clientEpoch, p.rt.inboundEpoch = 300, 300, 1, 1
 			p.tick()
-			p.rt.client, p.rt.inbound = 350, 350
+			p.tick()
+			p.rt.client, p.rt.inbound = p.rt.client+50, p.rt.inbound+50
 			p.tick()
 			p.wants(950, 950)
+		})
+	}
+}
+
+// A backup can hold the counts of a period that has ended since. By them the node cut the client and the
+// inbound off in the middle of the new one, and the panel took that over for its other nodes too.
+func TestARestoredNodeDoesNotCountAnEndedPeriod(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// pending is a node that still has to take the config again, as it is right after the restore.
+		pending bool
+		// restored is what the backup counts, and more what is used until the next poll.
+		restored, more int64
+		// off is a client the panel itself has cut off, which a reset would let in again on the node.
+		off bool
+	}{
+		{"it reaches the limit later", true, 4990, 20, false},
+		{"it has reached the limit", false, 5010, 0, false},
+		{"the panel keeps the client off", true, 4900, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCutOffPanel(t, true, 900)
+			p.limits = true
+			p.rt.begin(100, 100)
+			p.tick()
+			if p.pending = tc.pending; tc.pending {
+				if err := (&NodeService{}).MarkNodeDirty(p.node.Id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.off {
+				if err := database.GetDB().Model(&xray.ClientTraffic{}).Where("email = ?", "a").UpdateColumn("enable", false).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.rt.client, p.rt.inbound, p.rt.clientEpoch, p.rt.inboundEpoch = tc.restored, tc.restored, 1, 1
+			p.tick()
+			if !p.ib.Enable {
+				t.Error("the panel took over that the old counts switched the inbound off")
+			}
+			p.rt.client, p.rt.inbound = p.rt.client+tc.more, p.rt.inbound+tc.more
+			if err := (&NodeService{}).ClearNodeDirty(p.node.Id, reloadNode(t, p.node.Id).ConfigDirtyAt); err != nil {
+				t.Fatal(err)
+			}
+			p.pending = false
+			p.tick()
+			if got := readClientTraffic(t, "a").Enable; got == tc.off || !p.ib.Enable {
+				t.Errorf("client enabled=%t inbound enabled=%t, want %t and true", got, p.ib.Enable, !tc.off)
+			}
+			if tc.off {
+				if p.rt.client != tc.restored {
+					t.Errorf("the node was told to reset a client that has to stay off")
+				}
+				return
+			}
+			p.rt.client, p.rt.inbound = p.rt.client+30, p.rt.inbound+30
+			p.tick()
+			p.wants(1030, 1030)
+			if p.rt.client != 30 || p.rt.inbound != 30 {
+				t.Errorf("the node counts %d and %d, want 30 of the new period", p.rt.client, p.rt.inbound)
+			}
 		})
 	}
 }
