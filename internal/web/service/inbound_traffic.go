@@ -1153,7 +1153,8 @@ func (s *InboundService) GetClientTrafficTgBot(tgId int64) ([]*xray.ClientTraffi
 		ClientSubID  string
 	}
 	var rows []row
-	err := database.GetDB().Table("clients").
+	db := database.GetDB()
+	err := db.Table("clients").
 		Select("client_traffics.*, clients.enable AS client_enable, clients.uuid AS client_uuid, clients.sub_id AS client_sub_id").
 		Joins("JOIN client_traffics ON client_traffics.email = clients.email").
 		Where("clients.tg_id = ?", tgId).
@@ -1171,6 +1172,7 @@ func (s *InboundService) GetClientTrafficTgBot(tgId int64) ([]*xray.ClientTraffi
 		traffic.SubId = rows[i].ClientSubID
 		traffics = append(traffics, traffic)
 	}
+	overlayGlobalTraffic(db, traffics)
 	return traffics, nil
 }
 
