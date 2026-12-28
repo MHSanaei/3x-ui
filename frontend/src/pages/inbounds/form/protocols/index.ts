@@ -8,5 +8,6 @@ export { default as MixedFields } from './mixed';
 export { default as MtprotoFields } from './mtproto';
 export { default as VlessFields } from './vless';
 export { default as AmneziawgFields } from './amneziawg';
+export { default as TsubasaFields } from './tsubasa';
 export { default as TuicFields } from './tuic';
 export { default as MasqueStreamFields, MasqueSettingsFields } from './masque';

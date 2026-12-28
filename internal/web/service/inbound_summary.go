@@ -152,7 +152,7 @@ func inboundSummaryPresence(guid string) (map[string][]string, map[string][]stri
 func inboundSummaryTracksClients(protocol model.Protocol) bool {
 	switch protocol {
 	case model.VMESS, model.VLESS, model.Trojan, model.Shadowsocks, model.Hysteria, model.WireGuard,
-		model.MTProto, model.AmneziaWG, model.TUIC, model.MASQUE:
+		model.MTProto, model.AmneziaWG, model.TUIC, model.MASQUE, model.Tsubasa:
 		return true
 	default:
 		return false
@@ -211,6 +211,9 @@ func decodeSummaryMembership(raw json.RawMessage) (inboundsummary.Membership, bo
 }
 
 func inboundSummaryOnline(ib *model.Inbound, observed bool, tags []string, hasEmails bool) (bool, string) {
+	if ib.Protocol == model.Tsubasa {
+		return false, "unsupported"
+	}
 	switch {
 	case !ib.Enable:
 		return true, "inbound"
@@ -237,6 +240,10 @@ func inboundSummaryMetadata(ib *model.Inbound, proj *inboundSummaryProjection) i
 		ExcludeFromSub: ib.ExcludeFromSub, ShareAddrStrategy: ib.ShareAddrStrategy, ShareAddr: ib.ShareAddr,
 		NodeID: ib.NodeID, OriginNodeGUID: ib.OriginNodeGuid, Up: ib.Up, Down: ib.Down, Total: ib.Total,
 		ExpiryTime: ib.ExpiryTime, OnlineAttribution: "unsupported",
+	}
+	if ib.Protocol == model.Tsubasa {
+		available, running := TsubasaAvailable(), TsubasaRunning()
+		row.TsubasaAvailable, row.TsubasaRunning = &available, &running
 	}
 	if parent := ib.FallbackParent; parent != nil {
 		row.FallbackParent = &inboundsummary.InboundSummaryFallback{MasterID: parent.MasterId, Path: parent.Path}

@@ -398,6 +398,7 @@ func (a *ClientController) delete(c *gin.Context) {
 	}
 	keepTraffic := c.Query("keepTraffic") == "1"
 	clientSvc := a.clientService.TrackNodeApplies()
+	clientSvc.FromNodeSync = isMasterPush(c)
 	masterPush := c.GetHeader(wirecodec.MasterPushHeader) == "1"
 	bound := c.Request.Method == http.MethodDelete
 	if !bound && masterPush && c.Query("legacyOnly") == "1" {
@@ -1142,6 +1143,10 @@ func (a *ClientController) lastOnline(c *gin.Context) {
 
 func (a *ClientController) getTrafficByEmail(c *gin.Context) {
 	email := c.Param("email")
+	if err := service.CheckClientTrafficSupport(email); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
+		return
+	}
 	traffic, err := a.inboundService.GetClientTrafficByEmail(email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
@@ -1152,6 +1157,10 @@ func (a *ClientController) getTrafficByEmail(c *gin.Context) {
 
 func (a *ClientController) getUsageHistory(c *gin.Context) {
 	email := c.Param("email")
+	if err := service.CheckClientTrafficSupport(email); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
+		return
+	}
 	history, err := a.clientService.GetUsageHistory(email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
@@ -1215,6 +1224,7 @@ func (a *ClientController) detach(c *gin.Context) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
+	clientSvc.FromNodeSync = isMasterPush(c)
 	needRestart, err := clientSvc.DetachByEmailMany(&a.inboundService, email, body.InboundIds)
 	// Flagged before the error check: a partly-applied detach already removed
 	// the client from the inbounds that succeeded, and those need the restart.

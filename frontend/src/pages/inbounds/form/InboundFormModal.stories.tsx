@@ -39,7 +39,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-function InboundDemo({ edit = false }: { edit?: boolean }) {
+function InboundDemo({ edit = false, tsubasa = false }: { edit?: boolean; tsubasa?: boolean }) {
   const [open, setOpen] = useState(false);
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
@@ -71,6 +71,7 @@ function InboundDemo({ edit = false }: { edit?: boolean }) {
             dbInbound={edit ? inbound : null}
             dbInbounds={[]}
             availableNodes={[]}
+            tsubasaAvailable={tsubasa}
             onClose={() => setOpen(false)}
             onSaved={() => {}}
           />
@@ -118,4 +119,23 @@ export const SelectableOptions: Story = {
 
 export const Edit: Story = {
   render: () => <InboundDemo edit />,
+};
+
+export const Tsubasa: Story = {
+  render: () => <InboundDemo tsubasa />,
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Add inbound' }));
+    const page = within(canvasElement.ownerDocument.body);
+    const dialog = within(await page.findByRole('dialog', { name: 'Add Inbound' }));
+    const protocol = dialog.getByRole('combobox', { name: 'Protocol' });
+    await userEvent.selectOptions(protocol, 'tsubasa');
+    await expect(dialog.getByRole('switch', { name: 'Enabled' })).not.toBeChecked();
+    await expect(dialog.queryByRole('tab', { name: 'Stream' })).toBeNull();
+    await userEvent.click(dialog.getByRole('tab', { name: 'Protocol' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Add Client' }));
+    await userEvent.type(dialog.getByLabelText('Email'), 'alice@example.test');
+    await userEvent.type(dialog.getByPlaceholderText('10.253.0.2/32'), '10.253.0.2/32');
+    await expect(dialog.getByDisplayValue('10.253.0.1/24')).toBeVisible();
+    await expect(dialog.getByDisplayValue('10.253.0.2/32')).toBeVisible();
+  },
 };

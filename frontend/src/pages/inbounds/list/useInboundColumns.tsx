@@ -24,6 +24,7 @@ import {
 import { InboundSpeedTag, isActiveSpeed } from './InboundSpeedTag';
 import {
   readStreamHints,
+  tsubasaStatusKey,
   networkLabel,
   networkL4,
   shadowsocksNetworkLabel,
@@ -367,7 +368,13 @@ export function useInboundColumns({
               {record.protocol}
             </Tag>,
           ];
-          if (record.isWireguard || record.isAmneziawg || record.isHysteria || record.isTuic) {
+          if (
+            record.isWireguard ||
+            record.isAmneziawg ||
+            record.isHysteria ||
+            record.isTuic ||
+            record.protocol === 'tsubasa'
+          ) {
             tags.push(
               <Tag key="n" color="green">
                 UDP
@@ -432,6 +439,13 @@ export function useInboundColumns({
                 </Tag>,
               );
           }
+          if (record.protocol === 'tsubasa') {
+            tags.push(
+              <Tag key="core" color={record.tsubasaRunning ? 'green' : 'default'}>
+                {t(tsubasaStatusKey(record))}
+              </Tag>,
+            );
+          }
           return <div className="protocol-tags">{tags}</div>;
         },
       },
@@ -488,12 +502,12 @@ export function useInboundColumns({
                   title={t('depleted')}
                 />
               )}
-              {cc.onlineAttribution && online === 0 && (
+              {record.protocol !== 'tsubasa' && cc.onlineAttribution && online === 0 && (
                 <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
                   {t('online')}: {onlineStatusLabel(cc, t)}
                 </Tag>
               )}
-              {online > 0 && (
+              {record.protocol !== 'tsubasa' && online > 0 && (
                 <ClientEmailBadge
                   id={record.id}
                   category="online"
@@ -515,31 +529,36 @@ export function useInboundColumns({
         align: 'center',
         width: 140,
         sorter: (a, b) => a.up + a.down - (b.up + b.down),
-        render: (_, record) => (
-          <Popover
-            content={
-              <table cellPadding={2}>
-                <tbody>
-                  <tr>
-                    <td>↑ {SizeFormatter.sizeFormat(record.up)}</td>
-                    <td>↓ {SizeFormatter.sizeFormat(record.down)}</td>
-                  </tr>
-                  {record.total > 0 && record.up + record.down < record.total && (
+        render: (_, record) =>
+          record.protocol === 'tsubasa' ? (
+            <Tag>{t('pages.inbounds.tsubasa.unsupported')}</Tag>
+          ) : (
+            <Popover
+              content={
+                <table cellPadding={2}>
+                  <tbody>
                     <tr>
-                      <td>{t('remained')}</td>
-                      <td>{SizeFormatter.sizeFormat(record.total - record.up - record.down)}</td>
+                      <td>↑ {SizeFormatter.sizeFormat(record.up)}</td>
+                      <td>↓ {SizeFormatter.sizeFormat(record.down)}</td>
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            }
-          >
-            <Tag color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}>
-              {SizeFormatter.sizeFormat(record.up + record.down)} /{' '}
-              {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
-            </Tag>
-          </Popover>
-        ),
+                    {record.total > 0 && record.up + record.down < record.total && (
+                      <tr>
+                        <td>{t('remained')}</td>
+                        <td>{SizeFormatter.sizeFormat(record.total - record.up - record.down)}</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              }
+            >
+              <Tag
+                color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}
+              >
+                {SizeFormatter.sizeFormat(record.up + record.down)} /{' '}
+                {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
+              </Tag>
+            </Popover>
+          ),
       },
       {
         title: t('pages.inbounds.speed'),

@@ -56,7 +56,7 @@ func isXrayBuildFailureError(err error) bool {
 
 // noteLocalXrayRevocation marks an unresolved local authorization revocation that must not cool down.
 func noteLocalXrayRevocation(inbound *model.Inbound) {
-	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
+	if inbound != nil && inbound.NodeID == nil && inbound.Protocol != model.Tsubasa && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
 		xrayState.noteLocalRevocation()
 	}
 }

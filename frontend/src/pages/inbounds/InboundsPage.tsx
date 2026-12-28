@@ -124,6 +124,7 @@ function InboundsPageView({
     fetchError,
     refreshError,
     retryList,
+    tsubasaAvailable,
     defaultsReady,
     defaultsError,
     retryDefaults,
@@ -992,6 +993,7 @@ function InboundsPageView({
             dbInbounds={dbInbounds}
             availableNodes={nodesList}
             availableNodesFetched={nodesReady}
+            tsubasaAvailable={tsubasaAvailable}
           />
         </LazyMount>
         {infoTarget && (

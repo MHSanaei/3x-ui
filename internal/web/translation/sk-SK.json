@@ -310,6 +310,18 @@
       "timeRange": "Časový rozsah"
     },
     "inbounds": {
+      "tsubasa": {
+        "warning": "Experimentálna funkcia. Podporuje sa iba jedno lokálne prichádzajúce pripojenie. Tsubasa vyžaduje Linux, TUN a dôveryhodný spustiteľný súbor. Zapnutie môže zmeniť smerovanie a NAT.",
+        "limits": "Meranie prenosu dát, kvóty, obmedzenia IP, pravidelné vynulovanie ani platnosť od prvého použitia nie sú podporované.",
+        "tunnelAddress": "Súkromná adresa IPv4 tunela (/16 až /30)",
+        "fixedAddress": "Jedinečná adresa IPv4 klienta v tejto podsieti",
+        "duplicateEmail": "Pre každého klienta použite iný e-mail.",
+        "password": "Použite jedinečné heslo z tlačiteľných znakov s dĺžkou aspoň 16 bajtov.",
+        "listen": "Zadajte adresu IP alebo nechajte pole prázdne. Použite port UDP od 1 do 65535.",
+        "unsupported": "Nepodporované",
+        "unavailable": "Tsubasa je nedostupná",
+        "manage": "Tohto klienta spravujte v prichádzajúcom pripojení Tsubasa."
+      },
       "move": {
         "reservationExpired": "Panel sa reštartoval po rezervácii presunu. Pred spustením zrušte rezerváciu a vytvorte nový náhľad.",
         "safeAbort": "Bezpečne zrušiť presun",

@@ -883,6 +883,9 @@ func (s *InboundService) DelClientStat(tx *gorm.DB, email string) error {
 func (s *InboundService) resetUnhostedClientTraffic(clientEmail string) error {
 	err := submitTrafficWrite(func() error {
 		return database.GetDB().Transaction(func(tx *gorm.DB) error {
+			if err := rejectTsubasaClients(tx, []string{clientEmail}, errTsubasaTraffic); err != nil {
+				return err
+			}
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{clientEmail}); err != nil {
 				return err
 			}
@@ -934,6 +937,9 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string, on
 	// in the same transaction as the zeroing.
 	flipStoredEntry := false
 
+	if err := CheckClientTrafficSupport(clientEmail); err != nil {
+		return false, nil, err
+	}
 	traffic, err := s.GetClientTrafficByEmail(clientEmail)
 	if err != nil {
 		return false, nil, err
@@ -1084,7 +1090,7 @@ func resetAllTrafficsTx(tx *gorm.DB) error {
 	now := time.Now().UnixMilli()
 
 	return tx.Model(model.Inbound{}).
-		Where("user_id > ?", 0).
+		Where("user_id > ? AND protocol <> ?", 0, model.Tsubasa).
 		Updates(map[string]any{
 			"up":                      0,
 			"down":                    0,
@@ -1110,6 +1116,9 @@ func (s *InboundService) resetInboundTraffic(id int, onSchedule bool) (bool, err
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		now := time.Now().UnixMilli()
 		var err error
+		if err := rejectTsubasaInbound(tx, id, errTsubasaTraffic); err != nil {
+			return err
+		}
 		if quotaOff, err = quotaDisabledInbound(tx, id, now); err != nil {
 			return err
 		}
@@ -1305,6 +1314,9 @@ func (s *InboundService) GetClientTrafficByEmail(email string) (traffic *xray.Cl
 func (s *InboundService) UpdateClientTrafficByEmail(email string, upload int64, download int64) error {
 	return submitTrafficWrite(func() error {
 		db := database.GetDB()
+		if err := rejectTsubasaClients(db, []string{email}, errTsubasaTraffic); err != nil {
+			return err
+		}
 		err := db.Model(xray.ClientTraffic{}).
 			Where("email = ?", email).
 			Updates(map[string]any{

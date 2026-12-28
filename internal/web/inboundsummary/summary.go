@@ -43,6 +43,8 @@ type InboundSummaryRow struct {
 	ExpiryTime             int64                           `json:"expiryTime"`
 	Counts                 InboundSummaryCounts            `json:"counts"`
 	Online                 *int                            `json:"online"`
+	TsubasaRunning         *bool                           `json:"tsubasaRunning,omitempty"`
+	TsubasaAvailable       *bool                           `json:"tsubasaAvailable,omitempty"`
 	OnlineAttribution      string                          `json:"onlineAttribution"`
 	ObservedAt             int64                           `json:"observedAt,omitempty"`
 	NextRefreshAt          int64                           `json:"nextRefreshAt,omitempty"`

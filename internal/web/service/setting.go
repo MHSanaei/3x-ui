@@ -2533,6 +2533,7 @@ func (s *SettingService) GetDefaultSettings(host string) (any, error) {
 	if err != nil {
 		return "", err
 	}
+	result["tsubasaAvailable"] = TsubasaAvailable()
 	result["subEnable"] = links.Enable
 	result["subJsonEnable"] = links.JSONEnable
 	result["subURI"] = links.URI

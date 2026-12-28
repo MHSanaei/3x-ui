@@ -310,6 +310,18 @@
       "timeRange": "Time range"
     },
     "inbounds": {
+      "tsubasa": {
+        "warning": "Experimental. Only one local inbound is supported. Tsubasa requires Linux, TUN and a trusted binary. Enabling it may change routes and NAT.",
+        "limits": "Traffic accounting, quotas, IP limits, recurring resets and expiry from first use are unavailable.",
+        "tunnelAddress": "Private tunnel IPv4 (/16 to /30)",
+        "fixedAddress": "Unique client IPv4 in this subnet",
+        "duplicateEmail": "Use a different email for each client.",
+        "password": "Use a unique, printable password of at least 16 bytes.",
+        "listen": "Enter an IP address or leave it blank. Use a UDP port from 1 to 65535.",
+        "unsupported": "Unsupported",
+        "unavailable": "Tsubasa unavailable",
+        "manage": "Manage this client in the Tsubasa inbound."
+      },
       "move": {
         "reservationExpired": "The panel restarted after this move was reserved. Cancel it and create a new preview before starting.",
         "safeAbort": "Safely cancel move",

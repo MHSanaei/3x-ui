@@ -231,7 +231,7 @@ func (a *InboundController) reconcileInboundRemark(c *gin.Context) {
 // getInbounds retrieves the list of inbounds for the logged-in user.
 func (a *InboundController) getInbounds(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	inbounds, err := a.inboundService.GetInbounds(user.Id)
+	inbounds, err := a.inboundServiceFor(c).GetInbounds(user.Id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -383,7 +383,7 @@ func (a *InboundController) delInbound(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundDeleteSuccess"), err)
 		return
 	}
-	needRestart, err := a.inboundService.DelInbound(id)
+	needRestart, err := a.inboundServiceFor(c).DelInbound(id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -521,7 +521,7 @@ func (a *InboundController) setInboundSubSortIndex(c *gin.Context) {
 		}
 		subSortIndex = f.SubSortIndex
 	}
-	if err := a.inboundService.SetInboundSubSortIndex(id, subSortIndex); err != nil {
+	if err := a.inboundServiceFor(c).SetInboundSubSortIndex(id, subSortIndex); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -711,7 +711,7 @@ func (a *InboundController) importInbound(c *gin.Context) {
 	if inbound.NodeID != nil {
 		if *inbound.NodeID == 0 {
 			inbound.NodeID = nil
-		} else if exists, err := (&service.NodeService{}).NodeExists(*inbound.NodeID); err == nil && !exists {
+		} else if exists, err := (&service.NodeService{}).NodeExists(*inbound.NodeID); inbound.Protocol != model.Tsubasa && err == nil && !exists {
 			inbound.NodeID = nil
 		}
 	}

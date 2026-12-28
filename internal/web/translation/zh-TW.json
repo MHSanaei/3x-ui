@@ -310,6 +310,18 @@
       "timeRange": "時間範圍"
     },
     "inbounds": {
+      "tsubasa": {
+        "warning": "實驗性功能，僅支援一個本機入站。Tsubasa 需要 Linux、TUN 和受信任的執行檔。啟用後可能會變更路由和 NAT。",
+        "limits": "不支援流量統計、流量配額、IP 數量限制、定期重設和首次使用後開始計時。",
+        "tunnelAddress": "通道私有 IPv4（/16 至 /30）",
+        "fixedAddress": "子網路內唯一的用戶端 IPv4",
+        "duplicateEmail": "每個用戶端須使用不同的電子郵件地址。",
+        "password": "請使用不重複的密碼，至少 16 位元組，且僅含可列印字元。",
+        "listen": "請輸入 IP 位址或留空，UDP 連接埠範圍為 1 至 65535。",
+        "unsupported": "不支援",
+        "unavailable": "Tsubasa 無法使用",
+        "manage": "請在 Tsubasa 入站中管理此用戶端。"
+      },
       "move": {
         "reservationExpired": "保留移轉作業後面板已重新啟動。請先取消保留並重新產生預覽，再開始移轉。",
         "safeAbort": "安全取消遷移",

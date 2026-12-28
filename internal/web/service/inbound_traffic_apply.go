@@ -210,6 +210,9 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 	var resolvedSeeds map[int]resolvedTrafficTestseed
 	for i := range b.localPlans {
 		plan := &b.localPlans[i]
+		if plan.inbound.Protocol == model.Tsubasa {
+			continue
+		}
 		if plan.action == trafficDisableInbound {
 			removalsConfirmed = false
 		}

@@ -112,6 +112,7 @@ type SubService struct {
 	clientGroupIndexLoaded  bool
 	// tuicByInbound and amneziaWGServerByInbound are the typed equivalents of
 	// settingsByInbound: one decode per request, not one per link of a subId.
+	tsubasaRoster            *model.Inbound
 	tuicByInbound            map[int]*tuicLinkInstance
 	amneziaWGServerByInbound map[int]*amneziawg.ServerSettings
 	// linkRemarks maps a remark-less link (mtproto) to its remark; only the sub page
@@ -261,6 +262,7 @@ func (s *SubService) prepareForRequest(host string) error {
 	s.fullyPrimedInbounds = map[int]bool{}
 	s.settingsByInbound = map[int]map[string]any{}
 	s.socketFronts = nil
+	s.tsubasaRoster = nil
 	s.tuicByInbound = map[int]*tuicLinkInstance{}
 	s.amneziaWGServerByInbound = map[int]*amneziawg.ServerSettings{}
 	s.hostsByInbound = nil
@@ -595,7 +597,7 @@ func handImportLinkFilter() *subLinkFilter {
 // importedByHand names the protocols whose configs people usually import by hand:
 // Telegram takes the MTProto link, WireGuard apps and routers take the .conf.
 func importedByHand(protocol model.Protocol) bool {
-	return protocol == model.MTProto || protocol == model.WireGuard || protocol == model.AmneziaWG
+	return protocol == model.MTProto || protocol == model.WireGuard || protocol == model.AmneziaWG || protocol == model.Tsubasa
 }
 
 // omitOwner records, once, the owner of a config the page leaves out.
@@ -825,7 +827,7 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 				continue
 			} else if len(effectiveEps) > 0 {
 				link = s.linkFromHosts(inbound, client, effectiveEps)
-				if link == "" {
+				if link == "" && inbound.Protocol != model.Tsubasa {
 					link = s.GetLink(inbound, client.Email)
 				}
 			} else {
@@ -953,7 +955,7 @@ func (s *SubService) inboundLinks(inbound *model.Inbound) []string {
 		var link string
 		if len(effectiveEps) > 0 {
 			link = s.linkFromHosts(inbound, client, effectiveEps)
-			if link == "" {
+			if link == "" && inbound.Protocol != model.Tsubasa {
 				link = s.GetLink(inbound, client.Email)
 			}
 		} else {
@@ -1082,7 +1084,7 @@ func (s *SubService) loadInboundsBySubId(subId string) ([]*model.Inbound, error)
 		JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id
 		JOIN clients ON clients.id = client_inbounds.client_id
 		WHERE
-			inbounds.protocol in ('vmess','vless','trojan','shadowsocks','hysteria','wireguard','amneziawg','mtproto','tuic','masque')
+			inbounds.protocol in ('vmess','vless','trojan','shadowsocks','hysteria','wireguard','amneziawg','mtproto','tuic','masque','tsubasa')
 			AND clients.sub_id = ? AND inbounds.enable = ?
 	)`, subId, true).Order("sub_sort_index ASC").Order("id ASC")
 	if cached {
@@ -1200,7 +1202,7 @@ func (s *SubService) indexStatsBySubId(subId string) error {
 // otherwise its share link would leak the master's port and Reality/TLS
 // settings (#4987).
 func (s *SubService) projectThroughFallbackMaster(inbound *model.Inbound) bool {
-	if inbound == nil {
+	if inbound == nil || inbound.Protocol == model.Tsubasa {
 		return false
 	}
 	if !listenIsInternalOnly(inbound.Listen) {
@@ -1295,6 +1297,8 @@ func (s *SubService) GetLink(inbound *model.Inbound, email string) string {
 		return s.genAmneziaWGLink(inbound, email)
 	case "tuic":
 		return s.genTuicLink(inbound, email)
+	case model.Tsubasa:
+		return s.genTsubasaLink(inbound, email)
 	case "masque":
 		return s.genMasqueLink(inbound, email)
 	}

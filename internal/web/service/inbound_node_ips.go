@@ -357,6 +357,9 @@ type ClientIpInfo struct {
 // the per-node attribution table. Local IPs (and any IP without attribution)
 // carry an empty Node.
 func (s *InboundService) GetClientIpsWithNodes(email string) ([]ClientIpInfo, error) {
+	if err := CheckClientTrafficSupport(email); err != nil {
+		return nil, err
+	}
 	raw, err := s.GetInboundClientIps(email)
 	if err != nil || raw == "" {
 		// Record-not-found (or empty) is "no IPs", not an error for the UI.

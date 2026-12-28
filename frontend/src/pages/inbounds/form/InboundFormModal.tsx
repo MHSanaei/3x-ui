@@ -87,6 +87,7 @@ import {
   MtprotoFields,
   ShadowsocksFields,
   TuicFields,
+  TsubasaFields,
   TunFields,
   TunnelFields,
   VlessFields,
@@ -204,6 +205,7 @@ interface InboundFormModalProps {
   dbInbounds: DBInbound[];
   availableNodes?: NodeRecord[];
   availableNodesFetched?: boolean;
+  tsubasaAvailable?: boolean;
 }
 
 function buildAddModeValues(): InboundFormValues {
@@ -263,6 +265,7 @@ export default function InboundFormModal({
   dbInbounds,
   availableNodes,
   availableNodesFetched = true,
+  tsubasaAvailable = false,
 }: InboundFormModalProps) {
   const { t } = useTranslation();
   const uid = useId();
@@ -295,6 +298,10 @@ export default function InboundFormModal({
   const selectableNodes = (availableNodes || []).filter((n) => n.enable);
   const protocol = (useWatch({ control, name: 'protocol' }) ?? '') as string;
   const isNodeEligible = !!NODE_ELIGIBLE_PROTOCOLS[protocol];
+  const allowTsubasa =
+    mode === 'edit'
+      ? dbInbound?.protocol === Protocols.TSUBASA
+      : tsubasaAvailable && !dbInbounds.some((row) => row.protocol === Protocols.TSUBASA);
   /*
    * The `node` share-address strategy only means something when the inbound can
    * actually live on a node — otherwise the node address it would resolve to is
@@ -327,7 +334,8 @@ export default function InboundFormModal({
     protocol !== Protocols.MASQUE &&
     protocol !== Protocols.WIREGUARD &&
     protocol !== Protocols.TUNNEL &&
-    protocol !== Protocols.TUIC;
+    protocol !== Protocols.TUIC &&
+    protocol !== Protocols.TSUBASA;
 
   const wPort = useWatch({ control, name: 'port' });
   const wListen = (useWatch({ control, name: 'listen' }) ?? '') as string;
@@ -579,7 +587,15 @@ export default function InboundFormModal({
       if (next !== Protocols.VLESS) {
         setV('disableFlow', false);
       }
-      if (next === Protocols.HYSTERIA) {
+      if (next === Protocols.TSUBASA) {
+        setV('streamSettings', undefined);
+        setV('listen', '');
+        setV('total', 0);
+        setV('trafficReset', 'never');
+        setV('preserveClientTraffic', false);
+        setV('port', 15300);
+        setV('enable', false);
+      } else if (next === Protocols.HYSTERIA) {
         setV('streamSettings', {
           network: 'hysteria',
           security: 'tls',
@@ -620,7 +636,7 @@ export default function InboundFormModal({
   const saveValues = async () => {
     if (isCurrentView?.() === false) return;
     // settings.fallbacks has no bound field; shouldUnregister=false keeps it from
-    // the reset object. An edit sends no clients: the server keeps the stored ones.
+    // the reset object. Only Tsubasa edits its client roster with the inbound.
     const values = methods.getValues() as InboundFormValues;
     const parsed = InboundFormSchema.safeParse(values);
     if (!parsed.success) {
@@ -662,6 +678,13 @@ export default function InboundFormModal({
     try {
       const existingId = mode === 'edit' ? dbInbound?.id : savedInboundId.current;
       const payload = formValuesToWirePayload(parsed.data, { omitClients: !!existingId });
+      if (parsed.data.protocol === Protocols.TSUBASA) {
+        if (!allowTsubasa || (existingId && !dbInbound?.tsubasaRevision)) {
+          messageApi.error(t('pages.inbounds.tsubasa.unavailable'));
+          return;
+        }
+        if (existingId) payload.tsubasaRevision = dbInbound?.tsubasaRevision;
+      }
       const clearFallbacks = !isFallbackHost && hasStoredFallbacks;
       const url = existingId
         ? `/panel/api/inbounds/update/${existingId}`
@@ -749,7 +772,13 @@ export default function InboundFormModal({
       )}
 
       <FormField name="protocol" label={t('pages.inbounds.protocol')}>
-        <NativeSelect id="protocol" disabled={mode === 'edit'} options={PROTOCOL_OPTIONS} />
+        <NativeSelect
+          id="protocol"
+          disabled={mode === 'edit'}
+          options={PROTOCOL_OPTIONS.filter(
+            (option) => option.value !== Protocols.TSUBASA || allowTsubasa,
+          )}
+        />
       </FormField>
 
       {open && mode === 'edit' && dbInbound && (
@@ -839,61 +868,64 @@ export default function InboundFormModal({
         <InputNumber min={isUdsListen ? 0 : 1} max={65535} />
       </FormField>
 
-      <Form.Item
-        htmlFor={`${uid}-totalFlow`}
-        label={t('pages.inbounds.totalFlow')}
-        tooltip={t('pages.inbounds.meansNoLimit')}
-      >
-        <InputNumber
-          id={`${uid}-totalFlow`}
-          aria-describedby={`${uid}-totalFlow-hint`}
-          value={wTotal ? Math.round((wTotal / SizeFormatter.ONE_GB) * 100) / 100 : 0}
-          min={0}
-          step={1}
-          onChange={(v) => {
-            const bytes = NumberFormatter.toFixed((Number(v) || 0) * SizeFormatter.ONE_GB, 0);
-            setV('total', bytes);
-          }}
-        />
-        <span id={`${uid}-totalFlow-hint`} hidden>
-          {t('pages.inbounds.meansNoLimit')}
-        </span>
-      </Form.Item>
-
-      <FormField name="trafficReset" label={t('pages.inbounds.periodicTrafficResetTitle')}>
-        <NativeSelect
-          options={TRAFFIC_RESETS.map((r) => ({
-            value: r,
-            label: t(`pages.inbounds.periodicTrafficReset.${r}`),
-          }))}
-        />
-      </FormField>
-
-      {trafficReset === 'monthly' && (
-        <FormField
-          name="trafficResetDay"
-          label={t('pages.inbounds.periodicTrafficResetDay')}
-          rules={{ validate: rhfZodValidate(InboundDbFieldsSchema.shape.trafficResetDay) }}
-        >
-          <InputNumber min={1} max={31} />
-        </FormField>
-      )}
-
-      {trafficReset !== 'never' && (
-        <FormField
-          name="preserveClientTraffic"
-          valueProp="checked"
-          label={t('pages.inbounds.preserveClientTraffic')}
-          tooltip={
-            <span style={{ whiteSpace: 'pre-line' }}>
-              {t('pages.inbounds.preserveClientTrafficHelp')}
+      {protocol !== Protocols.TSUBASA && (
+        <>
+          <Form.Item
+            htmlFor={`${uid}-totalFlow`}
+            label={t('pages.inbounds.totalFlow')}
+            tooltip={t('pages.inbounds.meansNoLimit')}
+          >
+            <InputNumber
+              id={`${uid}-totalFlow`}
+              aria-describedby={`${uid}-totalFlow-hint`}
+              value={wTotal ? Math.round((wTotal / SizeFormatter.ONE_GB) * 100) / 100 : 0}
+              min={0}
+              step={1}
+              onChange={(v) => {
+                const bytes = NumberFormatter.toFixed((Number(v) || 0) * SizeFormatter.ONE_GB, 0);
+                setV('total', bytes);
+              }}
+            />
+            <span id={`${uid}-totalFlow-hint`} hidden>
+              {t('pages.inbounds.meansNoLimit')}
             </span>
-          }
-        >
-          <Switch />
-        </FormField>
-      )}
+          </Form.Item>
 
+          <FormField name="trafficReset" label={t('pages.inbounds.periodicTrafficResetTitle')}>
+            <NativeSelect
+              options={TRAFFIC_RESETS.map((r) => ({
+                value: r,
+                label: t(`pages.inbounds.periodicTrafficReset.${r}`),
+              }))}
+            />
+          </FormField>
+
+          {trafficReset === 'monthly' && (
+            <FormField
+              name="trafficResetDay"
+              label={t('pages.inbounds.periodicTrafficResetDay')}
+              rules={{ validate: rhfZodValidate(InboundDbFieldsSchema.shape.trafficResetDay) }}
+            >
+              <InputNumber min={1} max={31} />
+            </FormField>
+          )}
+
+          {trafficReset !== 'never' && (
+            <FormField
+              name="preserveClientTraffic"
+              valueProp="checked"
+              label={t('pages.inbounds.preserveClientTraffic')}
+              tooltip={
+                <span style={{ whiteSpace: 'pre-line' }}>
+                  {t('pages.inbounds.preserveClientTrafficHelp')}
+                </span>
+              }
+            >
+              <Switch />
+            </FormField>
+          )}
+        </>
+      )}
       <Form.Item
         htmlFor={`${uid}-expiryTime`}
         label={t('pages.inbounds.expireDate')}
@@ -940,6 +972,7 @@ export default function InboundFormModal({
       )}
 
       {protocol === Protocols.TUIC && <TuicFields key={formSession} />}
+      {protocol === Protocols.TSUBASA && <TsubasaFields key={formSession} />}
 
       {protocol === Protocols.MASQUE && <MasqueSettingsFields />}
 
@@ -1333,7 +1366,16 @@ export default function InboundFormModal({
             wrapperCol={{ sm: { span: 14 } }}
             labelWrap
           >
+            {protocol === Protocols.TSUBASA && (
+              <Alert
+                type="warning"
+                showIcon
+                title={t('pages.inbounds.tsubasa.warning')}
+                description={t('pages.inbounds.tsubasa.limits')}
+              />
+            )}
             <Tabs
+              className="inbound-form-tabs"
               activeKey={activeTab}
               onChange={setActiveTab}
               items={[
@@ -1355,6 +1397,7 @@ export default function InboundFormModal({
                     Protocols.MTPROTO,
                     Protocols.AMNEZIAWG,
                     Protocols.TUIC,
+                    Protocols.TSUBASA,
                     Protocols.MASQUE,
                   ] as string[]
                 ).includes(protocol) ||
@@ -1399,12 +1442,16 @@ export default function InboundFormModal({
                       },
                     ]
                   : []),
-                {
-                  key: 'advanced',
-                  label: t('pages.xray.advancedTemplate'),
-                  children: advancedTab,
-                  forceRender: true,
-                },
+                ...(protocol !== Protocols.TSUBASA
+                  ? [
+                      {
+                        key: 'advanced',
+                        label: t('pages.xray.advancedTemplate'),
+                        children: advancedTab,
+                        forceRender: true,
+                      },
+                    ]
+                  : []),
               ]}
             />
           </Form>

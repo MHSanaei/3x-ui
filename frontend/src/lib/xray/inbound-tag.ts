@@ -18,7 +18,8 @@ function inboundTransports(
     protocol === 'hysteria' ||
     protocol === 'wireguard' ||
     protocol === 'amneziawg' ||
-    protocol === 'tuic'
+    protocol === 'tuic' ||
+    protocol === 'tsubasa'
   )
     return UDP;
   if (protocol === 'masque') return masqueTransports(streamSettings);

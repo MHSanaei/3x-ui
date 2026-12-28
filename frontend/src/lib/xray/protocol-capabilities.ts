@@ -137,12 +137,13 @@ export function canEnableOutboundStream(values: { protocol: string }): boolean {
   return canEnableStream(values) || PROXY_OUTBOUND_PROTOCOLS.includes(values.protocol);
 }
 
-// mtproto and amneziawg are served by an external process/interface, not
-// Xray, so the Xray sniffing block does not apply to either. Every other
-// inbound supports sniffing.
+// External protocols bypass Xray's sniffing pipeline.
 export function canEnableSniffing(values: { protocol: string }): boolean {
   return (
-    values.protocol !== 'mtproto' && values.protocol !== 'amneziawg' && values.protocol !== 'tuic'
+    values.protocol !== 'mtproto' &&
+    values.protocol !== 'amneziawg' &&
+    values.protocol !== 'tuic' &&
+    values.protocol !== 'tsubasa'
   );
 }
 

@@ -84,7 +84,7 @@ func (p *LinkProvider) linksForClientWithService(svc *SubService, inbound *model
 			return nil
 		}
 		if len(effectiveEps) > 0 {
-			if link := svc.linkFromHosts(inbound, client, effectiveEps); link != "" {
+			if link := svc.linkFromHosts(inbound, client, effectiveEps); link != "" || inbound.Protocol == model.Tsubasa {
 				return splitLinkLines(link)
 			}
 		}

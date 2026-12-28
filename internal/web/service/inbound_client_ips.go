@@ -354,6 +354,9 @@ func (s *InboundService) GetInboundClientIps(clientEmail string) (string, error)
 }
 
 func (s *InboundService) ClearClientIps(clientEmail string) error {
+	if err := CheckClientTrafficSupport(clientEmail); err != nil {
+		return err
+	}
 	db := database.GetDB()
 
 	result := db.Model(model.InboundClientIps{}).

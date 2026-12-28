@@ -26,6 +26,8 @@ export function summaryTableState(hasRows: boolean, pending: boolean, failed: bo
 export function summaryToInbound(row: InboundSummaryRow) {
   return new DBInbound({
     ...row,
+    tsubasaAvailable: row.tsubasaAvailable ?? undefined,
+    tsubasaRunning: row.tsubasaRunning ?? undefined,
     settings: { network: row.network, allowedNetwork: row.network, udp: row.udpSupported },
     streamSettings: { network: row.network, security: row.security },
   });

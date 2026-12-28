@@ -114,7 +114,7 @@ func removalLeavesXraySessions(inbound *model.Inbound) bool {
 		return false
 	}
 	switch inbound.Protocol {
-	case model.MTProto, model.AmneziaWG, model.TUIC, model.WireGuard:
+	case model.MTProto, model.AmneziaWG, model.TUIC, model.Tsubasa, model.WireGuard:
 		return false
 	default:
 		return true
@@ -413,7 +413,7 @@ func activeDepletionEmails(ctx context.Context, emails []string) (map[string]str
 		return active, nil
 	}
 	db := database.GetDB().WithContext(ctx)
-	nonXrayProtocols := []model.Protocol{model.MTProto, model.AmneziaWG, model.TUIC, model.WireGuard}
+	nonXrayProtocols := []model.Protocol{model.MTProto, model.AmneziaWG, model.TUIC, model.Tsubasa, model.WireGuard}
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var rows []struct {
 			Email          string         `gorm:"column:email"`

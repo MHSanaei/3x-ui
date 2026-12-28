@@ -1365,6 +1365,23 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		inboundIds = filtered
 	}
 
+	if existing.AllowedIPs != "" || s.FromNodeSync || (len(attachedIds) > 0 && len(inboundIds) == 0) {
+		var localID int
+		if err := database.GetDB().Table("client_inbounds ci").
+			Select("ci.inbound_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").
+			Where("ci.client_id = ? AND ib.protocol = ?", id, model.Tsubasa).Limit(1).Scan(&localID).Error; err != nil {
+			return false, err
+		}
+		if localID != 0 {
+			if s.FromNodeSync || len(inboundIds) != 1 || inboundIds[0] != localID {
+				return false, errors.New("Tsubasa clients may be updated only on their local inbound")
+			}
+			if updated.AllowedIPs == nil {
+				updated.AllowedIPs = existing.ToClient().AllowedIPs
+			}
+		}
+	}
+
 	if strings.TrimSpace(updated.Email) == "" {
 		return false, common.NewError("client email is required")
 	}

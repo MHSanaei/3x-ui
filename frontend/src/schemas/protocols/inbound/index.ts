@@ -8,6 +8,7 @@ import { MixedInboundSettingsSchema } from './mixed';
 import { MtprotoInboundSettingsSchema } from './mtproto';
 import { ShadowsocksInboundSettingsSchema } from './shadowsocks';
 import { TrojanInboundSettingsSchema } from './trojan';
+import { TsubasaInboundSettingsSchema } from './tsubasa';
 import { TuicInboundSettingsSchema } from './tuic';
 import { TunInboundSettingsSchema } from './tun';
 import { TunnelInboundSettingsSchema } from './tunnel';
@@ -25,6 +26,7 @@ export * from './mtproto';
 export * from './shadowsocks';
 export * from './trojan';
 export * from './tuic';
+export * from './tsubasa';
 export * from './tun';
 export * from './tunnel';
 export * from './users-alias';
@@ -57,6 +59,7 @@ export const InboundSettingsSchema = z.preprocess(
     z.object({ protocol: z.literal('mtproto'), settings: MtprotoInboundSettingsSchema }),
     z.object({ protocol: z.literal('amneziawg'), settings: AmneziawgInboundSettingsSchema }),
     z.object({ protocol: z.literal('tuic'), settings: TuicInboundSettingsSchema }),
+    z.object({ protocol: z.literal('tsubasa'), settings: TsubasaInboundSettingsSchema }),
     z.object({ protocol: z.literal('masque'), settings: MasqueInboundSettingsSchema }),
   ]),
 );

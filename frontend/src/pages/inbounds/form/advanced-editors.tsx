@@ -228,6 +228,11 @@ export function AdvancedAllEditor({
           return;
         }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        // Tsubasa is opt-in through the protocol picker, which disables the new inbound.
+        if (parsed.protocol === 'tsubasa') {
+          setText(serialize());
+          return;
+        }
         if (typeof parsed.listen === 'string') setValue('listen', parsed.listen);
         if (typeof parsed.port === 'number' && Number.isFinite(parsed.port)) {
           setValue('port', parsed.port);

@@ -143,6 +143,10 @@ func pauseDatabaseWork(ctx context.Context) error {
 	started := time.Now()
 	select {
 	case <-drained:
+		if err := PauseTsubasaRuntime(ctx); err != nil {
+			resumeDatabaseWork()
+			return fmt.Errorf("stop Tsubasa for database restore: %w", err)
+		}
 		logger.Infof("database restore drained: pid=%d active_operations=%d admitted_writers=%d wait_ms=%d", os.Getpid(), active, writers, time.Since(started).Milliseconds())
 		return nil
 	case <-ctx.Done():

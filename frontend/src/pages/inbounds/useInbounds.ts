@@ -83,6 +83,7 @@ const TRACKED_PROTOCOLS: readonly string[] = [
   Protocols.MTPROTO,
   Protocols.AMNEZIAWG,
   Protocols.TUIC,
+  Protocols.TSUBASA,
   Protocols.MASQUE,
 ];
 
@@ -425,7 +426,9 @@ export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
         ? 'pending'
         : 'unavailable';
       let inboundActive = false;
-      if (!dbInbound.enable) {
+      if (dbInbound.protocol === Protocols.TSUBASA) {
+        attribution = 'unsupported';
+      } else if (!dbInbound.enable) {
         attribution = 'inbound';
       } else if (activeForNode === null) {
         attribution = nodeOnline === undefined ? 'unsupported' : 'node';
@@ -831,6 +834,7 @@ export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
     fetchError,
     refreshError,
     retryList: listQuery.refetch,
+    tsubasaAvailable: defaults.tsubasaAvailable === true,
     defaultsReady: defaultsQuery.isSuccess && !defaultsQuery.isFetching,
     defaultsError: defaultsQuery.error?.message ?? '',
     retryDefaults: defaultsQuery.refetch,

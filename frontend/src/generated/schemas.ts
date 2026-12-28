@@ -4579,7 +4579,8 @@ export const SCHEMAS: Record<string, unknown> = {
           "mtproto",
           "amneziawg",
           "tuic",
-          "masque"
+          "masque",
+          "tsubasa"
         ],
         "example": "vless",
         "type": "string"
@@ -4634,6 +4635,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "maximum": 31,
         "minimum": 1,
         "type": "integer"
+      },
+      "tsubasaRevision": {
+        "description": "Guard a whole-roster edit against concurrent client changes (Tsubasa only).",
+        "type": "string"
       },
       "up": {
         "description": "Upload traffic in bytes",
@@ -5217,6 +5222,14 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "trafficResetDay": {
         "type": "integer"
+      },
+      "tsubasaAvailable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "tsubasaRunning": {
+        "nullable": true,
+        "type": "boolean"
       },
       "udpSupported": {
         "type": "boolean"

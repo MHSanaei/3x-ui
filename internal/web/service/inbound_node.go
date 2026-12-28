@@ -1219,6 +1219,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if snap == nil || nodeID <= 0 {
 		return false, nil
 	}
+	for _, ib := range snap.Inbounds {
+		if ib != nil && ib.Protocol == model.Tsubasa {
+			return false, errors.New("Tsubasa inbounds cannot be adopted from a node")
+		}
+	}
 	db := database.GetDB()
 	now := time.Now().UnixMilli()
 	var settingsCache nodeSettingsCache
@@ -3192,7 +3197,14 @@ func (s *InboundService) GetClientsLastOnline() (map[string]int64, error) {
 
 func clientsLastOnline(db *gorm.DB) (map[string]int64, error) {
 	var rows []xray.ClientTraffic
-	err := db.Model(&xray.ClientTraffic{}).Select("email, last_online").Find(&rows).Error
+	// Tsubasa does not report last-online status and must never export its
+	// local identities to a node. Check both current links and the original
+	// traffic row's inbound, since legacy/retained traffic can outlive a link.
+	localOnly := db.Model(&model.Inbound{}).Select("id").Where("protocol = ?", model.Tsubasa)
+	err := db.Model(&xray.ClientTraffic{}).Select("email, last_online").
+		Where("email NOT IN (?)", tsubasaClientEmails(db)).
+		Where("(inbound_id IS NULL OR inbound_id NOT IN (?))", localOnly).
+		Find(&rows).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}

@@ -282,8 +282,11 @@ func (s *InboundService) InboundClientStatsOverLimit(userID, limit int) (bool, e
 
 func (s *InboundService) getInboundsFromDB(db *gorm.DB, userId int) ([]*model.Inbound, error) {
 	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).
-		Order(inboundListOrderSQL(s.listOrder(), "")).Find(&inbounds).Error
+	q := db.Model(model.Inbound{}).Where("user_id = ?", userId)
+	if s.FromNodeSync {
+		q = q.Where("protocol <> ?", model.Tsubasa)
+	}
+	err := q.Order(inboundListOrderSQL(s.listOrder(), "")).Find(&inbounds).Error
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -447,7 +450,7 @@ func (s *InboundService) GetInboundCatalog(userID int) ([]runtime.RemoteInboundO
 	var inbounds []*model.Inbound
 	err := database.GetDB().Model(&model.Inbound{}).
 		Select("id", "node_id", "tag", "remark", "listen", "protocol", "port", "origin_node_guid").
-		Where("user_id = ?", userID).
+		Where("user_id = ? AND protocol <> ?", userID, model.Tsubasa).
 		Order("id ASC").
 		Find(&inbounds).Error
 	if err != nil {
@@ -1709,6 +1712,19 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	inbound.Id = 0
 	// An export names the server the inbound ran on. The new one has none until its node takes it.
 	inbound.OriginNodeGuid = ""
+	if inbound.Protocol == model.Tsubasa {
+		if s.FromNodeSync {
+			return inbound, false, wirecodec.InboundCapabilityUnsupported
+		}
+		// Usage imported from another host cannot govern this local roster.
+		if err := checkTsubasaStats(inbound); err != nil {
+			return inbound, false, err
+		}
+		inbound.ClientStats = nil
+	}
+	if err := validateTsubasaInbound(inbound, nil); err != nil {
+		return inbound, false, err
+	}
 	canonicalizeSettingsUsers(inbound)
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
@@ -1810,6 +1826,11 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 	for _, traffic := range inbound.ClientStats {
 		if err := validateClientRenewal(model.Client{Reset: traffic.Reset, ResetDay: traffic.ResetDay, ResetWeekday: traffic.ResetWeekday}); err != nil {
+			return inbound, false, err
+		}
+	}
+	if inbound.Protocol == model.Tsubasa {
+		if err := prepareTsubasaClients(clients, nil); err != nil {
 			return inbound, false, err
 		}
 	}
@@ -1915,6 +1936,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			}
 		}
 		clientEmails := clientEmailsFromClients(txClients)
+		if err := checkTsubasaSingleton(tx, inbound); err != nil {
+			return err
+		}
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -2013,7 +2037,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		if inbound.Enable {
+		if inbound.Enable && inbound.Protocol != model.Tsubasa {
 			if inbound.NodeID != nil {
 				markDirty = true
 			} else {
@@ -2101,7 +2125,7 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	var ib model.Inbound
 	loadErr := db.Model(model.Inbound{}).Where("id = ?", id).First(&ib).Error
 	if loadErr == nil {
-		shouldPushToRuntime := ib.NodeID != nil || ib.Enable
+		shouldPushToRuntime := ib.Protocol != model.Tsubasa && (ib.NodeID != nil || ib.Enable)
 		if shouldPushToRuntime {
 			if ib.NodeID != nil {
 				rt, push, _, perr := s.nodePushPlan(&ib)
@@ -2153,6 +2177,9 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 		if loadErr == nil && stored.Id != 0 && (differentInboundHosts(ib.NodeID, stored.NodeID) || ib.Tag != stored.Tag) {
 			return inboundmove.ErrIdentityMismatch
 		}
+		if s.FromNodeSync && stored.Protocol == model.Tsubasa {
+			return wirecodec.InboundCapabilityUnsupported
+		}
 		if loadErr == nil && ib.NodeID != nil {
 			if err := recordNodeInboundDeleteTx(tx, &stored); err != nil {
 				return err
@@ -2172,14 +2199,14 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	if postCommitApply != nil {
 		postCommitApply()
 	}
-	if loadErr == nil && ib.NodeID == nil {
+	if loadErr == nil && ib.NodeID == nil && ib.Protocol != model.Tsubasa {
 		if ib.Enable && needRestart {
 			noteLocalXrayRevocation(&ib)
 		} else {
 			xrayState.noteConfigChange()
 		}
 	}
-	if loadErr == nil && ib.Tag != "" {
+	if loadErr == nil && ib.Tag != "" && ib.Protocol != model.Tsubasa {
 		if routingChanged, syncErr := (&XraySettingService{}).RemoveInboundTagReferences(ib.Tag); syncErr != nil {
 			logger.Warning("DelInbound: sync routing on inbound delete failed:", syncErr)
 		} else if routingChanged {
@@ -2346,6 +2373,9 @@ func (s *InboundService) GetInboundDetail(id int) (*model.Inbound, error) {
 	if err != nil {
 		return nil, err
 	}
+	if inbound.Protocol == model.Tsubasa {
+		inbound.TsubasaRevision = inbound.SnapshotRevision
+	}
 	s.enrichClientStats(db, []*model.Inbound{inbound})
 	s.overlayInboundsClientStats(db, []*model.Inbound{inbound})
 	return inbound, nil
@@ -2367,6 +2397,11 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
 			return err
+		}
+		if s.FromNodeSync {
+			if err := rejectTsubasaInbound(tx, id, wirecodec.InboundCapabilityUnsupported); err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
 			Update("sub_sort_index", index).Error; err != nil {
@@ -2447,6 +2482,18 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return nil
 		}
 		// A restored or hand-edited row may reach activation with unchecked ports.
+		if enable && inbound.Protocol == model.Tsubasa {
+			projected, err := TsubasaNormalizedInbound(tx, inbound)
+			if err != nil {
+				return err
+			}
+			if err := validateTsubasaInbound(projected, nil); err != nil {
+				return err
+			}
+			if err := checkTsubasaSingleton(tx, inbound); err != nil {
+				return err
+			}
+		}
 		if enable && inbound.NodeID == nil {
 			conflict, err := checkPortConflictTx(tx, inbound, id)
 			if err != nil {
@@ -2475,7 +2522,7 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}); err != nil {
 		return false, err
 	}
-	if !changed {
+	if !changed || inbound.Protocol == model.Tsubasa {
 		return false, nil
 	}
 	if inbound.NodeID == nil {
@@ -2584,7 +2631,7 @@ func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []
 	}
 	for _, client := range clients {
 		switch protocol {
-		case model.Hysteria, model.MASQUE, model.TUIC:
+		case model.Hysteria, model.MASQUE, model.TUIC, model.Tsubasa:
 			if err := validateClientProtocolCredentials(protocol, client); err != nil {
 				return err
 			}
@@ -2646,9 +2693,21 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	if err != nil {
 		return inbound, false, err
 	}
+	if inbound.Protocol == model.Tsubasa {
+		if s.FromNodeSync || inbound.NodeID != nil {
+			return inbound, false, wirecodec.InboundCapabilityUnsupported
+		}
+		if err := checkTsubasaStats(inbound); err != nil {
+			return inbound, false, err
+		}
+		defer lockInbound(inbound.Id).Unlock()
+	}
 	// Restore the stored NodeID before any host-scoped check so a node inbound
 	// stays scoped to its own node (the payload's nodeId is unreliable, often absent).
 	inbound.NodeID = oldInbound.NodeID
+	if err := validateTsubasaInbound(inbound, oldInbound); err != nil {
+		return inbound, false, err
+	}
 	// Operator edits keep the persisted enable flag. Node pushes carry the desired flag.
 	if !s.FromNodeSync {
 		inbound.Enable = oldInbound.Enable
@@ -2780,7 +2839,8 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, stored.Id); err != nil {
 			return err
 		}
-		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) {
+		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) ||
+			(stored.Protocol == model.Tsubasa) != (oldInbound.Protocol == model.Tsubasa) {
 			return inboundmove.ErrIdentityMismatch
 		}
 		if !s.FromNodeSync && stored.Enable != oldInbound.Enable {
@@ -2809,9 +2869,36 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		}
 		kept := false
 		var newClients []model.Client
-		// The form posts back the clients and enable it loaded; both have their
-		// own endpoints, so only a master's push may change them here.
-		if !s.FromNodeSync {
+		// Tsubasa edits the subnet and all fixed addresses together. Other forms
+		// post a stale client list and manage clients through their own endpoints.
+		if inbound.Protocol == model.Tsubasa {
+			if incomingClientsErr != nil {
+				return incomingClientsErr
+			}
+			if _, ok := fields["clients"].([]any); !ok {
+				return errors.New("Tsubasa requires a complete clients array")
+			}
+			if inbound.TsubasaRevision == "" || inbound.TsubasaRevision != stored.SnapshotRevision {
+				return errors.New("Tsubasa roster changed. Reload the inbound before saving")
+			}
+			newClients = slices.Clone(incomingClients)
+			if err := prepareTsubasaClients(newClients, storedClients); err != nil {
+				return err
+			}
+			identities, err := loadExistingClientIdentities(tx, newClients)
+			if err != nil {
+				return err
+			}
+			if duplicate := checkEmailsExistAgainstIdentities(newClients, identities); duplicate != "" {
+				return common.NewError("Duplicate email:", duplicate)
+			}
+			fields["clients"] = newClients
+			inbound.Settings, err = encodeSettings(fields)
+			if err != nil {
+				return err
+			}
+			kept = true
+		} else if !s.FromNodeSync {
 			storedFields, storedOK := settingsObject(stored.Settings)
 			if storedOK && fieldsOK && fields != nil && keepStoredClients(fields, storedFields) {
 				kept = true
@@ -2851,6 +2938,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			if err := validateVlessManagedFallbacksWithDecryption(tx, inbound.Id, inbound.Protocol, inboundVlessDecrypt); err != nil {
 				return err
 			}
+		}
+		if err := checkTsubasaSingleton(tx, inbound); err != nil {
+			return err
 		}
 		conflict, cErr := checkPortConflictTx(tx, inbound, inbound.Id)
 		if cErr != nil {
@@ -2957,7 +3047,8 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		oldInbound.Tag = resolvedTag
 		inbound.Tag = oldInbound.Tag
 
-		if oldInbound.NodeID == nil {
+		// The local Tsubasa reconciler reads the committed roster, never an Xray payload.
+		if oldInbound.NodeID == nil && oldInbound.Protocol != model.Tsubasa {
 			rt, push, _, perr := s.nodePushPlan(oldInbound)
 			if perr != nil {
 				return perr
@@ -3093,7 +3184,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 					}
 				}
 			}
-		} else {
+		} else if oldInbound.NodeID != nil {
 			nodeID := *oldInbound.NodeID
 			if err := (&NodeService{}).EnsureInboundTagAllowedTx(tx, nodeID, oldInbound.Tag); err != nil {
 				return err
@@ -3193,6 +3284,10 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		}()
 	}
 	InvalidateInboundSettingsCache(oldInbound.Id)
+	if inbound.Protocol == model.Tsubasa {
+		inbound.TsubasaRevision = ""
+		return inbound, false, nil
+	}
 	var revokesAccess bool
 	if inbound.NodeID == nil {
 		xrayConfigChanged := fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
@@ -3376,7 +3471,7 @@ func inboundSettingsWithoutClientsEqual(a, b string) bool {
 // servedOutsideXray: these protocols run under their own manager, whose update
 // reconfigures in place where a Del+Add would drop every live session.
 func servedOutsideXray(protocol model.Protocol) bool {
-	return protocol == model.MTProto || protocol == model.TUIC || protocol == model.AmneziaWG
+	return protocol == model.MTProto || protocol == model.TUIC || protocol == model.AmneziaWG || protocol == model.Tsubasa
 }
 
 // applyInboundUserOps handles client-only changes in place, or returns false

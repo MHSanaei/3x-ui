@@ -229,6 +229,7 @@ const INBOUND_PROTOCOL_COLORS: Record<string, string> = {
   mixed: 'lime',
   tunnel: 'orange',
   tuic: 'orange',
+  tsubasa: 'cyan',
 };
 const INBOUND_CHIP_LIMIT = 1;
 // A shared empty array keeps the memoised chip cell from seeing a fresh prop for
@@ -598,6 +599,14 @@ export default function ClientsPage() {
     return out;
   }, [inbounds]);
 
+  const isTsubasa = useCallback(
+    (client: Pick<ClientRecord, 'inboundIds'>) =>
+      client.inboundIds?.some((id) => inboundsById[id]?.protocol === 'tsubasa') ?? false,
+    [inboundsById],
+  );
+
+  const selectionIncludesTsubasa = selectedClients.some(isTsubasa);
+
   const protocolOptions = useMemo(() => {
     const values = new Set<string>(
       (inbounds || []).map((i) => i.protocol).filter((x): x is string => !!x),
@@ -774,6 +783,10 @@ export default function ClientsPage() {
         return;
       }
 
+      if (isTsubasa(full)) {
+        messageApi.info(t('pages.inbounds.tsubasa.manage'));
+        return;
+      }
       const attachedIds = [...full.inboundIds];
       const nextSession: typeof formSession =
         mode === 'edit'
@@ -791,7 +804,7 @@ export default function ClientsPage() {
       setFormSession(nextSession);
       setFormOpen(true);
     },
-    [hydrate, claimDialogTurn, messageApi, t],
+    [hydrate, claimDialogTurn, messageApi, t, isTsubasa],
   );
 
   const onEdit = useCallback((email: string) => hydrateForm(email, 'edit'), [hydrateForm]);
@@ -1271,6 +1284,7 @@ export default function ClientsPage() {
         render: (_v, record) => (
           <ClientRowActions
             email={record.email}
+            managedByInbound={isTsubasa(record)}
             enabled={!!record.enable}
             toggling={togglingEmail === record.email}
             onToggleEnable={onToggleEnableByEmail}
@@ -1385,6 +1399,8 @@ export default function ClientsPage() {
         className: 'client-status-speed-col',
         render: (_v, record) => {
           const bucket = clientBucket(record);
+          if (isTsubasa(record) && record.enable && bucket !== 'depleted' && bucket !== 'expiring')
+            return <Tag>{t('enabled')}</Tag>;
           const lastOnline = record.traffic?.lastOnline ?? 0;
           const lastSubFetch = record.traffic?.lastSubFetch ?? 0;
           const lastOnlineTitle = `${t('lastOnline')}: ${lastOnline > 0 ? IntlUtil.formatDate(lastOnline, datepicker) : '-'}\n${t('lastSubFetch')}: ${lastSubFetch > 0 ? IntlUtil.formatDate(lastSubFetch, datepicker) : '-'}`;
@@ -1433,15 +1449,18 @@ export default function ClientsPage() {
         key: 'traffic',
         width: widthFor('traffic'),
         onHeaderCell: headerCellFor('traffic', trafficLabel),
-        render: (_v, record) => (
-          <ClientTrafficCell
-            up={record.traffic?.up}
-            down={record.traffic?.down}
-            total={record.totalGB}
-            enabled={record.enable}
-            trafficDiff={trafficDiff}
-          />
-        ),
+        render: (_v, record) =>
+          isTsubasa(record) ? (
+            <Tag>{t('pages.inbounds.tsubasa.unsupported')}</Tag>
+          ) : (
+            <ClientTrafficCell
+              up={record.traffic?.up}
+              down={record.traffic?.down}
+              total={record.totalGB}
+              enabled={record.enable}
+              trafficDiff={trafficDiff}
+            />
+          ),
       },
       {
         title: remainingLabelText,
@@ -1449,11 +1468,12 @@ export default function ClientsPage() {
         width: widthFor('remaining'),
         onHeaderCell: headerCellFor('remaining', remainingLabelText),
         className: 'client-nowrap-col',
-        render: (_v, record) => (
-          <Tag color={remainingColor(record)} className="client-inline-tag">
-            {remainingLabel(record)}
-          </Tag>
-        ),
+        render: (_v, record) =>
+          isTsubasa(record) ? null : (
+            <Tag color={remainingColor(record)} className="client-inline-tag">
+              {remainingLabel(record)}
+            </Tag>
+          ),
       },
     ];
   }, [
@@ -1463,6 +1483,7 @@ export default function ClientsPage() {
     onShowQr,
     onShowInfo,
     onResetTraffic,
+    isTsubasa,
     onEdit,
     onClone,
     onDelete,
@@ -1706,12 +1727,14 @@ export default function ClientsPage() {
                                   ? [
                                       {
                                         key: 'attach',
+                                        disabled: selectionIncludesTsubasa,
                                         icon: <UsergroupAddOutlined aria-hidden />,
                                         label: t('pages.clients.attach'),
                                         onClick: () => openToolbarDialog(setBulkAttachOpen),
                                       },
                                       {
                                         key: 'detach',
+                                        disabled: selectionIncludesTsubasa,
                                         icon: <UsergroupDeleteOutlined aria-hidden />,
                                         label: t('pages.clients.detach'),
                                         danger: true,
@@ -1746,6 +1769,7 @@ export default function ClientsPage() {
                                       },
                                       {
                                         key: 'adjust',
+                                        disabled: selectionIncludesTsubasa,
                                         icon: <ClockCircleOutlined aria-hidden />,
                                         label: t('pages.clients.adjust'),
                                         onClick: () => openToolbarDialog(setBulkAdjustOpen),
@@ -2053,6 +2077,7 @@ export default function ClientsPage() {
                               </div>
                             )}
                             {filteredClients.map((row) => {
+                              const managedByInbound = isTsubasa(row);
                               const bucket = clientBucket(row);
                               const cardClass = ['client-card'];
                               if (selectedRowKeys.includes(row.email))
@@ -2125,6 +2150,7 @@ export default function ClientsPage() {
                                             },
                                             {
                                               key: 'reset',
+                                              disabled: managedByInbound,
                                               label: (
                                                 <>
                                                   <RetweetOutlined aria-hidden />{' '}
@@ -2144,6 +2170,7 @@ export default function ClientsPage() {
                                             },
                                             {
                                               key: 'clone',
+                                              disabled: managedByInbound,
                                               label: (
                                                 <>
                                                   <CopyOutlined aria-hidden />{' '}
@@ -2176,14 +2203,18 @@ export default function ClientsPage() {
                                     </div>
                                   </div>
                                   <ClientCardComment comment={row.comment} />
-                                  <ClientTrafficCell
-                                    compact
-                                    up={row.traffic?.up}
-                                    down={row.traffic?.down}
-                                    total={row.totalGB}
-                                    enabled={row.enable}
-                                    trafficDiff={trafficDiff}
-                                  />
+                                  {managedByInbound ? (
+                                    <Tag>{t('pages.inbounds.tsubasa.manage')}</Tag>
+                                  ) : (
+                                    <ClientTrafficCell
+                                      compact
+                                      up={row.traffic?.up}
+                                      down={row.traffic?.down}
+                                      total={row.totalGB}
+                                      enabled={row.enable}
+                                      trafficDiff={trafficDiff}
+                                    />
+                                  )}
                                   {(() => {
                                     const speed = clientSpeed[row.email];
                                     if (!isActiveSpeed(speed)) return null;

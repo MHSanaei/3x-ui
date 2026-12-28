@@ -310,6 +310,18 @@
       "timeRange": "Rentang waktu"
     },
     "inbounds": {
+      "tsubasa": {
+        "warning": "Eksperimental. Hanya satu inbound lokal yang didukung. Tsubasa memerlukan Linux, TUN, dan berkas biner tepercaya. Mengaktifkannya dapat mengubah rute dan NAT.",
+        "limits": "Penghitungan trafik, kuota, batas IP, pengaturan ulang berkala, dan masa berlaku sejak pemakaian pertama tidak didukung.",
+        "tunnelAddress": "IPv4 privat terowongan (/16 hingga /30)",
+        "fixedAddress": "IPv4 klien yang unik di subnet ini",
+        "duplicateEmail": "Gunakan email yang berbeda untuk setiap klien.",
+        "password": "Gunakan kata sandi unik minimal 16 byte dengan karakter yang dapat dicetak.",
+        "listen": "Masukkan alamat IP atau biarkan kosong. Gunakan port UDP antara 1 dan 65535.",
+        "unsupported": "Tidak didukung",
+        "unavailable": "Tsubasa tidak tersedia",
+        "manage": "Kelola klien ini di inbound Tsubasa."
+      },
       "move": {
         "reservationExpired": "Panel dimulai ulang setelah pemindahan dicadangkan. Batalkan reservasi dan buat pratinjau baru sebelum memulai.",
         "safeAbort": "Batalkan pemindahan dengan aman",

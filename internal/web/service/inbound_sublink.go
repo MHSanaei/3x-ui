@@ -145,11 +145,11 @@ func (s *InboundService) GetAllClientLinks(host string, email string) ([]string,
 		}
 	}
 
-	// WireGuard/AmneziaWG need peer keys and TUIC reads embedded client eligibility/credentials.
+	// Tunnel peers and TUIC require the full inbound settings for link generation.
 	var fullSettingsIDs []int
 	for _, ibId := range inboundIds {
 		m := metas[ibId]
-		if m != nil && (m.Protocol == model.WireGuard || m.Protocol == model.AmneziaWG || m.Protocol == model.TUIC) {
+		if m != nil && (m.Protocol == model.WireGuard || m.Protocol == model.AmneziaWG || m.Protocol == model.TUIC || m.Protocol == model.Tsubasa) {
 			fullSettingsIDs = append(fullSettingsIDs, ibId)
 		}
 	}

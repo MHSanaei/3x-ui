@@ -310,6 +310,18 @@
       "timeRange": "Rango de tiempo"
     },
     "inbounds": {
+      "tsubasa": {
+        "warning": "Función experimental. Solo se admite una entrada local. Tsubasa requiere Linux, TUN y un ejecutable de confianza. Activarlo puede cambiar las rutas y NAT.",
+        "limits": "No se admiten la medición del tráfico, las cuotas, los límites de IP, los reinicios periódicos ni la caducidad desde el primer uso.",
+        "tunnelAddress": "IPv4 privada del túnel (de /16 a /30)",
+        "fixedAddress": "IPv4 única del cliente en esta subred",
+        "duplicateEmail": "Usa un correo distinto para cada cliente.",
+        "password": "Usa una contraseña única de al menos 16 bytes con caracteres imprimibles.",
+        "listen": "Introduce una IP o deja el campo vacío. Usa un puerto UDP entre 1 y 65535.",
+        "unsupported": "No admitido",
+        "unavailable": "Tsubasa no disponible",
+        "manage": "Gestiona este cliente en la entrada de Tsubasa."
+      },
       "move": {
         "reservationExpired": "El panel se reinició después de reservar el traslado. Cancela la reserva y crea una vista previa nueva antes de empezar.",
         "safeAbort": "Cancelar traslado de forma segura",

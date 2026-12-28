@@ -21,6 +21,7 @@ const ICON_BUTTON_STYLE = { fontSize: 15 } as const;
 interface ClientRowActionsProps {
   email: string;
   enabled?: boolean;
+  managedByInbound?: boolean;
   toggling?: boolean;
   onToggleEnable?: (email: string, next: boolean) => void;
   onShowQr: (email: string) => void;
@@ -36,6 +37,7 @@ interface ClientRowActionsProps {
 export const ClientRowActions = memo(function ClientRowActions({
   email,
   enabled = false,
+  managedByInbound = false,
   toggling = false,
   onToggleEnable,
   onShowQr,
@@ -69,27 +71,31 @@ export const ClientRowActions = memo(function ClientRowActions({
             onClick={() => onShowInfo(email)}
           />
         </Tooltip>
-        <Tooltip title={t('pages.inbounds.clone')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<CopyOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.clone')}
-            onClick={() => onClone(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.inbounds.resetTraffic')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<RetweetOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.resetTraffic')}
-            onClick={() => onResetTraffic(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('edit')}>
+        {!managedByInbound && (
+          <>
+            <Tooltip title={t('pages.inbounds.clone')}>
+              <Button
+                size="small"
+                type="text"
+                style={ICON_BUTTON_STYLE}
+                icon={<CopyOutlined aria-hidden />}
+                aria-label={t('pages.inbounds.clone')}
+                onClick={() => onClone(email)}
+              />
+            </Tooltip>
+            <Tooltip title={t('pages.inbounds.resetTraffic')}>
+              <Button
+                size="small"
+                type="text"
+                style={ICON_BUTTON_STYLE}
+                icon={<RetweetOutlined aria-hidden />}
+                aria-label={t('pages.inbounds.resetTraffic')}
+                onClick={() => onResetTraffic(email)}
+              />
+            </Tooltip>
+          </>
+        )}
+        <Tooltip title={t(managedByInbound ? 'pages.inbounds.tsubasa.manage' : 'edit')}>
           <Button
             size="small"
             type="text"

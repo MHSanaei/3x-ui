@@ -28,6 +28,7 @@ const PROTOCOL_LABELS: Record<string, string> = {
   tg: 'MTProto',
   vpn: 'AmneziaWG',
   tuic: 'TUIC',
+  tsubasa: 'Tsubasa',
   masque: 'MASQUE',
 };
 
@@ -42,6 +43,7 @@ const PROTOCOL_COLORS: Record<string, string> = {
   MTProto: 'blue',
   AmneziaWG: 'yellow',
   TUIC: 'orange',
+  Tsubasa: 'cyan',
   MASQUE: 'red',
 };
 
@@ -145,6 +147,7 @@ export function parseLinkParts(link: string): LinkParts | null {
     } catch {
       /* not URL-shaped, fall back to protocol only */
     }
+    if (scheme === 'tsubasa') network = 'udp';
     if (scheme === 'tg') security = 'FakeTLS';
     if (scheme === 'tuic') {
       network = 'quic';

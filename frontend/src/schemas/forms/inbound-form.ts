@@ -112,6 +112,32 @@ export type InboundFormBase = z.infer<typeof InboundFormBaseSchema>;
 export const InboundFormSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema)
   .and(InboundSettingsSchema)
   .superRefine((form, ctx) => {
+    if (form.protocol === 'tsubasa') {
+      if (
+        form.port === 0 ||
+        (form.listen !== '' && !z.union([z.ipv4(), z.ipv6()]).safeParse(form.listen).success)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [form.port === 0 ? 'port' : 'listen'],
+          message: 'pages.inbounds.tsubasa.listen',
+        });
+      }
+      if (
+        form.nodeId != null ||
+        form.total ||
+        form.trafficReset !== 'never' ||
+        form.preserveClientTraffic ||
+        form.expiryTime < 0
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['protocol'],
+          message: 'pages.inbounds.tsubasa.limits',
+        });
+      }
+      return;
+    }
     const stream = form.streamSettings;
     if (stream?.network !== 'xhttp') return;
     const xhttp = stream.xhttpSettings;

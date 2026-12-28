@@ -113,7 +113,7 @@ func nodeTrafficSnapshotPart(db *gorm.DB, dbGen uint64, guid string, userID, inb
 				diagnostic.Query = snapshotdiag.Measure(left.Sub(entered))
 			}()
 		}
-		if err := tx.Model(&model.Inbound{}).Where("user_id = ? AND id = ?", userID, inboundID).Take(&ib).Error; err != nil {
+		if err := tx.Model(&model.Inbound{}).Where("user_id = ? AND id = ? AND protocol <> ?", userID, inboundID, model.Tsubasa).Take(&ib).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrSnapshotPartStale
 			}
@@ -220,7 +220,7 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 		if err := tx.Table("inbounds ib").
 			Select("ib.id, ib.snapshot_revision, ib.up, ib.down, ib.counter_epoch, COALESCE(m.revision, '') AS membership_revision").
 			Joins("LEFT JOIN inbound_membership_revisions m ON m.inbound_id = ib.id").
-			Where("ib.user_id = ?", userID).Order("ib.id").Scan(&inboundRows).Error; err != nil {
+			Where("ib.user_id = ? AND ib.protocol <> ?", userID, model.Tsubasa).Order("ib.id").Scan(&inboundRows).Error; err != nil {
 			return err
 		}
 		tokens := make([]string, 0, len(inboundRows))
@@ -234,12 +234,15 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 		if result.ConfigSequence, err = database.ConfigSequence(tx); err != nil {
 			return err
 		}
-		owned := tx.Table("inbounds").Select("id").Where("user_id = ?", userID)
+		owned := tx.Table("inbounds").Select("id").Where("user_id = ? AND protocol <> ?", userID, model.Tsubasa)
 		attached := tx.Table("clients c").Select("c.email").Where(
-			"c.email <> ? AND EXISTS (SELECT 1 FROM client_inbounds ci JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ? AND ci.client_id = c.id)",
-			"", userID,
+			"c.email <> ? AND EXISTS (SELECT 1 FROM client_inbounds ci JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ? AND ib.protocol <> ? AND ci.client_id = c.id)",
+			"", userID, model.Tsubasa,
 		)
-		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, counter_epoch, last_online").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
+		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, counter_epoch, last_online").
+			Where("(inbound_id IN (?) OR email IN (?))", owned, attached).
+			Where("email NOT IN (?)", tsubasaClientEmails(tx)).
+			Order("id").Find(&result.Clients).Error; err != nil {
 			return err
 		}
 		var hashStarted time.Time
@@ -315,7 +318,7 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 				structure.InboundRefs = refs
 			} else {
 				structure.Inbounds = make([]*model.Inbound, 0)
-				if err := tx.Model(&model.Inbound{}).Where("user_id = ?", userID).Order("id").Find(&structure.Inbounds).Error; err != nil {
+				if err := tx.Model(&model.Inbound{}).Where("user_id = ? AND protocol <> ?", userID, model.Tsubasa).Order("id").Find(&structure.Inbounds).Error; err != nil {
 					return err
 				}
 				for _, ib := range structure.Inbounds {
@@ -325,7 +328,7 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 					return err
 				}
 			}
-			if err := tx.Table("client_inbounds ci").Select("ci.inbound_id, c.email").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ?", userID).Order("ci.inbound_id, ci.client_id").Scan(&structure.Attachments).Error; err != nil {
+			if err := tx.Table("client_inbounds ci").Select("ci.inbound_id, c.email").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ? AND ib.protocol <> ?", userID, model.Tsubasa).Order("ci.inbound_id, ci.client_id").Scan(&structure.Attachments).Error; err != nil {
 				return err
 			}
 			result.Structure = structure
@@ -361,7 +364,7 @@ func servingMembershipVersions(tx *gorm.DB, userID int, tokens []string) (string
 		err := tx.Table("client_inbounds ci").Select("ci.*, c.snapshot_revision").
 			Joins("JOIN clients c ON c.id = ci.client_id").
 			Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").
-			Where("ib.user_id = ?", userID).Order("ci.inbound_id, ci.client_id").Scan(&links).Error
+			Where("ib.user_id = ? AND ib.protocol <> ?", userID, model.Tsubasa).Order("ci.inbound_id, ci.client_id").Scan(&links).Error
 		return "serving-full-memberships-v1", links, err
 	}
 	var clients []struct {
@@ -370,8 +373,8 @@ func servingMembershipVersions(tx *gorm.DB, userID int, tokens []string) (string
 	}
 	err := tx.Raw(`SELECT c.id AS client_id, c.snapshot_revision
 		FROM (SELECT DISTINCT ci.client_id FROM client_inbounds ci
-		JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ?) attached
-		JOIN clients c ON c.id = attached.client_id ORDER BY c.id`, userID).Scan(&clients).Error
+		JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ? AND ib.protocol <> ?) attached
+		JOIN clients c ON c.id = attached.client_id ORDER BY c.id`, userID, model.Tsubasa).Scan(&clients).Error
 	return "serving-membership-tokens-v1", struct {
 		Tokens  []string
 		Clients any

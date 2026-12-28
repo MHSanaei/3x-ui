@@ -67,3 +67,7 @@
     padding-inline: 10px;
   }
 }
+
+.inbound-form-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--ant-color-text);
+}

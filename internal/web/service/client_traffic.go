@@ -114,6 +114,9 @@ func (s *ClientService) bulkResetTraffic(inboundSvc *InboundService, emails []st
 		db := database.GetDB()
 		return db.Transaction(func(tx *gorm.DB) error {
 			var err error
+			if err := rejectTsubasaClients(tx, cleanEmails, errTsubasaTraffic); err != nil {
+				return err
+			}
 			if restore, err = quotaDisabledEmails(tx, cleanEmails); err != nil {
 				return err
 			}
@@ -213,10 +216,13 @@ func (s *ClientService) resetAllClientTrafficsLocked(id int, onSchedule bool) ([
 		// as the authoritative source for which emails belong to a given inbound.
 		var resetEmails []string
 		if id == -1 {
-			if err := tx.Model(xray.ClientTraffic{}).Pluck("email", &resetEmails).Error; err != nil {
+			if err := tx.Model(xray.ClientTraffic{}).Where("email NOT IN (?)", tsubasaClientEmails(tx)).Pluck("email", &resetEmails).Error; err != nil {
 				return err
 			}
 		} else {
+			if err := rejectTsubasaInbound(tx, id, errTsubasaTraffic); err != nil {
+				return err
+			}
 			if err := tx.Table("client_inbounds ci").
 				Select("c.email").
 				Joins("JOIN clients c ON c.id = ci.client_id").
@@ -268,7 +274,7 @@ func (s *ClientService) resetAllClientTrafficsLocked(id int, onSchedule bool) ([
 		}
 
 		result := tx.Model(model.Inbound{}).
-			Where(inboundWhereText, id).
+			Where(inboundWhereText, id).Where("protocol <> ?", model.Tsubasa).
 			Update("last_traffic_reset_time", now)
 
 		return result.Error
@@ -360,7 +366,7 @@ func zeroClientTraffics(tx *gorm.DB, emails, keepOff []string) (int64, error) {
 	var affected int64
 	reset := map[string]any{"enable": true, "up": 0, "down": 0, "counter_epoch": gorm.Expr("counter_epoch + 1")}
 	if emails == nil {
-		res := tx.Model(&xray.ClientTraffic{}).Where("1 = 1").Updates(reset)
+		res := tx.Model(&xray.ClientTraffic{}).Where("email NOT IN (?)", tsubasaClientEmails(tx)).Updates(reset)
 		if res.Error != nil {
 			return 0, res.Error
 		}

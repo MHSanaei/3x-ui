@@ -310,6 +310,18 @@
       "timeRange": "Intervalo de tempo"
     },
     "inbounds": {
+      "tsubasa": {
+        "warning": "Recurso experimental. Só é permitida uma entrada local. O Tsubasa requer Linux, TUN e um executável confiável. A ativação pode alterar as rotas e o NAT.",
+        "limits": "Não há suporte para medição de tráfego, cotas, limites de IP, redefinições periódicas ou validade a partir do primeiro uso.",
+        "tunnelAddress": "IPv4 privado do túnel (/16 a /30)",
+        "fixedAddress": "IPv4 exclusivo do cliente nesta sub-rede",
+        "duplicateEmail": "Use um e-mail diferente para cada cliente.",
+        "password": "Use uma senha exclusiva de pelo menos 16 bytes com caracteres imprimíveis.",
+        "listen": "Insira um IP ou deixe em branco. Use uma porta UDP entre 1 e 65535.",
+        "unsupported": "Sem suporte",
+        "unavailable": "Tsubasa indisponível",
+        "manage": "Gerencie este cliente na entrada do Tsubasa."
+      },
       "move": {
         "reservationExpired": "O painel foi reiniciado após a reserva da migração. Cancele a reserva e gere uma nova prévia antes de iniciar.",
         "safeAbort": "Cancelar transferência com segurança",

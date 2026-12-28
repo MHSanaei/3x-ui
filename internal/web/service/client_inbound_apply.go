@@ -25,6 +25,9 @@ import (
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
 // client: a core before 26.12.22 drops the credential only, so the restart is queued here.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
+	if inbound != nil && inbound.Protocol == model.Tsubasa {
+		return false
+	}
 	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
 		xrayState.noteConfigChange()
 	}
@@ -1051,7 +1054,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 
 	newClientId := ""
 	switch oldInbound.Protocol {
-	case "trojan", "masque":
+	case model.Trojan, model.MASQUE, model.Tsubasa:
 		newClientId = clients[0].Password
 	case "shadowsocks":
 		newClientId = clients[0].Email

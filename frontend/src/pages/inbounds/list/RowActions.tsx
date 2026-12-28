@@ -45,7 +45,7 @@ export function buildRowActionsMenu({
   if (isMobile) {
     items.push({ key: 'edit', icon: <EditOutlined aria-hidden />, label: t('edit') });
   }
-  if (isInboundMultiUser(record)) {
+  if (record.protocol === 'tsubasa' || isInboundMultiUser(record)) {
     items.push({
       key: 'export',
       icon: <ExportOutlined aria-hidden />,
@@ -70,22 +70,24 @@ export function buildRowActionsMenu({
     icon: <CopyOutlined aria-hidden />,
     label: t('pages.inbounds.exportInbound'),
   });
-  items.push({
-    key: 'resetTraffic',
-    icon: <RetweetOutlined aria-hidden />,
-    label: t('pages.inbounds.resetTraffic'),
-  });
-  items.push({
-    key: 'clone',
-    icon: <BlockOutlined aria-hidden />,
-    label: t('pages.inbounds.clone'),
-  });
-  if (canMove) {
+  if (record.protocol !== 'tsubasa') {
     items.push({
-      key: 'move',
+      key: 'resetTraffic',
       icon: <RetweetOutlined aria-hidden />,
-      label: t('pages.inbounds.move.title'),
+      label: t('pages.inbounds.resetTraffic'),
     });
+    items.push({
+      key: 'clone',
+      icon: <BlockOutlined aria-hidden />,
+      label: t('pages.inbounds.clone'),
+    });
+    if (canMove) {
+      items.push({
+        key: 'move',
+        icon: <RetweetOutlined aria-hidden />,
+        label: t('pages.inbounds.move.title'),
+      });
+    }
   }
   if (isInboundMultiUser(record)) {
     items.push({

@@ -310,6 +310,18 @@
       "timeRange": "Khoảng thời gian"
     },
     "inbounds": {
+      "tsubasa": {
+        "warning": "Tính năng thử nghiệm. Chỉ hỗ trợ một kết nối đến cục bộ. Tsubasa yêu cầu Linux, TUN và tệp thực thi đáng tin cậy. Việc bật tính năng này có thể thay đổi định tuyến và NAT.",
+        "limits": "Không hỗ trợ thống kê lưu lượng, hạn mức, giới hạn IP, đặt lại định kỳ hoặc tính thời hạn từ lần dùng đầu tiên.",
+        "tunnelAddress": "IPv4 riêng của đường hầm (/16 đến /30)",
+        "fixedAddress": "IPv4 riêng cho từng máy khách trong mạng con này",
+        "duplicateEmail": "Dùng email khác nhau cho mỗi máy khách.",
+        "password": "Dùng mật khẩu riêng gồm các ký tự in được và dài ít nhất 16 byte.",
+        "listen": "Nhập địa chỉ IP hoặc để trống. Dùng cổng UDP từ 1 đến 65535.",
+        "unsupported": "Không hỗ trợ",
+        "unavailable": "Tsubasa không khả dụng",
+        "manage": "Quản lý máy khách này trong kết nối đến Tsubasa."
+      },
       "move": {
         "reservationExpired": "Bảng điều khiển đã khởi động lại sau khi đặt trước việc di chuyển. Hãy hủy đặt trước và tạo bản xem trước mới trước khi bắt đầu.",
         "safeAbort": "Hủy di chuyển an toàn",

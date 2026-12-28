@@ -310,6 +310,18 @@
       "timeRange": "时间范围"
     },
     "inbounds": {
+      "tsubasa": {
+        "warning": "实验性功能，仅支持一个本地入站。Tsubasa 需要 Linux、TUN 和受信任的可执行文件。启用后可能更改路由和 NAT。",
+        "limits": "不支持流量统计、流量配额、IP 数量限制、定期重置和首次使用后开始计时。",
+        "tunnelAddress": "隧道私有 IPv4（/16 至 /30）",
+        "fixedAddress": "子网内唯一的客户端 IPv4",
+        "duplicateEmail": "每个客户端须使用不同的邮箱。",
+        "password": "请使用不重复的密码，至少 16 字节，且仅包含可打印字符。",
+        "listen": "请输入 IP 地址或留空，UDP 端口范围为 1 至 65535。",
+        "unsupported": "不支持",
+        "unavailable": "Tsubasa 不可用",
+        "manage": "请在 Tsubasa 入站中管理此客户端。"
+      },
       "move": {
         "reservationExpired": "预留迁移后面板已重启。请先取消预留并重新生成预览，然后再开始迁移。",
         "safeAbort": "安全取消迁移",

@@ -380,6 +380,14 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	s.startXrayTraffic(xrayTrafficJob)
 
+	// Tsubasa owns an independent local core and is off unless explicitly configured.
+	service.StartTsubasaRuntime()
+	_, _ = s.cron.AddJob("@every 2s", gateDatabaseJob(cron.FuncJob(func() {
+		if err := service.ReconcileTsubasa(); err != nil {
+			logger.Warning("Tsubasa reconciliation failed:", err)
+		}
+	})))
+
 	// Reconcile mtproto (mtg) sidecars and scrape their traffic
 	mtJob := job.NewMtprotoJob()
 	_, _ = s.cron.AddJob(cadenceMtproto, mtJob)
@@ -896,11 +904,15 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 			return nil
 		})
 	}
+	if err := service.StopTsubasaRuntime(); err != nil {
+		logger.Warning("Tsubasa shutdown failed:", err)
+		err2 = common.Combine(err2, err)
+	}
 	if stopXray {
 		tuic.GetManager().StopAll()
 		if err := job.NewTuicJob().FlushStoppedTraffic(); err != nil {
 			logger.Warning("persist final TUIC traffic on shutdown failed:", err)
-			err2 = err
+			err2 = common.Combine(err2, err)
 		}
 		mtproto.GetManager().StopAll()
 		amneziawgnet.GetManager().StopAll()

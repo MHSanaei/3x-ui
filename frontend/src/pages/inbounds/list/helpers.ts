@@ -1,7 +1,7 @@
 import { coerceInboundJsonField } from '@/models/dbinbound';
 import type { HostRecord } from '@/schemas/api/host';
 
-import type { StreamHints } from './types';
+import type { DBInboundRecord, StreamHints } from './types';
 
 export function readStreamHints(streamSettings: unknown): StreamHints {
   const stream = coerceInboundJsonField(streamSettings) as { network?: string; security?: string };
@@ -79,6 +79,12 @@ export function readSettings(settings: unknown): {
     network?: string;
     allowedNetwork?: string;
   };
+}
+
+export function tsubasaStatusKey(record: DBInboundRecord) {
+  if (record.tsubasaAvailable === false) return 'pages.inbounds.tsubasa.unavailable';
+  if (record.tsubasaRunning == null) return 'pages.nodes.statusValues.unknown';
+  return record.tsubasaRunning ? 'pages.index.xrayStatusRunning' : 'pages.index.xrayStatusStop';
 }
 
 export function isInboundMultiUser(record: { protocol: string }): boolean {

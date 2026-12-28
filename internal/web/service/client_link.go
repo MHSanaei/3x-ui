@@ -238,6 +238,9 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		}
 	}
 
+	if err := validateTsubasaClientLinks(tx, deltas, metaByInbound); err != nil {
+		return err
+	}
 	anyTUIC := false
 	for i := range deltas {
 		meta, ok := metaByInbound[deltas[i].inboundId]
@@ -865,7 +868,7 @@ func resolveTunnelClientOwners(tx *gorm.DB, deltas []inboundClientDelta, metaByI
 	linkChanges := make(map[int]map[string]bool)
 	for _, d := range deltas {
 		meta := metaByInbound[d.inboundId]
-		if meta.protocol != model.WireGuard && meta.protocol != model.AmneziaWG {
+		if meta.protocol != model.WireGuard && meta.protocol != model.AmneziaWG && meta.protocol != model.Tsubasa {
 			continue
 		}
 		changes := linkChanges[d.inboundId]
@@ -909,7 +912,7 @@ func resolveTunnelClientOwners(tx *gorm.DB, deltas []inboundClientDelta, metaByI
 			Select("client_inbounds.client_id, inbounds.id AS inbound_id, inbounds.node_id, inbounds.protocol").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 			Where("client_inbounds.client_id IN ? AND inbounds.protocol IN ?",
-				batch, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+				batch, []model.Protocol{model.WireGuard, model.AmneziaWG, model.Tsubasa}).
 			Scan(&links).Error; err != nil {
 			return nil, err
 		}
@@ -1117,6 +1120,8 @@ var errTuicDuplicateUUID = errors.New("TUIC: duplicate client UUID within inboun
 // shares, so a client the protocol's core config would refuse never reaches it.
 func (s *ClientService) validateProtocolClients(tx *gorm.DB, protocol model.Protocol, inboundID int, changed []model.Client, detached []string, prune bool) error {
 	switch protocol {
+	case model.Tsubasa:
+		return s.validateTsubasaClients(tx, inboundID, changed, detached, prune)
 	case model.TUIC:
 		return s.validateTuicIdentities(tx, inboundID, changed, detached, prune)
 	case model.MASQUE:

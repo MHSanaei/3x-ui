@@ -49,6 +49,9 @@ export type DBInboundInit = Partial<{
   excludeFromSub: boolean;
   disableFlow: boolean;
   originNodeGuid: string;
+  tsubasaRevision: string;
+  tsubasaAvailable: boolean;
+  tsubasaRunning: boolean;
   fallbackParent: FallbackParentRef | null;
   fallbackDefaults: InboundSummaryFallbackDefaults | null;
   legacyFallbackMasterId: number;
@@ -102,6 +105,9 @@ export class DBInbound {
   excludeFromSub: boolean;
   disableFlow: boolean;
   originNodeGuid: string;
+  tsubasaRevision: string | undefined = undefined;
+  tsubasaAvailable: boolean | undefined = undefined;
+  tsubasaRunning: boolean | undefined = undefined;
   fallbackParent: FallbackParentRef | null;
 
   fallbackDefaults: InboundSummaryFallbackDefaults | null = null;

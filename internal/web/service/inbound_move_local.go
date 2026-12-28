@@ -59,7 +59,7 @@ func (s *XrayService) checkLocalInboundMoveSource(ctx context.Context, operation
 		return inboundmove.ErrIdentityMismatch
 	}
 	switch inbound.Protocol {
-	case model.MTProto, model.TUIC, model.AmneziaWG:
+	case model.MTProto, model.TUIC, model.AmneziaWG, model.Tsubasa:
 		return xray.ErrInboundDrainUnsupported
 	}
 	return checkMoveSourceListener(ctx, inbound.Tag, detach)

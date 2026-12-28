@@ -1255,7 +1255,7 @@ func patchClientSlice(rawSlice string, nowMs int64, mutate func(entry map[string
 
 func validateClientProtocolCredentials(protocol model.Protocol, client model.Client) error {
 	switch protocol {
-	case model.Trojan, model.MASQUE:
+	case model.Trojan, model.MASQUE, model.Tsubasa:
 		if client.Password == "" {
 			return common.NewError("empty client ID")
 		}

@@ -1071,6 +1071,7 @@ export interface Inbound {
   total: number;
   trafficReset: string;
   trafficResetDay: number;
+  tsubasaRevision?: string;
   up: number;
 }
 
@@ -1213,6 +1214,8 @@ export interface InboundSummaryRow {
   total: number;
   trafficReset: string;
   trafficResetDay: number;
+  tsubasaAvailable?: boolean | null;
+  tsubasaRunning?: boolean | null;
   udpSupported: boolean;
   up: number;
 }

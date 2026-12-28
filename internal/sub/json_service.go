@@ -792,6 +792,9 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 }
 
 func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []json_util.RawMessage {
+	if inbound.Protocol == model.Tsubasa {
+		return nil // no compatible Xray outbound
+	}
 	var newJsonArray []json_util.RawMessage
 	if inbound.Protocol == model.Shadowsocks {
 		state, err := service.ClassifyShadowsocksReality(inbound)

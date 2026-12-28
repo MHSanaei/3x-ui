@@ -29,6 +29,8 @@ export interface DBInboundRecord extends ProtocolFlags {
   subSortIndex: number;
   port: number;
   protocol: string;
+  tsubasaAvailable?: boolean;
+  tsubasaRunning?: boolean;
   up: number;
   down: number;
   total: number;

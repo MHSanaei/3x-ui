@@ -4605,7 +4605,8 @@
               "mtproto",
               "amneziawg",
               "tuic",
-              "masque"
+              "masque",
+              "tsubasa"
             ],
             "example": "vless",
             "type": "string"
@@ -4660,6 +4661,10 @@
             "maximum": 31,
             "minimum": 1,
             "type": "integer"
+          },
+          "tsubasaRevision": {
+            "description": "Guard a whole-roster edit against concurrent client changes (Tsubasa only).",
+            "type": "string"
           },
           "up": {
             "description": "Upload traffic in bytes",
@@ -5243,6 +5248,14 @@
           },
           "trafficResetDay": {
             "type": "integer"
+          },
+          "tsubasaAvailable": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "tsubasaRunning": {
+            "nullable": true,
+            "type": "boolean"
           },
           "udpSupported": {
             "type": "boolean"
@@ -8511,7 +8524,8 @@
               "mtproto",
               "amneziawg",
               "tuic",
-              "masque"
+              "masque",
+              "tsubasa"
             ],
             "example": "vless",
             "type": "string"
@@ -8566,6 +8580,10 @@
             "maximum": 31,
             "minimum": 1,
             "type": "integer"
+          },
+          "tsubasaRevision": {
+            "description": "Guard a whole-roster edit against concurrent client changes (Tsubasa only).",
+            "type": "string"
           },
           "up": {
             "description": "Upload traffic in bytes",
@@ -9030,6 +9048,7 @@
                       "total": 0,
                       "trafficReset": "never",
                       "trafficResetDay": 1,
+                      "tsubasaRevision": "",
                       "up": 0
                     }
                   ]
@@ -9918,6 +9937,8 @@
                       "total": 0,
                       "trafficReset": "",
                       "trafficResetDay": 0,
+                      "tsubasaAvailable": null,
+                      "tsubasaRunning": null,
                       "udpSupported": false,
                       "up": 0
                     }
@@ -25676,6 +25697,7 @@
                   "total": 0,
                   "trafficReset": "never",
                   "trafficResetDay": 1,
+                  "tsubasaRevision": "",
                   "up": 0
                 }
               ],

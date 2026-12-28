@@ -559,6 +559,9 @@ func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound,
 }
 
 func (s *SubClashService) buildProxy(subReq *SubService, inbound *model.Inbound, client model.Client, stream map[string]any, ep map[string]any) map[string]any {
+	if inbound.Protocol == model.Tsubasa {
+		return nil // no verified Clash-compatible outbound
+	}
 	// Hysteria has its own transport + TLS model, applyTransport /
 	// applySecurity don't fit.
 	if inbound.Protocol == model.Hysteria {

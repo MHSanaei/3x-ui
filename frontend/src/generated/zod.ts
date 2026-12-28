@@ -1145,7 +1145,7 @@ export const InboundSchema = z.object({
   originNodeGuid: z.string().optional(),
   port: z.number().int().min(0).max(65535),
   preserveClientTraffic: z.boolean().nullable().optional(),
-  protocol: z.enum(['vmess', 'vless', 'trojan', 'shadowsocks', 'wireguard', 'hysteria', 'http', 'mixed', 'tunnel', 'tun', 'mtproto', 'amneziawg', 'tuic', 'masque']),
+  protocol: z.enum(['vmess', 'vless', 'trojan', 'shadowsocks', 'wireguard', 'hysteria', 'http', 'mixed', 'tunnel', 'tun', 'mtproto', 'amneziawg', 'tuic', 'masque', 'tsubasa']),
   remark: z.string(),
   settings: z.unknown(),
   shareAddr: z.string(),
@@ -1157,6 +1157,7 @@ export const InboundSchema = z.object({
   total: z.number().int(),
   trafficReset: z.enum(['never', 'hourly', 'daily', 'weekly', 'monthly']),
   trafficResetDay: z.number().int().min(1).max(31),
+  tsubasaRevision: z.string().optional(),
   up: z.number().int(),
 });
 export type Inbound = z.infer<typeof InboundSchema>;
@@ -1311,6 +1312,8 @@ export const InboundSummaryRowSchema = z.object({
   total: z.number().int(),
   trafficReset: z.string(),
   trafficResetDay: z.number().int(),
+  tsubasaAvailable: z.boolean().nullable().optional(),
+  tsubasaRunning: z.boolean().nullable().optional(),
   udpSupported: z.boolean(),
   up: z.number().int(),
 });

@@ -72,6 +72,9 @@ func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
+			if err := rejectTsubasaClients(tx, emails, errTsubasaTraffic); err != nil {
+				return err
+			}
 			current, err := loadGlobalTrafficBindings(tx, emails)
 			if err != nil {
 				return err

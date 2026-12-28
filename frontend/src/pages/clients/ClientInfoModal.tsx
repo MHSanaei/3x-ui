@@ -50,6 +50,7 @@ const INBOUND_PROTOCOL_COLORS: Record<string, string> = {
   mixed: 'lime',
   tunnel: 'orange',
   tuic: 'orange',
+  tsubasa: 'cyan',
 };
 
 const INBOUND_CHIP_LIMIT = 1;
@@ -185,6 +186,7 @@ export default function ClientInfoModal({
     };
   }, [open, client?.subId]);
 
+  const isTsubasa = client?.inboundIds?.some((id) => inboundsById[id]?.protocol === 'tsubasa');
   const traffic = client?.traffic || null;
   const totalBytes = client?.totalGB || 0;
   const used = (traffic?.up || 0) + (traffic?.down || 0);
@@ -363,7 +365,7 @@ export default function ClientInfoModal({
                 <Tag color={client.enable ? 'green' : 'default'}>
                   {client.enable ? t('enabled') : t('disabled')}
                 </Tag>
-                {client.enable && isOnline ? (
+                {isTsubasa ? null : client.enable && isOnline ? (
                   <Tag color="green">{t('pages.clients.online')}</Tag>
                 ) : (
                   <Tag>{t('pages.clients.offline')}</Tag>
@@ -377,11 +379,15 @@ export default function ClientInfoModal({
               </div>
               {client.comment && <div className="client-info-comment">{client.comment}</div>}
               <span className="hint last-seen">
-                <span className="last-seen-item">
-                  {t('lastOnline')}:{' '}
-                  <span className="last-seen-date">{dateLabel(traffic?.lastOnline)}</span>
-                </span>
-                <span className="last-seen-separator"> · </span>
+                {!isTsubasa && (
+                  <>
+                    <span className="last-seen-item">
+                      {t('lastOnline')}:{' '}
+                      <span className="last-seen-date">{dateLabel(traffic?.lastOnline)}</span>
+                    </span>
+                    <span className="last-seen-separator"> · </span>
+                  </>
+                )}
                 <span className="last-seen-item">
                   {t('lastSubFetch')}:{' '}
                   <span className="last-seen-date">{dateLabel(traffic?.lastSubFetch)}</span>
@@ -393,29 +399,33 @@ export default function ClientInfoModal({
               {t('usage')}
             </Divider>
             <div className="client-info-grid client-info-usage">
-              <div className="client-info-box">
-                <div className="client-info-line">
-                  <span className="client-info-label">{t('pages.inbounds.traffic')}</span>
-                  <Tag>
-                    ↑ {SizeFormatter.sizeFormat(traffic?.up || 0)} / ↓{' '}
-                    {SizeFormatter.sizeFormat(traffic?.down || 0)}
-                  </Tag>
-                </div>
-                <div className="client-info-line">
-                  <span className="hint">
-                    {SizeFormatter.sizeFormat(used)} /{' '}
-                    {totalBytes > 0 ? SizeFormatter.sizeFormat(totalBytes) : '∞'}
-                  </span>
-                  {remaining >= 0 && (
-                    <span className="client-info-pair">
-                      <span className="hint">{t('remained')}:</span>
-                      <Tag color={remaining > 0 ? undefined : 'red'}>
-                        {SizeFormatter.sizeFormat(remaining)}
-                      </Tag>
+              {isTsubasa ? (
+                <div className="client-info-box">{t('pages.inbounds.tsubasa.manage')}</div>
+              ) : (
+                <div className="client-info-box">
+                  <div className="client-info-line">
+                    <span className="client-info-label">{t('pages.inbounds.traffic')}</span>
+                    <Tag>
+                      ↑ {SizeFormatter.sizeFormat(traffic?.up || 0)} / ↓{' '}
+                      {SizeFormatter.sizeFormat(traffic?.down || 0)}
+                    </Tag>
+                  </div>
+                  <div className="client-info-line">
+                    <span className="hint">
+                      {SizeFormatter.sizeFormat(used)} /{' '}
+                      {totalBytes > 0 ? SizeFormatter.sizeFormat(totalBytes) : '∞'}
                     </span>
-                  )}
+                    {remaining >= 0 && (
+                      <span className="client-info-pair">
+                        <span className="hint">{t('remained')}:</span>
+                        <Tag color={remaining > 0 ? undefined : 'red'}>
+                          {SizeFormatter.sizeFormat(remaining)}
+                        </Tag>
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
               <div className="client-info-box">
                 <div className="client-info-line">
                   <span className="client-info-label">{t('pages.inbounds.expireDate')}</span>

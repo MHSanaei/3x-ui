@@ -340,6 +340,9 @@ func (r *Remote) nodeSupports(ctx context.Context, capability string) (bool, err
 }
 
 func (r *Remote) checkInboundCapabilities(ctx context.Context, ib *model.Inbound) error {
+	if ib.Protocol == model.Tsubasa {
+		return wirecodec.InboundCapabilityUnsupported
+	}
 	if err := r.requireAmneziaWGKernel(ctx, ib); err != nil {
 		return err
 	}

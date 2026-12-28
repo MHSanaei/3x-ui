@@ -1290,6 +1290,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 0,
     "trafficReset": "never",
     "trafficResetDay": 1,
+    "tsubasaRevision": "",
     "up": 0
   },
   "InboundBadgeClient": {
@@ -1431,6 +1432,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 0,
     "trafficReset": "",
     "trafficResetDay": 0,
+    "tsubasaAvailable": null,
+    "tsubasaRunning": null,
     "udpSupported": false,
     "up": 0
   },

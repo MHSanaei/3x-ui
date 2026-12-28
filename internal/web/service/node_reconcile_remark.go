@@ -30,7 +30,7 @@ func (s *InboundService) ReconcileInboundRemark(userID, id int, tag, remark stri
 	changed := false
 	return runSerializedTxThen(func(tx *gorm.DB) error {
 		var inbound model.Inbound
-		if err := tx.Select("id", "settings", "remark").Where("id = ? AND user_id = ? AND tag = ? AND node_id IS NULL", id, userID, tag).Take(&inbound).Error; err != nil {
+		if err := tx.Select("id", "settings", "remark").Where("id = ? AND user_id = ? AND tag = ? AND node_id IS NULL AND protocol <> ?", id, userID, tag, model.Tsubasa).Take(&inbound).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrInboundDeleteFence
 			}

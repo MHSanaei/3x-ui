@@ -9,6 +9,7 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 import {
   readStreamHints,
+  tsubasaStatusKey,
   networkLabel,
   networkL4,
   shadowsocksNetworkLabel,
@@ -70,7 +71,14 @@ export default function InboundStatsModal({
           <div className="stat-row">
             <span className="stat-label">{t('pages.inbounds.protocol')}</span>
             <Tag color="purple">{record.protocol}</Tag>
-            {(record.isWireguard || record.isHysteria) && <Tag color="green">UDP</Tag>}
+            {(record.isWireguard || record.isHysteria || record.protocol === 'tsubasa') && (
+              <Tag color="green">UDP</Tag>
+            )}
+            {record.protocol === 'tsubasa' && (
+              <Tag color={record.tsubasaRunning ? 'green' : 'default'}>
+                {t(tsubasaStatusKey(record))}
+              </Tag>
+            )}
             {record.isSS &&
               (() => {
                 const stream = readStreamHints(record.streamSettings);
@@ -120,10 +128,16 @@ export default function InboundStatsModal({
           )}
           <div className="stat-row">
             <span className="stat-label">{t('pages.inbounds.traffic')}</span>
-            <Tag color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}>
-              {SizeFormatter.sizeFormat(record.up + record.down)} /{' '}
-              {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
-            </Tag>
+            {record.protocol === 'tsubasa' ? (
+              <Tag>{t('pages.inbounds.tsubasa.unsupported')}</Tag>
+            ) : (
+              <Tag
+                color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}
+              >
+                {SizeFormatter.sizeFormat(record.up + record.down)} /{' '}
+                {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
+              </Tag>
+            )}
           </div>
           {(() => {
             const speed = inboundSpeed[record.id];
@@ -141,12 +155,12 @@ export default function InboundStatsModal({
               <Tag color="green" className="client-count-tag">
                 {counts.clients}
               </Tag>
-              {counts.onlineAttribution && online === 0 && (
+              {record.protocol !== 'tsubasa' && counts.onlineAttribution && online === 0 && (
                 <Tag>
                   {t('online')}: {onlineStatusLabel(counts, t)}
                 </Tag>
               )}
-              {online > 0 && (
+              {record.protocol !== 'tsubasa' && online > 0 && (
                 <Tag color="blue">
                   {online} {t('online')}
                   {counts.onlineAttribution === 'node' && ` (${t('pages.inbounds.node')})`}

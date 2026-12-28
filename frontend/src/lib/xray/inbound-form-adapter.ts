@@ -13,6 +13,7 @@ import {
   ShadowsocksClientSchema,
   TrojanClientSchema,
   TuicClientSchema,
+  TsubasaClientSchema,
   VlessClientSchema,
   VmessClientSchema,
   WireguardClientSchema,
@@ -74,6 +75,7 @@ export interface RawInboundRow {
 // strings, mirroring what the Go endpoints expect (xray-core wants the
 // nested config slices as strings to round-trip through its loader).
 export interface WireInboundPayload {
+  tsubasaRevision?: string;
   up: number;
   down: number;
   total: number;
@@ -185,7 +187,7 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
       ? { clients: rawSettings.clients, server: resolveTuicServerSettings(rawSettings) }
       : rawSettings
   ) as InboundSettings['settings'];
-  let rawStream = coerceJsonObject(row.streamSettings);
+  let rawStream = protocol === 'tsubasa' ? {} : coerceJsonObject(row.streamSettings);
   // A plain HTTP or Mixed inbound is stored without a stream; its form still offers TLS over TCP.
   if (isProxyInbound(protocol) && Object.keys(rawStream).length === 0)
     rawStream = { network: 'tcp', security: 'none' };
@@ -224,7 +226,7 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
 
   return {
     remark: row.remark ?? '',
-    enable: row.enable ?? true,
+    enable: row.enable ?? protocol !== 'tsubasa',
     port: row.port ?? 0,
     listen: row.listen ?? '',
     tag: row.tag ?? '',
@@ -298,6 +300,8 @@ function clientSchemaForProtocol(protocol: string): z.ZodType | null {
       return MtprotoClientSchema;
     case 'amneziawg':
       return AmneziawgClientSchema;
+    case 'tsubasa':
+      return TsubasaClientSchema;
     case 'tuic':
       return TuicClientSchema;
     case 'masque':
@@ -358,9 +362,9 @@ export function dropLegacyOptionalEmpties(
   }
 }
 
-// An existing inbound's clients change only through the client endpoints, so
-// the edit form neither loads them nor sends them back.
+// Tsubasa edits its whole roster and subnet together. Other protocols use client endpoints.
 export function withoutClients(values: InboundFormValues): InboundFormValues {
+  if (values.protocol === 'tsubasa') return values;
   const settings = { ...(values.settings as Record<string, unknown> | undefined) };
   delete settings.clients;
   return { ...values, settings } as InboundFormValues;
@@ -371,14 +375,15 @@ export function formValuesToWirePayload(
   options: { omitClients?: boolean } = {},
 ): WireInboundPayload {
   const settingsPruned = (pruneEmpty(values.settings ?? {}) ?? {}) as Record<string, unknown>;
-  if (options.omitClients) {
+  if (options.omitClients && values.protocol !== 'tsubasa') {
     delete settingsPruned.clients;
   } else if (Array.isArray(settingsPruned.clients)) {
     settingsPruned.clients = normalizeClients(values.protocol, settingsPruned.clients);
   }
-  let streamPruned = values.streamSettings
-    ? ((pruneEmpty(values.streamSettings) ?? {}) as Record<string, unknown>)
-    : undefined;
+  let streamPruned =
+    values.protocol !== 'tsubasa' && values.streamSettings
+      ? ((pruneEmpty(values.streamSettings) ?? {}) as Record<string, unknown>)
+      : undefined;
   if (streamPruned) {
     streamPruned = normalizeStreamSettingsForWire(streamPruned, { side: 'inbound' });
     stripTlsCertUseFile(streamPruned);

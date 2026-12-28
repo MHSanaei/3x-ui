@@ -12,6 +12,7 @@ import type { MixedInboundSettings } from '@/schemas/protocols/inbound/mixed';
 import type { MtprotoClient, MtprotoInboundSettings } from '@/schemas/protocols/inbound/mtproto';
 import type { ShadowsocksInboundSettings } from '@/schemas/protocols/inbound/shadowsocks';
 import type { TrojanInboundSettings } from '@/schemas/protocols/inbound/trojan';
+import type { TsubasaInboundSettings } from '@/schemas/protocols/inbound/tsubasa';
 import type { TuicInboundSettings } from '@/schemas/protocols/inbound/tuic';
 import type { TunInboundSettings } from '@/schemas/protocols/inbound/tun';
 import type { TunnelInboundSettings } from '@/schemas/protocols/inbound/tunnel';
@@ -244,6 +245,7 @@ export type AnyInboundSettings =
   | WireguardInboundSettings
   | MtprotoInboundSettings
   | AmneziawgInboundSettings
+  | TsubasaInboundSettings
   | TuicInboundSettings
   | MasqueInboundSettings;
 
@@ -273,6 +275,8 @@ export function createDefaultInboundSettings(protocol: string): AnyInboundSettin
       return createDefaultMtprotoInboundSettings();
     case 'amneziawg':
       return createDefaultAmneziawgInboundSettings();
+    case 'tsubasa':
+      return { tunnelAddress: '10.253.0.1/24', clients: [] };
     case 'tuic':
       return createDefaultTuicInboundSettings();
     case 'masque':
