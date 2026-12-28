@@ -489,3 +489,61 @@ it.each(['success', 'preview rejected', 'reserve rejected', 'reserve response lo
     }
   },
 );
+
+// A node hosts no http, mixed, tunnel or tun inbound for a panel; its own ones can only move back here.
+it.each([
+  { protocol: 'http', nodeId: null, offered: false },
+  { protocol: 'http', nodeId: 2, offered: true },
+  { protocol: 'tuic', nodeId: 2, offered: false },
+])('offers Move for $protocol on node $nodeId: $offered', async ({ protocol, nodeId, offered }) => {
+  const nodesById = new Map([[2, { id: 2, name: 'Edge', enable: true } as NodeRecord]]);
+  const record = new DBInbound({ id: 11, remark: 'r', protocol, port: 443, nodeId });
+  const user = userEvent.setup();
+  renderWithProviders(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <MemoryRouter>
+        <InboundList
+          dbInbounds={[record]}
+          clientCount={{}}
+          clientCountsPending={false}
+          onlineClients={[]}
+          lastOnlineMap={{}}
+          inboundSpeed={{}}
+          expireDiff={0}
+          trafficDiff={0}
+          pageSize={10}
+          isMobile={false}
+          subEnable={false}
+          nodesById={nodesById}
+          hasActiveNode
+          hosts={[]}
+          onAddInbound={() => {}}
+          onGeneralAction={() => {}}
+          onRowAction={() => {}}
+          onBulkDelete={async () => true}
+        />
+      </MemoryRouter>
+    </ConfigProvider>,
+  );
+  await user.click(screen.getByRole('button', { name: /^more$/i }));
+  await screen.findByRole('menuitem', { name: 'Clone' });
+  expect(screen.queryAllByRole('menuitem', { name: 'Move to another node' })).toHaveLength(
+    offered ? 1 : 0,
+  );
+});
+
+it('moves an http inbound of a node only to this panel', async () => {
+  renderWithProviders(
+    <MoveInboundModal
+      record={new DBInbound({ id: 11, nodeId: 2, protocol: 'http', port: 443 })}
+      nodes={[
+        { id: 2, name: 'Edge A', enable: true } as NodeRecord,
+        { id: 3, name: 'Edge B', enable: true } as NodeRecord,
+      ]}
+      onClose={() => {}}
+      onMoved={async () => {}}
+    />,
+  );
+  expect(await screen.findByRole('option', { name: 'Master' })).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'Edge B' })).not.toBeInTheDocument();
+});

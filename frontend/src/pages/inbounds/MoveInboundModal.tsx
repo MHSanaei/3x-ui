@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { NativeSelect } from '@/components/form/NativeSelect';
 import type { DBInbound } from '@/models/dbinbound';
+import { NODE_ELIGIBLE_PROTOCOLS } from '@/lib/xray/node-protocols';
 import { HttpUtil } from '@/utils';
 import type { InboundMovePreview, InboundMoveStatus } from '@/generated/types';
 
@@ -106,7 +107,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
   const destinations = [
     { value: 0, label: t('pages.inbounds.move.master') },
     ...nodes
-      .filter((node) => node.enable)
+      .filter((node) => node.enable && record.protocol in NODE_ELIGIBLE_PROTOCOLS)
       .map((node) => ({ value: node.id, label: node.name ?? String(node.id) })),
   ].filter((option) => option.value !== sourceID);
   const nodeName = (id: number) =>
