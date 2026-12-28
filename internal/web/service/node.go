@@ -136,7 +136,7 @@ func fetchCertFingerprint(ctx context.Context, n *model.Node, proxyURL string) (
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", netsafe.WithoutRequestURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
