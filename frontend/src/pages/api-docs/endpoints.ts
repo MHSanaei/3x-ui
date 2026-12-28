@@ -2626,6 +2626,8 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/updateTraffic/:email',
         summary:
           'Manually adjust a client’s upload + download counters. Useful for migrations from external accounting systems.',
+        description:
+          'The new usage holds on every server of the client: a node that counted more starts from zero again. A client its quota had switched off comes back when the new usage is below the quota.',
         params: [{ name: 'email', in: 'path', type: 'string', desc: 'Client email.' }],
         body: '{\n  "upload": 1073741824,\n  "download": 5368709120\n}',
       },

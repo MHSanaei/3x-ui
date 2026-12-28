@@ -1306,19 +1306,3 @@ func (s *InboundService) GetClientTrafficByEmail(email string) (traffic *xray.Cl
 	}
 	return nil, nil
 }
-
-func (s *InboundService) UpdateClientTrafficByEmail(email string, upload int64, download int64) error {
-	return submitTrafficWrite(func() error {
-		db := database.GetDB()
-		err := db.Model(xray.ClientTraffic{}).
-			Where("email = ?", email).
-			Updates(map[string]any{
-				"up":   upload,
-				"down": download,
-			}).Error
-		if err != nil {
-			logger.Warningf("Error updating ClientTraffic with email %s: %v", email, err)
-		}
-		return err
-	})
-}

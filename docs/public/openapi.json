@@ -17921,6 +17921,7 @@
         ],
         "summary": "Manually adjust a client’s upload + download counters. Useful for migrations from external accounting systems.",
         "operationId": "post_panel_api_clients_updateTraffic_email",
+        "description": "The new usage holds on every server of the client: a node that counted more starts from zero again. A client its quota had switched off comes back when the new usage is below the quota.",
         "parameters": [
           {
             "name": "email",

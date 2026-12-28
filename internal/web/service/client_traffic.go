@@ -75,6 +75,54 @@ func (s *ClientService) ResetTrafficFor(inboundSvc *InboundService, email string
 	return needRestart, nil
 }
 
+// SetTrafficByEmail sets the usage of a client by hand. Servers that counted more begin anew, or they would
+// go on cutting the client off by that.
+func (s *ClientService) SetTrafficByEmail(inboundSvc *InboundService, email string, up, down int64) (bool, error) {
+	var resetNodes []int
+	var lowered, restore bool
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var rows []xray.ClientTraffic
+		if err := tx.Where("email = ?", email).Find(&rows).Error; err != nil || len(rows) == 0 {
+			return err
+		}
+		off, err := quotaDisabledEmails(tx, []string{email})
+		if err != nil {
+			return err
+		}
+		if _, err := depletedByAnyServer(tx, rows); err != nil {
+			return err
+		}
+		if lowered = up < rows[0].Up || down < rows[0].Down; lowered {
+			if err := clearGlobalTraffic(tx, email); err != nil {
+				return err
+			}
+			if resetNodes, err = queueNodeResets(tx, []string{email}, ResetByHand); err != nil {
+				return err
+			}
+			if err := tx.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&xray.ClientTraffic{}).Where("email = ?", email).Updates(map[string]any{"up": up, "down": down}).Error; err != nil {
+			return err
+		}
+		still, err := depletedClientEmails(tx, []string{email}, false)
+		restore = len(off) > 0 && len(still) == 0
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if lowered {
+		inboundSvc.resetMtprotoClientQuota(email)
+		inboundSvc.deliverNodeResetsNow(resetNodes)
+	}
+	if !restore {
+		return false, nil
+	}
+	_, needRestart, err := s.BulkSetEnable(inboundSvc, []string{email}, true)
+	return needRestart, err
+}
+
 func (s *ClientService) BulkResetTraffic(inboundSvc *InboundService, emails []string) (int, error) {
 	affected, _, err := s.BulkResetTrafficWithRestart(inboundSvc, emails)
 	return affected, err

@@ -104,3 +104,49 @@ func TestResetWhileAClientIsOffItsNode(t *testing.T) {
 		}
 	})
 }
+
+// Usage that is set by hand to less than a node has counted has to hold on that node as well.
+func TestUsageSetByHand(t *testing.T) {
+	const email = "a"
+	for _, tc := range []struct {
+		name             string
+		used, set, after int64
+		on               bool
+		// node is what the node has counted in the end, of which 500 were used after the change.
+		node int64
+	}{
+		{"to less", 4500, 500, 1000, true, 500},
+		{"to more", 500, 4000, 4500, true, 1000},
+		{"below the quota it was cut off by", 5000, 500, 1000, true, 500},
+		{"to its quota", 4500, 5000, 5000, false, 4500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCutOffPanel(t, true, 0)
+			p.limits = true
+			p.tick()
+			p.rt.client = tc.used
+			p.tick()
+			if _, _, err := p.svc.AddTraffic(nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := (&ClientService{}).SetTrafficByEmail(p.svc, email, tc.set, 0); err != nil {
+				t.Fatal(err)
+			}
+			p.tick()
+			if tc.on {
+				p.rt.client += 500
+			}
+			p.tick()
+			if _, _, err := p.svc.AddTraffic(nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			got := readTraffic(t, database.GetDB(), email)
+			if got.Up != tc.after || got.Enable != tc.on || p.rt.client != tc.node {
+				t.Fatalf("panel: used=%d on=%v, node: used=%d, want %d, %v and %d", got.Up, got.Enable, p.rt.client, tc.after, tc.on, tc.node)
+			}
+			if on := recordEnableOf(t, &ClientService{}, email); on != tc.on {
+				t.Fatalf("the client is on = %v, want %v", on, tc.on)
+			}
+		})
+	}
+}
