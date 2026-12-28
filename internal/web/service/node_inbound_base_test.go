@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+
+	"gorm.io/gorm"
 )
 
 func (n *syncedNode) editClient(email string, change func(*model.Client)) {
@@ -118,22 +122,75 @@ func TestPanelTakesOverWhatItsPushLeftAlone(t *testing.T) {
 func TestInboundDeletedOnTheNodeIsMadeAgainOnlyWithAnEdit(t *testing.T) {
 	a := identityInbound("in-443-tcp", 443, "a", oursUUID, 700)
 	b := identityInbound("in-444-tcp", 444, "b", heldUUID, 5)
+	limit := func(bytes int64) func(*model.Inbound) { return func(ib *model.Inbound) { ib.Total = bytes } }
 	for _, tc := range []struct {
-		name string
-		edit string
-		want string
+		name  string
+		first func(n *syncedNode)
+		then  func(n *syncedNode)
+		want  string
 	}{
-		{"another inbound was edited", "b", "444:b:5"},
-		{"the inbound itself was edited", "a", "443:a:0 444:b:5"},
+		{"another inbound was edited", nil, func(n *syncedNode) { n.edit("b", limit(1<<30)) }, "444:b:5"},
+		{"the inbound itself was edited", nil, func(n *syncedNode) { n.edit("a", limit(1<<30)) }, "443:a:0 444:b:5"},
+		{"its client was edited", nil, func(n *syncedNode) {
+			n.editClient("a", func(c *model.Client) { c.LimitIP = 3 })
+		}, "443:a:0 444:b:5"},
+		{"another master had switched its client off", func(n *syncedNode) {
+			switchOff := func() {
+				n.remote.change(1, func(ib *model.Inbound) {
+					clients, _ := ParseInboundSettingsClients(ib.Settings)
+					clients[0].Enable = false
+					entry, _ := json.Marshal(clients)
+					ib.Settings = `{"decryption":"none","clients":` + string(entry) + `}`
+				})
+			}
+			switchOff()
+			// The node keeps it off when this panel allows it again.
+			n.afterWrite = switchOff
+			n.sync()
+			n.sync()
+			here, _ := ParseInboundSettingsClients(n.row("a").Settings)
+			there, _ := ParseInboundSettingsClients(n.remote.inbounds()[0].Settings)
+			if !here[0].Enable || there[0].Enable {
+				n.t.Fatalf("its client is on here: %t, there: %t; want it off there only", here[0].Enable, there[0].Enable)
+			}
+		}, func(n *syncedNode) { n.edit("b", limit(1<<30)) }, "444:b:5"},
+		{"the panel's time zone was changed", nil, func(n *syncedNode) {
+			if err := (&SettingService{}).saveSetting("timeLocation", "Asia/Tehran"); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.svc.AlignResetZones(); err != nil {
+				t.Fatal(err)
+			}
+		}, "444:b:5"},
+		{"its client ran out here", nil, func(n *syncedNode) {
+			if err := database.GetDB().Model(&xray.ClientTraffic{}).Where("email = ?", "a").Updates(map[string]any{"up": 2000, "total": 1000}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := runSerializedTx(func(tx *gorm.DB) error {
+				batch := newTrafficMutationBatch()
+				if _, _, _, err := n.svc.disableInvalidClients(tx, batch); err != nil {
+					return err
+				}
+				return batch.markNodesTx(tx)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, "444:b:5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := newSyncedNode(t, "all", nil, a, b)
+			if tc.first != nil {
+				tc.first(n)
+			}
 			n.setStatus("offline")
 			n.remote.mu.Lock()
 			delete(n.remote.rows, 1)
 			n.remote.mu.Unlock()
-			n.edit(tc.edit, func(ib *model.Inbound) { ib.Total = 1 << 30 })
+			tc.then(n)
 			n.setStatus("online")
+			if !reloadNode(t, n.node.Id).ConfigDirty {
+				t.Fatal("nothing is owed to the node")
+			}
 			n.sync()
 			if got := n.panel(); got != tc.want {
 				t.Errorf("panel lists %s, want %s", got, tc.want)

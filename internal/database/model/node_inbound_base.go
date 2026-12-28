@@ -9,6 +9,9 @@ type NodeInboundBase struct {
 	Source  string            `gorm:"not null;default:''"`
 	Fields  map[string]string `gorm:"serializer:json;type:text;not null"`
 	Clients map[string]string `gorm:"serializer:json;type:text;not null"`
+	// Own digests what this panel itself had then, without what it changes on its own. Fields and Clients are
+	// what the node has, which may differ from it for good.
+	Own string `gorm:"not null;default:''"`
 }
 
 func (NodeInboundBase) TableName() string { return "node_inbound_bases" }

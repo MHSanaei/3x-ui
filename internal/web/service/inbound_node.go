@@ -306,7 +306,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			continue
 		}
 		if match.at == nil && rt.CatalogConfigMark().Sequence > 0 && (len(view.remote) > 0 || rt.CatalogConfigMark().VouchesForAnEmptyList()) &&
-			absenceMeansDeleted(selection, n, ib) && !runtime.InboundChangedSinceBase(runtimeIb, nodeID) {
+			absenceMeansDeleted(selection, n, ib) && !runtime.InboundEditedSinceBase(runtimeIb, nodeID) {
 			logger.Infof("inbound %q was deleted on node %s; it is not made again", ib.Tag, n.Name)
 			delivered[ib.Id], outcome[ib.Id] = struct{}{}, nil
 			continue

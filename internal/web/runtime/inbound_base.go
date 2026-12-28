@@ -50,7 +50,35 @@ func NewInboundBase(ib *model.Inbound, nodeID int, clients []model.Client) (*mod
 	if clients == nil {
 		clients = own
 	}
-	return digestInbound(ib, settings, nodeID, clients, own)
+	base, err := digestInbound(ib, settings, nodeID, clients, own)
+	if err != nil {
+		return nil, err
+	}
+	base.Own, err = digestOwnInbound(ib, settings, nodeID, own)
+	return base, err
+}
+
+// digestOwnInbound leaves out what changes without an edit: quotas and deadlines switch an inbound and its
+// clients off and on, renewals move deadlines, and schedules follow the time zone of the panel.
+func digestOwnInbound(ib *model.Inbound, settings string, nodeID int, own []model.Client) (string, error) {
+	bare := *ib
+	bare.Settings = settings
+	wire := wireInbound(&bare, nodeID)
+	wire.Del("enable")
+	wire.Del("trafficResetZone")
+	for _, key := range []string{"streamSettings", "sniffing"} {
+		wire.Set(key, canonicalJSON(wire.Get(key)))
+	}
+	clients := slices.Clone(own)
+	for i := range clients {
+		clients[i].Enable, clients[i].ExpiryTime, clients[i].CreatedAt, clients[i].UpdatedAt = false, 0, 0, 0
+	}
+	slices.SortFunc(clients, func(a, b model.Client) int { return strings.Compare(a.Email, b.Email) })
+	raw, err := json.Marshal(clients)
+	if err != nil {
+		return "", err
+	}
+	return shortDigest(append([]byte(wire.Encode()+"\n"), raw...)), nil
 }
 
 // digestInbound marks each client with the time of its entry here. Every edit gives it another one, so an edit
@@ -140,6 +168,20 @@ func InboundMovedSinceBase(ib *model.Inbound, nodeID int) bool {
 func InboundChangedSinceBase(ib *model.Inbound, nodeID int) bool {
 	fields, clients, named := InboundChanges(ib, nodeID)
 	return !named || len(fields)+len(clients) > 0
+}
+
+// InboundEditedSinceBase reports whether ib was edited here since its base. Unlike InboundChangedSinceBase it does
+// not count what this panel only keeps in another version than the node, or changed without an edit.
+func InboundEditedSinceBase(ib *model.Inbound, nodeID int) bool {
+	if ib.NodeBase == nil || ib.NodeBase.Own == "" || !ib.RosterScoped {
+		return true
+	}
+	settings, own, err := splitInboundSettings(ib.Settings)
+	if err != nil {
+		return true
+	}
+	now, err := digestOwnInbound(ib, settings, nodeID, own)
+	return err != nil || now != ib.NodeBase.Own
 }
 
 func changedDigests(before, now map[string]string) []string {
