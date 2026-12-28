@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -82,6 +81,13 @@ func newResetWindow(since, now time.Time, own *time.Location) *resetWindow {
 	}
 }
 
+func (w *resetWindow) reason() service.ResetReason {
+	if w.missed {
+		return service.ResetMissed
+	}
+	return service.ResetOnSchedule
+}
+
 // location reads a zone. One this server does not know is left to its own clock.
 func (w *resetWindow) location(zone string) *time.Location {
 	loc, known := w.zones[zone]
@@ -130,7 +136,7 @@ func (j *PeriodicTrafficResetJob) runAt(now time.Time) {
 	j.running.Lock()
 	defer j.running.Unlock()
 
-	since, err := service.TrafficResetsRunAt()
+	since, owed, err := service.LastTrafficResets()
 	if err != nil {
 		logger.Warning("Failed to read when the traffic resets last ran:", err)
 		return
@@ -143,26 +149,25 @@ func (j *PeriodicTrafficResetJob) runAt(now time.Time) {
 	}
 	window := newResetWindow(since, now, j.location)
 	// Both lists before the first reset, which stamps the inbounds the second one is judged by.
-	inbounds, err := j.dueInbounds(window)
+	inbounds, err := j.dueInbounds(window, owed)
 	if err != nil {
 		logger.Warning("Failed to get inbounds for traffic reset:", err)
 		return
 	}
-	clients, err := j.dueClients(window)
+	clients, owedClients, err := j.dueClients(window, owed.Clients)
 	if err != nil {
 		logger.Warning("Failed to get clients for traffic reset:", err)
 		return
 	}
-	reason := service.ResetOnSchedule
-	if window.missed {
-		reason = service.ResetMissed
-	}
-	inboundsNeedRestart, clientsNeedRestart := j.resetInbounds(inbounds, reason), j.resetClients(clients, reason)
+	var failed service.OwedTrafficResets
+	needRestart := j.resetInbounds(inbounds, &failed)
+	needRestart = j.resetClients(clients, window.reason(), &failed) || needRestart
+	needRestart = j.resetClients(owedClients, service.ResetMissed, &failed) || needRestart
 	// Dropping this leaves a re-enabled client absent from the running core until something unrelated restarts it.
-	if inboundsNeedRestart || clientsNeedRestart {
+	if needRestart {
 		j.xrayService.SetToNeedRestart()
 	}
-	if err := service.SetTrafficResetsRunAt(now); err != nil {
+	if err := service.SaveTrafficResets(now, failed); err != nil {
 		logger.Warning("Failed to store when the traffic resets ran:", err)
 	}
 }
@@ -180,92 +185,121 @@ func (j *PeriodicTrafficResetJob) clockWasAhead(since, now time.Time) bool {
 	return now.Sub(j.clockBehindSince) >= clockIsRightAfter
 }
 
-func (j *PeriodicTrafficResetJob) dueInbounds(window *resetWindow) ([]model.Inbound, error) {
-	inbounds, err := j.inboundService.GetInboundResetSchedules()
-	return slices.DeleteFunc(inbounds, func(ib model.Inbound) bool {
-		return !window.begins(ib.TrafficReset, ib.TrafficResetDay, ib.TrafficResetZone, ib.LastTrafficResetTime)
-	}), err
+// inboundReset is what is to be reset of an inbound.
+type inboundReset struct {
+	id                int
+	counters, clients bool
+	reason            service.ResetReason
 }
 
-// dueClients lists the clients whose own period began.
-func (j *PeriodicTrafficResetJob) dueClients(window *resetWindow) ([]string, error) {
-	zones, err := j.inboundService.GetResetZones()
+// dueInbounds lists the inbounds whose period began, and what the owed ones still lack.
+func (j *PeriodicTrafficResetJob) dueInbounds(window *resetWindow, owed service.OwedTrafficResets) ([]inboundReset, error) {
+	inbounds, err := j.inboundService.GetInboundResetSchedules()
 	if err != nil {
 		return nil, err
 	}
-	var emails []string
+	var due []inboundReset
+	for _, ib := range inbounds {
+		reset := inboundReset{id: ib.Id, counters: true, clients: true, reason: window.reason()}
+		if !window.begins(ib.TrafficReset, ib.TrafficResetDay, ib.TrafficResetZone, ib.LastTrafficResetTime) {
+			reset.counters, reset.clients = slices.Contains(owed.Inbounds, ib.Id), slices.Contains(owed.InboundClients, ib.Id)
+			reset.reason = service.ResetMissed
+		}
+		reset.clients = reset.clients && !ib.PreservesClientTraffic()
+		if reset.counters || reset.clients {
+			due = append(due, reset)
+		}
+	}
+	return due, nil
+}
+
+// dueClients lists the clients whose own period began, and apart from them those of the owed ones that still
+// have a period.
+func (j *PeriodicTrafficResetJob) dueClients(window *resetWindow, owed []string) (due, late []string, err error) {
+	zones, err := j.inboundService.GetResetZones()
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, period := range trafficResetPeriods {
 		anyDay := period
 		if period == "monthly" {
 			anyDay = "daily"
 		}
-		if !slices.ContainsFunc(zones, func(zone string) bool { return window.begins(anyDay, 0, zone, 0) }) {
+		if len(owed) == 0 && !slices.ContainsFunc(zones, func(zone string) bool { return window.begins(anyDay, 0, zone, 0) }) {
 			continue
 		}
 		cycles, err := j.clientService.GetClientsByTrafficReset(period)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, c := range cycles {
+			switch {
 			// A reset re-enables, which is right for a client the quota switched off
 			// and wrong for one an operator switched off by hand.
-			if (c.Enable || c.Depleted()) && window.begins(period, c.TrafficResetDay, c.Zone, c.InboundResetAt) {
-				emails = append(emails, c.Email)
+			case !c.Enable && !c.Depleted():
+			case window.begins(period, c.TrafficResetDay, c.Zone, c.InboundResetAt):
+				due = append(due, c.Email)
+			case slices.Contains(owed, c.Email):
+				late = append(late, c.Email)
 			}
 		}
 	}
-	return emails, nil
+	return due, late, nil
 }
 
-func (j *PeriodicTrafficResetJob) resetInbounds(inbounds []model.Inbound, reason service.ResetReason) bool {
+// resetInbounds adds to failed what could not be reset.
+func (j *PeriodicTrafficResetJob) resetInbounds(inbounds []inboundReset, failed *service.OwedTrafficResets) bool {
 	if len(inbounds) == 0 {
 		return false
 	}
 	logger.Infof("Running periodic traffic reset job (%d matching inbounds)", len(inbounds))
 
-	var resetCount atomic.Int32
 	var needRestart atomic.Bool
+	var mu sync.Mutex
+	owe := func(list *[]int, id int) {
+		mu.Lock()
+		defer mu.Unlock()
+		*list = append(*list, id)
+	}
 	forEachResetBounded(len(inbounds), func(i int) {
 		inbound := inbounds[i]
-		nr, resetInboundErr := j.inboundService.ResetInboundTrafficFor(inbound.Id, reason)
-		if resetInboundErr != nil {
-			logger.Warning("Failed to reset traffic for inbound", inbound.Id, ":", resetInboundErr)
-		} else if nr {
-			needRestart.Store(true)
-		}
-
-		var resetClientErr error
-		if !inbound.PreservesClientTraffic() {
-			nr, resetClientErr = j.clientService.ResetAllClientTrafficsFor(&j.inboundService, inbound.Id, reason)
-			if resetClientErr != nil {
-				logger.Warning("Failed to reset traffic for all users of inbound", inbound.Id, ":", resetClientErr)
+		if inbound.counters {
+			restart, err := j.inboundService.ResetInboundTrafficFor(inbound.id, inbound.reason)
+			if err != nil {
+				logger.Warning("Failed to reset traffic for inbound", inbound.id, ":", err)
+				owe(&failed.Inbounds, inbound.id)
 			}
-			if nr {
+			if restart {
 				needRestart.Store(true)
 			}
 		}
-
-		if resetInboundErr == nil && resetClientErr == nil {
-			resetCount.Add(1)
+		if inbound.clients {
+			restart, err := j.clientService.ResetAllClientTrafficsFor(&j.inboundService, inbound.id, inbound.reason)
+			if err != nil {
+				logger.Warning("Failed to reset traffic for all users of inbound", inbound.id, ":", err)
+				owe(&failed.InboundClients, inbound.id)
+			}
+			if restart {
+				needRestart.Store(true)
+			}
 		}
 	})
-
-	if count := resetCount.Load(); count > 0 {
-		logger.Infof("Periodic traffic reset completed: %d inbounds reset", count)
-	}
+	logger.Infof("Periodic traffic reset completed: %d inbounds, %d failed and tried again at the next run",
+		len(inbounds), len(failed.Inbounds)+len(failed.InboundClients))
 	return needRestart.Load()
 }
 
 // resetClients resets clients whose cycle is set individually. A client inside an
 // inbound on the same cycle is reset twice, which is harmless.
-func (j *PeriodicTrafficResetJob) resetClients(emails []string, reason service.ResetReason) bool {
+func (j *PeriodicTrafficResetJob) resetClients(emails []string, reason service.ResetReason, failed *service.OwedTrafficResets) bool {
 	if len(emails) == 0 {
 		return false
 	}
 	logger.Infof("Running periodic traffic reset job (%d matching clients)", len(emails))
 	count, needRestart, err := j.clientService.BulkResetTrafficFor(&j.inboundService, emails, reason)
 	if err != nil {
-		logger.Warning("Failed to reset traffic for clients:", err)
+		logger.Warning("Failed to reset traffic for clients, trying again at the next run:", err)
+		failed.Clients = append(failed.Clients, emails...)
 	}
 	if count > 0 {
 		logger.Infof("Periodic traffic reset completed: %d clients reset", count)

@@ -172,7 +172,7 @@ func TestResetsMissedWhileThePanelWasDown(t *testing.T) {
 			ib := scheduledInbound(t, tc.period, "", 1)
 			setInboundUsage(t, ib, 600)
 			if tc.last != "" {
-				if err := service.SetTrafficResetsRunAt(moment(t, tc.last)); err != nil {
+				if err := service.SaveTrafficResets(moment(t, tc.last), service.OwedTrafficResets{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -219,7 +219,7 @@ func TestNodesOwnResetIsNotTakenForThePanels(t *testing.T) {
 		}
 	}
 	report(900, 1, "2026-07-01T00:00:01Z")
-	if err := service.SetTrafficResetsRunAt(moment(t, "2026-07-01T18:00:00Z")); err != nil {
+	if err := service.SaveTrafficResets(moment(t, "2026-07-01T18:00:00Z"), service.OwedTrafficResets{}); err != nil {
 		t.Fatal(err)
 	}
 	report(50, 2, "2026-07-02T00:00:01Z")
@@ -232,6 +232,72 @@ func TestNodesOwnResetIsNotTakenForThePanels(t *testing.T) {
 	// What the node had counted since midnight goes with the late reset; yesterday's 900 must not stay.
 	if client := trafficFor(t, "c").Up; ib.Up != 100 || client != 100 {
 		t.Fatalf("after the missed reset the inbound has used %d and its client %d, want 100", ib.Up, client)
+	}
+}
+
+// A reset can fail while the database is busy. It is owed then, and what was reset must not be reset with it again.
+func TestFailedResetsAreMadeUp(t *testing.T) {
+	for _, tc := range []struct {
+		name, trigger string
+		// kept is what stays of the usage at midnight, in the order inbound, its client, client on its own.
+		kept [3]int64
+	}{
+		{"the inbound", `BEFORE UPDATE OF up ON inbounds`, [3]int64{600, 0, 0}},
+		{"the clients of the inbound", `BEFORE UPDATE OF up ON client_traffics WHEN OLD.email = 'shared'`, [3]int64{0, 500, 0}},
+		{"a client with a period of its own", `BEFORE UPDATE OF up ON client_traffics WHEN OLD.email = 'own'`, [3]int64{0, 0, 500}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initResetJobDB(t)
+			db := database.GetDB()
+			seedClientOnCycle(t, 41202, seededClient{email: "own", cycle: "monthly", day: 1, recordEnable: true, quotaEnable: true})
+			seedClientOnCycle(t, 41204, seededClient{email: "shared", day: 1, recordEnable: true, quotaEnable: true, inboundCycle: "monthly"})
+			var ib model.Inbound
+			if err := db.Where("port = ?", 41204).Take(&ib).Error; err != nil {
+				t.Fatal(err)
+			}
+			setInboundUsage(t, &ib, 600)
+			usage := func() [3]int64 {
+				return [3]int64{inboundUsage(t, &ib), trafficFor(t, "shared").Up, trafficFor(t, "own").Up}
+			}
+			if err := db.Exec("CREATE TRIGGER busy " + tc.trigger + " BEGIN SELECT RAISE(FAIL, 'database is locked'); END").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := service.SaveTrafficResets(moment(t, "2026-06-30T23:45:00Z"), service.OwedTrafficResets{}); err != nil {
+				t.Fatal(err)
+			}
+			job := NewPeriodicTrafficResetJob(time.UTC)
+			job.runAt(moment(t, "2026-07-01T00:00:00Z"))
+			if got := usage(); got != tc.kept {
+				t.Fatalf("usage after midnight = %v, want %v", got, tc.kept)
+			}
+			job.runAt(moment(t, "2026-07-01T00:15:00Z"))
+			if err := db.Exec("DROP TRIGGER busy").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("UPDATE inbounds SET up = up + 7 WHERE port = 41204").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("UPDATE client_traffics SET up = up + 7").Error; err != nil {
+				t.Fatal(err)
+			}
+			// Another process takes over in between.
+			job = NewPeriodicTrafficResetJob(time.UTC)
+			want := [3]int64{7, 7, 7}
+			for i, kept := range tc.kept {
+				if kept > 0 {
+					want[i] = 0
+				}
+			}
+			job.runAt(moment(t, "2026-07-01T00:30:00Z"))
+			if got := usage(); got != want {
+				t.Fatalf("usage once the database answers = %v, want %v", got, want)
+			}
+			setInboundUsage(t, &ib, 9)
+			job.runAt(moment(t, "2026-07-01T00:45:00Z"))
+			if got := inboundUsage(t, &ib); got != 9 {
+				t.Fatalf("the reset was made again: %d left of 9", got)
+			}
+		})
 	}
 }
 
@@ -257,7 +323,7 @@ func TestResetsAndAClockThatWasPutBack(t *testing.T) {
 	ib := scheduledInbound(t, "daily", "", 1)
 	setInboundUsage(t, ib, 600)
 	last := moment(t, "2026-07-01T23:45:00Z")
-	if err := service.SetTrafficResetsRunAt(last); err != nil {
+	if err := service.SaveTrafficResets(last, service.OwedTrafficResets{}); err != nil {
 		t.Fatal(err)
 	}
 	reset := func(job *PeriodicTrafficResetJob, now string, want bool) {

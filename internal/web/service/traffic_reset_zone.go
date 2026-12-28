@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,10 +15,11 @@ import (
 )
 
 const (
-	resetZoneSetting = "trafficResetZone"
-	resetsRunSetting = "trafficResetsRunAt"
-	zoneOffsetLayout = "-07:00"
-	systemZoneFile   = "/etc/localtime"
+	resetZoneSetting  = "trafficResetZone"
+	resetsRunSetting  = "trafficResetsRunAt"
+	resetsOwedSetting = "trafficResetsOwed"
+	zoneOffsetLayout  = "-07:00"
+	systemZoneFile    = "/etc/localtime"
 )
 
 // ResetZoneName names loc so that another server can run a reset schedule by it: as an IANA zone, or by its
@@ -82,18 +85,50 @@ func (s *InboundService) GetResetZones() ([]string, error) {
 	return append(zones, others...), err
 }
 
-// TrafficResetsRunAt is when the reset schedules were last looked at, and zero if they never were.
-func TrafficResetsRunAt() (time.Time, error) {
-	var stored model.Setting
-	if err := database.GetDB().Where("key = ?", resetsRunSetting).Limit(1).Find(&stored).Error; err != nil || stored.Value == "" {
-		return time.Time{}, err
-	}
-	at, err := strconv.ParseInt(stored.Value, 10, 64)
-	return time.UnixMilli(at), err
+// OwedTrafficResets are the scheduled resets that failed when their period began.
+type OwedTrafficResets struct {
+	// Inbounds owe the reset of their own counters, InboundClients that of their clients'.
+	Inbounds       []int `json:"inbounds,omitempty"`
+	InboundClients []int `json:"inboundClients,omitempty"`
+	// Clients with a period of their own.
+	Clients []string `json:"clients,omitempty"`
 }
 
-func SetTrafficResetsRunAt(at time.Time) error {
-	return (&SettingService{}).saveSetting(resetsRunSetting, strconv.FormatInt(at.UnixMilli(), 10))
+// LastTrafficResets is when the reset schedules were last looked at, zero if they never were, and what is
+// still owed from then.
+func LastTrafficResets() (at time.Time, owed OwedTrafficResets, err error) {
+	var stored []model.Setting
+	if err := database.GetDB().Where("key IN ?", []string{resetsRunSetting, resetsOwedSetting}).Find(&stored).Error; err != nil {
+		return at, owed, err
+	}
+	for _, setting := range stored {
+		switch {
+		case setting.Value == "":
+		case setting.Key == resetsOwedSetting:
+			err = json.Unmarshal([]byte(setting.Value), &owed)
+		default:
+			var ms int64
+			ms, err = strconv.ParseInt(setting.Value, 10, 64)
+			at = time.UnixMilli(ms)
+		}
+		if err != nil {
+			return time.Time{}, OwedTrafficResets{}, fmt.Errorf("%s: %w", setting.Key, err)
+		}
+	}
+	return at, owed, nil
+}
+
+func SaveTrafficResets(at time.Time, owed OwedTrafficResets) error {
+	raw, err := json.Marshal(owed)
+	if err != nil {
+		return err
+	}
+	return runSerializedTx(func(tx *gorm.DB) error {
+		if err := saveSettingOn(tx, resetsOwedSetting, string(raw)); err != nil {
+			return err
+		}
+		return saveSettingOn(tx, resetsRunSetting, strconv.FormatInt(at.UnixMilli(), 10))
+	})
 }
 
 // AlignResetZones has the inbounds this panel manages on its nodes reset by this panel's clock, and again

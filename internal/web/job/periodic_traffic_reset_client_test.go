@@ -23,7 +23,7 @@ func initResetJobDB(t *testing.T) {
 // runResetsAt runs the job at now on a panel that was up a step before.
 func runResetsAt(t *testing.T, now time.Time) {
 	t.Helper()
-	if err := service.SetTrafficResetsRunAt(now.Add(-TrafficResetStep)); err != nil {
+	if err := service.SaveTrafficResets(now.Add(-TrafficResetStep), service.OwedTrafficResets{}); err != nil {
 		t.Fatal(err)
 	}
 	NewPeriodicTrafficResetJob(time.UTC).runAt(now)
