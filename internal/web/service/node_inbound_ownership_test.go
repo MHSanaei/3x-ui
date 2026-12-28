@@ -278,6 +278,21 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 			wantNode: "1:in-8443-tcp:8443:a:900 2:in-444-tcp:444:private:5", wantPanel: "8443:a:900",
 		},
 		{
+			name: "moved on the node onto a port given to a new inbound meanwhile", rows: []model.Inbound{a},
+			steps: func(n *syncedNode) {
+				n.setStatus("offline")
+				n.remote.change(1, func(ib *model.Inbound) { ib.Tag, ib.Port = "in-8443-tcp", 8443 })
+				n.add("fresh", 8443, heldUUID)
+				n.setStatus("online")
+				n.sync()
+				n.sync()
+				n.movePort("fresh", 9443)
+			},
+			// The panel lists them by id: "a" keeps its own instead of being taken for one of the node's.
+			wantNode:  "1:in-8443-tcp:8443:a:700 2:in-9443-tcp:9443:fresh:0",
+			wantPanel: "8443:a:700 9443:fresh:0",
+		},
+		{
 			name: "renamed on a node without an identity while an edit is owed", rows: []model.Inbound{a},
 			steps: func(n *syncedNode) {
 				if err := database.GetDB().Model(n.node).Update("guid", "").Error; err != nil {

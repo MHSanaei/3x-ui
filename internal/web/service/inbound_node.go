@@ -1668,11 +1668,16 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				continue
 			}
 			c, ok := tagToCentral[snapIb.Tag]
-			// The tag of a row the node has not taken may name an inbound of the node's own.
-			if ok && !c.KnownToNode() && (dirty || !c.Enable || fences.protectsInbound(c)) && !sameNodeInbound(c, snapIb) {
-				conflictingTags = append(conflictingTags, snapIb.Tag)
-				snap.Inbounds[snapIdx] = nil
-				continue
+			// The tag of a row the node has not taken may name another inbound there: one of this panel that was
+			// moved onto the tag on the node, or one of the node's own.
+			if ok && !c.KnownToNode() && !sameNodeInbound(c, snapIb) {
+				if links.linkedOnNode(central, snapTags, snapIb) != nil {
+					ok = false
+				} else if dirty || !c.Enable || fences.protectsInbound(c) {
+					conflictingTags = append(conflictingTags, snapIb.Tag)
+					snap.Inbounds[snapIdx] = nil
+					continue
+				}
 			}
 			if !ok {
 				if c = links.linkedOnNode(central, snapTags, snapIb); c != nil {
