@@ -1245,13 +1245,13 @@ func adoptedWireInboundForRow(c, snapIb *model.Inbound, adoptedSettings string, 
 	return a
 }
 
-// snapshotDropsEveryHubClient reports a node that lists no clients where the hub
-// still links some: a reset or half-started node, never an authoritative removal.
-func snapshotDropsEveryHubClient(tx *gorm.DB, inboundID int, wireSettings string, settingsCache *nodeSettingsCache) bool {
+// snapshotDropsEveryHubClient reports a node that lists no clients where the hub still links some. From a node
+// that does not vouch for it this is a reset or half-started one, never an authoritative removal.
+func snapshotDropsEveryHubClient(tx *gorm.DB, inboundID int, wireSettings string, vouched bool, settingsCache *nodeSettingsCache) bool {
 	has, err := settingsCache.hasClients(wireSettings)
 	// Settings that do not parse list no client the hub could keep either; storing them
 	// would only hand every later reader of the row a blob it cannot use.
-	if err == nil && has {
+	if err == nil && (has || vouched) {
 		return false
 	}
 	var links int64
@@ -2067,7 +2067,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				updates = map[string]any{}
 			}
 			protected := fences.protectsInbound(c)
-			if !dirty && !protected && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings, &settingsCache) {
+			if !dirty && !protected && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings, snap.ConfigMark.VouchesForAnEmptyList(), &settingsCache) {
 				degradedInbounds[c.Id] = c.Tag
 			} else if !dirty && !protected {
 				if c.ExcludeFromSub && !snapIb.ExcludeFromSub || c.DisableFlow && !snapIb.DisableFlow {

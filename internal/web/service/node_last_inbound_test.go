@@ -1,8 +1,10 @@
 package service
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -65,6 +67,42 @@ func TestLastInboundDeletedOnTheNodeIsNotMadeAgain(t *testing.T) {
 			n.sync()
 			if there, here := n.remote.state(), n.panel(); there != tc.node || here != tc.want {
 				t.Errorf("the node holds %q and the panel %q, want %q and %q", there, here, tc.node, tc.want)
+			}
+		})
+	}
+}
+
+// The panel took this for a node that was reset, and put the client back every time.
+func TestLastClientDeletedOnTheNodeIsDeletedHere(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		tellsOf bool
+		want    []string
+	}{
+		{"a node that tells what its list was read from", true, nil},
+		{"an older node, which may have been reset", false, []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil, identityInbound("in-443-tcp", 443, "a", oursUUID, 700))
+			n.run = "data/first/10"
+			n.sync()
+			n.remote.change(1, func(ib *model.Inbound) { ib.Settings, ib.Total = `{"decryption":"none","clients":[]}`, 5 })
+			n.sequence++
+			if !tc.tellsOf {
+				n.sequence, n.run = 0, ""
+			}
+			n.sync()
+			n.sync()
+			here, linked := clientNamesOn(t, database.GetDB(), n.row("a").Tag)
+			there, err := ParseInboundSettingsClients(n.remote.inbounds()[0].Settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(here, tc.want) || !slices.Equal(linked, tc.want) || len(there) != len(tc.want) {
+				t.Errorf("the panel lists %v (linked %v) and the node %d clients, want %v", here, linked, len(there), tc.want)
+			}
+			if total := n.row("a").Total; tc.tellsOf && total != 5 {
+				t.Errorf("limit = %d, want the one set on the node", total)
 			}
 		})
 	}
