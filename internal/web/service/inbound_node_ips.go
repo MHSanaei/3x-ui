@@ -470,7 +470,16 @@ const maxReportedIpsPerClient = 256
 // scopeNodeClientIps keeps only what a node may report: its own key and its sub-nodes'
 // origins (never this panel's or another node's), its own clients, and no future dates.
 func scopeNodeClientIps(db *gorm.DB, node *model.Node, trees map[string]map[string][]model.ClientIpEntry) (map[string]map[string][]model.ClientIpEntry, error) {
-	allowed := map[string]struct{}{effectiveNodeKey(node): {}}
+	panelGuid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return nil, err
+	}
+	var nodes []*model.Node
+	if err := db.Select("id", "guid").Find(&nodes).Error; err != nil {
+		return nil, err
+	}
+	ambiguous := ambiguousNodeGuids(nodes, panelGuid)
+	allowed := map[string]struct{}{effectiveNodeGuid(node, ambiguous): {}}
 	var origins []string
 	if err := db.Model(&model.Inbound{}).Where("node_id = ? AND origin_node_guid <> ''", node.Id).
 		Distinct().Pluck("origin_node_guid", &origins).Error; err != nil {
@@ -479,17 +488,13 @@ func scopeNodeClientIps(db *gorm.DB, node *model.Node, trees map[string]map[stri
 	for _, origin := range origins {
 		allowed[origin] = struct{}{}
 	}
-	var others []*model.Node
-	if err := db.Where("id <> ?", node.Id).Find(&others).Error; err != nil {
-		return nil, err
+	for _, other := range nodes {
+		if other.Id != node.Id {
+			delete(allowed, effectiveNodeGuid(other, ambiguous))
+			delete(allowed, other.Guid)
+		}
 	}
-	for _, other := range others {
-		delete(allowed, effectiveNodeKey(other))
-		delete(allowed, other.Guid)
-	}
-	if panelGuid, err := (&SettingService{}).GetPanelGuid(); err == nil {
-		delete(allowed, panelGuid)
-	}
+	delete(allowed, panelGuid)
 	var candidates []string
 	for guid, perEmail := range trees {
 		if _, ok := allowed[guid]; !ok {

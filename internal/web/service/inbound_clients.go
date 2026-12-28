@@ -165,20 +165,26 @@ func EmailSpellings(emails []string) []string {
 // emailUsedByOtherInbounds reports whether email lives in any inbound other than
 // exceptInboundId. Inside a transaction pass tx: a pool query there starves the pool.
 func (s *InboundService) emailUsedByOtherInbounds(db *gorm.DB, email string, exceptInboundId int) (bool, error) {
+	other, err := otherInboundOf(db, email, exceptInboundId)
+	return other != 0, err
+}
+
+// otherInboundOf is the first other inbound that holds the email, or 0 when none does.
+func otherInboundOf(db *gorm.DB, email string, exceptInboundId int) (int, error) {
 	spellings := EmailSpellings([]string{email})
 	if len(spellings) == 0 {
-		return false, nil
+		return 0, nil
 	}
-	var count int64
+	var ids []int
 	err := db.Table("client_inbounds").
 		Joins("JOIN clients ON clients.id = client_inbounds.client_id").
 		Where("client_inbounds.inbound_id != ? AND (LOWER(clients.email) IN ? OR clients.email IN ?)",
 			exceptInboundId, spellings, spellings).
-		Count(&count).Error
-	if err != nil {
-		return false, err
+		Order("client_inbounds.inbound_id").Limit(1).Pluck("client_inbounds.inbound_id", &ids).Error
+	if err != nil || len(ids) == 0 {
+		return 0, err
 	}
-	return count > 0, nil
+	return ids[0], nil
 }
 
 // emailsUsedByOtherInbounds is emailUsedByOtherInbounds for a batch; the result

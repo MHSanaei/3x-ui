@@ -121,13 +121,14 @@ func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, erro
 		OnlineTree        json.RawMessage `json:"onlineTree"`
 		ActiveInboundTree json.RawMessage `json:"activeInboundTree"`
 		LastOnlineMap     json.RawMessage `json:"lastOnlineMap"`
+		ConfigSequence    int64           `json:"configSequence"`
 	}
 	var wire NodeTrafficSnapshotV1
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return wire, err
 	}
 	wire.Version, wire.Revision = fields.Version, fields.Revision
-	wire.StructureRevision = fields.StructureRevision
+	wire.StructureRevision, wire.ConfigSequence = fields.StructureRevision, fields.ConfigSequence
 	if len(fields.Structure) > 0 && !bytes.Equal(bytes.TrimSpace(fields.Structure), []byte("null")) {
 		var structure struct {
 			Inbounds    json.RawMessage `json:"inbounds"`

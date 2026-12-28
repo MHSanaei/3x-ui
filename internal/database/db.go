@@ -104,6 +104,9 @@ func allModels() []any {
 		&model.NodeClientReplica{},
 		&model.NodePendingReplicaRetirement{},
 		&model.NodeRosterRemoval{},
+		&model.NodePendingInboundDelete{},
+		&model.NodeInboundLink{},
+		&model.NodePendingInboundReset{},
 		&model.NodePendingDepletion{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
@@ -176,8 +179,16 @@ func migrateNodeRenewalColumns(tx *gorm.DB) error {
 			return err
 		}
 	}
-	if migrator.HasTable(&model.NodePendingReset{}) && !migrator.HasColumn(&model.NodePendingReset{}, "after_renewal") {
-		return migrator.AddColumn(&model.NodePendingReset{}, "AfterRenewal")
+	if !migrator.HasTable(&model.NodePendingReset{}) {
+		return nil
+	}
+	for _, field := range []string{"AfterRenewal", "OnSchedule", "NodeSeen", "NodeUp", "NodeDown", "NodeResetCount"} {
+		if migrator.HasColumn(&model.NodePendingReset{}, field) {
+			continue
+		}
+		if err := migrator.AddColumn(&model.NodePendingReset{}, field); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -254,7 +265,7 @@ func initModels() error {
 	if err := migrateNodePendingClientDeleteNodeIdentitiesColumn(db); err != nil {
 		return err
 	}
-	unrecordedRemovals := predatesRosterRemovals(db)
+	unrecorded := readUnrecordedNodeWork(db)
 	models := allModels()
 	for _, mdl := range models {
 		if IsPostgres() && postgresModelSettled(mdl) {
@@ -269,10 +280,8 @@ func initModels() error {
 			return err
 		}
 	}
-	if unrecordedRemovals {
-		if err := markUnrecordedRosterRemovals(db); err != nil {
-			return err
-		}
+	if err := unrecorded.mark(db); err != nil {
+		return err
 	}
 	if err := dropLegacyInboundPortUnique(); err != nil {
 		return err

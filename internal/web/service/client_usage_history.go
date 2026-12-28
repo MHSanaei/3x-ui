@@ -308,7 +308,7 @@ func renameClientHistoryTx(tx *gorm.DB, oldEmail, newEmail, source string, inclu
 	if oldEmail == "" || newEmail == "" || oldEmail == newEmail {
 		return nil
 	}
-	tables := []any{&model.NodeClientTraffic{}, &model.ClientGlobalTraffic{}, &model.NodeClientIp{}}
+	tables := []any{&model.NodeClientTraffic{}, &model.NodePendingReset{}, &model.ClientGlobalTraffic{}, &model.NodeClientIp{}}
 	if includeLocal {
 		if err := (&InboundService{}).UpdateClientIPs(tx, oldEmail, newEmail); err != nil {
 			return err

@@ -148,7 +148,7 @@ func TestNodeTrafficBatchesPreserveSequentialUpdates(t *testing.T) {
 		}
 		stats := xray.ClientTraffic{
 			Email: email, Enable: true, Total: int64(index + 100), ExpiryTime: 2000,
-			Reset: index % 10, ResetDay: index % 28, ResetWeekday: index % 7, LastOnline: int64(index),
+			Reset: index % 10, ResetDay: index % 28, ResetWeekday: index % 7, ResetMax: 9, LastOnline: int64(index),
 		}
 		writes = append(writes, nodeClientTrafficWrite{stats: stats, deltaUp: int64(index), deltaDown: 7})
 	}
@@ -195,7 +195,7 @@ func TestNodeTrafficBatchesPreserveSequentialUpdates(t *testing.T) {
 	}
 	for _, index := range []int{1, 2, 9, 10, 12, 105, 106, 107} {
 		row := got[index]
-		if row.LastSubFetch != 1234 || row.ResetCount != 2 || row.ResetMax != 7 || row.Enable != rows[index].Enable {
+		if row.LastSubFetch != 1234 || row.ResetCount != 2 || row.Enable != rows[index].Enable {
 			t.Fatalf("unrelated state changed for row %d: %+v", index, row)
 		}
 	}

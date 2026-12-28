@@ -318,12 +318,12 @@ func (j *NodeTrafficSyncJob) maintainTraffic(nodes []*model.Node) {
 	if len(nodes) == 0 {
 		return
 	}
-	_, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
+	needRestart, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
 	if err != nil {
 		logger.Warning("node traffic sync: depletion check failed:", err)
 	}
+	j.xrayService.ApplyTrafficMaintenance(needRestart, clientsDisabled)
 	if clientsDisabled {
-		j.xrayService.ApplyPendingDepletionRestart()
 		j.structural.set()
 	}
 }
@@ -721,6 +721,12 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	prepareStarted = fetchedAt
 	diagnostic.Stage = "prepare_scope"
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
+	// Before the merge: a restored node costs this sample its authority over the panel's config.
+	if err := j.nodeService.NoteConfigSequence(pollCtx, n, snap.ConfigSequence); err != nil {
+		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
+		fail("merge")
+		return
+	}
 	// A narrower scope would read a renamed inbound as deleted, so the poll stops here instead.
 	if err := service.ScopeNodeSnapshot(pollCtx, n, snap); err != nil {
 		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)

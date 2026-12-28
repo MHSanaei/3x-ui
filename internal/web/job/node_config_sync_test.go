@@ -91,7 +91,7 @@ func TestBlockedNodeConfigAllowsRepeatedDurableAccounting(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbound := &model.Inbound{
-		UserId: 1, NodeID: &node.Id, Tag: "stable", Port: 18443,
+		UserId: 1, NodeID: &node.Id, OriginNodeGuid: "node:1", Tag: "stable", Port: 18443,
 		Protocol: model.VLESS, Enable: true, Settings: settings,
 	}
 	if err := db.Create(inbound).Error; err != nil {
@@ -383,7 +383,7 @@ func TestNodeSelectionGrowthImportsWithoutPushing(t *testing.T) {
 
 			if err := (&service.NodeService{}).UpdateFromRequest(node.Id, &service.NodeMutationRequest{
 				Name: node.Name, Scheme: node.Scheme, Address: node.Address, Port: node.Port, BasePath: node.BasePath,
-				Enable: true, AllowPrivateAddress: true, TlsVerifyMode: node.TlsVerifyMode,
+				Enable: new(true), AllowPrivateAddress: true, TlsVerifyMode: node.TlsVerifyMode,
 				InboundSyncMode: "selected", InboundTags: []string{"desired", "fresh"},
 			}); err != nil {
 				t.Fatal(err)

@@ -224,7 +224,7 @@ func TestNodeAccountingRetryRevalidatesScopePostgres(t *testing.T) {
 						})
 						foreground <- err
 					case "reset":
-						foreground <- svc.ResetClientTrafficByEmail(report.Email)
+						foreground <- svc.resetUnhostedClientTraffic(report.Email)
 					case "renew":
 						foreground <- runSerializedTx(func(tx *gorm.DB) error {
 							_, renewed, err := svc.autoRenewClients(tx, &trafficMutationBatch{})

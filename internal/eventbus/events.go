@@ -1,6 +1,9 @@
 package eventbus
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // EventType identifies the kind of event flowing through the bus.
 type EventType string
@@ -53,6 +56,13 @@ type NodeHealthData struct {
 	MemPct    float64
 	XrayState string // "running", "stopped", etc.
 	XrayError string
+	// ProbeError is why the panel could not read the node; its core may be fine.
+	ProbeError string
+}
+
+// DownReason is the error an alert shows for a node that went down.
+func (d *NodeHealthData) DownReason() string {
+	return cmp.Or(d.XrayError, d.ProbeError)
 }
 
 // LoginEventData carries login attempt details.

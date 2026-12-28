@@ -245,7 +245,9 @@ func collectKernelTrafficWith(inboundService *service.InboundService, kernel []a
 	}
 	// A client that just crossed its limit is disabled here; the next reconcile
 	// tick drops its peer from the interface, which is what cuts it off.
-	if _, _, err := inboundService.AddTraffic(nil, traffics); err != nil {
+	needRestart, clientsDisabled, err := inboundService.AddTraffic(nil, traffics)
+	if err != nil {
 		logger.Warning("amneziawg job: recording kernel-mode traffic:", err)
 	}
+	(&service.XrayService{}).ApplyTrafficMaintenance(needRestart, clientsDisabled)
 }

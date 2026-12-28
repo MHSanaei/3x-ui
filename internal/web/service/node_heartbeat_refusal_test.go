@@ -1,0 +1,149 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+)
+
+// A name that now leads back to this panel says nothing about the node's own server, which returns later
+// with its counters and is still owed the deletion.
+func TestARefusedServerTeachesTheNodeNothing(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(wirecodec.InstanceHeader, global.PanelInstance)
+		_, _ = fmt.Fprint(w, `{"success":true,"obj":{"cpu":1,"mem":{"current":1,"total":2},"xray":{"version":"1","state":"running"},"panelVersion":"v3","panelGuid":"this-panel","uptime":7}}`)
+	}))
+	t.Cleanup(srv.Close)
+	node := reconcileTestNode(t, srv, "node", "all", nil)
+	if err := db.Model(node).Updates(map[string]any{"guid": "its-own", "config_dirty": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	node.Guid = "its-own"
+	for _, row := range []any{
+		&model.NodeClientTraffic{NodeId: node.Id, Email: "a@x", Up: 500},
+		&model.NodePendingInboundDelete{NodeId: node.Id, RemoteId: 4, Tag: "gone"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := &NodeService{}
+	patch, err := svc.Probe(t.Context(), node)
+	if err == nil {
+		t.Fatal("the panel was accepted as its own node")
+	}
+	patch.Status = "offline"
+	if _, err := svc.UpdateHeartbeatForEnrollment(t.Context(), node, patch); err != nil {
+		t.Fatal(err)
+	}
+	after := reloadNode(t, node.Id)
+	if after.Guid != "its-own" || after.Status != "offline" || !strings.Contains(after.LastError, "this panel itself") {
+		t.Fatalf("stored guid=%q status=%s error=%q", after.Guid, after.Status, after.LastError)
+	}
+	var counters, owed int64
+	if err := db.Model(&model.NodeClientTraffic{}).Count(&counters).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.NodePendingInboundDelete{}).Count(&owed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if counters != 1 || owed != 1 {
+		t.Fatalf("%d counters and %d owed deletions are left, want one of each", counters, owed)
+	}
+}
+
+func TestHeartbeatsGoOnAfterTheClockIsSetBack(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	now := time.Now().Unix()
+	for _, tc := range []struct {
+		name   string
+		stored int64
+		want   string
+	}{
+		{"the stored stamp lies hours ahead", now + 7200, "online"},
+		{"a newer probe was stored meanwhile", now + 5, "offline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &model.Node{Name: tc.name, Address: "192.0.2.1", Port: 2053, ApiToken: "t", Enable: true, Status: "offline", LastHeartbeat: tc.stored}
+			if err := db.Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), node, HeartbeatPatch{Status: "online", LastHeartbeat: now}); err != nil {
+				t.Fatal(err)
+			}
+			if got := reloadNode(t, node.Id).Status; got != tc.want {
+				t.Fatalf("status = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// The probe error is stored, shown and sent to chats; the base path in its URL hides the node's panel.
+func TestProbeErrorKeepsTheBasePathOut(t *testing.T) {
+	setupConflictDB(t)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &model.Node{Id: 1, Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/hidden-path/", ApiToken: "t", AllowPrivateAddress: true}
+	patch, err := (&NodeService{}).Probe(context.Background(), node)
+	if err == nil || strings.Contains(patch.LastError, "hidden-path") || !strings.Contains(patch.LastError, "connection refused") {
+		t.Fatalf("probe error = %q, want the reason without the base path", patch.LastError)
+	}
+}
+
+// A node that has this panel among its own nodes hands the panel's inbounds back to it.
+func TestScopeDropsThisPanelsOwnInbounds(t *testing.T) {
+	setupConflictDB(t)
+	own, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, guid, mode string
+		want             []string
+	}{
+		{"node with its own identity", "node-guid", "all", []string{"its", "below"}},
+		{"in selected mode", "node-guid", "selected", []string{"its"}},
+		{"a clone of this panel", own, "all", []string{"its", "ours", "below"}},
+		{"identity not known yet", "", "all", []string{"its", "ours", "below"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{
+				{Tag: "its", OriginNodeGuid: tc.guid}, {Tag: "ours", OriginNodeGuid: own}, {Tag: "below", OriginNodeGuid: "third"},
+			}}
+			node := &model.Node{Id: 1, Guid: tc.guid, InboundSyncMode: tc.mode, InboundTags: []string{"its", "ours"}}
+			if err := ScopeNodeSnapshot(t.Context(), node, snap); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, ib := range snap.Inbounds {
+				got = append(got, ib.Tag)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Fatalf("kept %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

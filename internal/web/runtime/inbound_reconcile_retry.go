@@ -28,6 +28,15 @@ type inboundReconcileRetry struct {
 }
 
 func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, existsOnNode bool, now func() time.Time) (bool, error) {
+	return r.reconcileInboundFrom(ctx, ib, existsOnNode, nil, now)
+}
+
+// RenameInbound pushes ib over the node's inbound that still carries an older tag of it.
+func (r *Remote) RenameInbound(ctx context.Context, ib *model.Inbound, held RemoteInboundOption) (bool, error) {
+	return r.reconcileInboundFrom(ctx, ib, true, &held, time.Now)
+}
+
+func (r *Remote) reconcileInboundFrom(ctx context.Context, ib *model.Inbound, existsOnNode bool, renamed *RemoteInboundOption, now func() time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -42,7 +51,7 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	if retry.fingerprint != fp || retry.inboundID != ib.Id {
 		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
 	}
-	if existsOnNode && pushed && previous.fingerprint == fp && previous.inboundID == ib.Id {
+	if renamed == nil && existsOnNode && pushed && previous.fingerprint == fp && previous.inboundID == ib.Id {
 		return false, nil
 	}
 	if now().Before(retry.next) {
@@ -51,9 +60,13 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	var attempted bool
 	requestCtx := context.WithValue(ctx, inboundReconcileAttemptKey{}, &attempted)
 	var err error
-	if existsOnNode {
+	switch {
+	case renamed != nil:
+		r.cacheSet(renamed.Tag, renamed.Id)
+		err = r.UpdateInbound(requestCtx, &model.Inbound{Tag: renamed.Tag}, ib)
+	case existsOnNode:
 		err = r.UpdateInbound(requestCtx, ib, ib)
-	} else {
+	default:
 		r.forgetInbound(ib.Tag, false)
 		err = r.AddInbound(requestCtx, ib)
 	}

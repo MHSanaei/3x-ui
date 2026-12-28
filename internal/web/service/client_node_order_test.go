@@ -1370,7 +1370,7 @@ func TestReaddPreservesExistingCreatedAtAcrossPeersAndBoundDelete(t *testing.T) 
 			if tc.readdPath == "wireguard" {
 				ibB = &model.Inbound{
 					UserId: 1, Tag: fmt.Sprintf("node-%d-wg-46102", nodeB.Id), Enable: true,
-					Port: 46102, Protocol: model.WireGuard, NodeID: &nodeB.Id,
+					Port: 46102, Protocol: model.WireGuard, NodeID: &nodeB.Id, OriginNodeGuid: "reported",
 					Settings: `{"clients":[]}`, StreamSettings: `{}`, Sniffing: `{}`,
 				}
 				if err := database.GetDB().Create(ibB).Error; err != nil {
@@ -1507,7 +1507,7 @@ func TestReaddPreservesExistingCreatedAtAcrossPeersAndBoundDelete(t *testing.T) 
 		ibRemoteA := nodeInbound(t, nodeA.Id, 46152, nil)
 		ibRemoteB := &model.Inbound{
 			UserId: 1, Tag: fmt.Sprintf("node-%d-wg-46153", nodeB.Id), Enable: true,
-			Port: 46153, Protocol: model.WireGuard, NodeID: &nodeB.Id,
+			Port: 46153, Protocol: model.WireGuard, NodeID: &nodeB.Id, OriginNodeGuid: "reported",
 			Settings: `{"clients":[]}`, StreamSettings: `{}`, Sniffing: `{}`,
 		}
 		if err := database.GetDB().Create(ibRemoteB).Error; err != nil {

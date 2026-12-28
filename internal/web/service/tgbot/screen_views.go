@@ -79,15 +79,12 @@ func (t *Tgbot) homeSummary() string {
 		logger.Warning("Unable to load inbounds for the menu:", err)
 	}
 	clients := 0
-	online := 0
 	traffic := int64(0)
 	for _, ib := range inbounds {
 		clients += len(ib.ClientStats)
 		traffic += ib.Up + ib.Down
 	}
-	if process := xrayProcessOrNil(); process != nil {
-		online = len(process.GetOnlineClients())
-	}
+	online := len(t.inboundService.GetOnlineClients())
 	body := ""
 	body += t.I18nBot("tgbot.messages.hostname", "Hostname=="+hostname)
 	body += t.I18nBot("tgbot.messages.version", "Version=="+panelVersion())
@@ -112,13 +109,7 @@ func (t *Tgbot) screenServer(chatID int64, delivery ...screenDelivery) {
 // screenOnlines lists who is connected right now; client names are plain text
 // (the inline browser takes over the per-client pick next).
 func (t *Tgbot) screenOnlines(chatID int64) {
-	process := xrayProcessOrNil()
-	if process == nil {
-		t.renderScreen(chatID, t.newScreen("onlines", t.I18nBot("tgbot.wentWrong"),
-			tu.InlineKeyboardRow(t.btn("tgbot.buttons.refresh", cbOnlines)), t.backRow()))
-		return
-	}
-	onlines := process.GetOnlineClients()
+	onlines := t.inboundService.GetOnlineClients()
 	body := t.I18nBot("tgbot.messages.onlinesCount", "Count=="+strconv.Itoa(len(onlines)))
 	for _, online := range onlines {
 		label := online

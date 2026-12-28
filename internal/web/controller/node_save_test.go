@@ -1,0 +1,271 @@
+package controller
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+)
+
+// panelStub answers a node probe as the panel process instance with panelGuid guid.
+func panelStub(t *testing.T, instance, guid string, probes *atomic.Int32) (host string, port int) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if probes != nil {
+			probes.Add(1)
+		}
+		w.Header().Set(wirecodec.InstanceHeader, instance)
+		_, _ = fmt.Fprintf(w, `{"success":true,"obj":{"cpu":1,"mem":{"current":1,"total":2},"xray":{"version":"1","state":"running"},"panelVersion":"v3.13.0","panelGuid":%q,"uptime":7,"netIO":{"up":3,"down":4}}}`, guid)
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err = strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Hostname(), port
+}
+
+func postNode(t *testing.T, engine *gin.Engine, path string, node map[string]any) (ok bool, msg string) {
+	t.Helper()
+	body := map[string]any{"scheme": "http", "basePath": "/", "apiToken": "token", "enable": true, "allowPrivateAddress": true}
+	for k, v := range node {
+		body[k] = v
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/panel/api/nodes"+path, strings.NewReader(string(raw)))
+	req.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(w, req)
+	var reply struct {
+		Success bool   `json:"success"`
+		Msg     string `json:"msg"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+		t.Fatalf("%s: %s", path, w.Body.String())
+	}
+	return reply.Success, reply.Msg
+}
+
+func storedNodes(t *testing.T) []model.Node {
+	t.Helper()
+	var nodes []model.Node
+	if err := database.GetDB().Order("id").Find(&nodes).Error; err != nil {
+		t.Fatal(err)
+	}
+	return nodes
+}
+
+func TestAddNodeRefusesThisPanelAndAServerAlreadyConnected(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	selfHost, selfPort := panelStub(t, global.PanelInstance, "own-guid", nil)
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "self", "address": selfHost, "port": selfPort}); ok || !strings.Contains(msg, "this panel itself") {
+		t.Fatalf("adding the panel to itself: ok=%t %q", ok, msg)
+	}
+
+	host, port := panelStub(t, "process-1", "server-guid", nil)
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "first", "address": host, "port": port}); !ok {
+		t.Fatalf("add: %s", msg)
+	}
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "again", "address": host, "port": port, "remark": "same server"}); ok || !strings.Contains(msg, "already connected as node 1") {
+		t.Fatalf("adding one server twice: ok=%t %q", ok, msg)
+	}
+	// A cloned server repeats the GUID but is another process, and stays allowed.
+	cloneHost, clonePort := panelStub(t, "process-2", "server-guid", nil)
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "clone", "address": cloneHost, "port": clonePort}); !ok {
+		t.Fatalf("add a clone: %s", msg)
+	}
+	if nodes := storedNodes(t); len(nodes) != 2 || nodes[0].Name != "first" || nodes[1].Name != "clone" {
+		t.Fatalf("stored nodes = %+v, want first and clone", nodes)
+	}
+}
+
+func TestAddNodeStoresWhatWasAsked(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	host, port := panelStub(t, "process-3", "guid-3", nil)
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"id": 99, "name": "ready", "address": host, "port": port}); !ok {
+		t.Fatalf("add: %s", msg)
+	}
+	// Nothing listens there: a node saved as disabled need not answer yet.
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "later", "address": "127.0.0.1", "port": 1, "enable": false}); !ok {
+		t.Fatalf("add disabled: %s", msg)
+	}
+	// Through an outbound nothing used to be checked before the node was stored.
+	if ok, _ := postNode(t, engine, "/add", map[string]any{"name": "ghost", "address": "127.0.0.1", "port": 1, "outboundTag": "direct"}); ok {
+		t.Fatal("a node that does not answer was accepted")
+	}
+	nodes := storedNodes(t)
+	if len(nodes) != 2 {
+		t.Fatalf("stored nodes = %+v, want ready and later", nodes)
+	}
+	if ready := nodes[0]; ready.Id != 1 || ready.Status != "online" || ready.Guid != "guid-3" {
+		t.Fatalf("ready = id %d, %s, guid %q; want the first id, identified by the probe", ready.Id, ready.Status, ready.Guid)
+	}
+	if later := nodes[1]; later.Enable {
+		t.Fatal("a node added disabled came up enabled")
+	}
+}
+
+func TestUpdateNodeProbesOnlyAChangedConnection(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	var probes atomic.Int32
+	host, port := panelStub(t, "process-4", "guid-4", &probes)
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "node", "address": host, "port": port}); !ok {
+		t.Fatalf("add: %s", msg)
+	}
+	probes.Store(0)
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "renamed", "address": host, "port": port, "apiToken": ""}); !ok || probes.Load() != 0 {
+		t.Fatalf("rename: ok=%t %q after %d probes, want none", ok, msg, probes.Load())
+	}
+	if ok, _ := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": "127.0.0.1", "port": 1, "apiToken": ""}); ok {
+		t.Fatal("an address that does not answer was accepted")
+	}
+	otherHost, otherPort := panelStub(t, "process-5", "guid-5", nil)
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": otherHost, "port": otherPort, "apiToken": ""}); !ok {
+		t.Fatalf("move to another server: %s", msg)
+	}
+	if node := storedNodes(t)[0]; node.Name != "moved" || node.Guid != "guid-5" || node.Status != "online" || !node.ConfigDirty {
+		t.Fatalf("after the move: %s guid=%s status=%s pending=%t, want the new server identified and owed the config", node.Name, node.Guid, node.Status, node.ConfigDirty)
+	}
+}
+
+// nodeOwnerStub answers as a panel that has the nodes in below, listed by GUID.
+func nodeOwnerStub(t *testing.T, instance, guid string, below ...model.NodeSummary) (host string, port int) {
+	t.Helper()
+	status, statusPort := panelStub(t, instance, guid, nil)
+	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(status, strconv.Itoa(statusPort))}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/server/descendants") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": below})
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().(*net.TCPAddr)
+	return "127.0.0.1", addr.Port
+}
+
+// Two panels that are each other's node add a client's usage on one to the other and back, without end.
+func TestAddNodeRefusesAPanelThatHasThisOneAsItsNode(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	own, err := (&service.SettingService{}).GetPanelGuid()
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, off := true, false
+	for _, tc := range []struct {
+		name  string
+		guid  string
+		below model.NodeSummary
+		ok    bool
+	}{
+		{"enabled there", "other", model.NodeSummary{Guid: own, Enabled: &on}, false},
+		{"reported by an older build", "older", model.NodeSummary{Guid: own}, false},
+		{"switched off there", "paused", model.NodeSummary{Guid: own, Enabled: &off}, true},
+		{"another panel is its node", "chain", model.NodeSummary{Guid: "third", Enabled: &on}, true},
+		{"a clone that has this panel's GUID itself", own, model.NodeSummary{Guid: own, Enabled: &on}, true},
+	} {
+		host, port := nodeOwnerStub(t, "owner "+tc.name, tc.guid, tc.below)
+		ok, msg := postNode(t, engine, "/add", map[string]any{"name": tc.name, "address": host, "port": port})
+		if ok != tc.ok || !ok && !strings.Contains(msg, "each other's node") {
+			t.Errorf("%s: accepted=%t %q, want accepted=%t", tc.name, ok, msg, tc.ok)
+		}
+	}
+}
+
+// An entry must not take a server away from the one that is using it, whichever of them is older.
+func TestAServerInUseIsNotTakenOverByAnotherEntry(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	oldHost, oldPort := panelStub(t, "take-1", "guid-a", nil)
+	host, port := panelStub(t, "take-2", "guid-b", nil)
+	for name, at := range map[string]map[string]any{
+		"parked": {"address": host, "port": port, "enable": false},
+	} {
+		if ok, msg := postNode(t, engine, "/add", map[string]any{"name": name, "address": at["address"], "port": at["port"], "enable": at["enable"]}); !ok {
+			t.Fatalf("add %s: %s", name, msg)
+		}
+	}
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "older", "address": oldHost, "port": oldPort}); !ok {
+		t.Fatalf("add older: %s", msg)
+	}
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "running", "address": host, "port": port}); !ok {
+		t.Fatalf("add running: %s", msg)
+	}
+	const inUse = "already connected as node 3"
+	if ok, msg := postNode(t, engine, "/setEnable/1", nil); ok || !strings.Contains(msg, inUse) {
+		t.Fatalf("switching on a second entry for the server: ok=%t %q", ok, msg)
+	}
+	if ok, msg := postNode(t, engine, "/update/2", map[string]any{"name": "older", "address": host, "port": port, "apiToken": ""}); ok || !strings.Contains(msg, inUse) {
+		t.Fatalf("pointing an older entry at the server: ok=%t %q", ok, msg)
+	}
+	nodes := storedNodes(t)
+	if nodes[0].Enable || nodes[1].Port != oldPort || nodes[2].Status != "online" {
+		t.Fatalf("stored: parked enabled=%t, older on port %d, running %s", nodes[0].Enable, nodes[1].Port, nodes[2].Status)
+	}
+	// A server that is down can still be switched on; the heartbeat waits for it.
+	if err := database.GetDB().Model(&model.Node{}).Where("id = 1").Update("port", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, msg := postNode(t, engine, "/setEnable/1", nil); !ok || !storedNodes(t)[0].Enable {
+		t.Fatalf("switching on a node that does not answer: ok=%t %q", ok, msg)
+	}
+}
+
+func TestNodeSaveWithoutTheEnableField(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	host, port := panelStub(t, "enable-1", "guid-e", nil)
+	if ok, msg := postNode(t, engine, "/add", map[string]any{"name": "node", "address": host, "port": port, "enable": nil}); !ok {
+		t.Fatalf("add: %s", msg)
+	}
+	if node := storedNodes(t)[0]; !node.Enable || node.Status != "online" {
+		t.Fatalf("a new node: enabled=%t %s, want it on and checked", node.Enable, node.Status)
+	}
+	for _, enabled := range []bool{true, false} {
+		if err := database.GetDB().Model(&model.Node{}).Where("id = 1").Update("enable", enabled).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "renamed", "address": host, "port": port, "apiToken": "", "enable": nil}); !ok {
+			t.Fatalf("update: %s", msg)
+		}
+		if got := storedNodes(t)[0].Enable; got != enabled {
+			t.Fatalf("an update that does not mention enable turned %t into %t", enabled, got)
+		}
+	}
+}
+
+// The certificate is read to fill in its pin, so the form asks for it with the pin still empty.
+func TestCertificateIsReadBeforeItsPinIsKnown(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().(*net.TCPAddr)
+	ok, msg := postNode(t, engine, "/certFingerprint", map[string]any{
+		"name": "node", "scheme": "https", "address": "127.0.0.1", "port": addr.Port, "tlsVerifyMode": "pin", "pinnedCertSha256": "",
+	})
+	if !ok {
+		t.Fatalf("read the certificate: %s", msg)
+	}
+}

@@ -1414,7 +1414,7 @@ export interface NodeMutationRequest {
   apiToken?: string | null;
   basePath: string;
   clearApiToken?: boolean;
-  enable: boolean;
+  enable?: boolean | null;
   id: number;
   inboundSyncMode: string;
   inboundTags: string[];
@@ -1519,6 +1519,7 @@ export interface NodeTelemetry {
 export interface NodeTrafficSnapshotV1 {
   activeInboundTree: Record<string, string[]>;
   clients: NodeClientTraffic[];
+  configSequence?: number;
   inboundTraffic: NodeInboundTraffic[];
   lastOnlineMap: Record<string, number>;
   onlineEmails: string[];

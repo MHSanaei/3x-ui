@@ -201,7 +201,7 @@ func TestNodeAddInboundClientReconcilesOrphanRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	ib := &model.Inbound{
-		Tag: "orphan-inbound", NodeID: &node.Id, Port: 44003, Protocol: model.VLESS,
+		Tag: "orphan-inbound", NodeID: &node.Id, Port: 44003, Protocol: model.VLESS, OriginNodeGuid: "orphan-guid",
 		Settings: clientsSettings(t, []model.Client{stale}),
 	}
 	if err := db.Create(ib).Error; err != nil {

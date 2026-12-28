@@ -6102,6 +6102,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "enable": {
+        "description": "Enable left out means true for a new node and no change for a saved one.",
+        "example": true,
+        "nullable": true,
         "type": "boolean"
       },
       "id": {
@@ -6158,7 +6161,6 @@ export const SCHEMAS: Record<string, unknown> = {
       "address",
       "allowPrivateAddress",
       "basePath",
-      "enable",
       "id",
       "inboundSyncMode",
       "inboundTags",
@@ -6590,6 +6592,11 @@ export const SCHEMAS: Record<string, unknown> = {
           "$ref": "#/components/schemas/NodeClientTraffic"
         },
         "type": "array"
+      },
+      "configSequence": {
+        "example": 42,
+        "format": "int64",
+        "type": "integer"
       },
       "inboundTraffic": {
         "items": {

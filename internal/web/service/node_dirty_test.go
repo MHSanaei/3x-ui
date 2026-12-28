@@ -51,13 +51,14 @@ func TestSetRemoteTraffic_DirtyPreservesConfig(t *testing.T) {
 
 	const desiredSettings = `{"clients":[{"email":"a@x"}]}`
 	central := &model.Inbound{
-		UserId:   1,
-		NodeID:   &id,
-		Tag:      "in-443-tcp",
-		Enable:   true,
-		Port:     443,
-		Protocol: model.VLESS,
-		Settings: desiredSettings,
+		UserId:         1,
+		NodeID:         &id,
+		Tag:            "in-443-tcp",
+		Enable:         true,
+		Port:           443,
+		Protocol:       model.VLESS,
+		Settings:       desiredSettings,
+		OriginNodeGuid: synthNodeGuid(id),
 	}
 	if err := db.Create(central).Error; err != nil {
 		t.Fatalf("create inbound: %v", err)

@@ -19,6 +19,9 @@ type inboundCatalogFlight struct {
 	err     error
 }
 
+// IsInboundNotOnNode reports a call that named an inbound the node does not hold.
+func IsInboundNotOnNode(err error) bool { return errors.Is(err, errRemoteInboundNotFound) }
+
 // loadInboundCatalog shares a refresh across callers. A lookup rechecks its cache
 // under the same lock used to register the flight.
 func (r *Remote) loadInboundCatalog(ctx context.Context, tag string) ([]RemoteInboundOption, error) {
@@ -180,4 +183,28 @@ func (r *Remote) installInboundCatalog(ids map[string]int) {
 		}
 	}
 	r.remoteIDByTag = ids
+}
+
+// InboundID is the id the node gave the inbound last listed or pushed under tag.
+func (r *Remote) InboundID(tag string) (int, bool) { return r.cacheGetTag(tag) }
+
+// FetchInbounds reads the node's inbounds whole, by id. Only the full list serves this to node tokens.
+func (r *Remote) FetchInbounds(ctx context.Context) (map[int]*model.Inbound, error) {
+	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	var list []*model.Inbound
+	if env.pb != nil {
+		list = InboundListFromProto(env.pb.GetInbounds())
+	} else if list, err = json_util.DecodeCappedList[*model.Inbound](env.Obj, maxNodeInbounds); err != nil {
+		return nil, fmt.Errorf("decode inbound list: %w", err)
+	}
+	byID := make(map[int]*model.Inbound, len(list))
+	for _, ib := range list {
+		if ib != nil {
+			byID[ib.Id] = ib
+		}
+	}
+	return byID, nil
 }

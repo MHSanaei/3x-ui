@@ -80,26 +80,6 @@ func ClearInboundRosterRemovalsTx(tx *gorm.DB, inboundID int) error {
 	return tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeRosterRemoval{}).Error
 }
 
-// predatesRosterRemovals reports a panel database written before removals were recorded.
-func predatesRosterRemovals(tx *gorm.DB) bool {
-	return tx.Migrator().HasTable(&model.Node{}) && !tx.Migrator().HasTable(&model.NodeRosterRemoval{})
-}
-
-// Nodes still owed a push may be owed removals nobody recorded before the table existed.
-func markUnrecordedRosterRemovals(tx *gorm.DB) error {
-	var ids []int
-	if err := tx.Model(&model.Inbound{}).
-		Where("node_id IN (?)", tx.Model(&model.Node{}).Select("id").Where("config_dirty = ?", true)).
-		Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
-		return err
-	}
-	rows := make([]model.NodeRosterRemoval, 0, len(ids))
-	for _, id := range ids {
-		rows = append(rows, model.NodeRosterRemoval{InboundId: id})
-	}
-	return tx.CreateInBatches(rows, 200).Error
-}
-
 func pruneOrphanedRosterRemovals() error {
 	return db.Exec("DELETE FROM node_roster_removals WHERE inbound_id NOT IN (SELECT id FROM inbounds)").Error
 }

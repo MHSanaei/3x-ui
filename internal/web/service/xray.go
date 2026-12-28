@@ -553,6 +553,18 @@ func currentXrayProcess() *xray.Process {
 	return process
 }
 
+// idleOnlineState holds online clients while no core of this panel has started: nodes and sidecars report
+// theirs without one.
+var idleOnlineState = xray.NewProcess(nil)
+
+// onlineState is the process whose online clients count now.
+func onlineState() *xray.Process {
+	if process := currentXrayProcess(); process != nil {
+		return process
+	}
+	return idleOnlineState
+}
+
 var errXrayAuthorityChanged = errors.New("Xray authorization changed during startup")
 
 // ErrXrayNotRunning reports an operation that requires a running core when xray is stopped.

@@ -183,15 +183,28 @@ func (b *bulkResetRuntime) ResetClientTraffics(_ context.Context, emails []strin
 	return nil
 }
 
+// hostNodeClients attaches the clients to an inbound of the node, as an owed reset needs.
+func hostNodeClients(t *testing.T, nodeID, port int, emails ...string) {
+	t.Helper()
+	clients := make([]model.Client, len(emails))
+	for i, email := range emails {
+		clients[i] = model.Client{Email: email, ID: fmt.Sprintf("33333333-3333-3333-3333-%012d", i), SubID: "sub-" + email, Enable: true}
+	}
+	nodeInbound(t, nodeID, port, clients)
+}
+
 // Above the per-client push threshold a backlog goes out as one bulk request,
 // not one round-trip per client.
 func TestNodeResetBacklogUsesBulkRequest(t *testing.T) {
 	setupBulkDB(t)
 	const nodeID = 7
 	rows := make([]model.NodePendingReset, nodeBulkPushThreshold+1)
+	emails := make([]string, len(rows))
 	for i := range rows {
-		rows[i] = model.NodePendingReset{NodeId: nodeID, Email: fmt.Sprintf("owed-%02d", i), QueuedAt: 1}
+		emails[i] = fmt.Sprintf("owed-%02d", i)
+		rows[i] = model.NodePendingReset{NodeId: nodeID, Email: emails[i], QueuedAt: 1}
 	}
+	hostNodeClients(t, nodeID, 41913, emails...)
 	if err := database.GetDB().Create(&rows).Error; err != nil {
 		t.Fatalf("seed pending resets: %v", err)
 	}
@@ -278,6 +291,7 @@ func (r *slowResetRuntime) ResetClientTraffic(ctx context.Context, ib *model.Inb
 func TestConcurrentNodeResetDeliveriesSendOnce(t *testing.T) {
 	setupBulkDB(t)
 	const nodeID = 9
+	hostNodeClients(t, nodeID, 41914, "once")
 	if err := database.GetDB().Create(&model.NodePendingReset{NodeId: nodeID, Email: "once", QueuedAt: 1}).Error; err != nil {
 		t.Fatalf("seed pending reset: %v", err)
 	}
@@ -315,6 +329,7 @@ func (r *selectiveResetRuntime) ResetClientTraffic(ctx context.Context, ib *mode
 // have the ones before it re-sent (each re-send wipes the usage made in between).
 func TestNodeResetsSettleEachClientOnItsOwn(t *testing.T) {
 	nodeID, _, _ := setupRecordingNode(t, false)
+	hostNodeClients(t, nodeID, 41915, "a", "stuck", "c")
 	now := time.Now().UnixNano()
 	for i, email := range []string{"a", "stuck", "c"} {
 		if err := database.GetDB().Create(&model.NodePendingReset{NodeId: nodeID, Email: email, QueuedAt: now + int64(i)}).Error; err != nil {
@@ -414,5 +429,66 @@ func TestTrafficRemotePlansWaitOneBudgetPerNode(t *testing.T) {
 	(&InboundService{}).applyTrafficRemotePlans(plans, reserveTrafficRemoteTurns(plans))
 	if took := time.Since(start); took > nodeClientPushTimeout*3/2 {
 		t.Fatalf("pushing %d inbounds to one hanging node took %v", len(plans), took)
+	}
+}
+
+// An owed reset is the client's, not the name's: it must reach the node under the name the node will
+// know, and go away with the client, or every sync asks the node for a client it never heard of.
+func TestOwedResetFollowsTheClient(t *testing.T) {
+	const second = "22222222-2222-2222-2222-2222222222bb"
+	for _, tc := range []struct {
+		name string
+		then func(svc *InboundService, clients *ClientService, record *model.ClientRecord, ib *model.Inbound) error
+		want []string
+	}{
+		{"renamed", func(svc *InboundService, clients *ClientService, record *model.ClientRecord, _ *model.Inbound) error {
+			renamed := *record.ToClient()
+			renamed.Email = "renamed"
+			_, err := clients.Update(svc, record.Id, renamed, 0)
+			return err
+		}, []string{"renamed"}},
+		{"deleted", func(svc *InboundService, clients *ClientService, record *model.ClientRecord, _ *model.Inbound) error {
+			_, err := clients.Delete(svc, record.Id, false)
+			return err
+		}, nil},
+		{"moved to another inbound", func(svc *InboundService, clients *ClientService, record *model.ClientRecord, ib *model.Inbound) error {
+			local := &model.Inbound{UserId: 1, Tag: "local", Enable: true, Port: 41912, Protocol: model.VLESS, Settings: `{"clients":[{"email":"other","id":"` + second + `"}]}`}
+			if err := database.GetDB().Create(local).Error; err != nil {
+				return err
+			}
+			if _, err := clients.Attach(svc, record.Id, []int{local.Id}); err != nil {
+				return err
+			}
+			_, err := clients.Detach(svc, record.Id, []int{ib.Id})
+			return err
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodeID, rec, ib := setupRecordingNode(t, true)
+			t.Cleanup(func() { withdrawClientTombstones("reset-lost") })
+			svc, clients := &InboundService{}, &ClientService{}
+			if _, err := svc.ResetClientTraffic(ib.Id, "reset-lost"); err != nil {
+				t.Fatal(err)
+			}
+			record, err := clients.GetRecordByEmail(nil, "reset-lost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.then(svc, clients, record, ib); err != nil {
+				t.Fatal(err)
+			}
+			rec.mu.Lock()
+			rec.fail = false
+			rec.mu.Unlock()
+			if err := svc.DeliverNodeResets(t.Context(), nodeID, rec); err != nil {
+				t.Fatal(err)
+			}
+			if got := rec.delivered(); !slices.Equal(got, tc.want) {
+				t.Fatalf("the node was asked to reset %v, want %v", got, tc.want)
+			}
+			if left := pendingResetEmails(t, nodeID); len(left) != 0 {
+				t.Fatalf("still owed: %v", left)
+			}
+		})
 	}
 }

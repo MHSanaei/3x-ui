@@ -137,10 +137,7 @@ func readInboundSummarySettings(db *gorm.DB) (inboundSummarySettings, error) {
 }
 
 func inboundSummaryPresence(guid string) (map[string][]string, map[string][]string) {
-	process := currentXrayProcess()
-	if process == nil {
-		return nil, nil
-	}
+	process := onlineState()
 	online, active := process.GetMergedNodeTrees(), process.GetMergedActiveInboundTrees()
 	localEmails, localTags := process.LocalOnlineSnapshot(time.Now().UnixMilli(), onlineGracePeriodMs)
 	if guid != "" && localEmails != nil {

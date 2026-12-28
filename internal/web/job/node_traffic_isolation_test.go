@@ -853,7 +853,7 @@ func TestNodeTrafficSyncKeepsConfigDirtyAfterInboundPreparationFailure(t *testin
 		t.Fatal(err)
 	}
 	inbounds := []model.Inbound{
-		{Tag: "current", Port: 18443},
+		{Tag: "current", Port: 18443, OriginNodeGuid: node.Guid},
 		{Tag: "renamed", Port: 18444, OriginNodeGuid: node.Guid},
 	}
 	for i := range inbounds {
@@ -866,6 +866,9 @@ func TestNodeTrafficSyncKeepsConfigDirtyAfterInboundPreparationFailure(t *testin
 		}
 	}
 	if err := db.Create(&model.InboundFallback{MasterId: inbounds[0].Id, Dest: "8080"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.NodePendingInboundDelete{NodeId: node.Id, RemoteId: 43, Tag: "obsolete"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	var failPreparation atomic.Bool
@@ -1003,6 +1006,7 @@ func TestNodeTrafficSyncCooldownAndManifestObservedAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Seed a pending reset + client traffic so DeliverNodeResets and pushGlobals execute.
+	hostOwedClient(t, node.Id, "alice@test")
 	if err := db.Create(&model.NodePendingReset{NodeId: node.Id, Email: "alice@test"}).Error; err != nil {
 		t.Fatal(err)
 	}

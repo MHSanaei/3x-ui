@@ -73,7 +73,7 @@ func TestEveryResetPathArchivesTheWindowItCloses(t *testing.T) {
 			return err
 		}},
 		{"one client's counters only", func(inbounds *InboundService, _ *ClientService, _ *model.Inbound) error {
-			return inbounds.ResetClientTrafficByEmail(email)
+			return inbounds.resetUnhostedClientTraffic(email)
 		}},
 		{"selected clients", func(inbounds *InboundService, clients *ClientService, _ *model.Inbound) error {
 			_, err := clients.BulkResetTraffic(inbounds, []string{email})

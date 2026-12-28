@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -269,4 +270,33 @@ func mustParse(t *testing.T, der []byte) *x509.Certificate {
 		t.Fatalf("ParseCertificate: %v", err)
 	}
 	return c
+}
+
+// The CA button and the first mTLS connection can both be the first use. Two mints leave the
+// operator holding a CA that never signed the stored client certificate.
+func TestFirstUsesOfTheNodeCAMintOnlyOne(t *testing.T) {
+	s := setupSettingMtlsDB(t)
+	const callers = 8
+	minted := make([]crypto.CertKeyPEM, callers)
+	errs := make([]error, callers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Go(func() {
+			<-start
+			minted[i], errs[i] = s.EnsureNodeMtlsCA()
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	stored, err := s.EnsureNodeMtlsCA()
+	if err != nil {
+		t.Fatalf("read the stored CA: %v", err)
+	}
+	for i := range callers {
+		if errs[i] != nil || !bytes.Equal(minted[i].CertPEM, stored.CertPEM) || !bytes.Equal(minted[i].KeyPEM, stored.KeyPEM) {
+			t.Fatalf("caller %d got a CA that is not the stored one (error %v)", i, errs[i])
+		}
+	}
 }

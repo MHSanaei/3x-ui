@@ -155,6 +155,10 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 	if err != nil {
 		return nil, model.Node{}, model.Node{}, err
 	}
+	owedInboundResets, err := owedNodeInboundResets(tx, node.Id)
+	if err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
 	var rows []fencedUsageMembership
 	if err := tx.Table("client_inbounds ci").
 		Select("ci.inbound_id, ci.client_id, ci.incarnation, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online").
@@ -193,8 +197,10 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		accepted := make(map[string]bool)
 		if local != nil {
 			matchedInbounds[remote.Tag] = local
-			if err := mergeFencedInboundCounters(tx, local, remote, now); err != nil {
-				return nil, model.Node{}, model.Node{}, err
+			if _, owed := owedInboundResets[local.Id]; !owed {
+				if err := mergeFencedInboundCounters(tx, local, remote, now); err != nil {
+					return nil, model.Node{}, model.Node{}, err
+				}
 			}
 			key := remote.OriginNodeGuid
 			if key == "" {
@@ -260,6 +266,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		if sample.matched == sample.reported {
 			sample.lastOnline = max(sample.lastOnline, snap.LastOnlineMap[email])
 		}
+		sample.lastOnline = min(sample.lastOnline, now)
 		base, seen := prior[email]
 		dip := sample.all.Up < base.Up || sample.all.Down < base.Down
 		complete := !sample.divergent && sample.matched == sample.reported && sample.matched == expected[email]
@@ -317,7 +324,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		diag.AccountingVerified = len(speedEmails)
 		diag.AccountingDeferred = len(clients) - len(speedEmails)
 	}
-	metrics, partial := filterFencedMetrics(snap, scope.Guid, matchedInbounds, verifiedByHost, speedEmails)
+	metrics, partial := filterFencedMetrics(snap, scope.Id, scope.Guid, matchedInbounds, verifiedByHost, speedEmails)
 	partial = partial || len(speedEmails) != len(clients) || len(matchedInbounds) != len(snap.Inbounds)
 	var missing string
 	if partial {
@@ -327,7 +334,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 	return metrics, scope, current, nil
 }
 
-func filterFencedMetrics(snap *runtime.TrafficSnapshot, guid string, inbounds map[string]*model.Inbound,
+func filterFencedMetrics(snap *runtime.TrafficSnapshot, nodeID int, guid string, inbounds map[string]*model.Inbound,
 	verifiedByHost map[string]map[string]struct{}, speedEmails map[string]struct{},
 ) (*runtime.TrafficSnapshot, bool) {
 	partial := false
@@ -368,7 +375,7 @@ func filterFencedMetrics(snap *runtime.TrafficSnapshot, guid string, inbounds ma
 			kept := make([]string, 0, len(tags))
 			for _, tag := range tags {
 				inbound := inbounds[tag]
-				if tag == xray.PartialInboundActivityTag || inbound != nil && nodeSnapshotOriginKey(inbound, guid, guid) == key {
+				if tag == xray.PartialInboundActivityTag || inbound != nil && storedOriginKey(inbound, nodeID, guid) == key {
 					kept = append(kept, tag)
 				} else {
 					partial = true
@@ -397,7 +404,7 @@ func mergeFencedInboundCounters(tx *gorm.DB, local, remote *model.Inbound, now i
 	if remote.Up < 0 || remote.Down < 0 || remote.Up == local.Up && remote.Down == local.Down {
 		return nil
 	}
-	inGrace := local.LastTrafficResetTime > 0 && now-local.LastTrafficResetTime < resetGracePeriodMs
+	inGrace := inResetGrace(local.LastTrafficResetTime, now)
 	up, down := min(remote.Up, database.TrafficMax), min(remote.Down, database.TrafficMax)
 	if inGrace && uint64(up)+uint64(down) > uint64(local.Up)+uint64(local.Down) {
 		return nil
@@ -435,26 +442,38 @@ FROM usage WHERE client_traffics.email = usage.email`,
 	return nil
 }
 
+// storedOriginKey reads a panel row's origin as its node reports it: rows of a node without a GUID of
+// its own, or with one shared by a clone, carry the synthetic key.
+func storedOriginKey(ib *model.Inbound, nodeID int, nodeGuid string) string {
+	if ib.OriginNodeGuid == synthNodeGuid(nodeID) {
+		return nodeGuid
+	}
+	return nodeSnapshotOriginKey(ib, nodeGuid, nodeGuid)
+}
+
 type fencedInboundMatch struct {
 	local, remote *model.Inbound
 }
 
 func fencedUsageInbounds(tx *gorm.DB, nodeID int, nodeGuid string, snap *runtime.TrafficSnapshot, fences nodeMoveFences) (map[int]fencedInboundMatch, error) {
 	var inbounds []model.Inbound
-	if err := tx.Select("id", "tag", "port", "protocol", "listen", "origin_node_guid", "up", "down", "last_traffic_reset_time").
+	if err := tx.Select("id", "tag", "port", "protocol", "listen", "origin_node_guid", "node_delivered_fp", "up", "down", "last_traffic_reset_time").
 		Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
 		return nil, err
 	}
-	prefix := nodeTagPrefix(&nodeID)
-	byTag := make(map[string]*model.Inbound, len(inbounds))
+	links, err := loadNodeInboundLinks(tx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	// A row the node never took may share its tag with an inbound of the node's own.
+	inbounds = slices.DeleteFunc(inbounds, func(ib model.Inbound) bool { return fences.protectsInbound(&ib) || !ib.KnownToNode() })
+	byTag := links.index(inbounds)
+	byID := make(map[int]*model.Inbound, len(inbounds))
 	byListener := make(map[nodeMoveListener][]*model.Inbound, len(inbounds))
 	for i := range inbounds {
 		ib := &inbounds[i]
-		if !fences.protectsInbound(ib) {
-			byTag[ib.Tag] = ib
-			key := nodeMoveListener{ib.Port, ib.Protocol, strings.TrimSpace(ib.Listen)}
-			byListener[key] = append(byListener[key], ib)
-		}
+		byID[ib.Id] = ib
+		byListener[listenerOf(ib)] = append(byListener[listenerOf(ib)], ib)
 	}
 	matches := make(map[int]fencedInboundMatch)
 	ambiguous := make(map[int]bool)
@@ -464,21 +483,15 @@ func fencedUsageInbounds(tx *gorm.DB, nodeID int, nodeGuid string, snap *runtime
 		}
 		master := byTag[remote.Tag]
 		if master == nil {
-			if stripped, ok := strings.CutPrefix(remote.Tag, prefix); ok {
-				master = byTag[stripped]
-			} else {
-				master = byTag[prefix+remote.Tag]
-			}
+			master = byID[links.byRemote[remote.Id].InboundId]
 		}
 		if master == nil && slices.Contains(snap.ManagedAliases, remote.Tag) {
-			key := nodeMoveListener{remote.Port, remote.Protocol, strings.TrimSpace(remote.Listen)}
-			if candidates := byListener[key]; len(candidates) == 1 {
+			if candidates := byListener[listenerOf(remote)]; len(candidates) == 1 {
 				master = candidates[0]
 			}
 		}
-		if master == nil || master.Port != remote.Port || master.Protocol != remote.Protocol ||
-			strings.TrimSpace(master.Listen) != strings.TrimSpace(remote.Listen) ||
-			nodeSnapshotOriginKey(remote, nodeGuid, nodeGuid) != nodeSnapshotOriginKey(master, nodeGuid, nodeGuid) {
+		if master == nil || listenerOf(master) != listenerOf(remote) && !links.vouches(master, refOfInbound(remote)) ||
+			nodeSnapshotOriginKey(remote, nodeGuid, nodeGuid) != storedOriginKey(master, nodeID, nodeGuid) {
 			continue
 		}
 		ambiguous[master.Id] = ambiguous[master.Id] || matches[master.Id].remote != nil

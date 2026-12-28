@@ -2825,6 +2825,14 @@ export const sections: readonly Section[] = [
           '{\n  "success": true,\n  "obj": {\n    "caCert": "-----BEGIN CERTIFICATE-----\\n...\\n-----END CERTIFICATE-----\\n"\n  }\n}',
       },
       {
+        method: 'GET',
+        path: '/panel/api/nodes/mtls/trustCA',
+        summary:
+          'The stored CA certificate bundle this panel trusts for incoming node-API client certificates. caCert is empty while none is trusted.',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "caCert": "-----BEGIN CERTIFICATE-----\\n...\\n-----END CERTIFICATE-----\\n"\n  }\n}',
+      },
+      {
         method: 'POST',
         path: '/panel/api/nodes/mtls/trustCA',
         summary:

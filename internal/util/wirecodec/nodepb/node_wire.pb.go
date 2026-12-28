@@ -1785,8 +1785,10 @@ type NodeTrafficSnapshotV1 struct {
 	OnlineTree            *StringListMap         `protobuf:"bytes,10,opt,name=online_tree,json=onlineTree,proto3,oneof" json:"online_tree,omitempty"`
 	ActiveInboundTree     *StringListMap         `protobuf:"bytes,11,opt,name=active_inbound_tree,json=activeInboundTree,proto3,oneof" json:"active_inbound_tree,omitempty"`
 	LastOnlineMap         *LastOnlineMap         `protobuf:"bytes,12,opt,name=last_online_map,json=lastOnlineMap,proto3,oneof" json:"last_online_map,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Grows with every config change of the node; a drop means its database was restored.
+	ConfigSequence int64 `protobuf:"varint,13,opt,name=config_sequence,json=configSequence,proto3" json:"config_sequence,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *NodeTrafficSnapshotV1) Reset() {
@@ -1901,6 +1903,13 @@ func (x *NodeTrafficSnapshotV1) GetLastOnlineMap() *LastOnlineMap {
 		return x.LastOnlineMap
 	}
 	return nil
+}
+
+func (x *NodeTrafficSnapshotV1) GetConfigSequence() int64 {
+	if x != nil {
+		return x.ConfigSequence
+	}
+	return 0
 }
 
 // Master -> Node inbound requests.
@@ -6376,7 +6385,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\vreset_count\x18\r \x01(\x05R\n" +
 	"resetCount\x12\x1f\n" +
 	"\vlast_online\x18\x0e \x01(\x03R\n" +
-	"lastOnline\"\xdb\x06\n" +
+	"lastOnline\"\x84\a\n" +
 	"\x15NodeTrafficSnapshotV1\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\tR\brevision\x12-\n" +
@@ -6391,7 +6400,8 @@ const file_node_wire_proto_rawDesc = "" +
 	" \x01(\v2\".wirecodec.nodepb.v1.StringListMapH\x02R\n" +
 	"onlineTree\x88\x01\x01\x12W\n" +
 	"\x13active_inbound_tree\x18\v \x01(\v2\".wirecodec.nodepb.v1.StringListMapH\x03R\x11activeInboundTree\x88\x01\x01\x12O\n" +
-	"\x0flast_online_map\x18\f \x01(\v2\".wirecodec.nodepb.v1.LastOnlineMapH\x04R\rlastOnlineMap\x88\x01\x01B\f\n" +
+	"\x0flast_online_map\x18\f \x01(\v2\".wirecodec.nodepb.v1.LastOnlineMapH\x04R\rlastOnlineMap\x88\x01\x01\x12'\n" +
+	"\x0fconfig_sequence\x18\r \x01(\x03R\x0econfigSequenceB\f\n" +
 	"\n" +
 	"_structureB\x10\n" +
 	"\x0e_online_emailsB\x0e\n" +

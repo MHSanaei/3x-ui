@@ -36,9 +36,9 @@ func (s *InboundService) disableInvalidInbounds(tx *gorm.DB, mutationBatch *traf
 	return false, count, err
 }
 
-// quotaDisabledInboundCond matches local inbounds their own cap switched off (args: enable, nowMs);
+// quotaDisabledInboundCond matches inbounds their own cap switched off (args: enable, nowMs);
 // expired or hand-disabled ones never match, so a reset cannot bring them back.
-const quotaDisabledInboundCond = `enable = ? AND node_id IS NULL AND total > 0 AND up + down >= total AND (expiry_time <= 0 OR expiry_time > ?)`
+const quotaDisabledInboundCond = `enable = ? AND total > 0 AND up + down >= total AND (expiry_time <= 0 OR expiry_time > ?)`
 
 // quotaDisabledInboundIDs lists the inbounds a traffic cap switched off.
 func quotaDisabledInboundIDs(db *gorm.DB, nowMs int64) ([]int, error) {

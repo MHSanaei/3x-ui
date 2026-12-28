@@ -63,7 +63,9 @@ type gatedNodeRuntime struct {
 	gate *fanoutGate
 }
 
-func (r *gatedNodeRuntime) ResetAllTraffics(ctx context.Context) error { return r.gate.hold(ctx) }
+func (r *gatedNodeRuntime) ResetInboundTraffic(ctx context.Context, _ *model.Inbound) error {
+	return r.gate.hold(ctx)
+}
 
 func (r *gatedNodeRuntime) DelInbound(ctx context.Context, _ *model.Inbound) error {
 	return r.gate.hold(ctx)
@@ -89,7 +91,9 @@ func gatedNodes(t *testing.T, gate *fanoutGate, n int) []int {
 func TestResetAllTrafficsReachesNodesConcurrently(t *testing.T) {
 	setupConflictDB(t)
 	gate := newFanoutGate()
-	gatedNodes(t, gate, 3)
+	for i, nodeID := range gatedNodes(t, gate, 3) {
+		nodeInbound(t, nodeID, 46300+i, nil)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

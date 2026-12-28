@@ -1,0 +1,225 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// recordNodeInboundDeleteTx notes that ib's node must drop its copy, in the transaction that deletes the
+// row and before the link goes: absence alone cannot tell a deletion from an inbound never imported.
+func recordNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound) error {
+	if ib.NodeID == nil || ib.Tag == "" {
+		return nil
+	}
+	var link model.NodeInboundLink
+	if err := tx.Where("inbound_id = ? AND node_id = ?", ib.Id, *ib.NodeID).Limit(1).Find(&link).Error; err != nil {
+		return err
+	}
+	listener := listenerOf(ib)
+	row := model.NodePendingInboundDelete{
+		NodeId: *ib.NodeID, RemoteId: link.RemoteId, Tag: ib.Tag,
+		Port: listener.port, Protocol: listener.protocol, Listen: listener.listen,
+		Settings: ib.Settings, StreamSettings: ib.StreamSettings,
+	}
+	if link.Tag != "" {
+		row.Tag = link.Tag
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "node_id"}, {Name: "remote_id"}, {Name: "tag"}},
+		DoUpdates: clause.AssignmentColumns([]string{"port", "protocol", "listen", "settings", "stream_settings", "settled_at"}),
+	}).Create(&row).Error
+}
+
+func loadNodeInboundDeletes(db *gorm.DB, nodeID int) ([]model.NodePendingInboundDelete, error) {
+	var rows []model.NodePendingInboundDelete
+	err := db.Where("node_id = ? AND settled_at = 0", nodeID).Order("id").Find(&rows).Error
+	return rows, err
+}
+
+// settleNodeInboundDeleteTx closes a deletion the node has taken or has nothing left for. A copy the node
+// had an id for stays on file: a backup of the node may bring it back.
+func settleNodeInboundDeleteTx(tx *gorm.DB, row model.NodePendingInboundDelete, remoteID int) error {
+	if remoteID == 0 {
+		return tx.Delete(&model.NodePendingInboundDelete{}, row.Id).Error
+	}
+	if err := tx.Where("node_id = ? AND remote_id = ? AND tag = ? AND id <> ?", row.NodeId, remoteID, row.Tag, row.Id).
+		Delete(&model.NodePendingInboundDelete{}).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.NodePendingInboundDelete{}).Where("id = ?", row.Id).Updates(map[string]any{
+		"remote_id": remoteID, "settled_at": time.Now().UnixMilli(), "settings": "", "stream_settings": "",
+	}).Error
+}
+
+// reopenNodeInboundDeletesTx asks again for every deletion the node had taken before it went back in time.
+func reopenNodeInboundDeletesTx(tx *gorm.DB, nodeID int) error {
+	return tx.Model(&model.NodePendingInboundDelete{}).Where("node_id = ? AND settled_at > 0", nodeID).
+		Update("settled_at", 0).Error
+}
+
+// isDeletedCopy reports that ref, an inbound of the node, is the one row deletes. The node's id says so
+// with the tag or the listener; without the id its config has to, which held reads.
+func (l nodeInboundLinks) isDeletedCopy(row *model.NodePendingInboundDelete, ref nodeInboundRef, held func() (*model.Inbound, error)) (bool, error) {
+	if _, inUse := l.byRemote[ref.id]; inUse || row.Tag == "" {
+		return false, nil
+	}
+	named := row.RemoteId > 0 && row.RemoteId == ref.id
+	alike := l.sameTag(ref.tag, row.Tag) || ref.nodeMoveListener == nodeMoveListener{row.Port, row.Protocol, row.Listen}
+	if named && alike {
+		return true, nil
+	}
+	if !named && !alike || row.Settings == "" {
+		return false, nil
+	}
+	copied, err := held()
+	if err != nil || copied == nil {
+		return false, err
+	}
+	return sharesInboundIdentity(&model.Inbound{
+		Protocol: row.Protocol, Settings: row.Settings, StreamSettings: row.StreamSettings,
+	}, copied), nil
+}
+
+// owedInboundDelete reports a snapshot entry this panel has already deleted, so it is not adopted again.
+func (l nodeInboundLinks) owedInboundDelete(rows []model.NodePendingInboundDelete, reported *model.Inbound) bool {
+	return slices.ContainsFunc(rows, func(row model.NodePendingInboundDelete) bool {
+		deleted, _ := l.isDeletedCopy(&row, refOfInbound(reported), func() (*model.Inbound, error) { return reported, nil })
+		return deleted
+	})
+}
+
+// deliverNodeInboundDeletes drops the deleted inbounds from the node before anything is pushed, so what
+// replaces one finds its tag and port free. It returns the ids the node still holds.
+func (s *InboundService) deliverNodeInboundDeletes(ctx context.Context, rt *runtime.Remote, view *nodeInboundView,
+	rows []model.NodePendingInboundDelete, recheck func() error,
+) (owed map[int]struct{}, failed error, stale error) {
+	settle := func(row model.NodePendingInboundDelete, remoteID int) error {
+		return runSerializedTxContextThen(ctx, func(tx *gorm.DB) error { return settleNodeInboundDeleteTx(tx, row, remoteID) }, nil)
+	}
+	owed = make(map[int]struct{})
+	var errs []error
+	for _, row := range rows {
+		if row.Tag == "" || view.fences.protects(row.Tag, row.Port, row.Protocol, row.Listen) {
+			continue
+		}
+		held, err := view.deletedCopy(ctx, &row)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("reconcile delete %q: %w", row.Tag, err))
+			continue
+		}
+		if err := recheck(); err != nil {
+			return owed, errors.Join(errs...), err
+		}
+		remoteID := row.RemoteId
+		if held != nil {
+			remoteID = held.Id
+			if err := rt.DelInbound(ctx, &model.Inbound{Tag: held.Tag}); err != nil {
+				errs = append(errs, fmt.Errorf("reconcile delete %q: %w", held.Tag, err))
+				owed[held.Id] = struct{}{}
+				continue
+			}
+			view.drop(held.Id)
+		}
+		if err := settle(row, remoteID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return owed, errors.Join(errs...), nil
+}
+
+// recordUnrecordedDeletes replaces the row an upgrade left on a node that was still owed config: every
+// inbound there that serves this panel's clients and belongs to none of its inbounds was deleted here.
+func (s *InboundService) recordUnrecordedDeletes(ctx context.Context, n *model.Node, view *nodeInboundView,
+	inbounds []*model.Inbound, rows []model.NodePendingInboundDelete,
+) ([]model.NodePendingInboundDelete, error) {
+	at := slices.IndexFunc(rows, func(row model.NodePendingInboundDelete) bool { return row.Tag == "" })
+	if at < 0 {
+		return rows, nil
+	}
+	taken := make(map[int]struct{}, len(inbounds))
+	for _, match := range view.match(ctx, inbounds) {
+		if match.err != nil {
+			return rows, nil
+		}
+		for _, held := range []*runtime.RemoteInboundOption{match.at, match.blocked} {
+			if held != nil {
+				taken[held.Id] = struct{}{}
+			}
+		}
+	}
+	db := database.GetDB().WithContext(ctx)
+	selected := nodeSelectedTagSet(n)
+	var found []model.NodePendingInboundDelete
+	for _, held := range view.remote {
+		if _, inUse := taken[held.Id]; inUse || view.fences.protectsRemote(held) {
+			continue
+		}
+		if _, managed := selected[held.Tag]; selected != nil && !managed {
+			continue
+		}
+		copied, err := view.content(ctx, held.Id)
+		if err != nil {
+			return rows, err
+		}
+		if copied == nil {
+			continue
+		}
+		served, err := servesPanelClient(db, copied)
+		if err != nil {
+			return rows, err
+		}
+		if served {
+			ref := refOfOption(held)
+			found = append(found, model.NodePendingInboundDelete{
+				NodeId: n.Id, RemoteId: held.Id, Tag: held.Tag, Port: ref.port, Protocol: ref.protocol, Listen: ref.listen,
+			})
+		}
+	}
+	if err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+		if err := tx.Delete(&model.NodePendingInboundDelete{}, rows[at].Id).Error; err != nil || len(found) == 0 {
+			return err
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(found, 50).Error
+	}, nil); err != nil {
+		return rows, err
+	}
+	return loadNodeInboundDeletes(db, n.Id)
+}
+
+// servesPanelClient reports that a client of the node's inbound holds the credential its panel record has.
+func servesPanelClient(db *gorm.DB, held *model.Inbound) (bool, error) {
+	clients, err := ParseInboundSettingsClients(held.Settings)
+	if err != nil {
+		return false, nil
+	}
+	credentials := make(map[string]string, len(clients))
+	emails := make([]string, 0, len(clients))
+	for _, c := range clients {
+		if credential := rosterCredential(held.Protocol, c); c.Email != "" && credential != "" {
+			credentials[c.Email] = credential
+			emails = append(emails, c.Email)
+		}
+	}
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var records []model.ClientRecord
+		if err := db.Where("email IN ?", batch).Find(&records).Error; err != nil {
+			return false, err
+		}
+		for i := range records {
+			if rosterCredential(held.Protocol, *records[i].ToClient()) == credentials[records[i].Email] {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}

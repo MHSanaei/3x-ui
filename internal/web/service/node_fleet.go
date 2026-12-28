@@ -139,17 +139,12 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 	master := byHost[""]
 	online := s.onlineEmailsByGuid()
 	uniqueOnline := make(map[string]struct{})
-	process := currentXrayProcess()
-	complete := process != nil && (&InboundService{}).HasFreshXrayOnlineSample()
-	var observations map[int]xray.NodeOnlineObservation
-	if process != nil {
-		observations = process.GetNodeOnlineObservations(time.Now())
-	}
+	process := onlineState()
+	complete := (&InboundService{}).HasFreshXrayOnlineSample()
+	observations := process.GetNodeOnlineObservations(time.Now())
 	if overview {
-		if process := currentXrayProcess(); process != nil {
-			for _, email := range process.GetLocalOnlineClientsAt(time.Now().UnixMilli(), onlineGracePeriodMs) {
-				uniqueOnline[email] = struct{}{}
-			}
+		for _, email := range process.GetLocalOnlineClientsAt(time.Now().UnixMilli(), onlineGracePeriodMs) {
+			uniqueOnline[email] = struct{}{}
 		}
 	}
 	master.OnlineCount = len(uniqueOnline)

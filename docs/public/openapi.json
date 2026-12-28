@@ -6128,6 +6128,9 @@
             "type": "boolean"
           },
           "enable": {
+            "description": "Enable left out means true for a new node and no change for a saved one.",
+            "example": true,
+            "nullable": true,
             "type": "boolean"
           },
           "id": {
@@ -6184,7 +6187,6 @@
           "address",
           "allowPrivateAddress",
           "basePath",
-          "enable",
           "id",
           "inboundSyncMode",
           "inboundTags",
@@ -6616,6 +6618,11 @@
               "$ref": "#/components/schemas/NodeClientTraffic"
             },
             "type": "array"
+          },
+          "configSequence": {
+            "example": 42,
+            "format": "int64",
+            "type": "integer"
           },
           "inboundTraffic": {
             "items": {
@@ -18830,6 +18837,40 @@
       }
     },
     "/panel/api/nodes/mtls/trustCA": {
+      "get": {
+        "tags": [
+          "Nodes"
+        ],
+        "summary": "The stored CA certificate bundle this panel trusts for incoming node-API client certificates. caCert is empty while none is trusted.",
+        "operationId": "get_panel_api_nodes_mtls_trustCA",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "caCert": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "Nodes"

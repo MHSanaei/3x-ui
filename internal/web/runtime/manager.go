@@ -209,7 +209,6 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 		a.OutboundTag == b.OutboundTag
 }
 
-// SameNodeEnrollment compares the configured peer binding across heartbeat observations.
 // SameNodeBinding reports whether b still represents the same node row and remote target.
 func SameNodeBinding(a, b *model.Node) bool {
 	if a == nil || b == nil || a.Enable != b.Enable || a.CreatedAt != b.CreatedAt {

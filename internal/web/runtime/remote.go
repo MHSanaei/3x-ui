@@ -200,11 +200,10 @@ type Remote struct {
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
 	nodeCaps []string
 
-	// Per-node client honoring the TLS verify mode, built once and reused; a
-	// node config change drops the cached Remote so the next one rebuilds it.
-	clientOnce sync.Once
-	client     *http.Client
-	clientErr  error
+	// Per-node client honoring the TLS verify mode, reused once built; a node
+	// config change drops the cached Remote so the next one rebuilds it.
+	clientMu sync.Mutex
+	client   *http.Client
 
 	egressResolver NodeEgressResolver
 }
@@ -423,10 +422,16 @@ func (r *Remote) httpClient() (*http.Client, error) {
 		}
 		return HTTPClientForNode(r.node, proxyURL)
 	}
-	r.clientOnce.Do(func() {
-		r.client, r.clientErr = HTTPClientForNode(r.node, "")
-	})
-	return r.client, r.clientErr
+	r.clientMu.Lock()
+	defer r.clientMu.Unlock()
+	if r.client == nil {
+		client, err := HTTPClientForNode(r.node, "")
+		if err != nil {
+			return nil, err
+		}
+		r.client = client
+	}
+	return r.client, nil
 }
 
 func (r *Remote) baseURL() (string, error) {
@@ -1732,11 +1737,6 @@ func (r *Remote) ResetClientTraffics(ctx context.Context, emails []string) error
 	return err
 }
 
-func (r *Remote) ResetAllTraffics(ctx context.Context) error {
-	_, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/resetAllTraffics", nil)
-	return err
-}
-
 func (r *Remote) ResetInboundTraffic(ctx context.Context, ib *model.Inbound) error {
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if err != nil {
@@ -1764,6 +1764,8 @@ type TrafficSnapshot struct {
 	ActiveInboundTree     map[string][]string
 	LegacyInboundActivity bool
 	LastOnlineMap         map[string]int64
+	// ConfigSequence counts the node's config changes; 0 from a build that does not send it.
+	ConfigSequence int64
 	// HostGroups carries the node's per-inbound host overrides (TLS/SNI/
 	// fingerprint), fetched only when the snapshot holds a not-yet-adopted tag.
 	HostGroups []*entity.HostGroup

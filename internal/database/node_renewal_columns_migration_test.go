@@ -25,6 +25,11 @@ func TestMigrateNodeRenewalColumns(t *testing.T) {
 	for _, stmt := range []string{
 		"ALTER TABLE node_client_traffics DROP COLUMN reset_count",
 		"ALTER TABLE node_pending_resets DROP COLUMN after_renewal",
+		"ALTER TABLE node_pending_resets DROP COLUMN on_schedule",
+		"ALTER TABLE node_pending_resets DROP COLUMN node_seen",
+		"ALTER TABLE node_pending_resets DROP COLUMN node_up",
+		"ALTER TABLE node_pending_resets DROP COLUMN node_down",
+		"ALTER TABLE node_pending_resets DROP COLUMN node_reset_count",
 		"INSERT INTO node_client_traffics (node_id, email, up, down) VALUES (7, '" + email + "', 30, 50)",
 		"INSERT INTO node_pending_resets (node_id, email, queued_at) VALUES (7, '" + email + "', 90)",
 	} {
@@ -37,7 +42,7 @@ func TestMigrateNodeRenewalColumns(t *testing.T) {
 	}
 	// A reset that was owed before the upgrade is owed whatever the node does.
 	var owed int64
-	if err := tx.Model(&model.NodePendingReset{}).Where("email = ? AND queued_at = 90 AND after_renewal = ?", email, false).Count(&owed).Error; err != nil || owed != 1 {
+	if err := tx.Model(&model.NodePendingReset{}).Where("email = ? AND queued_at = 90 AND after_renewal = ? AND on_schedule = ? AND node_seen = ?", email, false, false, false).Count(&owed).Error; err != nil || owed != 1 {
 		t.Fatalf("legacy resets that are still owed = %d, err %v; want 1", owed, err)
 	}
 	var baselines int64

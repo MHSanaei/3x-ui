@@ -91,6 +91,7 @@ type NodeTrafficSnapshotV1 struct {
 	OnlineTree        map[string][]string    `json:"onlineTree"`
 	ActiveInboundTree map[string][]string    `json:"activeInboundTree"`
 	LastOnlineMap     map[string]int64       `json:"lastOnlineMap"`
+	ConfigSequence    int64                  `json:"configSequence,omitempty" example:"42"`
 }
 
 const (
@@ -776,7 +777,7 @@ func (w *NodeTrafficSnapshotV1) expand(ctx context.Context, structure *NodeSnaps
 	if structure.Inbounds == nil || structure.Attachments == nil {
 		return nil, fmt.Errorf("incomplete traffic snapshot structure")
 	}
-	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap}
+	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ConfigSequence: w.ConfigSequence}
 	byID := make(map[int]*model.Inbound, len(structure.Inbounds))
 	seen := make(map[int]map[string]bool, len(structure.Inbounds))
 	for _, ib := range structure.Inbounds {

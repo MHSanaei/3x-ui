@@ -206,7 +206,7 @@ func TestTuicUserRoutingDoesNotDoubleCountTraffic(t *testing.T) {
 			server.UpdateUsers(nil)
 			var resetErr error
 			if reset == "telegram" {
-				resetErr = (&InboundService{}).ResetClientTrafficByEmail(clients[0].Email)
+				resetErr = (&InboundService{}).resetUnhostedClientTraffic(clients[0].Email)
 			} else {
 				_, resetErr = (&ClientService{}).ResetAllClientTraffics(&InboundService{}, ib.Id)
 			}

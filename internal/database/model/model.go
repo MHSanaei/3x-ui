@@ -203,6 +203,11 @@ type ApiToken struct {
 	ExpiresAt int64  `json:"expiresAt" gorm:"not null;default:0"`
 }
 
+// KnownToNode reports that the inbound's node has reported it or accepted a push of it.
+func (i *Inbound) KnownToNode() bool {
+	return i.OriginNodeGuid != "" || i.NodeDeliveredFp != ""
+}
+
 // PreservesClientTraffic reports whether a scheduled inbound reset keeps client usage.
 func (i Inbound) PreservesClientTraffic() bool {
 	return i.PreserveClientTraffic != nil && *i.PreserveClientTraffic
@@ -996,6 +1001,9 @@ type Node struct {
 	// InboundsAdoptedAt is the clean sync that imported the node's inbounds; a
 	// save that grows the selection zeroes it so reconcile waits before sweeping.
 	InboundsAdoptedAt int64 `json:"-" gorm:"column:inbounds_adopted_at;default:0"`
+
+	// ConfigSequence is the node's last seen config counter; see database.ConfigSequence.
+	ConfigSequence int64 `json:"-" gorm:"column:config_sequence;not null;default:0"`
 
 	DownNotified bool `json:"-" gorm:"column:down_notified;default:false"`
 

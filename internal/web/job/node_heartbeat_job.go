@@ -514,12 +514,13 @@ func nodeHealthEvent(eventType eventbus.EventType, n *model.Node, patch service.
 		Type:   eventType,
 		Source: source,
 		Data: &eventbus.NodeHealthData{
-			NodeId:    n.Id,
-			LatencyMs: patch.LatencyMs,
-			CpuPct:    patch.CpuPct,
-			MemPct:    patch.MemPct,
-			XrayState: patch.XrayState,
-			XrayError: patch.XrayError,
+			NodeId:     n.Id,
+			LatencyMs:  patch.LatencyMs,
+			CpuPct:     patch.CpuPct,
+			MemPct:     patch.MemPct,
+			XrayState:  patch.XrayState,
+			XrayError:  patch.XrayError,
+			ProbeError: patch.LastError,
 		},
 	}
 }

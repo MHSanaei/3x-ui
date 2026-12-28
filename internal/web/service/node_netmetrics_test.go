@@ -90,7 +90,7 @@ func availabilityNodeFixture(t *testing.T, body string) (*NodeService, *model.No
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &model.Node{Name: "sample", Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/", Enable: true, AllowPrivateAddress: true, TlsVerifyMode: "skip"}
+	n := &model.Node{Name: "sample", Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "t", Enable: true, AllowPrivateAddress: true, TlsVerifyMode: "skip"}
 	if err := database.GetDB().Create(n).Error; err != nil {
 		t.Fatal(err)
 	}

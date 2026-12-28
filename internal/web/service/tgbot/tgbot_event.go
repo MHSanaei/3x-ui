@@ -120,8 +120,8 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 
 	case eventbus.EventNodeDown:
 		msg := header + "🔴 " + t.I18nBot("tgbot.messages.eventNodeDown", "Name=="+e.Source)
-		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.XrayError != "" {
-			msg += "\n" + t.I18nBot("tgbot.messages.eventErrorDetail", "Error=="+data.XrayError)
+		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.DownReason() != "" {
+			msg += "\n" + t.I18nBot("tgbot.messages.eventErrorDetail", "Error=="+oneLine(data.DownReason()))
 		}
 		return msg
 

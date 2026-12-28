@@ -1656,7 +1656,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "apiToken": null,
     "basePath": "",
     "clearApiToken": false,
-    "enable": false,
+    "enable": true,
     "id": 0,
     "inboundSyncMode": "all",
     "inboundTags": [
@@ -1818,6 +1818,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "up": 1048576
       }
     ],
+    "configSequence": 42,
     "inboundTraffic": [
       {
         "down": 0,

@@ -2143,7 +2143,8 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		var stored model.Inbound
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "node_id", "tag").
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "node_id", "tag", "port", "protocol", "listen", "settings", "stream_settings").
 			Where("id = ?", id).Find(&stored).Error; err != nil {
 			return err
 		}
@@ -2152,6 +2153,11 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 		}
 		if loadErr == nil && stored.Id != 0 && (differentInboundHosts(ib.NodeID, stored.NodeID) || ib.Tag != stored.Tag) {
 			return inboundmove.ErrIdentityMismatch
+		}
+		if loadErr == nil && ib.NodeID != nil {
+			if err := recordNodeInboundDeleteTx(tx, &stored); err != nil {
+				return err
+			}
 		}
 		if err := s.deleteInboundRow(tx, id); err != nil {
 			return err
@@ -2205,6 +2211,9 @@ func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) error {
 		return err
 	}
 	if err := tx.Delete(model.Inbound{}, id).Error; err != nil {
+		return err
+	}
+	if err := database.ForgetNodeInboundTx(tx, id); err != nil {
 		return err
 	}
 	if _, err := database.DeleteHosts(tx, "inbound_id = ?", id); err != nil {
@@ -2491,13 +2500,18 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 				}
 				return false, nil
 			}
-			if err := rt.UpdateInbound(ctx, inbound, inbound); err != nil {
+			sent, err := s.buildInboundForNodePush(db.WithContext(ctx), inbound)
+			if err != nil {
+				logger.Warningf("SetInboundEnable: prepare inbound %d for node %d: %v", inbound.Id, nodeID, err)
+				return false, nil
+			}
+			if err := rt.UpdateInbound(ctx, sent, sent); err != nil {
 				if remote, ok := rt.(*runtime.Remote); ok {
 					remote.ForgetPushedInbound(inbound.Tag)
 				}
 				logger.Warning("SetInboundEnable: remote UpdateInbound on", rt.Name(), "failed:", err)
 			} else if rem, ok := rt.(*runtime.Remote); ok {
-				fp := runtime.InboundWireFingerprint(inbound, nodeID)
+				fp := runtime.InboundWireFingerprint(sent, nodeID)
 				if pErr := persistInboundDeliveredFingerprint(ctx, deliveredFingerprintGuard{
 					inboundID:  inbound.Id,
 					nodeID:     nodeID,
@@ -3071,6 +3085,11 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			nodeID := *oldInbound.NodeID
 			if err := (&NodeService{}).EnsureInboundTagAllowedTx(tx, nodeID, oldInbound.Tag); err != nil {
 				return err
+			}
+			if running.Tag != oldInbound.Tag {
+				if err := keepNodeInboundTagTx(tx, &running); err != nil {
+					return err
+				}
 			}
 		}
 

@@ -133,6 +133,17 @@ func readNodeMoveFences(db *gorm.DB, nodeID int) (nodeMoveFences, error) {
 	return fences, nil
 }
 
+// withHeld protects inbounds the node has not taken the same way as moving ones.
+func (f nodeMoveFences) withHeld(held map[int]struct{}) nodeMoveFences {
+	if len(held) == 0 {
+		return f
+	}
+	protected := maps.Clone(held)
+	maps.Copy(protected, f.inbounds)
+	f.inbounds = protected
+	return f
+}
+
 func (f nodeMoveFences) protectsRemote(ib runtime.RemoteInboundOption) bool {
 	return f.protects(ib.Tag, ib.Port, ib.Protocol, ib.Listen)
 }

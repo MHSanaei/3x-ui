@@ -54,6 +54,12 @@ func startAliasBaselineNode(t *testing.T, initial model.Inbound) (*httptest.Serv
 			"protocol": ib.Protocol,
 		}})
 	})
+	mux.HandleFunc("/panel/api/inbounds/list", func(w http.ResponseWriter, _ *http.Request) {
+		rec.mu.Lock()
+		ib := rec.inbound
+		rec.mu.Unlock()
+		writeOK(w, []*model.Inbound{&ib})
+	})
 	mux.HandleFunc("/panel/api/inbounds/add", func(w http.ResponseWriter, _ *http.Request) {
 		rec.mu.Lock()
 		rec.adds++
@@ -631,6 +637,9 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 	}
 
 	// 4. Active move fence blocks post-RPC baseline persistence.
+	if err := db.Model(&model.Inbound{}).Where("id = ?", ibN2.Id).Update("origin_node_guid", n2.Guid).Error; err != nil {
+		t.Fatal(err)
+	}
 	job, err := inboundmove.Reserve(t.Context(), db, inboundmove.Plan{
 		OperationID:       "11111111-1111-4111-8111-111111117762",
 		InboundID:         ibN2.Id,
@@ -670,6 +679,9 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 	}
 
 	// 6. Clean adoption rollback after savepoint write leaves no durable baseline.
+	if err := db.Model(&model.Node{}).Where("id = ?", n2.Id).Update("config_dirty", false).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Exec("UPDATE inbounds SET node_delivered_fp = '' WHERE id = ?", ibN2.Id).Error; err != nil {
 		t.Fatal(err)
 	}

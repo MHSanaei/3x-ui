@@ -895,3 +895,27 @@ func TestNodeTransportGivesUpOnAStalledTLSHandshake(t *testing.T) {
 		t.Fatal("the stalled handshake's connection is still open")
 	}
 }
+
+// The credential can be unreadable for one moment, such as a busy database. A Remote lives
+// until its node changes, so keeping that error kept the node offline until a restart.
+func TestRemoteBuildsItsClientAgainAfterAFailure(t *testing.T) {
+	cert := tls.Certificate{Certificate: [][]byte{{1}}}
+	failing := true
+	SetMasterClientCertProvider(func() (tls.Certificate, error) {
+		if failing {
+			return tls.Certificate{}, errors.New("database is locked")
+		}
+		return cert, nil
+	})
+	t.Cleanup(func() { SetMasterClientCertProvider(nil) })
+	remote := NewRemote(&model.Node{Id: 9107, Scheme: "https", Address: "node.example", Port: 2053, TlsVerifyMode: "mtls"}, nil)
+
+	if _, err := remote.httpClient(); err == nil {
+		t.Fatal("a client was built without the credential")
+	}
+	failing = false
+	client, err := remote.httpClient()
+	if err != nil || client == nil {
+		t.Fatalf("client = %v, error = %v after the credential came back", client, err)
+	}
+}

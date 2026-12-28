@@ -85,7 +85,7 @@ func TestNodeControllerProbeReportsHeartbeatPersistenceFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse remote port: %v", err)
 	}
-	node := &model.Node{Scheme: "http", Address: host, Port: port, BasePath: "/", Enable: true, AllowPrivateAddress: true}
+	node := &model.Node{Scheme: "http", Address: host, Port: port, BasePath: "/", ApiToken: "t", Enable: true, AllowPrivateAddress: true}
 	if err := database.GetDB().Create(node).Error; err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestNodeControllerProbeRejectsStaleOrDeletedBindingAndAllowsDisabled(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		node := &model.Node{Name: "disabled-probe", Scheme: "http", Address: host, Port: port, BasePath: "/", Enable: false, AllowPrivateAddress: true}
+		node := &model.Node{Name: "disabled-probe", ApiToken: "t", Scheme: "http", Address: host, Port: port, BasePath: "/", Enable: false, AllowPrivateAddress: true}
 		if err := database.GetDB().Create(node).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -234,7 +234,7 @@ func TestNodeControllerProbeRejectsStaleOrDeletedBindingAndAllowsDisabled(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			node := &model.Node{Name: tc.name, Scheme: "http", Address: host, Port: port, BasePath: "/", Enable: true, AllowPrivateAddress: true}
+			node := &model.Node{Name: tc.name, Scheme: "http", Address: host, Port: port, BasePath: "/", ApiToken: "t", Enable: true, AllowPrivateAddress: true}
 			if err := database.GetDB().Create(node).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -262,11 +262,12 @@ func TestNodeControllerAddAcceptsTokenButReturnsView(t *testing.T) {
 	engine := newNodeCredentialTestEngine(t)
 
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/panel/api/server/status" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
 		if got := r.Header.Get("Authorization"); got != "Bearer input-secret-token" {
-			t.Fatalf("Authorization = %q", got)
+			t.Errorf("Authorization = %q", got)
+		}
+		if r.URL.Path != "/panel/api/server/status" {
+			http.NotFound(w, r)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"success":true,"obj":{"cpu":1,"mem":{"current":1,"total":2},"xray":{"version":"1","state":"running"},"panelVersion":"v3.4.1","panelGuid":"guid","uptime":7,"netIO":{"up":3,"down":4}}}`))

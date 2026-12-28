@@ -58,7 +58,7 @@ func TestTuicQuotaResetDoesNotChangeRelayAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			if reset == "telegram" {
-				err = svc.ResetClientTrafficByEmail(client.Email)
+				err = svc.resetUnhostedClientTraffic(client.Email)
 			} else {
 				_, err = (&ClientService{}).ResetAllClientTraffics(svc, ib.Id)
 			}

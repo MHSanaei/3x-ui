@@ -26,6 +26,8 @@ func TestReconcileNodeKeepsStagedMoveDestination(t *testing.T) {
 	db := initNodeSnapshotDB(t, t.TempDir()+"/move-reconcile.db")
 	ts, deleted := fakeNodePanel(t, map[string]int{"move-target": 101, "orphan": 102})
 	node := reconcileTestNode(t, ts, "destination", "all", nil)
+	owePanelDelete(t, node.Id, 101, "move-target")
+	owePanelDelete(t, node.Id, 102, "orphan")
 	seedInboundConflictNode(t, "move-target", "", 4443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, nil)
 	var inbound model.Inbound
 	if err := db.Where("tag = ?", "move-target").First(&inbound).Error; err != nil {
@@ -299,7 +301,7 @@ func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed boo
 	t.Cleanup(peer.Close)
 	node := reconcileTestNode(t, peer, "destination", "all", nil)
 	moving := model.Inbound{Tag: movingTag, Port: 4443, Protocol: model.VLESS, NodeID: &node.Id, Remark: "moving desired"}
-	sibling := model.Inbound{Tag: siblingTag, Port: 4444, Protocol: model.VLESS, NodeID: &node.Id, Remark: "sibling desired", Settings: `{"clients":[]}`}
+	sibling := model.Inbound{Tag: siblingTag, Port: 4444, Protocol: model.VLESS, NodeID: &node.Id, OriginNodeGuid: "reported-by-node", Remark: "sibling desired", Settings: `{"clients":[]}`}
 	client := model.ClientRecord{Email: email, UUID: uuid.NewString()}
 	destination := model.Node{Name: "other-node", Address: "192.0.2.2", Port: 2053, Enable: true}
 	receiver := model.Inbound{UserId: 42, Tag: "receiver-participant", Port: 4445, Protocol: model.VLESS, Settings: `{"clients":[]}`}

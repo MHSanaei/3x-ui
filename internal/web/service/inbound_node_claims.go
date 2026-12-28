@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -31,6 +32,9 @@ type nodeClientClaims struct {
 	// usageOnly records live only outside this node but share the email: the node's usage
 	// still adds to them (cross-panel totals), its lifecycle and record values do not.
 	usageOnly map[string]struct{}
+	// rejoined are the shared records a first import attached: the node's lifecycle for them is
+	// older than the master's, which has to be pushed back.
+	rejoined map[string]struct{}
 }
 
 // nodeKeptSharedKeys stay as the node reported them: per-link values, and the lifecycle
@@ -82,12 +86,15 @@ func readNodeClaimInputsCached(snap *runtime.TrafficSnapshot, cache *nodeSetting
 	return inputs
 }
 
-func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs) (*nodeClientClaims, error) {
+// loadNodeClientClaims decides what the snapshot may do. knownHere names, on a node's first import only,
+// the clients it reports with the credential the master holds; nil refuses every client hosted elsewhere.
+func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs, knownHere func(*model.ClientRecord) bool) (*nodeClientClaims, error) {
 	claims := &nodeClientClaims{
 		refused:     inputs.refused,
 		shared:      map[string]*model.ClientRecord{},
 		storedSubID: map[string]string{},
 		usageOnly:   map[string]struct{}{},
+		rejoined:    map[string]struct{}{},
 	}
 	if len(inputs.subIDByEmail) == 0 {
 		logRefusedClaims(nodeID, claims.refused)
@@ -167,11 +174,14 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs) (*nod
 		switch {
 		case scope.elsewhere && scope.here:
 			claims.shared[email] = rec
+		case scope.elsewhere && knownHere != nil && knownHere(rec):
+			claims.shared[email] = rec
+			claims.rejoined[email] = struct{}{}
 		case scope.elsewhere:
 			claims.refused[email] = "it is attached only to inbounds this node does not host"
 			claims.usageOnly[email] = struct{}{}
 		// A mark from before sync_orphaned_by existed names no node, so any node may take it back.
-		case !scope.here && (rec.SyncOrphanedAt == 0 || (rec.SyncOrphanedBy != 0 && rec.SyncOrphanedBy != nodeID)):
+		case !scope.here && rec.SyncOrphanedBy != nodeID && (rec.SyncOrphanedAt == 0 || rec.SyncOrphanedBy != 0):
 			claims.refused[email] = "it is detached from every inbound on the master"
 		case subID != rec.SubID && subID != "" && subIDTaken(email, subID):
 			claims.storedSubID[email] = rec.SubID
@@ -179,6 +189,33 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs) (*nod
 	}
 	logRefusedClaims(nodeID, claims.refused)
 	return claims, nil
+}
+
+// reportedWithStoredCredential matches a record against the snapshot: every inbound listing the email
+// must carry the credential the record holds for that protocol.
+func reportedWithStoredCredential(snap *runtime.TrafficSnapshot, cache *nodeSettingsCache) func(*model.ClientRecord) bool {
+	reported := make(map[string]map[model.Protocol][]string)
+	for _, ib := range snap.Inbounds {
+		if ib == nil {
+			continue
+		}
+		for _, c := range cache.entryClients(ib.Settings) {
+			if reported[c.Email] == nil {
+				reported[c.Email] = make(map[model.Protocol][]string)
+			}
+			reported[c.Email][ib.Protocol] = append(reported[c.Email][ib.Protocol], rosterCredential(ib.Protocol, c))
+		}
+	}
+	return func(rec *model.ClientRecord) bool {
+		stored := *rec.ToClient()
+		for protocol, credentials := range reported[rec.Email] {
+			want := rosterCredential(protocol, stored)
+			if want == "" || slices.ContainsFunc(credentials, func(got string) bool { return got != want }) {
+				return false
+			}
+		}
+		return len(reported[rec.Email]) > 0
+	}
 }
 
 func logRefusedClaims(nodeID int, refused map[string]string) {
@@ -410,7 +447,7 @@ func logOversizeNodeInbounds(nodeID int, tags map[string]string) {
 	logged, _ := prev.(map[string]string)
 	for tag, reason := range tags {
 		if _, seen := logged[tag]; !seen {
-			logger.Warningf("setRemoteTraffic: node %d reported inbound %.64q, not taking it in: %s", nodeID, tag, reason)
+			logger.Warningf("setRemoteTraffic: node %d reported inbound %.64q, not taking its config in: %s", nodeID, tag, reason)
 		}
 	}
 	reportedOversizeInbounds.Store(nodeID, tags)

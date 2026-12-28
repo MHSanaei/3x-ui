@@ -129,7 +129,7 @@ func TestPeriodicResetReachesInboundNodesConcurrently(t *testing.T) {
 	for i := range 3 {
 		nodeID := resetNode(t, gate, fmt.Sprintf("inbound-node-%d", i), "reset-inbound-"+strconv.Itoa(i))
 		ib := model.Inbound{
-			UserId: 1, Enable: true, Port: 47100 + i, Protocol: model.VLESS, NodeID: &nodeID,
+			UserId: 1, Enable: true, Port: 47100 + i, Protocol: model.VLESS, NodeID: &nodeID, OriginNodeGuid: "reported",
 			Tag: "reset-inbound-" + strconv.Itoa(i), TrafficReset: "daily", Settings: `{"clients":[]}`,
 		}
 		if err := database.GetDB().Create(&ib).Error; err != nil {

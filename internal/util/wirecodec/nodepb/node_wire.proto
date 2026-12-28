@@ -190,6 +190,8 @@ message NodeTrafficSnapshotV1 {
   optional StringListMap online_tree = 10;
   optional StringListMap active_inbound_tree = 11;
   optional LastOnlineMap last_online_map = 12;
+  // Grows with every config change of the node; a drop means its database was restored.
+  int64 config_sequence = 13;
 }
 
 // Master -> Node inbound requests.

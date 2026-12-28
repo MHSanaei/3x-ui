@@ -384,6 +384,7 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 		OnlineTree:        StringListMapToProto(s.OnlineTree),
 		ActiveInboundTree: StringListMapToProto(s.ActiveInboundTree),
 		LastOnlineMap:     LastOnlineMapToProto(s.LastOnlineMap),
+		ConfigSequence:    s.ConfigSequence,
 	}
 	if s.Structure != nil {
 		st := &nodepb.NodeSnapshotStructure{}
@@ -472,6 +473,7 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 	out.OnlineTree = StringListMapFromProto(pb.OnlineTree)
 	out.ActiveInboundTree = StringListMapFromProto(pb.ActiveInboundTree)
 	out.LastOnlineMap = LastOnlineMapFromProto(pb.LastOnlineMap)
+	out.ConfigSequence = pb.ConfigSequence
 	if pb.Structure != nil {
 		st := &NodeSnapshotStructure{}
 		if pb.Structure.InboundsPresent || len(pb.Structure.Inbounds) > 0 {

@@ -11,4 +11,12 @@ type NodePendingReset struct {
 	// AfterRenewal marks a reset owed only if the node did not renew the client by itself: the merge
 	// settles that on the node's next snapshot, and nothing is sent before.
 	AfterRenewal bool `json:"afterRenewal" gorm:"not null;default:false"`
+	// OnSchedule marks a reset the node makes by itself too: once its first moments are over, the merge
+	// settles that as well, or a late delivery would wipe what was used since.
+	OnSchedule bool `json:"onSchedule" gorm:"not null;default:false"`
+	// What the node had counted when the reset was queued, as the reset drops the baseline that held it.
+	NodeSeen       bool  `json:"nodeSeen" gorm:"not null;default:false"`
+	NodeUp         int64 `json:"nodeUp" gorm:"not null;default:0"`
+	NodeDown       int64 `json:"nodeDown" gorm:"not null;default:0"`
+	NodeResetCount int   `json:"nodeResetCount" gorm:"not null;default:0"`
 }

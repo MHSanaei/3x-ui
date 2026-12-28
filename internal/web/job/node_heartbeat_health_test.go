@@ -88,7 +88,7 @@ func TestHeartbeatPrunesDisabledHealthWithoutWebSockets(t *testing.T) {
 		{"update endpoint between ticks", false, func(n model.Node, enable bool) error {
 			return svc.UpdateFromRequest(n.Id, &service.NodeMutationRequest{
 				Name: n.Name, Scheme: n.Scheme, Address: n.Address, Port: n.Port, BasePath: n.BasePath,
-				Enable: enable, AllowPrivateAddress: n.AllowPrivateAddress, TlsVerifyMode: n.TlsVerifyMode,
+				Enable: new(enable), AllowPrivateAddress: n.AllowPrivateAddress, TlsVerifyMode: n.TlsVerifyMode,
 			})
 		}},
 		{"service update between ticks", false, func(n model.Node, enable bool) error {

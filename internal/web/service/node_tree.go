@@ -7,6 +7,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -55,6 +56,21 @@ var (
 	nodeDescendantsCache = map[int][]model.NodeSummary{}
 )
 
+// warnedMutualNode holds the nodes already warned about, so a standing pair is logged once.
+var warnedMutualNode sync.Map
+
+// warnOnMutualNode logs a pair saved before such an entry was refused: it keeps running, but a client on
+// both panels has each one's usage added to the other's.
+func warnOnMutualNode(n *model.Node, below []model.NodeSummary) {
+	if !managesThisPanel(n.Guid, below) {
+		warnedMutualNode.Delete(n.Id)
+		return
+	}
+	if _, warned := warnedMutualNode.LoadOrStore(n.Id, struct{}{}); !warned {
+		logger.Warningf("node %d (%s) also has this panel as a node: a client on both panels is counted again and again; remove one of the two entries", n.Id, n.Name)
+	}
+}
+
 // RefreshDescendants pulls a direct node's published sub-node summaries and
 // caches them keyed by node id. Best-effort: a fetch error keeps the last good
 // set (the node may be briefly unreachable). Called from the heartbeat job.
@@ -81,6 +97,7 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 			sample.SampledAt = now - min(max(0, *sample.SampleAgeMillis), nodeTelemetryFreshness.Milliseconds())
 		}
 	}
+	warnOnMutualNode(n, summaries)
 	nodeDescendantsMu.Lock()
 	defer nodeDescendantsMu.Unlock()
 	if ctx.Err() != nil || generation != database.ConnectionGeneration() {

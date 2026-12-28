@@ -1534,7 +1534,7 @@ export const NodeMutationRequestSchema = z.object({
   apiToken: z.string().nullable().optional(),
   basePath: z.string(),
   clearApiToken: z.boolean().optional(),
-  enable: z.boolean(),
+  enable: z.boolean().nullable().optional(),
   id: z.number().int(),
   inboundSyncMode: z.enum(['all', 'selected']),
   inboundTags: z.array(z.string()),
@@ -1651,6 +1651,7 @@ export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 export const NodeTrafficSnapshotV1Schema = z.object({
   activeInboundTree: z.record(z.string(), z.array(z.string())),
   clients: z.array(z.lazy(() => NodeClientTrafficSchema)),
+  configSequence: z.number().int().optional(),
   inboundTraffic: z.array(z.lazy(() => NodeInboundTrafficSchema)),
   lastOnlineMap: z.record(z.string(), z.number().int()),
   onlineEmails: z.array(z.string()),

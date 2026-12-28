@@ -353,6 +353,36 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c0,c1,c2", got)
 					}
 				}},
+				{"RenameInbound moves the node's inbound in place", []string{"RenameInbound", "FetchInbounds", "InboundID"}, func() error {
+					row, ok := nodeRow(t, contractTag)
+					if !ok {
+						return fmt.Errorf("inbound %q is missing", contractTag)
+					}
+					held := runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag}
+					renamed := masterInbound("updated", false, "c0", "c1", "c2")
+					renamed.Tag, renamed.Port = contractTag+"-moved", renamed.Port+1
+					if pushed, err := master.RenameInbound(ctx, renamed, held); err != nil || !pushed {
+						return fmt.Errorf("rename pushed=%t: %w", pushed, err)
+					}
+					if id, _ := master.InboundID(renamed.Tag); id != row.Id {
+						return fmt.Errorf("the renamed inbound has id %d, want %d", id, row.Id)
+					}
+					list, err := master.FetchInbounds(ctx)
+					if err != nil {
+						return err
+					}
+					moved := list[row.Id]
+					if moved == nil || moved.Tag != renamed.Tag || moved.Port != renamed.Port || !strings.Contains(moved.Settings, "c2") {
+						return fmt.Errorf("node inbound %d after the rename = %+v", row.Id, moved)
+					}
+					back := runtime.RemoteInboundOption{Id: row.Id, Tag: renamed.Tag}
+					_, err = master.RenameInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), back)
+					return err
+				}, func(t *testing.T) {
+					if _, stale := nodeRow(t, contractTag+"-moved"); stale {
+						t.Fatal("the node kept a second inbound under the old tag")
+					}
+				}},
 				{"SetInboundSubSortIndex reaches the node", []string{"SetInboundSubSortIndex"}, func() error {
 					return master.SetInboundSubSortIndex(ctx, masterInbound("updated", false), 7)
 				}, func(t *testing.T) {
@@ -453,14 +483,6 @@ func TestMasterNodeContract(t *testing.T) {
 				{"ResetInboundTraffic zeroes the inbound", []string{"ResetInboundTraffic"}, func() error {
 					seedNodeTraffic(t)
 					return master.ResetInboundTraffic(ctx, masterInbound("updated", false))
-				}, func(t *testing.T) {
-					if ib, _ := nodeRow(t, contractTag); ib.Up+ib.Down != 0 {
-						t.Fatalf("node inbound usage = %d, want 0", ib.Up+ib.Down)
-					}
-				}},
-				{"ResetAllTraffics zeroes every inbound's counters", []string{"ResetAllTraffics"}, func() error {
-					seedNodeTraffic(t)
-					return master.ResetAllTraffics(ctx)
 				}, func(t *testing.T) {
 					if ib, _ := nodeRow(t, contractTag); ib.Up+ib.Down != 0 {
 						t.Fatalf("node inbound usage = %d, want 0", ib.Up+ib.Down)

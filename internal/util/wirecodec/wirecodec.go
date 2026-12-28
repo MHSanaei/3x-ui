@@ -68,6 +68,9 @@ const (
 	CapScopedInboundRemark           = "scoped-inbound-remark-v1"
 	// CapMasterRouting: the node takes a master's routing rules at xray/masterRouting.
 	CapMasterRouting = "master-routing-v1"
+	// InstanceHeader names the panel process that answered. A cloned server repeats its original's
+	// GUID, so only this tells a second address of one panel from a clone.
+	InstanceHeader = "X-Panel-Instance"
 	// NodeCaps is the full CapsHeader value this build advertises.
 	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapTrafficSnapshotStructureParts + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapMasterRouting + "," + CapProtobuf
 

@@ -126,8 +126,8 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 		subject = host + " " + i18n("tgbot.messages.eventNodeDown", "Name=="+e.Source)
 		content := kv(i18n("email.labelStatus"), `<span style="color:red">`+i18n("email.statusDown")+`</span>`)
 		content += kv(i18n("email.labelNode"), e.Source)
-		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.XrayError != "" {
-			content += kv(i18n("email.labelError"), data.XrayError)
+		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.DownReason() != "" {
+			content += kv(i18n("email.labelError"), html.EscapeString(data.DownReason()))
 		}
 		body = wrap(i18n("tgbot.messages.eventNodeDown", "Name=="+e.Source), content)
 

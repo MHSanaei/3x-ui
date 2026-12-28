@@ -459,11 +459,9 @@ func (t *Tgbot) clientInfoMsg(
 
 	status := t.I18nBot("tgbot.offline")
 	isOnline := false
-	if process := service.XrayProcess(); process != nil && process.IsRunning() {
-		if slices.Contains(process.GetOnlineClients(), traffic.Email) {
-			status = t.I18nBot("tgbot.online")
-			isOnline = true
-		}
+	if slices.Contains(t.inboundService.GetOnlineClients(), traffic.Email) {
+		status = t.I18nBot("tgbot.online")
+		isOnline = true
 	}
 
 	output := ""

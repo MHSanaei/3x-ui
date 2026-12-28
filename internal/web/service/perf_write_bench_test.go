@@ -50,7 +50,6 @@ func (noopBenchRuntime) ResetClientTraffic(context.Context, *model.Inbound, stri
 	return nil
 }
 func (noopBenchRuntime) ResetInboundTraffic(context.Context, *model.Inbound) error { return nil }
-func (noopBenchRuntime) ResetAllTraffics(context.Context) error                    { return nil }
 
 func seedWriteScaleDB(b *testing.B, numInbounds, clientsPerInbound int) []int {
 	b.Helper()

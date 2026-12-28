@@ -1,0 +1,269 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+)
+
+// inboundNode is a node that stores inbounds and refuses a taken port or tag, as a real panel does.
+type inboundNode struct {
+	mu     sync.Mutex
+	rows   map[int]*model.Inbound
+	nextID int
+	log    []string
+}
+
+func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httptest.Server) {
+	t.Helper()
+	n := &inboundNode{rows: map[int]*model.Inbound{}, nextID: 1}
+	for i := range rows {
+		row := rows[i]
+		row.Id = n.nextID
+		n.rows[row.Id] = &row
+		n.nextID++
+	}
+	reply := func(w http.ResponseWriter, obj any, err error) {
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": err == nil, "msg": msg, "obj": obj})
+	}
+	store := func(r *http.Request, id int) (*model.Inbound, error) {
+		if err := r.ParseForm(); err != nil {
+			return nil, err
+		}
+		port, _ := strconv.Atoi(r.Form.Get("port"))
+		next := &model.Inbound{
+			Id: id, Tag: r.Form.Get("tag"), Port: port, Protocol: model.Protocol(r.Form.Get("protocol")), Listen: r.Form.Get("listen"),
+			Remark: r.Form.Get("remark"), Settings: r.Form.Get("settings"), StreamSettings: r.Form.Get("streamSettings"), Enable: true,
+		}
+		for _, other := range n.rows {
+			if other.Id != id && (other.Port == next.Port || other.Tag == next.Tag) {
+				return nil, fmt.Errorf("port %d or tag %s is taken by %d", next.Port, next.Tag, other.Id)
+			}
+		}
+		if old := n.rows[id]; old != nil {
+			next.Up, next.Down = old.Up, old.Down
+		}
+		n.rows[id] = next
+		return next, nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		path := strings.TrimPrefix(r.URL.Path, "/panel/api/inbounds/")
+		verb, rawID, _ := strings.Cut(path, "/")
+		id, _ := strconv.Atoi(rawID)
+		if verb != "catalog" && verb != "get" {
+			n.log = append(n.log, path)
+		}
+		switch verb {
+		case "catalog", "list":
+			list := make([]*model.Inbound, 0, len(n.rows))
+			for _, row := range n.rows {
+				list = append(list, row)
+			}
+			slices.SortFunc(list, func(a, b *model.Inbound) int { return a.Id - b.Id })
+			reply(w, list, nil)
+		case "get":
+			reply(w, n.rows[id], nil)
+		case "add":
+			row, err := store(r, n.nextID)
+			if err == nil {
+				n.nextID++
+			}
+			reply(w, row, err)
+		case "update":
+			row, err := store(r, id)
+			reply(w, row, err)
+		case "del":
+			delete(n.rows, id)
+			reply(w, id, nil)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return n, srv
+}
+
+// state renders "id:tag:port:remark:up" per inbound, in id order.
+func (n *inboundNode) state() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	ids := make([]int, 0, len(n.rows))
+	for id := range n.rows {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		row := n.rows[id]
+		out = append(out, fmt.Sprintf("%d:%s:%d:%s:%d", id, row.Tag, row.Port, row.Remark, row.Up))
+	}
+	return strings.Join(out, " ")
+}
+
+const (
+	oursUUID    = "11111111-1111-4111-8111-111111111111"
+	privateUUID = "99999999-9999-4999-8999-999999999999"
+)
+
+func identityInbound(tag string, port int, remark, uuid string, up int64) model.Inbound {
+	return model.Inbound{
+		Tag: tag, Port: port, Remark: remark, Protocol: model.VLESS, Enable: true, Up: up, StreamSettings: `{"network":"tcp"}`,
+		Settings: `{"clients":[{"email":"` + remark + `","id":"` + uuid + `","enable":true,"subId":"s-` + remark + `"}],"decryption":"none"}`,
+	}
+}
+
+func TestReconcileNodeKeepsInboundIdentity(t *testing.T) {
+	type edit struct {
+		remark string
+		port   int
+	}
+	for _, tc := range []struct {
+		name string
+		// node and panel list the inbounds by remark; an owned panel row was reported by the node before.
+		node      []model.Inbound
+		panel     []model.Inbound
+		owned     bool
+		edits     []edit
+		wantNode  string
+		wantError string
+	}{
+		{
+			name:  "an edited port moves the same inbound and keeps its counters",
+			node:  []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 700)},
+			panel: []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 700)},
+			owned: true, edits: []edit{{"a", 8443}},
+			wantNode: "1:in-8443-tcp:8443:a:700",
+		},
+		{
+			name:      "a new inbound does not take over the node's own one on the same port",
+			node:      []model.Inbound{identityInbound("in-443-tcp", 443, "private", privateUUID, 5)},
+			panel:     []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 0)},
+			wantNode:  "1:in-443-tcp:443:private:5",
+			wantError: `holds "in-443-tcp"`,
+		},
+		{
+			name: "a port edit onto the node's own inbound changes neither",
+			node: []model.Inbound{
+				identityInbound("in-443-tcp", 443, "a", oursUUID, 700),
+				identityInbound("in-444-tcp", 444, "private", privateUUID, 5),
+			},
+			panel: []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 700)},
+			owned: true, edits: []edit{{"a", 444}},
+			wantNode:  "1:in-443-tcp:443:a:700 2:in-444-tcp:444:private:5",
+			wantError: `holds "in-444-tcp"`,
+		},
+		{
+			name:     "an add whose answer was lost is recognised by its clients",
+			node:     []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 3)},
+			panel:    []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 0)},
+			wantNode: "1:in-443-tcp:443:a:3",
+		},
+		{
+			name:     "ours under a tag the node chose is taken over in place",
+			node:     []model.Inbound{identityInbound("custom", 443, "a", oursUUID, 3)},
+			panel:    []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 0)},
+			wantNode: "1:in-443-tcp:443:a:3",
+		},
+		{
+			name:      "the node's own inbound under another tag is left alone too",
+			node:      []model.Inbound{identityInbound("custom", 443, "private", privateUUID, 3)},
+			panel:     []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 0)},
+			wantNode:  "1:custom:443:private:3",
+			wantError: `holds "custom"`,
+		},
+		{
+			name: "one inbound takes the port another one leaves",
+			node: []model.Inbound{
+				identityInbound("in-443-tcp", 443, "a", oursUUID, 1),
+				identityInbound("in-444-tcp", 444, "b", oursUUID, 2),
+			},
+			panel: []model.Inbound{
+				identityInbound("in-443-tcp", 443, "a", oursUUID, 1),
+				identityInbound("in-444-tcp", 444, "b", oursUUID, 2),
+			},
+			owned: true, edits: []edit{{"b", 555}, {"a", 444}},
+			wantNode: "1:in-444-tcp:444:a:1 2:in-555-tcp:555:b:2",
+		},
+		{
+			name: "two inbounds that swapped ports are written by tag",
+			node: []model.Inbound{
+				identityInbound("in-443-tcp", 443, "a", oursUUID, 1),
+				identityInbound("in-444-tcp", 444, "b", oursUUID, 2),
+			},
+			panel: []model.Inbound{
+				identityInbound("in-443-tcp", 443, "a", oursUUID, 1),
+				identityInbound("in-444-tcp", 444, "b", oursUUID, 2),
+			},
+			owned: true, edits: []edit{{"b", 555}, {"a", 444}, {"b", 443}},
+			wantNode: "1:in-443-tcp:443:b:1 2:in-444-tcp:444:a:2",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			db := database.GetDB()
+			remote, ts := startInboundNode(t, tc.node...)
+			node := reconcileTestNode(t, ts, "identity", "all", nil)
+			node.Guid = "identity-guid"
+			if err := db.Model(node).Update("guid", node.Guid).Error; err != nil {
+				t.Fatal(err)
+			}
+			svc := InboundService{}
+			for _, row := range tc.panel {
+				row.NodeID, row.UserId, row.Tag = &node.Id, 1, fmt.Sprintf("n%d-%s", node.Id, row.Tag)
+				if tc.owned {
+					row.OriginNodeGuid = node.Guid
+				}
+				if err := db.Create(&row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, e := range tc.edits {
+				var row model.Inbound
+				if err := db.Where("remark = ?", e.remark).Take(&row).Error; err != nil {
+					t.Fatal(err)
+				}
+				row.Port = e.port
+				if _, _, err := svc.UpdateInbound(&row); err != nil {
+					t.Fatalf("edit %s: %v", e.remark, err)
+				}
+			}
+
+			rt := runtime.NewRemote(node, nil)
+			err := svc.ReconcileNode(context.Background(), rt, node)
+			switch {
+			case tc.wantError == "" && err != nil:
+				t.Fatalf("ReconcileNode: %v (node calls %v)", err, remote.log)
+			case tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)):
+				t.Fatalf("ReconcileNode error = %v, want one naming %q", err, tc.wantError)
+			}
+			if got := remote.state(); got != tc.wantNode {
+				t.Fatalf("node holds %q\nwant %q\ncalls %v", got, tc.wantNode, remote.log)
+			}
+			if tc.wantError != "" {
+				return
+			}
+			var owed int64
+			if err := db.Table("inbounds").Joins("LEFT JOIN node_inbound_links AS link ON link.inbound_id = inbounds.id").
+				Where("link.tag IS NULL OR link.tag <> inbounds.tag OR link.remote_id = 0").Count(&owed).Error; err != nil || owed != 0 {
+				t.Fatalf("%d inbounds are not tied to their copy after a clean pass (%v)", owed, err)
+			}
+		})
+	}
+}

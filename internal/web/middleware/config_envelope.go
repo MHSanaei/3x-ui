@@ -13,6 +13,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 )
 
 // maxDecodedConfigBytes caps a decompressed request body (defense in depth on
@@ -38,6 +39,7 @@ func ConfigEnvelopeMiddlewareWithLimit(maxBytes int) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header(wirecodec.CapsHeader, wirecodec.NodeCaps)
 		c.Header(wirecodec.ConfigLimitHeader, limitHeader)
+		c.Header(wirecodec.InstanceHeader, global.PanelInstance)
 
 		enc := c.GetHeader("Content-Encoding")
 		sum := c.GetHeader(wirecodec.HashHeader)

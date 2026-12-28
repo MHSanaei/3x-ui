@@ -6,8 +6,12 @@ import (
 	"sync"
 	_ "unsafe"
 
+	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 )
+
+// PanelInstance identifies this process: a cloned server shares its panelGuid, never this.
+var PanelInstance = uuid.NewString()
 
 var (
 	serverMu  sync.RWMutex

@@ -23,6 +23,16 @@ type deliveredFingerprintGuard struct {
 	remote *runtime.Remote
 	// rosterMark is the highest removal row the delivered push carried.
 	rosterMark int64
+	// link is the node's copy to record with the baseline, when it differs from the one in links.
+	links nodeInboundLinks
+	link  *model.NodeInboundLink
+}
+
+func (g deliveredFingerprintGuard) saveLinkTx(tx *gorm.DB) error {
+	if g.link == nil {
+		return nil
+	}
+	return saveNodeInboundLinks(tx, g.nodeID, g.links, []model.NodeInboundLink{*g.link})
 }
 
 // checkNodeDeliveryPeer verifies the selected Remote without replacing it.
@@ -104,7 +114,30 @@ func persistInboundDeliveredFingerprint(ctx context.Context, guard deliveredFing
 		if err := database.AckRosterRemovalsTx(tx, guard.inboundID, guard.rosterMark); err != nil {
 			return err
 		}
-		return setInboundDeliveredFingerprintTx(tx, guard.inboundID, guard.nodeID, fp)
+		if err := setInboundDeliveredFingerprintTx(tx, guard.inboundID, guard.nodeID, fp); err != nil {
+			return err
+		}
+		return guard.saveLinkTx(tx)
+	}, nil)
+}
+
+// persistInboundLink records where the node keeps an inbound that needed no push.
+func persistInboundLink(ctx context.Context, guard deliveredFingerprintGuard) error {
+	if guard.link == nil {
+		return nil
+	}
+	return runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+		if err := checkDeliveredFingerprintOwnerTx(ctx, tx, guard); err != nil {
+			return err
+		}
+		var present int64
+		if err := tx.Model(&model.Inbound{}).Where("id = ? AND node_id = ?", guard.inboundID, guard.nodeID).Count(&present).Error; err != nil {
+			return err
+		}
+		if present == 0 {
+			return errDeliveredFingerprintStale
+		}
+		return guard.saveLinkTx(tx)
 	}, nil)
 }
 

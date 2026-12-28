@@ -98,6 +98,7 @@ func installPostgresMembershipTriggers(tx *gorm.DB, revision string) error {
 		default:
 			body = "DELETE FROM " + membershipRevisionTable
 		}
+		body += "; " + advanceConfigSequence(tx.Name())
 		if err := tx.Exec(fmt.Sprintf("CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN %s; RETURN NULL; END; $$", name, body)).Error; err != nil {
 			return err
 		}
@@ -120,8 +121,8 @@ func installSQLiteMembershipTriggers(tx *gorm.DB, revision string) error {
 		{"inbounds", "delete", "", "DELETE FROM " + membershipRevisionTable + " WHERE inbound_id = OLD.id"},
 	} {
 		name := membershipTriggerName(trigger.table, trigger.event)
-		statement := fmt.Sprintf("CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s; END",
-			name, trigger.event, trigger.table, trigger.when, trigger.body)
+		statement := fmt.Sprintf("CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s; %s; END",
+			name, trigger.event, trigger.table, trigger.when, trigger.body, advanceConfigSequence(tx.Name()))
 		if err := tx.Exec(statement).Error; err != nil {
 			return err
 		}

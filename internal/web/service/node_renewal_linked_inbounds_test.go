@@ -770,7 +770,7 @@ func testClientCutOffByNodeUsageComesBack(t *testing.T, open func(*testing.T) *g
 func TestStaleNodeUsageDoesNotReviveHandDisabledClient(t *testing.T) {
 	for name, makeStale := range map[string]func(f renewalFixture) error{
 		"reset owed": func(f renewalFixture) error {
-			_, err := queueNodeResets(f.db, []string{f.email})
+			_, err := queueNodeResets(f.db, []string{f.email}, false)
 			return err
 		},
 		"client detached": func(f renewalFixture) error {

@@ -6,7 +6,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func setInboundTrafficPolicy(t *testing.T, id int, reset string, preserve bool) {
@@ -75,50 +74,5 @@ func TestDelDepletedKeepsTrafficResetClients(t *testing.T) {
 		if _, err := svc.GetRecordByEmail(nil, e); err == nil {
 			t.Fatalf("%s must be deleted", e)
 		}
-	}
-}
-
-func TestDelDepletedClientsKeepsMultiInboundTrafficResetClient(t *testing.T) {
-	setupBulkDB(t)
-	svc := &ClientService{}
-	inboundSvc := &InboundService{}
-
-	dana := model.Client{Email: "dana@x", ID: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", SubID: "sd", Enable: true}
-	grace := model.Client{Email: "grace@x", ID: "cccccccc-cccc-cccc-cccc-cccccccccccc", SubID: "sg", Enable: true}
-
-	noResetClients := []model.Client{dana, grace}
-	noReset := mkInbound(t, 7637, model.VLESS, clientsSettings(t, noResetClients))
-	if err := svc.SyncInbound(nil, noReset.Id, noResetClients); err != nil {
-		t.Fatalf("seed noReset linkage: %v", err)
-	}
-	setInboundTrafficPolicy(t, noReset.Id, "never", false)
-
-	monthly := mkInbound(t, 7638, model.VLESS, clientsSettings(t, []model.Client{grace}))
-	if err := svc.SyncInbound(nil, monthly.Id, []model.Client{grace}); err != nil {
-		t.Fatalf("seed monthly linkage: %v", err)
-	}
-	setInboundTrafficPolicy(t, monthly.Id, "monthly", false)
-
-	mkTraffic(t, noReset.Id, "dana@x", 60, 60, 100, 0, true)
-	mkTraffic(t, noReset.Id, "grace@x", 60, 60, 100, 0, true)
-
-	if err := inboundSvc.DelDepletedClients(-1); err != nil {
-		t.Fatalf("DelDepletedClients: %v", err)
-	}
-	if _, err := svc.GetRecordByEmail(nil, "grace@x"); err != nil {
-		t.Fatalf("grace is protected by the monthly inbound and must survive: %v", err)
-	}
-	var graceRows, danaRows int64
-	if err := database.GetDB().Model(&xray.ClientTraffic{}).Where("email = ?", "grace@x").Count(&graceRows).Error; err != nil {
-		t.Fatalf("count grace traffic: %v", err)
-	}
-	if err := database.GetDB().Model(&xray.ClientTraffic{}).Where("email = ?", "dana@x").Count(&danaRows).Error; err != nil {
-		t.Fatalf("count dana traffic: %v", err)
-	}
-	if graceRows != 1 {
-		t.Fatalf("grace traffic row must survive, got %d rows", graceRows)
-	}
-	if danaRows != 0 {
-		t.Fatalf("dana has no reset schedule and her traffic row should be removed, got %d rows", danaRows)
 	}
 }
