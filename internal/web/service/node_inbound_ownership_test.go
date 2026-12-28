@@ -231,6 +231,41 @@ func TestEditBackToWhatTheNodeWasOnceSent(t *testing.T) {
 	}
 }
 
+// A group is part of the client on the node too: one renamed only here comes back with the next poll.
+func TestGroupChangesReachTheNode(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		change     func() (int, error)
+	}{
+		{"rename", "gold", func() (int, error) { return (&ClientService{}).RenameGroup("vip", "gold") }},
+		{"delete", "", func() (int, error) { return (&ClientService{}).DeleteGroup("vip") }},
+		{"leave", "", func() (int, error) { return (&ClientService{}).RemoveFromGroup([]string{"a"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil)
+			n.add("a", 443, oursUUID)
+			if _, err := (&ClientService{}).AddToGroup([]string{"a"}, "vip"); err != nil {
+				t.Fatal(err)
+			}
+			n.sync()
+			if changed, err := tc.change(); err != nil || changed != 1 {
+				t.Fatalf("changed %d clients, err %v", changed, err)
+			}
+			n.sync()
+			for where, settings := range map[string]string{"panel": n.row("a").Settings, "node": n.remote.inbounds()[0].Settings} {
+				clients, err := ParseInboundSettingsClients(settings)
+				if err != nil || len(clients) != 1 || clients[0].Group != tc.want {
+					t.Errorf("the %s has %d clients, err %v, not one in the group %q", where, len(clients), err, tc.want)
+				}
+			}
+			var record model.ClientRecord
+			if err := database.GetDB().Take(&record, "email = ?", "a").Error; err != nil || record.Group != tc.want {
+				t.Errorf("the client is in the group %q, err %v, want %q", record.Group, err, tc.want)
+			}
+		})
+	}
+}
+
 // A panel may only change what it put on a node, and has to find it again after any mix of edits, lost
 // answers, restarts and backups on either side.
 func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
