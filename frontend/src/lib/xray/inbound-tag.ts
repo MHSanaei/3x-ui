@@ -9,6 +9,16 @@ function asString(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+export function tsubasaConfiguredTransport(
+  settings: Record<string, unknown> | undefined,
+): 'udp' | 'faketcp' | 'auto' | 'unknown' {
+  const server = settings?.server;
+  if (server == null) return 'udp';
+  if (typeof server !== 'object' || Array.isArray(server)) return 'unknown';
+  const mode = (server as Record<string, unknown>).transport;
+  if (mode === undefined) return 'udp';
+  return mode === 'udp' || mode === 'faketcp' || mode === 'auto' ? mode : 'unknown';
+}
 function inboundTransports(
   protocol: string,
   streamSettings: Record<string, unknown> | undefined,
@@ -18,10 +28,13 @@ function inboundTransports(
     protocol === 'hysteria' ||
     protocol === 'wireguard' ||
     protocol === 'amneziawg' ||
-    protocol === 'tuic' ||
-    protocol === 'tsubasa'
+    protocol === 'tuic'
   )
     return UDP;
+  if (protocol === 'tsubasa') {
+    const mode = tsubasaConfiguredTransport(settings);
+    return mode === 'udp' ? UDP : mode === 'faketcp' ? TCP : TCP | UDP;
+  }
   if (protocol === 'masque') return masqueTransports(streamSettings);
 
   let bits: TransportBits = 0;

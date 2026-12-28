@@ -248,6 +248,12 @@ func inboundSummaryMetadata(ib *model.Inbound, proj *inboundSummaryProjection) i
 	if parent := ib.FallbackParent; parent != nil {
 		row.FallbackParent = &inboundsummary.InboundSummaryFallback{MasterID: parent.MasterId, Path: parent.Path}
 	}
+	if ib.Protocol == model.Tsubasa {
+		// Report the configured transport. Running only means the sidecar is
+		// up; auto does not prove FakeTCP was available at bind time.
+		row.Network = tsubasaConfiguredTransport(ib.Settings)
+		return row
+	}
 	var stream summaryStreamSettings
 	_ = json.Unmarshal([]byte(ib.StreamSettings), &stream)
 	row.Network, row.Security = stream.Network, stream.Security

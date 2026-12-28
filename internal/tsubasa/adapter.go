@@ -32,6 +32,8 @@ type Config struct {
 	TunnelAddress string
 	Gateway       bool
 	Clients       []Client
+	Server        *ServerOptions `json:"server,omitempty"`
+	Link          *LinkOptions   `json:"link,omitempty"`
 }
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -44,6 +46,12 @@ func (c Config) Validate() error {
 }
 
 func (c Config) validateRoster(requireClients bool) error {
+	if err := c.Server.validate(); err != nil {
+		return err
+	}
+	if err := c.Link.ValidateTransport(c.Server.transport()); err != nil {
+		return err
+	}
 	if c.Port < 1 || c.Port > 65535 {
 		return errors.New("invalid UDP port")
 	}
@@ -51,6 +59,9 @@ func (c Config) validateRoster(requireClients bool) error {
 		a, err := netip.ParseAddr(c.ListenIP)
 		if err != nil || a.Zone() != "" {
 			return errors.New("listen IP must be a plain IP address")
+		}
+		if pinned, ok := c.Link.PinnedIPv4(); ok && pinned == a.Unmap() {
+			return errors.New("Tsubasa QUIC fallback must not match its listening address")
 		}
 	}
 	p, err := netip.ParsePrefix(c.TunnelAddress)
@@ -113,6 +124,11 @@ func Prepare(root string, c Config) (*Prepared, error) {
 	// Upstream's documented flags are represented as TOML keys. No shared password
 	// is written or passed through the environment. Control is local Unix socket only.
 	config := fmt.Sprintf("mode = \"server\"\nlisten = %s\ntun-addr = %s\ngateway = %t\nstreams = true\nfec = true\nmulti = true\npeers = %s\ncontrol = %s\n", strconv.Quote(net.JoinHostPort(c.ListenIP, strconv.Itoa(c.Port))), strconv.Quote(c.TunnelAddress), c.Gateway, strconv.Quote(p.PeersPath), strconv.Quote("unix:"+p.SocketPath))
+	linkTOML, err := c.Link.ServerTOML()
+	if err != nil {
+		return nil, err
+	}
+	config += c.Server.toml() + linkTOML
 	var peers strings.Builder
 	for _, cl := range c.Clients {
 		fmt.Fprintf(&peers, "[%s]\npassword = %s\nips = [%s]\n\n", cl.Name, strconv.Quote(cl.Password), strconv.Quote(cl.IP))
@@ -244,6 +260,15 @@ func (m *Manager) Start(ctx context.Context, p *Prepared) error {
 	return nil
 }
 func (m *Manager) Running() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cmd != nil }
+func (m *Manager) pid() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cmd == nil || m.cmd.Process == nil {
+		return 0
+	}
+	return m.cmd.Process.Pid
+}
+
 func (m *Manager) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	cmd, done := m.cmd, m.done

@@ -102,6 +102,9 @@ func (c *Controller) Reconcile(ctx context.Context, d InboundDraft, now time.Tim
 		e = c.probe(healthCtx, c.prepared)
 		cancel()
 		if e == nil {
+			e = checkStartedTransport(cfg, c.manager.pid())
+		}
+		if e == nil {
 			return nil
 		}
 		// The process may be alive without a usable control socket. Stop it
@@ -157,6 +160,10 @@ func (c *Controller) Reconcile(ctx context.Context, d InboundDraft, now time.Tim
 		_ = c.stopLocked(context.Background())
 		return e
 	}
+	if e = waitStartedTransport(readyCtx, cfg, &c.manager); e != nil {
+		_ = c.stopLocked(context.Background())
+		return e
+	}
 	if !c.manager.Running() {
 		_ = c.stopLocked(context.Background())
 		return errors.New("Tsubasa process exited before readiness")
@@ -184,8 +191,52 @@ func (c *Controller) Stop(ctx context.Context) error {
 }
 func (c *Controller) Running() bool { return c.manager.Running() }
 
-// checkHostPrerequisites is read-only. In particular it never creates a TUN
-// device, changes routes, or opens a privileged socket itself. The sidecar may
+// Upstream opens its control endpoint before the actual wire listener; wait
+// within the existing readiness deadline rather than treating an early socket
+// response as proof that FakeTCP or auto transport is available.
+func waitStartedTransport(ctx context.Context, cfg Config, manager *Manager) error {
+	for {
+		err := checkStartedTransport(cfg, manager.pid())
+		if err == nil {
+			return nil
+		}
+		if !manager.Running() {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// MatchesConfig is fail-closed when reconciliation is in flight. It compares
+// the exact active roster and options after the same trusted-path resolution
+// as Reconcile, without invoking the external binary or touching the network.
+func (c *Controller) MatchesConfig(d InboundDraft, now time.Time) bool {
+	if !c.mu.TryLock() {
+		return false
+	}
+	defer c.mu.Unlock()
+	if c.prepared == nil || !c.manager.Running() {
+		return false
+	}
+	cfg, on, err := ConfigForInbound(d, now)
+	if err != nil || !on {
+		return false
+	}
+	cfg.Binary, err = c.resolveBinary(cfg.Binary)
+	if err != nil {
+		return false
+	}
+	b, err := json.Marshal(cfg)
+	return err == nil && sha256.Sum256(b) == c.fingerprint
+}
+
+// checkHostPrerequisites never creates a TUN device or changes routes.
+// Non-default wire transports briefly probe port availability before launch.
+// The sidecar may
 // only run on a host which has been explicitly configured by its administrator.
 func checkHostPrerequisites(cfg Config) error {
 	st, err := os.Stat(cfg.Binary)
@@ -206,10 +257,21 @@ func checkHostPrerequisites(cfg Config) error {
 	if err != nil {
 		return errors.New("cannot inspect host addresses for Tsubasa subnet conflicts")
 	}
+	if err := checkNetworkConflicts(p, cfg.Link, addresses); err != nil {
+		return err
+	}
+	return checkTransportPrerequisites(cfg)
+}
+
+func checkNetworkConflicts(p netip.Prefix, link *LinkOptions, addresses []net.Addr) error {
+	pinned, hasPinned := link.PinnedIPv4()
 	for _, addr := range addresses {
 		q, e := netip.ParsePrefix(addr.String())
 		if e != nil {
 			continue
+		}
+		if hasPinned && pinned == q.Addr().Unmap() {
+			return errors.New("Tsubasa QUIC fallback must not match a local interface address")
 		}
 		if p.Overlaps(q) {
 			return errors.New("Tsubasa subnet overlaps an existing network interface")

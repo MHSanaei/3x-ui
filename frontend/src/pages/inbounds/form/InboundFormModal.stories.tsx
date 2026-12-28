@@ -137,5 +137,24 @@ export const Tsubasa: Story = {
     await userEvent.type(dialog.getByPlaceholderText('10.253.0.2/32'), '10.253.0.2/32');
     await expect(dialog.getByDisplayValue('10.253.0.1/24')).toBeVisible();
     await expect(dialog.getByDisplayValue('10.253.0.2/32')).toBeVisible();
+    await userEvent.click(dialog.getByRole('button', { name: 'Advanced server options' }));
+    await waitFor(() =>
+      expect(dialog.getByRole('spinbutton', { name: 'UDP payload ceiling (bytes)' })).toBeVisible(),
+    );
+    await expect(dialog.getByRole('combobox', { name: 'Tail repair' })).toHaveDisplayValue(
+      'Core default',
+    );
+    const transport = dialog.getByRole('combobox', { name: 'Server transport' });
+    await expect(transport).toHaveDisplayValue('UDP');
+    await userEvent.selectOptions(transport, 'Auto (UDP / FakeTCP)');
+    await userEvent.selectOptions(
+      dialog.getByRole('combobox', { name: 'Share link mode' }),
+      'QUIC',
+    );
+    await userEvent.type(
+      dialog.getByLabelText('Operator-controlled hostname'),
+      'operator.example.com',
+    );
+    await userEvent.type(dialog.getByLabelText('Pinned public IPv4'), '1.2.3.4');
   },
 };

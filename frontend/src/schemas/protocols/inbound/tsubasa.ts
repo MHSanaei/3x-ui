@@ -48,12 +48,145 @@ export const TsubasaClientSchema = z.object({
 });
 export type TsubasaClient = z.infer<typeof TsubasaClientSchema>;
 
+const optionalCleared = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === null ? undefined : value), schema.optional());
+
+export const TSUBASA_SERVER_LIMITS = {
+  maxRateMbps: [1, 100000],
+  connWindowMiB: [1, 256],
+  mtu: [1280, 1452],
+  idleSeconds: [1, 86400],
+} as const;
+
+const optionalServerInt = (key: keyof typeof TSUBASA_SERVER_LIMITS) => {
+  const [min, max] = TSUBASA_SERVER_LIMITS[key];
+  return optionalCleared(z.number().int().min(min).max(max));
+};
+
+export const TsubasaServerSettingsSchema = z.strictObject({
+  transport: optionalCleared(z.enum(['udp', 'faketcp', 'auto'])).transform((value) =>
+    value === 'udp' ? undefined : value,
+  ),
+  maxRateMbps: optionalServerInt('maxRateMbps'),
+  connWindowMiB: optionalServerInt('connWindowMiB'),
+  tailRepair: optionalCleared(z.boolean()),
+  mtu: optionalServerInt('mtu'),
+  idleSeconds: optionalServerInt('idleSeconds'),
+  reorder: optionalCleared(z.boolean()),
+});
+
+const OptionalServerSettingsSchema = TsubasaServerSettingsSchema.optional().transform((server) =>
+  server && Object.values(server).some((value) => value !== undefined) ? server : undefined,
+);
+const forbiddenFallbackPrefixes: readonly [string, number][] = [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.31.196.0', 24],
+  ['192.52.193.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['192.175.48.0', 24],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+];
+
+function publicFallbackIPv4(value: string): boolean {
+  if (!ipv4.safeParse(value).success) return false;
+  const address = ipv4Integer(value);
+  return !forbiddenFallbackPrefixes.some(([prefix, bits]) => {
+    const size = 2 ** (32 - bits);
+    return Math.floor(address / size) === Math.floor(ipv4Integer(prefix) / size);
+  });
+}
+
+const optionalLinkString = (schema: z.ZodString) =>
+  z.preprocess((value) => (value === '' || value === null ? undefined : value), schema.optional());
+
+export const TsubasaLinkSettingsSchema = z.strictObject({
+  mode: z.preprocess(
+    (value) => (value === '' || value === null ? undefined : value),
+    z.enum(['obfs', 'quic']).optional(),
+  ),
+  hostname: optionalLinkString(
+    z
+      .string()
+      .refine(
+        (value) =>
+          value.length <= 253 &&
+          value.includes('.') &&
+          !ipv4.safeParse(value).success &&
+          /[a-z]/i.test(value.split('.').at(-1) ?? '') &&
+          ![
+            'localhost',
+            'local',
+            'internal',
+            'home',
+            'lan',
+            'test',
+            'invalid',
+            'example',
+            'onion',
+            'arpa',
+          ].includes(value.split('.').at(-1)?.toLowerCase() ?? '') &&
+          value
+            .split('.')
+            .every((label) => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label)),
+        'pages.inbounds.tsubasa.hostname',
+      ),
+  ),
+  fallbackIPv4: optionalLinkString(
+    z.string().refine(publicFallbackIPv4, 'pages.inbounds.tsubasa.fallbackIPv4'),
+  ),
+});
+
+const OptionalLinkSettingsSchema = TsubasaLinkSettingsSchema.optional()
+  .superRefine((link, ctx) => {
+    if (link?.mode === 'quic') {
+      if (!link.hostname)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['hostname'],
+          message: 'pages.inbounds.tsubasa.hostname',
+        });
+      if (!link.fallbackIPv4)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fallbackIPv4'],
+          message: 'pages.inbounds.tsubasa.fallbackIPv4',
+        });
+    } else if (link?.hostname || link?.fallbackIPv4) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['mode'],
+        message: 'pages.inbounds.tsubasa.quicRequired',
+      });
+    }
+  })
+  .transform((link) => (link?.mode === 'quic' ? link : undefined));
 export const TsubasaInboundSettingsSchema = z
   .object({
     tunnelAddress: z.string().refine(tunnelSubnet, 'pages.inbounds.tsubasa.tunnelAddress'),
     clients: z.array(TsubasaClientSchema).max(64),
+    server: OptionalServerSettingsSchema,
+    link: OptionalLinkSettingsSchema,
   })
-  .superRefine(({ tunnelAddress, clients }, ctx) => {
+  .superRefine(({ tunnelAddress, clients, server, link }, ctx) => {
+    if (server?.transport === 'faketcp' && link?.mode === 'quic') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['link', 'mode'],
+        message: 'pages.inbounds.tsubasa.quicIncompatible',
+      });
+    }
     const subnet = tunnelSubnet(tunnelAddress);
     if (!subnet) return;
     const emails = new Set<string>();

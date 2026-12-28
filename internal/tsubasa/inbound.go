@@ -42,6 +42,8 @@ type RosterClient struct {
 type InboundSettings struct {
 	TunnelAddress string         `json:"tunnelAddress"`
 	Clients       []RosterClient `json:"clients"`
+	Server        *ServerOptions `json:"server,omitempty"`
+	Link          *LinkOptions   `json:"link,omitempty"`
 }
 
 func stablePeerName(email string) string {
@@ -85,7 +87,13 @@ func activeRoster(d InboundDraft, now time.Time) (Config, bool, error) {
 	if err := json.Unmarshal([]byte(d.Settings), &s); err != nil {
 		return Config{}, false, errors.New("invalid Tsubasa settings JSON")
 	}
-	c := Config{Binary: d.Binary, ListenIP: d.ListenIP, Port: d.Port, TunnelAddress: s.TunnelAddress, Gateway: true}
+	c := Config{Binary: d.Binary, ListenIP: d.ListenIP, Port: d.Port, TunnelAddress: s.TunnelAddress, Gateway: true, Server: s.Server, Link: s.Link}
+	if c.Server != nil && c.Server.Transport == "udp" {
+		c.Server.Transport = ""
+	}
+	if c.Server.empty() {
+		c.Server = nil
+	}
 	active := make([]Client, 0, len(s.Clients))
 	all := make([]Client, 0, len(s.Clients))
 	emails := map[string]bool{}
@@ -121,6 +129,9 @@ func activeRoster(d InboundDraft, now time.Time) (Config, bool, error) {
 	c.Clients = all
 	if err := c.validateRoster(false); err != nil {
 		return Config{}, false, err
+	}
+	if c.Link.IsDefault() {
+		c.Link = nil
 	}
 	c.Clients = active
 	sort.Slice(c.Clients, func(i, j int) bool { return c.Clients[i].Name < c.Clients[j].Name })

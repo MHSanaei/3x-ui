@@ -240,6 +240,20 @@ func TsubasaRunning() bool {
 	return tsubasaRuntime.active && tsubasaRuntime.controller != nil && tsubasaRuntime.controller.Running()
 }
 
+// TsubasaLinkProfileReady only allows publication of advanced subscription
+// links once the requested normalized roster and runtime configuration match.
+// A subscriber must not be handed a new camouflage/transport profile while
+// the process still runs the prior profile. Do not wait on reconciliation:
+// the subscriber may hold a database read transaction.
+func TsubasaLinkProfileReady(ib *model.Inbound) bool {
+	if ib == nil || ib.Protocol != model.Tsubasa || ib.Id <= 0 || !tsubasaRuntime.TryLock() {
+		return false
+	}
+	defer tsubasaRuntime.Unlock()
+	return tsubasaRuntime.active && tsubasaRuntime.controller != nil &&
+		tsubasaRuntime.controller.MatchesConfig(tsubasaDraft(ib), time.Now())
+}
+
 // ReconcileTsubasa is deliberately a full snapshot with one controller rather
 // than per-client Xray RPCs. An unreadable or invalid desired roster fails closed.
 func ReconcileTsubasa() error {

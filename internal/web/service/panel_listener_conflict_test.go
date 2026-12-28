@@ -64,6 +64,20 @@ func TestPortConflictWithPanelListeners(t *testing.T) {
 			inbound: model.Inbound{Port: 2053, Protocol: model.Hysteria},
 		},
 		{
+			name:    "Tsubasa UDP shares the web port",
+			inbound: model.Inbound{Port: 2053, Protocol: model.Tsubasa, Settings: `{"server":{"transport":"udp"}}`},
+		},
+		{
+			name:    "Tsubasa FakeTCP conflicts with the web port",
+			inbound: model.Inbound{Port: 2053, Protocol: model.Tsubasa, Settings: `{"server":{"transport":"faketcp"}}`},
+			want:    "port 2053 (tcp) already used by this panel's own web listener on *",
+		},
+		{
+			name:    "Tsubasa auto conflicts with the subscription port",
+			inbound: model.Inbound{Port: 2096, Protocol: model.Tsubasa, Settings: `{"server":{"transport":"auto"}}`},
+			want:    "port 2096 (tcp) already used by this panel's own subscription listener on *",
+		},
+		{
 			name:    "node-hosted inbound binds on another host",
 			inbound: model.Inbound{Port: 2053, Protocol: model.VLESS, StreamSettings: rawTCPStream, Settings: vlessNoUsers, NodeID: &node},
 		},
@@ -630,6 +644,28 @@ func TestSetPortRefusesOutOfRange(t *testing.T) {
 	for _, good := range []int{1, 65535} {
 		if err := s.SetPort(good); err != nil {
 			t.Fatalf("SetPort(%d): %v", good, err)
+		}
+	}
+}
+
+func TestPanelListenerCannotMoveOntoTsubasaTCP(t *testing.T) {
+	setupConflictDB(t)
+	const port = 41050
+	row := &model.Inbound{
+		Protocol: model.Tsubasa, Tag: "tsubasa-reserved", Port: port,
+		Enable: false, Settings: `{"server":{"transport":"udp"}}`,
+	}
+	if err := database.GetDB().Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	next := []panelListener{{name: webListenerName, bind: bindAddr{listen: "127.0.0.1"}, port: port}}
+	for _, mode := range []string{"udp", "faketcp", "auto", "invalid"} {
+		if err := database.GetDB().Model(row).Update("settings", `{"server":{"transport":"`+mode+`"}}`).Error; err != nil {
+			t.Fatal(err)
+		}
+		err := checkPanelListenersFreeFrom(database.GetDB(), nil, next)
+		if (mode == "udp" && err != nil) || (mode != "udp" && err == nil) {
+			t.Fatalf("mode %s: %v", mode, err)
 		}
 	}
 }

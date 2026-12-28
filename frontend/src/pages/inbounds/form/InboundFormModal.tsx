@@ -345,6 +345,7 @@ export default function InboundFormModal({
   const wTag = (useWatch({ control, name: 'tag' }) ?? '') as string;
   const wSsNetwork = useWatch({ control, name: 'settings.network' });
   const wTunnelNetwork = useWatch({ control, name: 'settings.allowedNetwork' });
+  const wTsubasaTransport = useWatch({ control, name: 'settings.server.transport' });
   const wAlpn = useWatch({ control, name: 'streamSettings.tlsSettings.alpn' });
   const alpnKey = Array.isArray(wAlpn) ? wAlpn.join(',') : '';
   const wTotal = (useWatch({ control, name: 'total' }) as number | undefined) ?? 0;
@@ -359,7 +360,12 @@ export default function InboundFormModal({
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
     protocol,
     streamSettings: { network, tlsSettings: { alpn: wAlpn } },
-    settings: { network: wSsNetwork, allowedNetwork: wTunnelNetwork, udp: mixedUdpOn },
+    settings: {
+      network: wSsNetwork,
+      allowedNetwork: wTunnelNetwork,
+      udp: mixedUdpOn,
+      server: { transport: wTsubasaTransport ?? undefined },
+    },
   });
   const hasVlessDecryption =
     protocol === Protocols.VLESS && vlessDecryption !== '' && vlessDecryption !== 'none';
@@ -541,7 +547,18 @@ export default function InboundFormModal({
       setV('tag', next);
     }
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
-  }, [open, wPort, wNodeId, protocol, network, mixedUdpOn, wSsNetwork, wTunnelNetwork, alpnKey]);
+  }, [
+    open,
+    wPort,
+    wNodeId,
+    protocol,
+    network,
+    mixedUdpOn,
+    wSsNetwork,
+    wTunnelNetwork,
+    alpnKey,
+    wTsubasaTransport,
+  ]);
 
   /*
    * Keep the strategy value inside the visible option set: when `node` isn't

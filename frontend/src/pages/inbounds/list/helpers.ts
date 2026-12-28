@@ -1,3 +1,4 @@
+import { tsubasaConfiguredTransport } from '@/lib/xray/inbound-tag';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 import type { HostRecord } from '@/schemas/api/host';
 
@@ -81,6 +82,27 @@ export function readSettings(settings: unknown): {
   };
 }
 
+export function tsubasaTransportLabel(
+  settings: unknown,
+): 'UDP' | 'FakeTCP' | 'Auto (UDP / FakeTCP)' | 'Unknown' {
+  const parsed = coerceInboundJsonField(settings);
+  // Summary rows project the server's requested mode as network; full rows retain server settings.
+  const summaryMode = parsed.network;
+  const mode =
+    parsed.server === undefined && typeof summaryMode === 'string'
+      ? summaryMode
+      : tsubasaConfiguredTransport(parsed);
+  switch (mode) {
+    case 'udp':
+      return 'UDP';
+    case 'faketcp':
+      return 'FakeTCP';
+    case 'auto':
+      return 'Auto (UDP / FakeTCP)';
+    default:
+      return 'Unknown';
+  }
+}
 export function tsubasaStatusKey(record: DBInboundRecord) {
   if (record.tsubasaAvailable === false) return 'pages.inbounds.tsubasa.unavailable';
   if (record.tsubasaRunning == null) return 'pages.nodes.statusValues.unknown';

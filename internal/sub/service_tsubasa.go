@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"encoding/json"
 	"net"
 	"net/netip"
 	"net/url"
@@ -72,11 +73,47 @@ func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string
 		}
 	}
 
-	params := url.Values{"ip": {peer.IP + "/" + strconv.Itoa(bits)}, "obfs": {"tls"}}
+	var settings tsubasa.InboundSettings
+	if err := json.Unmarshal([]byte(roster.Settings), &settings); err != nil {
+		return ""
+	}
+	transport := ""
+	if settings.Server != nil {
+		transport = settings.Server.Transport
+	}
+	params, err := settings.Link.QueryValuesForTransport(transport)
+	if err != nil {
+		return ""
+	}
+	// A persisted advanced profile is only safe to advertise once its
+	// matching runtime (including the pinned fallback) is ready. A stale
+	// request cache must never advertise a previously configured profile.
+	if inbound.Id > 0 && (!settings.Link.IsDefault() || transport != "" && transport != "udp") &&
+		!s.tsubasaAdvancedProfileStillReady(roster) {
+		return ""
+	}
+	params.Set("ip", peer.IP+"/"+strconv.Itoa(bits))
 	// The upstream URI uses only a username (the password), not a
 	// conventional user:password pair; encode reserved symbols accordingly.
 	return "tsubasa://" + encodeUserinfo(peer.Password) + "@" + net.JoinHostPort(host, strconv.Itoa(inbound.Port)) +
 		"?" + params.Encode() + "#" + url.PathEscape(s.genRemark(inbound, email, "", ""))
+}
+
+// Recheck the persisted desired profile as well as the running one. An
+// already-primed subscription might have cached a previously valid advanced
+// profile while a newer DB configuration is waiting for reconciliation.
+func (s *SubService) tsubasaAdvancedProfileStillReady(roster *model.Inbound) bool {
+	var current model.Inbound
+	if err := s.db().First(&current, roster.Id).Error; err != nil ||
+		current.Protocol != model.Tsubasa || !current.Enable || current.NodeID != nil ||
+		current.Port != roster.Port || current.Listen != roster.Listen ||
+		current.ExpiryTime != roster.ExpiryTime || current.Total != roster.Total ||
+		current.TrafficReset != roster.TrafficReset || current.StreamSettings != roster.StreamSettings ||
+		current.ShareAddr != roster.ShareAddr || current.ShareAddrStrategy != roster.ShareAddrStrategy {
+		return false
+	}
+	fresh, err := service.TsubasaNormalizedInbound(s.db(), &current)
+	return err == nil && fresh.Settings == roster.Settings && service.TsubasaLinkProfileReady(fresh)
 }
 
 // A request may have cached its authorized clients before a concurrent roster

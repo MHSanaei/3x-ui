@@ -1,17 +1,184 @@
 import { useId } from 'react';
-import { Button, Card, Form, Input, Space, Switch } from 'antd';
+import { Button, Card, Collapse, Divider, Form, Input, InputNumber, Space, Switch } from 'antd';
 import dayjs from 'dayjs';
 import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { DateTimePicker } from '@/components/form';
+import { NativeSelect } from '@/components/form/NativeSelect';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import {
   TsubasaClientSchema,
   TsubasaInboundSettingsSchema,
+  TSUBASA_SERVER_LIMITS,
+  TsubasaServerSettingsSchema,
+  TsubasaLinkSettingsSchema,
   type TsubasaInboundSettings,
 } from '@/schemas/protocols/inbound/tsubasa';
 import { RandomUtil } from '@/utils';
+
+function TsubasaServerOptions() {
+  const { t } = useTranslation();
+  const defaultOption = t('pages.inbounds.tsubasa.serverDefault');
+  const { control, setValue } = useFormContext();
+  const mode = useWatch({ control, name: 'settings.link.mode' });
+  const numericField = (
+    key: keyof typeof TSUBASA_SERVER_LIMITS,
+    label: string,
+    tooltip: string,
+  ) => (
+    <FormField
+      name={`settings.server.${key}`}
+      label={label}
+      tooltip={tooltip}
+      rules={{ validate: rhfZodValidate(TsubasaServerSettingsSchema.shape[key]) }}
+    >
+      <InputNumber
+        min={TSUBASA_SERVER_LIMITS[key][0]}
+        max={TSUBASA_SERVER_LIMITS[key][1]}
+        precision={0}
+        placeholder={defaultOption}
+        style={{ width: '100%' }}
+      />
+    </FormField>
+  );
+  const booleanField = (key: 'tailRepair' | 'reorder', label: string, tooltip: string) => (
+    <FormField
+      name={`settings.server.${key}`}
+      label={label}
+      tooltip={tooltip}
+      rules={{ validate: rhfZodValidate(TsubasaServerSettingsSchema.shape[key]) }}
+      transform={{
+        input: (value) => (value == null ? 'default' : value ? 'on' : 'off'),
+        output: (value) => (value === 'default' ? null : value === 'on'),
+      }}
+    >
+      <NativeSelect
+        options={[
+          { value: 'default', label: defaultOption },
+          { value: 'on', label: t('enabled') },
+          { value: 'off', label: t('disabled') },
+        ]}
+      />
+    </FormField>
+  );
+
+  return (
+    <Collapse
+      items={[
+        {
+          key: 'advanced',
+          label: t('pages.inbounds.tsubasa.advanced'),
+          children: (
+            <>
+              <p>{t('pages.inbounds.tsubasa.advancedHint')}</p>
+              <Divider titlePlacement="start">
+                {t('pages.inbounds.tsubasa.transportOptions')}
+              </Divider>
+              <FormField
+                name="settings.server.transport"
+                label={t('pages.inbounds.tsubasa.transport')}
+                tooltip={t('pages.inbounds.tsubasa.transportHelp')}
+                rules={{ validate: rhfZodValidate(TsubasaServerSettingsSchema.shape.transport) }}
+                transform={{
+                  input: (value) => value ?? 'udp',
+                  output: (value) => (value === 'udp' ? null : value),
+                }}
+              >
+                <NativeSelect
+                  options={[
+                    { value: 'udp', label: 'UDP' },
+                    { value: 'faketcp', label: 'FakeTCP' },
+                    { value: 'auto', label: t('pages.inbounds.tsubasa.transportAuto') },
+                  ]}
+                />
+              </FormField>
+              <FormField
+                name="settings.link.mode"
+                label={t('pages.inbounds.tsubasa.linkMode')}
+                tooltip={t('pages.inbounds.tsubasa.linkModeHelp')}
+                rules={{ validate: rhfZodValidate(TsubasaLinkSettingsSchema.shape.mode) }}
+                transform={{
+                  input: (value) => value ?? 'obfs',
+                  output: (value) => (value === 'obfs' ? null : value),
+                }}
+                onAfterChange={(value) => {
+                  if (value !== 'quic') {
+                    setValue('settings.link.hostname', '');
+                    setValue('settings.link.fallbackIPv4', '');
+                  }
+                }}
+              >
+                <NativeSelect
+                  options={[
+                    { value: 'obfs', label: t('pages.inbounds.tsubasa.linkDefault') },
+                    { value: 'quic', label: 'QUIC' },
+                  ]}
+                />
+              </FormField>
+              {mode === 'quic' && (
+                <>
+                  <FormField
+                    name="settings.link.hostname"
+                    label={t('pages.inbounds.tsubasa.hostname')}
+                    tooltip={t('pages.inbounds.tsubasa.hostnameHelp')}
+                    rules={{ validate: rhfZodValidate(TsubasaLinkSettingsSchema.shape.hostname) }}
+                  >
+                    <Input dir="ltr" placeholder="host.example.com" autoComplete="off" />
+                  </FormField>
+                  <FormField
+                    name="settings.link.fallbackIPv4"
+                    label={t('pages.inbounds.tsubasa.fallbackIPv4')}
+                    tooltip={t('pages.inbounds.tsubasa.fallbackIPv4Help')}
+                    rules={{
+                      validate: rhfZodValidate(TsubasaLinkSettingsSchema.shape.fallbackIPv4),
+                    }}
+                  >
+                    <Input dir="ltr" autoComplete="off" />
+                  </FormField>
+                  <p>{t('pages.inbounds.tsubasa.quicIncompatible')}</p>
+                </>
+              )}{' '}
+              <Divider titlePlacement="start">{t('pages.inbounds.tsubasa.streamTuning')}</Divider>
+              {numericField(
+                'maxRateMbps',
+                t('pages.inbounds.tsubasa.maxRateMbps'),
+                t('pages.inbounds.tsubasa.maxRateMbpsHelp'),
+              )}
+              {numericField(
+                'connWindowMiB',
+                t('pages.inbounds.tsubasa.connWindowMiB'),
+                t('pages.inbounds.tsubasa.connWindowMiBHelp'),
+              )}
+              {booleanField(
+                'tailRepair',
+                t('pages.inbounds.tsubasa.tailRepair'),
+                t('pages.inbounds.tsubasa.tailRepairHelp'),
+              )}
+              <Divider titlePlacement="start">{t('pages.inbounds.tsubasa.packetTuning')}</Divider>
+              {numericField(
+                'mtu',
+                t('pages.inbounds.tsubasa.mtu'),
+                t('pages.inbounds.tsubasa.mtuHelp'),
+              )}
+              {booleanField(
+                'reorder',
+                t('pages.inbounds.tsubasa.reorder'),
+                t('pages.inbounds.tsubasa.reorderHelp'),
+              )}
+              <Divider titlePlacement="start">{t('pages.inbounds.tsubasa.sessionTuning')}</Divider>
+              {numericField(
+                'idleSeconds',
+                t('pages.inbounds.tsubasa.idleSeconds'),
+                t('pages.inbounds.tsubasa.idleSecondsHelp'),
+              )}
+            </>
+          ),
+        },
+      ]}
+    />
+  );
+}
 
 export default function TsubasaFields() {
   const { t } = useTranslation();
@@ -28,6 +195,7 @@ export default function TsubasaFields() {
       >
         <Input dir="ltr" placeholder="10.253.0.1/24" />
       </FormField>
+      <TsubasaServerOptions />
       {fields.map((field, index) => {
         const name = `settings.clients.${index}`;
         const expiry = clients?.[index]?.expiryTime ?? 0;

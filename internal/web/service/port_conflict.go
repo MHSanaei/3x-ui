@@ -11,6 +11,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/tsubasa"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 
@@ -27,8 +28,10 @@ const (
 func inboundTransports(protocol model.Protocol, streamSettings, settings string) transportBits {
 	// protocols that ignore streamSettings entirely.
 	switch protocol {
-	case model.Hysteria, model.WireGuard, model.AmneziaWG, model.TUIC, model.Tsubasa:
+	case model.Hysteria, model.WireGuard, model.AmneziaWG, model.TUIC:
 		return transportUDP
+	case model.Tsubasa:
+		return tsubasaTransports(settings)
 	case model.MTProto:
 		return transportTCP
 	case model.MASQUE:
@@ -91,6 +94,44 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 	return bits
 }
 
+// tsubasaConfiguredTransport is the requested server transport, not a live
+// observation. The external core may serve only UDP when auto cannot bind TCP.
+func tsubasaConfiguredTransport(settings string) string {
+	if settings == "" {
+		return "udp" // legacy records
+	}
+	var parsed struct {
+		Server *tsubasa.ServerOptions `json:"server"`
+	}
+	if err := json.Unmarshal([]byte(settings), &parsed); err != nil || strings.TrimSpace(settings) == "null" {
+		return "unknown"
+	}
+	if parsed.Server == nil || parsed.Server.Transport == "" {
+		return "udp"
+	}
+	mode := parsed.Server.Transport
+	switch mode {
+	case "udp", "faketcp", "auto":
+		return mode
+	default:
+		return "unknown"
+	}
+}
+
+// tsubasaTransports reserves the sockets claimed by the independent Linux core.
+// FakeTCP owns the system TCP listener; auto may listen on both. An unknown
+// restored server setting must not free a potentially occupied socket.
+func tsubasaTransports(settings string) transportBits {
+	switch tsubasaConfiguredTransport(settings) {
+	case "udp":
+		return transportUDP
+	case "faketcp":
+		return transportTCP
+	default:
+		return transportTCP | transportUDP
+	}
+}
+
 // masqueTransports mirrors xray-core's MASQUE listener: HTTP/2 on TCP when the TLS
 // ALPN offers h2, HTTP/3 on UDP when it offers h3 or does not offer h2.
 func masqueTransports(streamSettings string) transportBits {
@@ -121,6 +162,12 @@ type bindAddr struct {
 var loopbackBind = bindAddr{listen: "127.0.0.1"}
 
 func inboundBindAddr(ib *model.Inbound) bindAddr {
+	// The managed external core does not consume Xray stream socket options.
+	// In particular, a restored or raw Tsubasa streamSettings cannot narrow a
+	// wildcard bind to IPv6 and bypass the IPv4 conflict check.
+	if ib.Protocol == model.Tsubasa {
+		return bindAddr{listen: ib.Listen}
+	}
 	return bindAddr{listen: ib.Listen, v6only: streamV6Only(ib.StreamSettings)}
 }
 

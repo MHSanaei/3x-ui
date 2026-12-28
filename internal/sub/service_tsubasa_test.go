@@ -59,6 +59,60 @@ func TestTsubasaShareLink(t *testing.T) {
 	}
 }
 
+func TestTsubasaAdvancedShareLinkProfiles(t *testing.T) {
+	inbound := &model.Inbound{
+		Enable: true, Listen: "198.51.100.1", Port: 15300, Protocol: model.Tsubasa,
+		Settings: `{"tunnelAddress":"10.9.0.1/24","clients":[{"email":"laptop@x","enable":true,"password":"dummy secret+#@/12345","allowedIPs":["10.9.0.2/32"]}]}`,
+	}
+	s := &SubService{}
+	validQUIC := `"link":{"mode":"quic","hostname":"vpn.example.net","fallbackIPv4":"93.184.216.34"}`
+	for _, tc := range []struct {
+		name, settingsSuffix, transport, look, obfs string
+	}{
+		{"default", "", "", "", "tls"},
+		{"explicit UDP", `,"server":{"transport":"udp"}`, "", "", "tls"},
+		{"fake TCP", `,"server":{"transport":"faketcp"}`, "faketcp", "", "tls"},
+		{"auto", `,"server":{"transport":"auto"}`, "faketcp-auto", "", "tls"},
+		{"QUIC UDP", "," + validQUIC, "", "quic", ""},
+		{"QUIC auto", `,"server":{"transport":"auto"},` + validQUIC, "faketcp-auto", "quic", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clone := *inbound
+			clone.Settings = strings.TrimSuffix(clone.Settings, "}") + tc.settingsSuffix + "}"
+			u, err := url.Parse(s.GetLink(&clone, "laptop@x"))
+			if err != nil || u.User == nil || u.Scheme != "tsubasa" || u.User.Username() != "dummy secret+#@/12345" {
+				t.Fatal("advanced profile did not produce the authenticated client URI")
+			}
+			q := u.Query()
+			if q.Get("ip") != "10.9.0.2/24" || q.Get("transport") != tc.transport ||
+				q.Get("look") != tc.look || q.Get("obfs") != tc.obfs {
+				t.Fatal("incorrect advanced URI fields")
+			}
+			if tc.look == "quic" && (q.Get("hello") != "browser" || q.Get("sni") != "vpn.example.net") {
+				t.Fatal("incorrect QUIC hostname or hello")
+			}
+			if tc.look == "" && (q.Get("hello") != "" || q.Get("sni") != "") {
+				t.Fatal("non-look profile included look parameters")
+			}
+			if q.Get("fallbackIPv4") != "" || q.Get("fec") != "" {
+				t.Fatal("unsupported client URI parameter exported")
+			}
+		})
+	}
+	for _, suffix := range []string{
+		`,"server":{"transport":"faketcp"},` + validQUIC,
+		`,"link":{"mode":"quic","hostname":"vpn.example.net","fallbackIPv4":"127.0.0.1"}`,
+		`,"link":{"mode":"quic","hostname":"vpn.example.net"}`,
+		`,"server":{"transport":"faketcp-auto"}`,
+	} {
+		clone := *inbound
+		clone.Settings = strings.TrimSuffix(clone.Settings, "}") + suffix + "}"
+		if s.GetLink(&clone, "laptop@x") != "" {
+			t.Fatal("invalid advanced profile exported")
+		}
+	}
+}
+
 func TestTsubasaSubscriptionUsesOnlyAuthorizedRosterClient(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Tsubasa requires Linux")
@@ -137,6 +191,26 @@ func TestTsubasaSubscriptionUsesOnlyAuthorizedRosterClient(t *testing.T) {
 	if err != nil || u.User == nil || u.User.Username() != "rotated-secret-0001" || strings.Contains(links[0], "rotated-secret-0002") || u.Query().Get("ip") != "10.9.0.12/24" {
 		t.Fatal("subscription used a stale credential or tunnel address instead of the running roster")
 	}
+	// A persisted advanced profile must not be advertised merely because
+	// its binary exists. This fixture has no matching running controller.
+	for _, suffix := range []string{
+		`,"link":{"mode":"quic","hostname":"vpn.example.net","fallbackIPv4":"93.184.216.34"}`,
+		`,"server":{"transport":"faketcp"}`,
+		`,"server":{"transport":"auto"}`,
+	} {
+		advanced := strings.TrimSuffix(inbound.Settings, "}") + suffix + "}"
+		if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Update("settings", advanced).Error; err != nil {
+			t.Fatal(err)
+		}
+		service.InvalidateSettingsCache()
+		if links, err := provider.SubLinksForSubId("example.com", "laptop@x"); err != nil || len(links) != 0 {
+			t.Fatal("advanced persisted profile exported without matching runtime")
+		}
+	}
+	if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	service.InvalidateSettingsCache()
 	if links, err := provider.SubLinksForSubId("example.com", "expired@x"); err != nil || len(links) != 0 {
 		t.Fatal("expired roster client obtained subscription link")
 	}

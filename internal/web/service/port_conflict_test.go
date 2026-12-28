@@ -15,6 +15,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 )
 
 // the panel logger is a process-wide singleton. init it once per test
@@ -96,6 +97,19 @@ func TestInboundTransports(t *testing.T) {
 
 		{"hysteria forced udp", model.Hysteria, `{"network":"tcp"}`, ``, transportUDP},
 		{"wireguard forced udp", model.WireGuard, ``, ``, transportUDP},
+		{"tsubasa legacy udp", model.Tsubasa, `{"network":"tcp"}`, ``, transportUDP},
+		{"tsubasa omitted server udp", model.Tsubasa, ``, `{"clients":[]}`, transportUDP},
+		{"tsubasa default server udp", model.Tsubasa, ``, `{"server":{}}`, transportUDP},
+		{"tsubasa null server udp", model.Tsubasa, ``, `{"server":null}`, transportUDP},
+		{"tsubasa unknown server field reserves both", model.Tsubasa, ``, `{"server":{"transport":"udp","unknown":true}}`, transportTCP | transportUDP},
+		{"tsubasa explicit udp", model.Tsubasa, ``, `{"server":{"transport":"udp"}}`, transportUDP},
+		{"tsubasa faketcp", model.Tsubasa, `{"network":"quic"}`, `{"server":{"transport":"faketcp"}}`, transportTCP},
+		{"tsubasa auto", model.Tsubasa, ``, `{"server":{"transport":"auto"}}`, transportTCP | transportUDP},
+		{"tsubasa malformed settings reserve both", model.Tsubasa, ``, `not json`, transportTCP | transportUDP},
+		{"tsubasa malformed server reserve both", model.Tsubasa, ``, `{"server":[]}`, transportTCP | transportUDP},
+		{"tsubasa malformed transport reserve both", model.Tsubasa, ``, `{"server":{"transport":2}}`, transportTCP | transportUDP},
+		{"tsubasa null transport reserve both", model.Tsubasa, ``, `{"server":{"transport":null}}`, transportTCP | transportUDP},
+		{"tsubasa unknown transport reserve both", model.Tsubasa, ``, `{"server":{"transport":"other"}}`, transportTCP | transportUDP},
 
 		// MASQUE serves HTTP/3 on UDP unless the TLS ALPN offers only h2, and adds an
 		// HTTP/2 listener on TCP whenever h2 is offered.
@@ -1036,5 +1050,133 @@ func TestCheckPortConflict_V6OnlyWildcardLeavesIPv4AddressFree(t *testing.T) {
 				t.Fatalf("conflict = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Both creation orders matter: a stored Tsubasa row can block creation of a
+// regular inbound, and choosing a Tsubasa transport cannot steal an existing
+// socket. Disabled rows still reserve their future ports.
+func TestTsubasaSinglePortTransportConflicts(t *testing.T) {
+	setupConflictDB(t)
+	svc := &InboundService{}
+	tests := []struct {
+		mode     string
+		protocol model.Protocol
+		want     transportBits
+	}{
+		{"udp", model.VLESS, 0},
+		{"udp", model.Hysteria, transportUDP},
+		{"faketcp", model.VLESS, transportTCP},
+		{"faketcp", model.Hysteria, 0},
+		{"auto", model.VLESS, transportTCP},
+		{"auto", model.Hysteria, transportUDP},
+		{"unknown", model.VLESS, transportTCP},
+		{"unknown", model.Hysteria, transportUDP},
+	}
+	for i, tc := range tests {
+		t.Run(tc.mode+"/"+string(tc.protocol), func(t *testing.T) {
+			port := 41000 + i*2
+			settings := `{"server":{"transport":"` + tc.mode + `"}}`
+			seedInboundConflict(t, "existing-regular-"+strconv.Itoa(port), "0.0.0.0", port, tc.protocol, `{}`, `{}`)
+			ts := &model.Inbound{
+				Protocol: model.Tsubasa, Listen: "::", Port: port, Settings: settings,
+				StreamSettings: `{"sockopt":{"v6only":true}}`,
+			}
+			got, err := svc.checkPortConflict(ts, 0)
+			if err != nil || (tc.want == 0 && got != nil) || (tc.want != 0 && (got == nil || got.Transports != tc.want)) {
+				t.Fatalf("Tsubasa after regular: conflict=%v err=%v want bits=%b", got, err, tc.want)
+			}
+			ts.Port++
+			ts.Tag = "existing-tsubasa-" + strconv.Itoa(port)
+			if err := database.GetDB().Create(ts).Error; err != nil {
+				t.Fatal(err)
+			}
+			// An existing disabled row may be enabled later without a port check.
+			if err := database.GetDB().Model(ts).Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			regular := &model.Inbound{Protocol: tc.protocol, Listen: "127.0.0.1", Port: ts.Port}
+			got, err = svc.checkPortConflict(regular, 0)
+			if err != nil || (tc.want == 0 && got != nil) || (tc.want != 0 && (got == nil || got.Transports != tc.want)) {
+				t.Fatalf("regular after disabled Tsubasa: conflict=%v err=%v want bits=%b", got, err, tc.want)
+			}
+			// Changing this same row's settings must not conflict with itself.
+			if got, err = svc.checkPortConflict(ts, ts.Id); err != nil || got != nil {
+				t.Fatalf("same Tsubasa row update: conflict=%v err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestTsubasaSinglePortReservedTCPListeners(t *testing.T) {
+	setupConflictDB(t)
+	svc := &InboundService{}
+	for _, port := range []int{reservedAPIPort(), amneziawgnet.EgressPort()} {
+		for _, mode := range []string{"udp", "faketcp", "auto"} {
+			inbound := &model.Inbound{
+				Protocol: model.Tsubasa, Listen: "::", Port: port,
+				Settings:       `{"server":{"transport":"` + mode + `"}}`,
+				StreamSettings: `{"sockopt":{"v6only":true}}`,
+			}
+			got, err := svc.checkPortConflict(inbound, 0)
+			if err != nil || (mode == "udp" && got != nil) || (mode != "udp" && (got == nil || got.Transports != transportTCP)) {
+				t.Fatalf("port %d mode %s: conflict=%v err=%v", port, mode, got, err)
+			}
+		}
+	}
+}
+
+func TestTsubasaSinglePortRelayAndNodeScope(t *testing.T) {
+	setupConflictDB(t)
+	svc := &InboundService{}
+	db := database.GetDB()
+	seedInboundConflict(t, "awg-reserved", "0.0.0.0", 51820, model.AmneziaWG, "", amneziawgRoutedSettings)
+	seedInboundConflict(t, "tuic-reserved", "0.0.0.0", 8443, model.TUIC, "", `{"clients":[{"uuid":"u","password":"p","email":"e"}]}`)
+	for _, tc := range []struct {
+		tag   string
+		relay func(int) int
+	}{
+		{"awg-reserved", amneziawgnet.SOCKSPortForInbound},
+		{"tuic-reserved", tuic.RelayPortForInbound},
+	} {
+		var owner model.Inbound
+		if err := db.Where("tag = ?", tc.tag).First(&owner).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&owner).Update("enable", false).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range []string{"faketcp", "auto"} {
+			candidate := &model.Inbound{Protocol: model.Tsubasa, Port: tc.relay(owner.Id), Listen: "::", Settings: `{"server":{"transport":"` + mode + `"}}`}
+			got, err := svc.checkPortConflict(candidate, 0)
+			if err != nil || got == nil || got.InboundID != owner.Id {
+				t.Fatalf("%s %s: conflict=%v err=%v", tc.tag, mode, got, err)
+			}
+		}
+	}
+	seedInboundConflict(t, "tsubasa-local", "0.0.0.0", 41100, model.Tsubasa, "", `{"server":{"transport":"auto"}}`)
+	remote := &model.Inbound{Protocol: model.VLESS, Listen: "0.0.0.0", Port: 41100, NodeID: new(2)}
+	if got, err := svc.checkPortConflict(remote, 0); err != nil || got != nil {
+		t.Fatalf("different host: conflict=%v err=%v", got, err)
+	}
+	remote.NodeID = nil
+	if got, err := svc.checkPortConflict(remote, 0); err != nil || got == nil || got.Transports != transportTCP {
+		t.Fatalf("same host: conflict=%v err=%v", got, err)
+	}
+}
+
+func TestTsubasaSinglePortTagTransport(t *testing.T) {
+	setupConflictDB(t)
+	svc := &InboundService{}
+	for _, tc := range []struct{ mode, want string }{
+		{"udp", "in-15300-udp"},
+		{"faketcp", "in-15300-tcp"},
+		{"auto", "in-15300-tcpudp"},
+	} {
+		ib := &model.Inbound{Protocol: model.Tsubasa, Port: 15300, Settings: `{"server":{"transport":"` + tc.mode + `"}}`}
+		tag, err := svc.resolveInboundTag(ib, 0)
+		if err != nil || tag != tc.want {
+			t.Fatalf("%s: got %q err=%v want %q", tc.mode, tag, err, tc.want)
+		}
 	}
 }

@@ -134,6 +134,15 @@ export function parseLinkParts(link: string): LinkParts | null {
       network = url.searchParams.get('type') ?? '';
       // type=masque would only repeat the protocol tag; the HTTP version is what varies.
       if (scheme === 'masque') network = url.searchParams.get('alpn') === 'h2' ? 'h2' : 'h3';
+      if (scheme === 'tsubasa') {
+        const transport = url.searchParams.get('transport');
+        network =
+          transport === null
+            ? 'udp'
+            : transport === 'faketcp' || transport === 'faketcp-auto'
+              ? transport
+              : '';
+      }
       security = url.searchParams.get('security') ?? '';
       /* tg://proxy links (mtproto) carry the port in a `port` query param, not
          the URL authority, so fall back to it when there is no authority port. */
@@ -147,7 +156,6 @@ export function parseLinkParts(link: string): LinkParts | null {
     } catch {
       /* not URL-shaped, fall back to protocol only */
     }
-    if (scheme === 'tsubasa') network = 'udp';
     if (scheme === 'tg') security = 'FakeTLS';
     if (scheme === 'tuic') {
       network = 'quic';

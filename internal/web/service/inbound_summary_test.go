@@ -713,3 +713,22 @@ func TestInboundSummaryFallbackMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestTsubasaInboundSummaryConfiguredTransport(t *testing.T) {
+	for _, tc := range []struct{ settings, want string }{
+		{`{}`, "udp"},
+		{`{"server":{"transport":"udp"}}`, "udp"},
+		{`{"server":{"transport":"faketcp"}}`, "faketcp"},
+		{`{"server":{"transport":"auto"}}`, "auto"},
+		{`{"server":{"transport":"invalid"}}`, "unknown"},
+	} {
+		ib := &model.Inbound{Protocol: model.Tsubasa, Settings: tc.settings, StreamSettings: `{"network":"tcp","security":"reality"}`}
+		row := inboundSummaryMetadata(ib, nil)
+		if row.Network != tc.want || row.Security != "" {
+			t.Fatalf("network=%q security=%q; want %q and no Xray security", row.Network, row.Security, tc.want)
+		}
+		if row.TsubasaRunning == nil || row.TsubasaAvailable == nil {
+			t.Fatal("missing independent sidecar status")
+		}
+	}
+}

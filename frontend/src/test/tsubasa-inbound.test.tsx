@@ -6,13 +6,17 @@ import { ConfigProvider } from 'antd';
 import InboundFormModal from '@/pages/inbounds/form/InboundFormModal';
 import { DBInbound } from '@/models/dbinbound';
 import { HttpUtil } from '@/utils';
-import { TsubasaInboundSettingsSchema } from '@/schemas/protocols/inbound/tsubasa';
+import {
+  TSUBASA_SERVER_LIMITS,
+  TsubasaInboundSettingsSchema,
+} from '@/schemas/protocols/inbound/tsubasa';
 import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
 import { formValuesToWirePayload, rawInboundToFormValues } from '@/lib/xray/inbound-form-adapter';
 import { InboundFormSchema } from '@/schemas/forms/inbound-form';
 import { buildRowActionsMenu } from '@/pages/inbounds/list/RowActions';
 import { parseLinkParts } from '@/lib/xray/link-label';
 import { composeInboundTag } from '@/lib/xray/inbound-tag';
+import { tsubasaTransportLabel } from '@/pages/inbounds/list/helpers';
 import { renderWithProviders } from './test-utils';
 const client = {
   email: 'alice',
@@ -252,6 +256,219 @@ describe('Tsubasa inbound', () => {
     expect(JSON.parse(String(payload.settings))).toEqual({
       ...settings,
       clients: [{ ...client, allowedIPs: ['10.253.0.3/32'] }],
+    });
+  });
+});
+
+describe('Tsubasa advanced server options', () => {
+  it('retains legacy JSON and omits empty or cleared settings', () => {
+    for (const server of [undefined, {}, { maxRateMbps: null, tailRepair: null }]) {
+      const row = rawInboundToFormValues({
+        protocol: 'tsubasa',
+        port: 15300,
+        settings: { ...settings, server },
+      });
+      const payload = formValuesToWirePayload(InboundFormSchema.parse(row));
+      expect(JSON.parse(payload.settings)).toEqual(settings);
+    }
+  });
+
+  it('validates every numeric boundary and keeps explicit false', () => {
+    const parse = (server: unknown) =>
+      TsubasaInboundSettingsSchema.safeParse({ ...settings, server });
+    for (const [key, [min, max]] of Object.entries(TSUBASA_SERVER_LIMITS)) {
+      expect(parse({ [key]: min }).success).toBe(true);
+      expect(parse({ [key]: max }).success).toBe(true);
+      for (const value of [min - 1, max + 1, min + 0.5, String(min), true])
+        expect(parse({ [key]: value }).success).toBe(false);
+    }
+    const server = {
+      maxRateMbps: 50,
+      connWindowMiB: 16,
+      tailRepair: false,
+      mtu: 1400,
+      idleSeconds: 7200,
+      reorder: true,
+    };
+    expect(TsubasaInboundSettingsSchema.parse({ ...settings, server }).server).toEqual(server);
+    expect(parse({ tailRepair: 'false' }).success).toBe(false);
+    expect(parse({ reorder: 1 }).success).toBe(false);
+    expect(parse({ rawToml: 'gateway = false' }).success).toBe(false);
+    expect(parse({ workers: 2 }).success).toBe(false);
+  });
+
+  it('edits advanced options and distinguishes default from disabled on the wire', async () => {
+    const inbound = new DBInbound({
+      id: 41,
+      protocol: 'tsubasa',
+      tsubasaRevision: 'revision1',
+      enable: false,
+      port: 15300,
+      settings: {
+        ...settings,
+        server: { maxRateMbps: 50, tailRepair: false, reorder: true },
+      },
+    });
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="edit"
+          dbInbound={inbound}
+          dbInbounds={[]}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    await user.click(modal.getByRole('button', { name: 'Advanced server options' }));
+    const rate = modal.getByRole('spinbutton', { name: 'Outgoing stream rate (Mbps)' });
+    expect(rate).toHaveValue('50');
+    expect(rate).toHaveAccessibleDescription(/not total traffic or a per-client quota/);
+    await user.clear(rate);
+    const repair = modal.getByRole('combobox', { name: 'Tail repair' });
+    expect(repair).toHaveDisplayValue('Disabled');
+    const reorder = modal.getByRole('combobox', { name: 'Packet reordering' });
+    expect(reorder).toHaveDisplayValue('Enabled');
+    await user.selectOptions(reorder, 'Core default');
+    const mtu = modal.getByRole('spinbutton', { name: 'UDP payload ceiling (bytes)' });
+    await user.type(mtu, '1400');
+    expect(mtu).toHaveAccessibleDescription(/not the TUN MTU/);
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/update/41',
+    )?.[1] as Record<string, unknown>;
+    expect(payload.tsubasaRevision).toBe('revision1');
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      ...settings,
+      server: { tailRepair: false, mtu: 1400 },
+    });
+  });
+});
+
+describe('Tsubasa transport and link settings', () => {
+  const link = { mode: 'quic', hostname: 'operator.example.com', fallbackIPv4: '1.2.3.4' };
+  const parse = (server: unknown, opts: unknown) =>
+    TsubasaInboundSettingsSchema.safeParse({ ...settings, server, link: opts });
+
+  it('keeps omitted defaults and rejects unsafe or incompatible QUIC settings', () => {
+    expect(parse({ transport: 'udp' }, { mode: 'obfs' }).success).toBe(true);
+    const row = rawInboundToFormValues({
+      protocol: 'tsubasa',
+      port: 15300,
+      settings: { ...settings, server: { transport: 'udp' }, link: { mode: 'obfs' } },
+    });
+    expect(JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(row)).settings)).toEqual(
+      settings,
+    );
+    expect(parse(undefined, link).success).toBe(true);
+    expect(parse({ transport: 'auto' }, link).success).toBe(true);
+    expect(parse({ transport: 'faketcp' }, link).success).toBe(false);
+    expect(parse({ transport: 'bogus' }, link).success).toBe(false);
+    expect(parse(undefined, { mode: 'obfs', hostname: link.hostname }).success).toBe(false);
+    expect(parse(undefined, { ...link, fallbackIPv4: undefined }).success).toBe(false);
+    for (const host of [
+      '',
+      'localhost',
+      '127.0.0.1',
+      'https://example.com',
+      'example.com:443',
+      'foo.local',
+      'foo.internal',
+      'foo.123',
+      'test.example',
+      'foo.onion',
+    ])
+      expect(parse(undefined, { ...link, hostname: host }).success).toBe(false);
+    for (const ip of [
+      '0.1.2.3',
+      '10.0.0.2',
+      '100.64.1.2',
+      '127.0.0.1',
+      '169.254.1.2',
+      '172.16.0.1',
+      '192.0.0.9',
+      '192.0.2.1',
+      '192.31.196.1',
+      '192.52.193.1',
+      '192.175.48.1',
+      '192.168.1.2',
+      '198.18.1.2',
+      '198.51.100.2',
+      '203.0.113.2',
+      '224.0.0.1',
+      '255.255.255.255',
+      '1.2.3.4:443',
+    ])
+      expect(parse(undefined, { ...link, fallbackIPv4: ip }).success).toBe(false);
+  });
+
+  it('uses configured transport for tags and share link labels without claiming runtime readiness', () => {
+    const base = { protocol: 'tsubasa', port: 15300, nodeId: null };
+    expect(composeInboundTag(base)).toBe('in-15300-udp');
+    expect(composeInboundTag({ ...base, settings: { server: { transport: 'faketcp' } } })).toBe(
+      'in-15300-tcp',
+    );
+    expect(composeInboundTag({ ...base, settings: { server: { transport: 'auto' } } })).toBe(
+      'in-15300-tcpudp',
+    );
+    expect(composeInboundTag({ ...base, settings: { server: { transport: 'bogus' } } })).toBe(
+      'in-15300-tcpudp',
+    );
+    expect(tsubasaTransportLabel({ server: { transport: 'faketcp' } })).toBe('FakeTCP');
+    expect(tsubasaTransportLabel({ network: 'auto' })).toBe('Auto (UDP / FakeTCP)');
+    const uri = 'tsubasa://secret@example.com:15300?ip=10.253.0.2%2F24';
+    expect(parseLinkParts(uri)?.network).toBe('UDP');
+    expect(parseLinkParts(uri + '&transport=faketcp')?.network).toBe('FAKETCP');
+    expect(parseLinkParts(uri + '&transport=faketcp-auto')?.network).toBe('FAKETCP-AUTO');
+  });
+
+  it('edits transport and QUIC settings through the actual modal', async () => {
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="add"
+          dbInbound={null}
+          dbInbounds={[]}
+          tsubasaAvailable
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.selectOptions(modal.getByRole('combobox', { name: 'Protocol' }), 'tsubasa');
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    await user.click(modal.getByRole('button', { name: 'Advanced server options' }));
+    const transport = modal.getByRole('combobox', { name: 'Server transport' });
+    expect(transport).toHaveDisplayValue('UDP');
+    await user.selectOptions(transport, 'Auto (UDP / FakeTCP)');
+    await user.selectOptions(modal.getByRole('combobox', { name: 'Share link mode' }), 'QUIC');
+    await user.type(modal.getByLabelText('Operator-controlled hostname'), link.hostname);
+    await user.type(modal.getByLabelText('Pinned public IPv4'), link.fallbackIPv4);
+    await user.click(modal.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/add', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/add',
+    )?.[1] as Record<string, unknown>;
+    expect(payload.tag).toBe('in-15300-tcpudp');
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      tunnelAddress: '10.253.0.1/24',
+      clients: [],
+      server: { transport: 'auto' },
+      link,
     });
   });
 });

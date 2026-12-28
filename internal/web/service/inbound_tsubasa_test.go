@@ -105,3 +105,75 @@ func TestTsubasaNormalizedRoster(t *testing.T) {
 		t.Fatal("second Tsubasa inbound accepted")
 	}
 }
+
+func TestTsubasaAdvancedOptionsPreservedDuringRosterProjection(t *testing.T) {
+	ib := &model.Inbound{
+		Protocol: model.Tsubasa,
+		Port:     15300,
+		Enable:   true,
+		Settings: `{"tunnelAddress":"10.42.0.1/24","server":{"maxRateMbps":100,"connWindowMiB":32,"tailRepair":false,"mtu":1360,"idleSeconds":60,"reorder":false},"clients":[]}`,
+	}
+	clients := []model.Client{{
+		Email:      "alice@test",
+		Password:   "not-a-real-password-for-test",
+		AllowedIPs: []string{"10.42.0.2/32"},
+		Enable:     true,
+	}}
+	projected, err := tsubasaInboundWithClients(ib, clients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original, got tsubasa.InboundSettings
+	if err := json.Unmarshal([]byte(ib.Settings), &original); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(projected.Settings), &got); err != nil {
+		t.Fatal(err)
+	}
+	wantServer, _ := json.Marshal(original.Server)
+	gotServer, _ := json.Marshal(got.Server)
+	if string(wantServer) != string(gotServer) {
+		t.Fatalf("advanced server options changed during roster projection: got %s want %s", gotServer, wantServer)
+	}
+	if len(got.Clients) != 1 || got.Clients[0].Email != clients[0].Email {
+		t.Fatal("normalized client was not projected")
+	}
+	if got.Server == nil || got.Server.TailRepair == nil || *got.Server.TailRepair || got.Server.Reorder == nil || *got.Server.Reorder {
+		t.Fatal("explicitly disabled advanced options were lost")
+	}
+}
+
+func TestTsubasaInboundTransportValidation(t *testing.T) {
+	enableTsubasaTest(t)
+	for _, tc := range []struct {
+		transport string
+		valid     bool
+	}{
+		{`"udp"`, true},
+		{`"faketcp"`, true},
+		{`"auto"`, true},
+		{`"invalid"`, false},
+		{`""`, false},
+		{`null`, false},
+		{`42`, false},
+	} {
+		settings := strings.TrimSuffix(tsubasaTestSettings, "}") + `,"server":{"transport":` + tc.transport + `}}`
+		ib := &model.Inbound{Protocol: model.Tsubasa, Port: 15300, Listen: "0.0.0.0", Enable: true, Settings: settings}
+		err := validateTsubasaInbound(ib, nil)
+		if (err == nil) != tc.valid {
+			t.Fatalf("transport=%s valid=%t err=%v", tc.transport, tc.valid, err)
+		}
+	}
+}
+
+func TestTsubasaLinkProfileReadyFailsClosedWhileReconciling(t *testing.T) {
+	ib := &model.Inbound{Id: 1, Protocol: model.Tsubasa, Enable: true, Port: 15300}
+	if TsubasaLinkProfileReady(nil) {
+		t.Fatal("nil inbound unexpectedly ready")
+	}
+	tsubasaRuntime.Lock()
+	defer tsubasaRuntime.Unlock()
+	if TsubasaLinkProfileReady(ib) {
+		t.Fatal("advanced link exported during runtime reconciliation")
+	}
+}

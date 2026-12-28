@@ -25,6 +25,7 @@ import { InboundSpeedTag, isActiveSpeed } from './InboundSpeedTag';
 import {
   readStreamHints,
   tsubasaStatusKey,
+  tsubasaTransportLabel,
   networkLabel,
   networkL4,
   shadowsocksNetworkLabel,
@@ -368,16 +369,16 @@ export function useInboundColumns({
               {record.protocol}
             </Tag>,
           ];
-          if (
-            record.isWireguard ||
-            record.isAmneziawg ||
-            record.isHysteria ||
-            record.isTuic ||
-            record.protocol === 'tsubasa'
-          ) {
+          if (record.isWireguard || record.isAmneziawg || record.isHysteria || record.isTuic) {
             tags.push(
               <Tag key="n" color="green">
                 UDP
+              </Tag>,
+            );
+          } else if (record.protocol === 'tsubasa') {
+            tags.push(
+              <Tag key="n" title={t('pages.inbounds.tsubasa.configuredTransport')}>
+                {tsubasaTransportLabel(record.settings)}
               </Tag>,
             );
           } else if (record.isSS) {

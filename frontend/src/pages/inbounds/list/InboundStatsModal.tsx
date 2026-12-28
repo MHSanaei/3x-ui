@@ -10,6 +10,7 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import {
   readStreamHints,
   tsubasaStatusKey,
+  tsubasaTransportLabel,
   networkLabel,
   networkL4,
   shadowsocksNetworkLabel,
@@ -71,8 +72,11 @@ export default function InboundStatsModal({
           <div className="stat-row">
             <span className="stat-label">{t('pages.inbounds.protocol')}</span>
             <Tag color="purple">{record.protocol}</Tag>
-            {(record.isWireguard || record.isHysteria || record.protocol === 'tsubasa') && (
-              <Tag color="green">UDP</Tag>
+            {(record.isWireguard || record.isHysteria) && <Tag color="green">UDP</Tag>}
+            {record.protocol === 'tsubasa' && (
+              <Tag title={t('pages.inbounds.tsubasa.configuredTransport')}>
+                {tsubasaTransportLabel(record.settings)}
+              </Tag>
             )}
             {record.protocol === 'tsubasa' && (
               <Tag color={record.tsubasaRunning ? 'green' : 'default'}>

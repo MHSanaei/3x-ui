@@ -29,6 +29,15 @@ func TestControllerReconcileAndRevoke(t *testing.T) {
 	if e := c.Reconcile(context.Background(), d, now); e != nil || !c.Running() {
 		t.Fatalf("start: %v", e)
 	}
+	if !c.MatchesConfig(d, now) {
+		t.Fatal("ready running configuration did not match")
+	}
+	c.mu.Lock()
+	matchedWhileBusy := c.MatchesConfig(d, now)
+	c.mu.Unlock()
+	if matchedWhileBusy {
+		t.Fatal("busy reconciliation must not expose matching config")
+	}
 	first := c.prepared.Dir
 	if e := c.Reconcile(context.Background(), d, now); e != nil || c.prepared.Dir != first {
 		t.Fatal("unchanged reconcile restarted")
@@ -36,14 +45,23 @@ func TestControllerReconcileAndRevoke(t *testing.T) {
 	s.Clients[0].Password = "test-password-4567"
 	b, _ = json.Marshal(s)
 	d.Settings = string(b)
+	if c.MatchesConfig(d, now) {
+		t.Fatal("changed configuration matched the previous process")
+	}
 	if e := c.Reconcile(context.Background(), d, now); e != nil || c.prepared.Dir == first || !c.Running() {
 		t.Fatalf("rotation failed: %v", e)
+	}
+	if !c.MatchesConfig(d, now) {
+		t.Fatal("replacement configuration did not match")
 	}
 	if _, e := os.Stat(first); !os.IsNotExist(e) {
 		t.Fatal("old credential directory not removed")
 	}
 	if e := c.Reconcile(context.Background(), d, now.Add(time.Second)); e != nil || c.Running() {
 		t.Fatalf("expired roster failed to stop: %v", e)
+	}
+	if c.MatchesConfig(d, now) {
+		t.Fatal("closed process matched")
 	}
 }
 
