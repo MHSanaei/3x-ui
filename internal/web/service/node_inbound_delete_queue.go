@@ -187,13 +187,17 @@ func (s *InboundService) recordUnrecordedDeletes(ctx context.Context, n *model.N
 		}
 	}
 	db := database.GetDB().WithContext(ctx)
-	selected := nodeSelectedTagSet(n)
+	origins := make(map[string]string, len(view.remote))
+	for _, held := range view.remote {
+		origins[held.Tag] = held.OriginNodeGuid
+	}
+	picked := nodeSelectionOf(n).picks(n, origins)
 	var found []model.NodePendingInboundDelete
 	for _, held := range view.remote {
 		if _, inUse := taken[held.Id]; inUse || view.fences.protectsRemote(held) {
 			continue
 		}
-		if _, managed := selected[held.Tag]; selected != nil && !managed {
+		if _, managed := picked[held.Tag]; !managed {
 			continue
 		}
 		copied, err := view.content(ctx, held.Id)

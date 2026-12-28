@@ -79,6 +79,11 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 	if err := db.Model(&destination).Update("inbound_sync_mode", "selected").Error; err != nil {
 		t.Fatal(err)
 	}
+	// The panel's tag for an inbound can carry the prefix of its node, which the node itself never sees.
+	panelTag := model.NodeTagPrefix(plan.DestinationNodeID) + "move-source"
+	if err := db.Model(&model.Inbound{}).Where("id = ?", plan.InboundID).Update("tag", panelTag).Error; err != nil {
+		t.Fatal(err)
+	}
 	move, err := inboundmove.Reserve(ctx, db, plan)
 	if err != nil {
 		t.Fatal(err)
@@ -138,14 +143,14 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 		t.Fatalf("ownership checkpoint = %+v, want cleanup pending with reservation intact", got)
 	}
 	if err := db.First(&inbound, plan.InboundID).Error; err != nil || inbound.NodeID == nil ||
-		*inbound.NodeID != plan.DestinationNodeID || inbound.Tag != "move-source" || inbound.OriginNodeGuid != move.DestinationNodeGUID || inbound.NodeDeliveredFp != "" {
+		*inbound.NodeID != plan.DestinationNodeID || inbound.Tag != panelTag || inbound.OriginNodeGuid != move.DestinationNodeGUID || inbound.NodeDeliveredFp != "" {
 		t.Fatalf("finalized inbound = %+v, %v", inbound, err)
 	}
 	// The new copy counts from zero in its first epoch: held against the old node's count, its usage went missing.
 	if inbound.NodeCounterUp != 0 || inbound.NodeCounterDown != 0 || inbound.NodeCounterEpoch != 1 {
 		t.Fatalf("counting on the destination goes on from %d/%d of epoch %d, want 0/0 of epoch 1", inbound.NodeCounterUp, inbound.NodeCounterDown, inbound.NodeCounterEpoch)
 	}
-	if err := db.First(&destination, plan.DestinationNodeID).Error; err != nil || len(destination.InboundTags) != 1 || destination.InboundTags[0] != inbound.Tag {
+	if err := db.First(&destination, plan.DestinationNodeID).Error; err != nil || len(destination.InboundTags) != 1 || destination.InboundTags[0] != "move-source" {
 		t.Fatalf("selected destination tags = %v, %v", destination.InboundTags, err)
 	}
 	if _, err := inboundmove.BeginPostMoveRestart(ctx, db, move.OperationID, move.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {

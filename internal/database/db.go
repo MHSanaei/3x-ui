@@ -1767,7 +1767,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved", "NodeSelectionOwnTags"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -1999,6 +1999,12 @@ func runSeeders(isUsersEmpty bool) error {
 		}
 	}
 
+	if !slices.Contains(seedersHistory, "NodeSelectionOwnTags") {
+		if err := selectNodeInboundsByOwnTag(); err != nil {
+			return err
+		}
+	}
+
 	if !slices.Contains(seedersHistory, "ClientGroupNameTrim") {
 		if err := trimClientGroupNames(); err != nil {
 			return err
@@ -2082,6 +2088,45 @@ func seedNodeDownNotified() error {
 		return err
 	}
 	return db.Create(&model.HistoryOfSeeders{SeederName: "NodeDownNotified"}).Error
+}
+
+// selectNodeInboundsByOwnTag rewrites a node's selected n<id>-x to x where it is this panel's tag for x of
+// that node. A node with nodes of its own can have an n<id>-x too, and the selection now goes by its tags.
+func selectNodeInboundsByOwnTag() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var nodes []model.Node
+		if err := tx.Where("inbound_sync_mode = ?", "selected").Find(&nodes).Error; err != nil {
+			return err
+		}
+		for i := range nodes {
+			n := &nodes[i]
+			var rows []model.Inbound
+			if err := tx.Select("tag", "origin_node_guid").Where("node_id = ?", n.Id).Find(&rows).Error; err != nil {
+				return err
+			}
+			own := make(map[string]bool, len(rows))
+			for _, row := range rows {
+				own[row.Tag] = n.ServerBelow(row.OriginNodeGuid) == ""
+			}
+			tags := make([]string, 0, len(n.InboundTags))
+			for _, tag := range n.InboundTags {
+				if own[tag] {
+					tag = n.TagThere(tag)
+				}
+				if !slices.Contains(tags, tag) {
+					tags = append(tags, tag)
+				}
+			}
+			if slices.Equal(tags, n.InboundTags) {
+				continue
+			}
+			n.InboundTags = tags
+			if err := tx.Model(n).Select("InboundTags").UpdateColumns(n).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(&model.HistoryOfSeeders{SeederName: "NodeSelectionOwnTags"}).Error
+	})
 }
 
 // backfillEmptyHostGroupIds is idempotent and not seeder-gated: builds that

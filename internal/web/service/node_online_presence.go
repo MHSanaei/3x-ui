@@ -332,14 +332,14 @@ func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodeP
 	ids := make(map[string][]int)
 	tags := make(map[string]map[string]string)
 	prefix := nodeTagPrefix(&node.Id)
-	skip := unmanagedTagPredicate(node)
+	selection := nodeSelectionOf(node)
 	moving := false
 	var aliases map[string]string
 	if mgr := runtime.GetManager(); mgr != nil {
 		aliases = mgr.NodeOnlineTagAliases(node)
 	}
 	for _, ib := range scope {
-		if skip(ib.Tag) {
+		if !selection.manages(node, ib.Tag, ib.OriginNodeGuid) {
 			continue
 		}
 		if _, fenced := fences.inbounds[ib.ID]; fenced || fences.protects(ib.Tag, ib.Port, ib.Protocol, strings.TrimSpace(ib.Listen)) {
@@ -391,7 +391,7 @@ func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodeP
 		gap := key == self && (host.Emails == nil || host.Active == nil)
 		for _, tag := range host.Active {
 			central := tags[key][tag]
-			if central == "" && tag != xray.PartialInboundActivityTag && skip(tag) {
+			if central == "" && tag != xray.PartialInboundActivityTag && len(selection.picks(node, map[string]string{tag: guid})) == 0 {
 				continue
 			}
 			if central == "" {

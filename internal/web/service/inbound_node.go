@@ -1332,7 +1332,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	// client lifecycle merge waits for a snapshot that reflects the push.
 	lifecycleFrozen := dirty || justPushed
 	nodeRow.Id = nodeID
-	unmanagedTag := unmanagedTagPredicate(&nodeRow)
+	selection := nodeSelectionOf(&nodeRow)
+	picked := selection.picks(&nodeRow, reportedOrigins(snap.Inbounds))
 	selfKey, err := effectiveNodeKeyWithDB(readDB, &nodeRow, masterGuid)
 	if err != nil {
 		return false, err
@@ -1786,7 +1787,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			}
 			if !ok {
 				// A tag outside the selection is in the snapshot only as a renamed managed inbound.
-				if dirty || unmanagedTag(snapIb.Tag) {
+				if _, selected := picked[snapIb.Tag]; dirty || !selected {
 					continue
 				}
 				// The node will need this tag for an inbound of the panel that still has another one there.
@@ -1967,7 +1968,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if _, kept := paired[c.Id]; kept {
 				continue
 			}
-			if unmanagedTag(c.Tag) {
+			if !selection.manages(&nodeRow, c.Tag, c.OriginNodeGuid) {
 				continue
 			}
 			// This drops the central inbound and its unreported clients' history, so say

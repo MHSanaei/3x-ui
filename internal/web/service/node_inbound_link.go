@@ -293,7 +293,11 @@ func followNodeRename(tx *gorm.DB, nodeID int, c *model.Inbound, reportedTag str
 // withInboundTag is the node as the merge that just added tag to its selection leaves it, so the merge
 // does not take its own write for a changed scope.
 func withInboundTag(n *model.Node, tag string) *model.Node {
-	if n == nil || n.InboundSyncMode != "selected" || slices.Contains(n.InboundTags, tag) {
+	if n == nil {
+		return n
+	}
+	tag = n.TagThere(tag)
+	if n.InboundSyncMode != "selected" || slices.Contains(n.InboundTags, tag) {
 		return n
 	}
 	grown := *n

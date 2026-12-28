@@ -707,10 +707,8 @@ func (s *NodeService) EnsureInboundTagAllowedTx(tx *gorm.DB, nodeID int, tag str
 	if err := tx.Where("id = ?", nodeID).First(node).Error; err != nil {
 		return err
 	}
-	if node.InboundSyncMode != "selected" {
-		return nil
-	}
-	if slices.Contains(node.InboundTags, tag) {
+	tag = node.TagThere(tag)
+	if node.InboundSyncMode != "selected" || slices.Contains(node.InboundTags, tag) {
 		return nil
 	}
 	buf, err := json.Marshal(append(node.InboundTags, tag))
@@ -721,36 +719,61 @@ func (s *NodeService) EnsureInboundTagAllowedTx(tx *gorm.DB, nodeID int, tag str
 		Updates(map[string]any{"inbound_tags": string(buf)}).Error
 }
 
-func nodeSelectedTagSet(n *model.Node) map[string]struct{} {
+// nodeSelection is what a "selected" node is synced for: tags as the node itself has them. nil selects all.
+type nodeSelection map[string]struct{}
+
+func nodeSelectionOf(n *model.Node) nodeSelection {
 	if n == nil || n.InboundSyncMode != "selected" {
 		return nil
 	}
-	prefix := nodeTagPrefix(&n.Id)
-	allowed := make(map[string]struct{}, len(n.InboundTags)*2)
+	selection := make(nodeSelection, len(n.InboundTags))
 	for _, tag := range n.InboundTags {
-		allowed[tag] = struct{}{}
-		if prefix != "" {
-			if stripped, found := strings.CutPrefix(tag, prefix); found {
-				allowed[stripped] = struct{}{}
-			} else {
-				allowed[prefix+tag] = struct{}{}
-			}
-		}
+		selection[tag] = struct{}{}
 	}
-	return allowed
+	return selection
 }
 
-// A deselected tag is still served by the node — FilterNodeSnapshot just stops
-// reporting it — so its absence must never be read as "the node deleted it".
-func unmanagedTagPredicate(n *model.Node) func(string) bool {
-	managed := nodeSelectedTagSet(n)
-	if managed == nil {
-		return func(string) bool { return false }
+func (s nodeSelection) has(tag string) bool {
+	_, ok := s[tag]
+	return s == nil || ok
+}
+
+// picks lists the selected ones of the node's inbounds, given as tag and server. A tag that is not selected
+// can be there in its other form: older builds pushed n<id>-x and selected by either.
+func (s nodeSelection) picks(n *model.Node, origins map[string]string) map[string]struct{} {
+	picked := make(map[string]struct{})
+	prefix := nodeTagPrefix(&n.Id)
+	for tag, origin := range origins {
+		if s.has(tag) {
+			picked[tag] = struct{}{}
+			continue
+		}
+		other, prefixed := strings.CutPrefix(tag, prefix)
+		if !prefixed {
+			other = prefix + tag
+		}
+		if _, exact := origins[other]; !exact && s.has(other) && n.ServerBelow(origin) == "" {
+			picked[tag] = struct{}{}
+		}
 	}
-	return func(tag string) bool {
-		_, ok := managed[tag]
-		return !ok
+	return picked
+}
+
+// reportedOrigins says for each tag a snapshot lists on which server the inbound runs.
+func reportedOrigins(inbounds []*model.Inbound) map[string]string {
+	origins := make(map[string]string, len(inbounds))
+	for _, ib := range inbounds {
+		if ib != nil {
+			origins[ib.Tag] = ib.OriginNodeGuid
+		}
 	}
+	return origins
+}
+
+// manages reports that the panel's inbound tag, on the server origin, is one it syncs. A deselected one is
+// still served by the node but not reported here, so its absence must never be read as "the node deleted it".
+func (s nodeSelection) manages(n *model.Node, tag, origin string) bool {
+	return s.has(n.TagThere(tag)) || s.has(tag) && n.ServerBelow(origin) != ""
 }
 
 // ErrAmbiguousNodeRename stops a poll that cannot tell which of several inbounds was renamed:
@@ -794,66 +817,58 @@ func ScopeNodeSnapshot(ctx context.Context, n *model.Node, snap *runtime.Traffic
 	return nil
 }
 
-// renamedManagedInboundTags lists the node's tags outside the selection that sit on the listener
-// of a selected inbound the node no longer reports under its own tag.
+// renamedManagedInboundTags lists the node's tags outside the selection that a selected inbound has now: the
+// one the node still reports by its id, or the one on its listener on the same server.
 func renamedManagedInboundTags(db *gorm.DB, n *model.Node, snap *runtime.TrafficSnapshot) ([]string, error) {
-	selected := nodeSelectedTagSet(n)
-	prefix := nodeTagPrefix(&n.Id)
-	reported := make(map[string]struct{}, len(snap.Inbounds)*2)
+	selection := nodeSelectionOf(n)
+	picked := selection.picks(n, reportedOrigins(snap.Inbounds))
+	outside := slices.DeleteFunc(slices.Clone(snap.Inbounds), func(ib *model.Inbound) bool {
+		if ib == nil {
+			return true
+		}
+		_, in := picked[ib.Tag]
+		return in
+	})
+	if len(outside) == 0 {
+		return nil, nil
+	}
 	links, err := loadNodeInboundLinks(db, n.Id)
 	if err != nil {
 		return nil, err
 	}
-	var outside []*model.Inbound
-	for _, ib := range snap.Inbounds {
-		if ib == nil {
-			continue
-		}
-		reported[ib.Tag] = struct{}{}
-		if stripped, found := strings.CutPrefix(ib.Tag, prefix); found {
-			reported[stripped] = struct{}{}
-		} else {
-			reported[prefix+ib.Tag] = struct{}{}
-		}
-		if _, ok := selected[ib.Tag]; !ok {
-			outside = append(outside, ib)
-		}
-	}
-	if len(outside) == 0 {
-		return nil, nil
-	}
-	var managed []model.Inbound
+	var rows []model.Inbound
 	if err := db.Model(model.Inbound{}).Select("id", "tag", "port", "protocol", "listen", "origin_node_guid").
-		Where("node_id = ?", n.Id).Find(&managed).Error; err != nil {
+		Where("node_id = ?", n.Id).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	vacatedIDs := make(map[int]struct{})
-	vacated := make(map[nodeMoveListener]struct{}, len(managed))
-	for i := range managed {
-		row := &managed[i]
-		_, isSelected := selected[row.Tag]
-		_, isReported := reported[row.Tag]
-		renaming := links.renaming(row)
-		// Without an origin the node has never reported the row: what holds its port is not it.
-		if !isSelected || isReported && !renaming || row.OriginNodeGuid == "" {
-			continue
+	reported := make(map[int]struct{}, len(rows))
+	for tag, row := range links.pair(rows, snap.Inbounds) {
+		if _, in := picked[tag]; in {
+			reported[row.Id] = struct{}{}
 		}
-		vacatedIDs[row.Id] = struct{}{}
-		// The node has yet to take the row's new listener, so nothing there is the row by its port.
-		if !renaming {
-			vacated[listenerOf(row)] = struct{}{}
+	}
+	missing := make(map[int]*model.Inbound)
+	for i := range rows {
+		row := &rows[i]
+		_, isReported := reported[row.Id]
+		// Without an origin the node has never reported the row: what holds its port is not it.
+		if !isReported && row.OriginNodeGuid != "" && selection.manages(n, row.Tag, row.OriginNodeGuid) {
+			missing[row.Id] = row
 		}
 	}
 	var renamed []string
-	onListener := make(map[nodeMoveListener][]string, len(vacated))
+	onListener := make(map[int][]string)
 	for _, ib := range outside {
-		if _, ok := vacatedIDs[links.byRemote[ib.Id].InboundId]; ok {
+		if _, ok := missing[links.byRemote[ib.Id].InboundId]; ok {
 			renamed = append(renamed, ib.Tag)
 			continue
 		}
-		key := listenerOf(ib)
-		if _, ok := vacated[key]; ok {
-			onListener[key] = append(onListener[key], ib.Tag)
+		for _, row := range missing {
+			same, _ := runtime.SameNodeServer(&links.node, row.OriginNodeGuid, ib.OriginNodeGuid)
+			// While the node has yet to take the row's new listener, nothing there is the row by its port.
+			if (same || ib.OriginNodeGuid == "") && listenerOf(row) == listenerOf(ib) && !links.renaming(row) {
+				onListener[row.Id] = append(onListener[row.Id], ib.Tag)
+			}
 		}
 	}
 	for _, tags := range onListener {
@@ -870,20 +885,17 @@ func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 	if n == nil || snap == nil || n.InboundSyncMode != "selected" {
 		return
 	}
-	allowed := nodeSelectedTagSet(n)
+	picked := nodeSelectionOf(n).picks(n, reportedOrigins(snap.Inbounds))
 	for _, tag := range snap.ManagedAliases {
-		allowed[tag] = struct{}{}
+		picked[tag] = struct{}{}
 	}
-	filtered := make([]*model.Inbound, 0, len(snap.Inbounds))
-	for _, inbound := range snap.Inbounds {
-		if inbound == nil {
-			continue
+	snap.Inbounds = slices.DeleteFunc(slices.Clone(snap.Inbounds), func(ib *model.Inbound) bool {
+		if ib == nil {
+			return true
 		}
-		if _, ok := allowed[inbound.Tag]; ok {
-			filtered = append(filtered, inbound)
-		}
-	}
-	snap.Inbounds = filtered
+		_, in := picked[ib.Tag]
+		return !in
+	})
 }
 
 func (s *NodeService) Delete(id int) error {

@@ -109,8 +109,9 @@ func finalizeOwnership(tx *gorm.DB, job *model.InboundMoveJob, digest string) er
 	var nodeID *int
 	if destination.Id != 0 {
 		nodeID = &destination.Id
-		if destination.InboundSyncMode == "selected" && !slices.Contains(destination.InboundTags, inbound.Tag) {
-			destination.InboundTags = append(destination.InboundTags, inbound.Tag)
+		tag := destination.TagThere(inbound.Tag)
+		if destination.InboundSyncMode == "selected" && !slices.Contains(destination.InboundTags, tag) {
+			destination.InboundTags = append(destination.InboundTags, tag)
 			if err := tx.Model(&destination).Select("InboundTags").Updates(&destination).Error; err != nil {
 				return err
 			}
