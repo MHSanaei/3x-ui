@@ -204,8 +204,10 @@ func CheckInboundFences(ctx context.Context, db *gorm.DB, inboundIDs []int) erro
 	if len(inboundIDs) == 0 {
 		return nil
 	}
+	// A caller's query can have an order and a lock of its own, which must not end up in these.
+	db = db.Session(&gorm.Session{NewDB: true, Context: ctx})
 	var epoch int64
-	result := db.WithContext(ctx).Model(&model.InboundMoveJob{}).
+	result := db.Model(&model.InboundMoveJob{}).
 		Select("id").Where("active_inbound_id IN ?", inboundIDs).Limit(1).Scan(&epoch)
 	if result.Error != nil {
 		return result.Error
@@ -213,7 +215,7 @@ func CheckInboundFences(ctx context.Context, db *gorm.DB, inboundIDs []int) erro
 	if result.RowsAffected != 0 {
 		return ErrReserved
 	}
-	result = db.WithContext(ctx).Model(&model.InboundMoveParticipant{}).Select("epoch").
+	result = db.Model(&model.InboundMoveParticipant{}).Select("epoch").
 		Where("local_inbound_id IN ? AND active_resource IS NOT NULL", inboundIDs).Limit(1).Scan(&epoch)
 	if result.Error != nil {
 		return result.Error

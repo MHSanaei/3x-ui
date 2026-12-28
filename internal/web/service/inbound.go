@@ -2365,6 +2365,9 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
+			return err
+		}
 		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
 			Update("sub_sort_index", index).Error; err != nil {
 			return err
