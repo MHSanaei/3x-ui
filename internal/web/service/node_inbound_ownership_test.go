@@ -39,6 +39,7 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 	t.Cleanup(StopTrafficWriter)
 	useTestRuntimeManager(t)
 	remote, direct := startInboundNode(t, rows...)
+	remote.guid = "owner-guid"
 	n := &syncedNode{t: t, remote: remote, svc: &InboundService{}, fence: &NodeConfigFence{}, sequence: 10}
 	target, err := url.Parse(direct.URL)
 	if err != nil {

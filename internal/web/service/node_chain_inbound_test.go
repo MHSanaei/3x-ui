@@ -248,7 +248,8 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 	reinstalled := func(rows ...model.Inbound) func(*syncedNode) {
 		return func(n *syncedNode) {
 			n.remote.restore(len(rows)+1, rows...)
-			patch := HeartbeatPatch{Status: "online", LastHeartbeat: time.Now().Unix(), Guid: "reinstalled-guid"}
+			n.remote.guid = "reinstalled-guid"
+			patch := HeartbeatPatch{Status: "online", LastHeartbeat: time.Now().Unix(), Guid: n.remote.guid}
 			if updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(n.t.Context(), reloadNode(n.t, n.node.Id), patch); err != nil || !updated {
 				n.t.Fatalf("heartbeat of the reinstalled node: updated=%t %v", updated, err)
 			}
@@ -288,6 +289,15 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 			name: "one is known again when a reinstalled node has its server back", mode: "all", rows: []model.Inbound{own, lone},
 			do:       []func(*syncedNode){reinstalled(lone)},
 			wantNode: "1:in-8443-tcp:8443:lone:50 2:in-443-tcp:443:own:0", wantPanel: "443:own:0 8443:lone:50",
+		},
+		{
+			name: "deleted ones go from a node that moved to a new server", mode: "all", rows: []model.Inbound{own, lone},
+			do: []func(*syncedNode){func(n *syncedNode) {
+				n.setStatus("offline")
+				n.remove("lone")
+				n.remove("own")
+			}, reinstalled(own, lone)},
+			wantNode: "", wantPanel: "",
 		},
 		{
 			name: "one with the same client is not taken for a deleted one", mode: "selected", rows: []model.Inbound{own, below},

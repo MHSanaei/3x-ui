@@ -1548,7 +1548,10 @@ func (s *NodeService) forgetNodeServerTx(tx *gorm.DB, id int, oldGuid string) er
 		UpdateColumn("node_counter_epoch", model.NodeCountersUnknown).Error; err != nil {
 		return err
 	}
-	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodePendingInboundDelete{}, &model.NodeInboundLink{}, &model.NodePendingInboundReset{}} {
+	if err := carryNodeInboundDeletesTx(tx, id, oldGuid); err != nil {
+		return err
+	}
+	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeInboundLink{}, &model.NodePendingInboundReset{}} {
 		if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
 			return err
 		}

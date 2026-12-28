@@ -17,12 +17,12 @@ func (n *inboundNode) snapshot(stats map[string]xray.ClientTraffic) *runtime.Tra
 	defer n.mu.Unlock()
 	snap := &runtime.TrafficSnapshot{}
 	for _, row := range n.rows {
-		ib := *row
+		ib := n.report(row)
 		if cs, ok := stats[row.Remark]; ok {
 			cs.Email = row.Remark
 			ib.ClientStats = []xray.ClientTraffic{cs}
 		}
-		snap.Inbounds = append(snap.Inbounds, &ib)
+		snap.Inbounds = append(snap.Inbounds, ib)
 	}
 	slices.SortFunc(snap.Inbounds, func(a, b *model.Inbound) int { return a.Id - b.Id })
 	return snap

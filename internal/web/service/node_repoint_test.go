@@ -50,7 +50,7 @@ func TestRepointedNodeSparesTheNewServersInbounds(t *testing.T) {
 	if err := db.Create(&model.NodeClientTraffic{NodeId: node.Id, Email: "a", Up: 700, Down: 700}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.NodePendingInboundDelete{NodeId: node.Id, RemoteId: 1, Tag: "in-443-tcp"}).Error; err != nil {
+	if err := db.Create(&model.NodePendingInboundDelete{NodeId: node.Id, RemoteId: 1, Tag: "in-443-tcp", Identity: inboundIdentity(&row)}).Error; err != nil {
 		t.Fatal(err)
 	}
 

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,8 @@ type inboundNode struct {
 	log    []string
 	// refuse and lose fail a write: before the node stores it, or after, as when the answer is lost.
 	refuse, lose func(*model.Inbound) bool
+	// guid is what the node calls itself in the inbounds it runs.
+	guid string
 	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
 	oldCatalog bool
 }
@@ -97,11 +100,11 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		case "catalog", "list":
 			list := make([]*model.Inbound, 0, len(n.rows))
 			for _, row := range n.rows {
-				listed := *row
+				listed := n.report(row)
 				if verb == "catalog" && n.oldCatalog {
 					listed.OriginNodeGuid = ""
 				}
-				list = append(list, &listed)
+				list = append(list, listed)
 			}
 			slices.SortFunc(list, func(a, b *model.Inbound) int { return a.Id - b.Id })
 			reply(w, list, nil)
@@ -125,6 +128,15 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 	}))
 	t.Cleanup(srv.Close)
 	return n, srv
+}
+
+// report is row as the node shows it, with the server it runs on.
+func (n *inboundNode) report(row *model.Inbound) *model.Inbound {
+	shown := *row
+	if shown.NodeID == nil {
+		shown.OriginNodeGuid = cmp.Or(shown.OriginNodeGuid, n.guid)
+	}
+	return &shown
 }
 
 // state renders "id:tag:port:remark:up" per inbound, in id order, with ":off" behind a disabled one.

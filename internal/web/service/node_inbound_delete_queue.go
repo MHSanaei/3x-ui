@@ -67,6 +67,29 @@ func reopenNodeInboundDeletesTx(tx *gorm.DB, nodeID int) error {
 		Update("settled_at", 0).Error
 }
 
+// carryNodeInboundDeletesTx keeps what the previous server of a node, oldGuid, never took: its data may be on
+// the one that answers now. The old ids mean nothing there, so a copy has to show the deleted config.
+func carryNodeInboundDeletesTx(tx *gorm.DB, nodeID int, oldGuid string) error {
+	rows, err := loadNodeInboundDeletes(tx, nodeID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Where("node_id = ?", nodeID).Delete(&model.NodePendingInboundDelete{}).Error; err != nil {
+		return err
+	}
+	rows = slices.DeleteFunc(rows, func(row model.NodePendingInboundDelete) bool { return row.Identity == "" })
+	if len(rows) == 0 {
+		return nil
+	}
+	for i := range rows {
+		rows[i].Id, rows[i].RemoteId = 0, 0
+		if rows[i].Origin == oldGuid {
+			rows[i].Origin = ""
+		}
+	}
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, 50).Error
+}
+
 // isDeletedCopy reports that ref, an inbound of the node, is the one row deletes. The node's id says so
 // with the tag or the listener; with only one of the two its config has to, which held reads.
 func (l nodeInboundLinks) isDeletedCopy(row *model.NodePendingInboundDelete, ref nodeInboundRef, held func() (*model.Inbound, error)) (bool, error) {
