@@ -27,3 +27,40 @@ func inboundsOnServer(db *gorm.DB, nodeID *int, inboundID int) (func(*model.Inbo
 		return row.NodeID != nil && *row.NodeID == *nodeID && node.ServerBelow(row.OriginNodeGuid) == server
 	}, nil
 }
+
+// nodeServerKeys gives the key each node's inbounds are attributed under, by node id.
+func nodeServerKeys(db *gorm.DB, panelGuid string) (map[int]string, error) {
+	var nodes []*model.Node
+	if err := db.Model(&model.Node{}).Select("id", "guid").Find(&nodes).Error; err != nil {
+		return nil, err
+	}
+	ambiguous := ambiguousNodeGuids(nodes, panelGuid)
+	keys := make(map[int]string, len(nodes))
+	for _, n := range nodes {
+		keys[n.Id] = effectiveNodeGuid(n, ambiguous)
+	}
+	return keys, nil
+}
+
+// nameInboundServers fills in the server of the inbounds stored without one: this panel's own, and those
+// their node has not taken yet, which a panel above would hold for this panel's own.
+func nameInboundServers(db *gorm.DB, panelGuid string, inbounds ...*model.Inbound) error {
+	var nodeKeys map[int]string
+	for _, ib := range inbounds {
+		switch {
+		case ib.OriginNodeGuid != "":
+		case ib.NodeID == nil:
+			ib.OriginNodeGuid = panelGuid
+		default:
+			if nodeKeys == nil {
+				keys, err := nodeServerKeys(db, panelGuid)
+				if err != nil {
+					return err
+				}
+				nodeKeys = keys
+			}
+			ib.OriginNodeGuid = nodeKeys[*ib.NodeID]
+		}
+	}
+	return nil
+}

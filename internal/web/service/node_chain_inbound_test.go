@@ -2,12 +2,14 @@ package service
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 // Every panel calls its first node n1. So the tag a node gives an inbound of its own node is also the tag
@@ -430,6 +432,66 @@ func TestPanelKeepsAnInboundWhoseServerChanges(t *testing.T) {
 			}
 			if reloadNode(t, n.node.Id).ConfigDirty {
 				t.Error("the node still waits for config")
+			}
+		})
+	}
+}
+
+// A panel tells its own master where an inbound runs before the node it made it for has taken it: without a
+// server it would pass for one of the panel's own, and its port for one in use there.
+func TestPanelNamesTheServerOfAnInboundItsNodeHasNotTaken(t *testing.T) {
+	n := newSyncedNode(t, "all", nil, identityInbound("in-443-tcp", 443, "own", oursUUID, 700))
+	n.setStatus("offline")
+	n.add("late", 9443, heldUUID)
+	if stored := n.row("late"); stored.KnownToNode() {
+		t.Fatalf("the inbound is already the node's: %+v", stored)
+	}
+	late := n.row("late").Id
+	first, err := n.svc.GetNodeTrafficSnapshotWithMode(t.Context(), 1, "", "0", false, runtime.SnapshotStructureModePartsV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		origin func() (string, error)
+	}{
+		{"snapshot", func() (string, error) {
+			snap, err := n.svc.GetNodeTrafficSnapshotWithMode(t.Context(), 1, "", "", false, "")
+			if err != nil {
+				return "", err
+			}
+			at := slices.IndexFunc(snap.Structure.Inbounds, func(ib *model.Inbound) bool { return ib.Id == late })
+			return snap.Structure.Inbounds[at].OriginNodeGuid, nil
+		}},
+		{"snapshot in parts", func() (string, error) {
+			refs := first.Structure.InboundRefs
+			at := slices.IndexFunc(refs, func(ref runtime.NodeSnapshotInboundRef) bool { return ref.ID == late })
+			ib, err := n.svc.GetNodeTrafficSnapshotPart(t.Context(), 1, late, refs[at].Token)
+			if err != nil {
+				return "", err
+			}
+			return ib.OriginNodeGuid, nil
+		}},
+		{"list", func() (string, error) {
+			inbounds, err := n.svc.GetInbounds(1)
+			if err != nil {
+				return "", err
+			}
+			at := slices.IndexFunc(inbounds, func(ib *model.Inbound) bool { return ib.Id == late })
+			return inbounds[at].OriginNodeGuid, nil
+		}},
+		{"catalog", func() (string, error) {
+			catalog, err := n.svc.GetInboundCatalog(1)
+			if err != nil {
+				return "", err
+			}
+			at := slices.IndexFunc(catalog, func(ib runtime.RemoteInboundOption) bool { return ib.Id == late })
+			return catalog[at].OriginNodeGuid, nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := tc.origin(); err != nil || got != "owner-guid" {
+				t.Errorf("the inbound runs on %q (%v), want %q", got, err, "owner-guid")
 			}
 		})
 	}

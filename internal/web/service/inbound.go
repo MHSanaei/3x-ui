@@ -248,7 +248,9 @@ func (s *InboundService) GetInbounds(userId int) ([]*model.Inbound, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.annotateLocalOriginGuid(inbounds)
+	if err := nameInboundServers(database.GetDB(), s.panelGuid(), inbounds...); err != nil {
+		return nil, err
+	}
 	return inbounds, nil
 }
 
@@ -293,26 +295,6 @@ func (s *InboundService) getInboundsFromDB(db *gorm.DB, userId int) ([]*model.In
 	return inbounds, nil
 }
 
-// annotateLocalOriginGuid fills OriginNodeGuid for this panel's OWN inbounds
-// (NodeID == nil) with the panel's stable GUID; inbounds synced from a node
-// already carry the originating node's GUID. Read-time only (not persisted) so
-// the per-inbound online view can scope by GUID uniformly across a chain of
-// nodes (#4983).
-func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
-	if len(inbounds) == 0 {
-		return
-	}
-	guid := s.panelGuid()
-	if guid == "" {
-		return
-	}
-	for _, ib := range inbounds {
-		if ib.OriginNodeGuid == "" && ib.NodeID == nil {
-			ib.OriginNodeGuid = guid
-		}
-	}
-}
-
 // GetInboundsSlim returns the same list of inbounds as GetInbounds but
 // strips every per-client field other than email / enable / comment from
 // settings.clients and skips UUID/SubId enrichment on ClientStats. The
@@ -333,7 +315,9 @@ func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 		return nil, err
 	}
 	s.annotateFallbackParents(db, inbounds)
-	s.annotateLocalOriginGuid(inbounds)
+	if err := nameInboundServers(db, s.panelGuid(), inbounds...); err != nil {
+		return nil, err
+	}
 	// Top up stats rows owned by sibling inbounds (multi-attached clients)
 	// so the list's depleted/expiring badges see every client; the UUID/SubId
 	// enrichment stays skipped.
@@ -460,13 +444,26 @@ type InboundOption struct {
 
 // GetInboundCatalog selects the fields needed for remote inbound lookup and reconciliation.
 func (s *InboundService) GetInboundCatalog(userID int) ([]runtime.RemoteInboundOption, error) {
-	catalog := make([]runtime.RemoteInboundOption, 0)
+	var inbounds []*model.Inbound
 	err := database.GetDB().Model(&model.Inbound{}).
-		Select("id, tag, remark, listen, protocol, port, CASE WHEN node_id IS NULL THEN ? ELSE COALESCE(origin_node_guid, '') END AS origin_node_guid", s.panelGuid()).
+		Select("id", "node_id", "tag", "remark", "listen", "protocol", "port", "origin_node_guid").
 		Where("user_id = ?", userID).
 		Order("id ASC").
-		Find(&catalog).Error
-	return catalog, err
+		Find(&inbounds).Error
+	if err != nil {
+		return nil, err
+	}
+	if err := nameInboundServers(database.GetDB(), s.panelGuid(), inbounds...); err != nil {
+		return nil, err
+	}
+	catalog := make([]runtime.RemoteInboundOption, 0, len(inbounds))
+	for _, ib := range inbounds {
+		catalog = append(catalog, runtime.RemoteInboundOption{
+			Id: ib.Id, Tag: ib.Tag, Remark: ib.Remark, Listen: ib.Listen, Protocol: ib.Protocol, Port: ib.Port,
+			OriginNodeGuid: ib.OriginNodeGuid,
+		})
+	}
+	return catalog, nil
 }
 
 type inboundOptionRow struct {

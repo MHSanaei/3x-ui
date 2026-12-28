@@ -126,8 +126,8 @@ func nodeTrafficSnapshotPart(db *gorm.DB, dbGen uint64, guid string, userID, inb
 		if subtle.ConstantTimeCompare([]byte(expected), []byte(partToken)) != 1 {
 			return ErrSnapshotPartStale
 		}
-		normalizeSnapshotInbound(&ib, guid)
-		return nil
+		stripSnapshotCounters(&ib)
+		return nameInboundServers(tx, guid, &ib)
 	})
 	if diagnostic != nil {
 		if entered.IsZero() {
@@ -179,13 +179,10 @@ func snapshotInboundPartToken(dbGen uint64, guid string, userID, inboundID int, 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func normalizeSnapshotInbound(ib *model.Inbound, guid string) {
+func stripSnapshotCounters(ib *model.Inbound) {
 	ib.Up = 0
 	ib.Down = 0
 	ib.ClientStats = nil
-	if ib.OriginNodeGuid == "" && ib.NodeID == nil {
-		ib.OriginNodeGuid = guid
-	}
 }
 
 func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, options ...nodeSnapshotOptions) (*runtime.NodeTrafficSnapshotV1, error) {
@@ -322,7 +319,10 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 					return err
 				}
 				for _, ib := range structure.Inbounds {
-					normalizeSnapshotInbound(ib, guid)
+					stripSnapshotCounters(ib)
+				}
+				if err := nameInboundServers(tx, guid, structure.Inbounds...); err != nil {
+					return err
 				}
 			}
 			if err := tx.Table("client_inbounds ci").Select("ci.inbound_id, c.email").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ?", userID).Order("ci.inbound_id, ci.client_id").Scan(&structure.Attachments).Error; err != nil {
