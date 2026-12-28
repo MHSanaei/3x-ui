@@ -5227,6 +5227,14 @@ export const SCHEMAS: Record<string, unknown> = {
         "nullable": true,
         "type": "boolean"
       },
+      "tsubasaCarryPort": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "tsubasaCarryPortEnd": {
+        "nullable": true,
+        "type": "integer"
+      },
       "tsubasaPortEnd": {
         "nullable": true,
         "type": "integer"

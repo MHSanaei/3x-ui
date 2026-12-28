@@ -18,7 +18,7 @@ import (
 func (s *InboundService) disableInvalidInbounds(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, error) {
 	now := time.Now().Unix() * 1000
 	var inbounds []model.Inbound
-	if err := tx.Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ? and node_id IS NULL", now, true).
+	if err := tx.Where("((total > 0 AND (up >= total OR down >= total-up)) OR (expiry_time > 0 AND expiry_time <= ?)) AND enable = ? AND node_id IS NULL AND protocol <> ?", now, true, model.Tsubasa).
 		Find(&inbounds).Error; err != nil {
 		return false, 0, err
 	}
@@ -29,7 +29,7 @@ func (s *InboundService) disableInvalidInbounds(tx *gorm.DB, mutationBatch *traf
 	}
 
 	result := tx.Model(model.Inbound{}).
-		Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ? and node_id IS NULL", now, true).
+		Where("((total > 0 AND (up >= total OR down >= total-up)) OR (expiry_time > 0 AND expiry_time <= ?)) AND enable = ? AND node_id IS NULL AND protocol <> ?", now, true, model.Tsubasa).
 		Update("enable", false)
 	err := result.Error
 	count := result.RowsAffected
@@ -38,7 +38,7 @@ func (s *InboundService) disableInvalidInbounds(tx *gorm.DB, mutationBatch *traf
 
 // quotaDisabledInboundCond matches inbounds their own cap switched off (args: enable, nowMs);
 // expired or hand-disabled ones never match, so a reset cannot bring them back.
-const quotaDisabledInboundCond = `enable = ? AND total > 0 AND up + down >= total AND (expiry_time <= 0 OR expiry_time > ?)`
+const quotaDisabledInboundCond = `enable = ? AND total > 0 AND (up >= total OR down >= total-up) AND (expiry_time <= 0 OR expiry_time > ?)`
 
 // quotaDisabledInboundIDs lists the inbounds a traffic cap switched off.
 func quotaDisabledInboundIDs(db *gorm.DB, nowMs int64) ([]int, error) {
@@ -46,6 +46,7 @@ func quotaDisabledInboundIDs(db *gorm.DB, nowMs int64) ([]int, error) {
 	err := db.Model(model.Inbound{}).
 		Where("user_id > ?", 0).
 		Where(quotaDisabledInboundCond, false, nowMs).
+		Where("protocol <> ?", model.Tsubasa).
 		Pluck("id", &ids).Error
 	return ids, err
 }
@@ -56,6 +57,7 @@ func quotaDisabledInbound(db *gorm.DB, id int, nowMs int64) (bool, error) {
 	err := db.Model(model.Inbound{}).
 		Where("id = ?", id).
 		Where(quotaDisabledInboundCond, false, nowMs).
+		Where("protocol <> ?", model.Tsubasa).
 		Count(&count).Error
 	return count > 0, err
 }
@@ -71,28 +73,28 @@ func globalTrafficFreshSince(now time.Time) int64 {
 // pushed into client_global_traffics — that's what lets a node cut a client
 // whose combined usage exceeds the quota even though the local share doesn't.
 // Only rows a master refreshed recently count (placeholders: now, freshSince).
-const depletedClientsCond = `((total > 0 AND up + down >= total)
+const depletedClientsCond = `((total > 0 AND (up >= total OR down >= total-up))
 	OR (expiry_time > 0 AND expiry_time <= ?)
 	OR (total > 0 AND EXISTS (
 		SELECT 1 FROM client_global_traffics g
 		WHERE g.email = client_traffics.email
 			AND g.updated_at >= ?
-			AND g.up + g.down >= client_traffics.total
+			AND (g.up >= client_traffics.total OR g.down >= client_traffics.total-g.up)
 	)))`
 
 // depletedClientsScanCond is depletedClientsCond for the scan of every enabled client:
 // one set of over-quota ids, not a lookup per row; masters are never summed (#7008).
-const depletedClientsScanCond = `((total > 0 AND up + down >= total)
+const depletedClientsScanCond = `((total > 0 AND (up >= total OR down >= total-up))
 	OR (expiry_time > 0 AND expiry_time <= ?)
 	OR id IN (
 		SELECT c.id FROM client_traffics c
 		JOIN client_global_traffics g ON g.email = c.email
-		WHERE c.total > 0 AND g.updated_at >= ? AND g.up + g.down >= c.total
+		WHERE c.total > 0 AND g.updated_at >= ? AND (g.up >= c.total OR g.down >= c.total-g.up)
 	))`
 
 // depletedClientsCondLocal drops the client_global_traffics check, which cannot match
 // on a panel no master pushes to (the common case, #5392). Placeholders: now.
-const depletedClientsCondLocal = `((total > 0 AND up + down >= total)
+const depletedClientsCondLocal = `((total > 0 AND (up >= total OR down >= total-up))
 	OR (expiry_time > 0 AND expiry_time <= ?))`
 
 // depletedCond includes cross-panel quota usage only while a master's row is fresh.
@@ -117,6 +119,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 	var depletedRows []xray.ClientTraffic
 	err := tx.Model(xray.ClientTraffic{}).
 		Where(cond+" AND enable = ?", append(condArgs, true)...).
+		Where("email NOT IN (?)", tsubasaClientEmails(tx)).
 		Find(&depletedRows).Error
 	if err != nil {
 		return false, 0, nil, err

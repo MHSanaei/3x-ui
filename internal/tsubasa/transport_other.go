@@ -9,7 +9,7 @@ func checkTransportPrerequisites(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Server.transport() != "udp" || first != last {
+	if cfg.Server.transport() != "udp" || first != last || cfg.Carry != nil && cfg.Carry.Enabled {
 		return errors.New("Tsubasa advanced listening configuration requires a Linux server")
 	}
 	return nil

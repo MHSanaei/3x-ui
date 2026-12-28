@@ -9,6 +9,7 @@ interface ClientUsageHistoryModalProps {
   open: boolean;
   email?: string;
   zIndex?: number;
+  recorded?: boolean;
   onClose: () => void;
 }
 
@@ -56,6 +57,7 @@ export default function ClientUsageHistoryModal({
   open,
   email,
   zIndex,
+  recorded = false,
   onClose,
 }: ClientUsageHistoryModalProps) {
   const { t } = useTranslation();
@@ -172,13 +174,18 @@ export default function ClientUsageHistoryModal({
   return (
     <Modal
       open={open}
-      title={`${t('pages.clients.usageHistory')}${email ? ` — ${email}` : ''}`}
+      title={`${t(recorded ? 'pages.inbounds.tsubasa.recordedHistory' : 'pages.clients.usageHistory')}${email ? ` — ${email}` : ''}`}
       width={720}
       zIndex={zIndex}
       onCancel={onClose}
       footer={null}
       destroyOnHidden
     >
+      {recorded && (
+        <Typography.Paragraph>
+          {t('pages.inbounds.tsubasa.recordedHistoryHelp')}
+        </Typography.Paragraph>
+      )}
       {isFetching ? (
         <div style={{ padding: 48, textAlign: 'center' }}>
           <Spin />
@@ -191,7 +198,11 @@ export default function ClientUsageHistoryModal({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <section>
             <Typography.Title level={5} style={{ marginBottom: 8 }}>
-              {t('pages.clients.lifetimeTraffic')}
+              {t(
+                recorded
+                  ? 'pages.inbounds.tsubasa.recordedLifetime'
+                  : 'pages.clients.lifetimeTraffic',
+              )}
             </Typography.Title>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <tbody>
@@ -207,15 +218,19 @@ export default function ClientUsageHistoryModal({
                 </tr>
                 <tr>
                   <td colSpan={4} style={{ color: 'var(--ant-color-text-secondary)' }}>
-                    {t('pages.clients.currentCycle')}: ↑{' '}
-                    {SizeFormatter.sizeFormat(history!.currentUp)} / ↓{' '}
+                    {t(
+                      recorded
+                        ? 'pages.inbounds.tsubasa.recordedCurrentWindow'
+                        : 'pages.clients.currentCycle',
+                    )}
+                    : ↑ {SizeFormatter.sizeFormat(history!.currentUp)} / ↓{' '}
                     {SizeFormatter.sizeFormat(history!.currentDown)}
                   </td>
                 </tr>
               </tbody>
             </table>
           </section>
-          {history!.nodes.length > 0 && (
+          {!recorded && history!.nodes.length > 0 && (
             <section>
               <Typography.Title level={5} style={{ marginBottom: 8 }}>
                 {t('pages.clients.usageByNode')}
@@ -232,7 +247,11 @@ export default function ClientUsageHistoryModal({
           {history!.windows.length > 0 && (
             <section>
               <Typography.Title level={5} style={{ marginBottom: 8 }}>
-                {t('pages.clients.pastCycles')}
+                {t(
+                  recorded
+                    ? 'pages.inbounds.tsubasa.recordedPastWindows'
+                    : 'pages.clients.pastCycles',
+                )}
               </Typography.Title>
               <div style={{ maxHeight: 200, overflowY: 'auto' }}>
                 <Table

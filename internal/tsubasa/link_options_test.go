@@ -118,9 +118,8 @@ func TestLinkOptionsRejectInvalid(t *testing.T) {
 	}
 }
 
-// A dry run against an administrator-provided verified upstream 313.43
-// executable checks CLI/parser compatibility only. No process is started
-// as a tunnel, and a fixed literal fallback needs no DNS lookup.
+// An official 313.43 dry run checks only CLI/parser compatibility, not a live tunnel.
+// The fixed literal fallback needs no DNS lookup.
 func TestLinkOptionsOfficialDryRun(t *testing.T) {
 	binary := os.Getenv("TSUBASA_TEST_BINARY")
 	if binary == "" {
@@ -180,5 +179,105 @@ func TestLinkOptionsOfficialDryRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTsubasaAlternateLinkEndpoints(t *testing.T) {
+	opts := &LinkOptions{Also: []string{"1.1.1.1", "[2606:4700:0:0:0:0:0:1111]:15301"}}
+	for _, transport := range []string{"udp", "auto"} {
+		params, err := opts.QueryValuesForTransport(transport)
+		if err != nil || params.Get("obfs") != "tls" || params.Get("also") != "1.1.1.1,[2606:4700::1111]:15301" {
+			t.Fatal("invalid alternate endpoint link profile")
+		}
+	}
+	if opts.IsDefault() || opts.RuntimeOptions() != nil {
+		t.Fatal("alternate endpoints must be link-only")
+	}
+	if config, err := opts.ServerTOML(); err != nil || config != "" {
+		t.Fatal("alternate endpoints unexpectedly changed server config")
+	}
+	if _, err := opts.QueryValuesForTransport("faketcp"); err == nil {
+		t.Fatal("FakeTCP-only transport accepted UDP alternate endpoints")
+	}
+	for _, bad := range [][]string{
+		{"127.0.0.1"},
+		{"10.0.0.1:123"},
+		{"192.0.2.1"},
+		{"fd09::2"},
+		{"[fe80::1%eth0]:123"},
+		{"[::ffff:1.1.1.1]:15300"},
+		{"2001:db8::1"},
+		{"example.net:123"},
+		{"1.1.1.1:0"},
+		{"1.1.1.1", "1.1.1.1"},
+		{"2606:4700::1111", "2606:4700:0:0:0:0:0:1111"},
+		{"1.1.1.1", "8.8.8.8", "9.9.9.9", "4.2.2.1", "208.67.222.222"},
+	} {
+		if err := (&LinkOptions{Also: bad}).Validate(); err == nil {
+			t.Fatal("invalid alternate endpoint accepted")
+		}
+	}
+}
+
+func TestTsubasaAlternateEndpointsDoNotChangeRuntimeConfig(t *testing.T) {
+	d := InboundDraft{
+		Enable: true, ListenIP: "192.0.2.1", Port: 15300,
+		Settings: `{"tunnelAddress":"10.9.0.1/24","clients":[{"email":"peer@test","enable":true,"password":"test-only-secret-001","allowedIPs":["10.9.0.2/32"]}]}`,
+	}
+	base, on, err := activeRoster(d, time.Now())
+	if err != nil || !on {
+		t.Fatalf("base runtime config rejected: %v", err)
+	}
+	d.Settings = d.Settings[:len(d.Settings)-1] + `,"link":{"also":["1.1.1.1"]}}`
+	got, on, err := activeRoster(d, time.Now())
+	if err != nil || !on {
+		t.Fatalf("alternate runtime config rejected: %v", err)
+	}
+	rawBase, _ := json.Marshal(base)
+	rawGot, _ := json.Marshal(got)
+	if string(rawBase) != string(rawGot) {
+		t.Fatal("link-only alternate hints altered the running configuration")
+	}
+	d.Settings = d.Settings[:len(d.Settings)-1] + `,"server":{"transport":"faketcp"}}`
+	if _, _, err := activeRoster(d, time.Now()); err == nil {
+		t.Fatal("invalid FakeTCP alternate profile accepted")
+	}
+}
+
+func TestTsubasaTLSBrowserLook(t *testing.T) {
+	opts := &LinkOptions{Mode: "tls", Hostname: "vpn.example.net", FallbackIPv4: "93.184.216.34"}
+	params, err := opts.QueryValuesForTransport("faketcp")
+	if err != nil || params.Get("look") != "tls" || params.Get("hello") != "browser" ||
+		params.Get("sni") != "vpn.example.net" || params.Get("transport") != "faketcp" || params.Get("obfs") != "" {
+		t.Fatal("invalid TLS browser-look profile")
+	}
+	config, err := opts.ServerTOML()
+	if err != nil || config != "look = \"tls\"\nlook-site = \"93.184.216.34:443\"\n" {
+		t.Fatal("invalid pinned TLS browser-look server config")
+	}
+	for _, mode := range []string{"", "udp", "auto"} {
+		if _, err := opts.QueryValuesForTransport(mode); err == nil {
+			t.Fatal("TLS browser look accepted non-FakeTCP transport")
+		}
+	}
+	opts.Also = []string{"1.1.1.1"}
+	if _, err := opts.QueryValuesForTransport("faketcp"); err == nil {
+		t.Fatal("TLS look accepted incompatible alternate UDP endpoints")
+	}
+}
+
+func TestTsubasaUnobfuscatedLinkIsExplicit(t *testing.T) {
+	opts := &LinkOptions{Mode: "none"}
+	for _, transport := range []string{"udp", "auto", "faketcp"} {
+		params, err := opts.QueryValuesForTransport(transport)
+		if err != nil || params.Get("obfs") != "none" || params.Get("look") != "" {
+			t.Fatal("unobfuscated link not explicitly encoded")
+		}
+	}
+	if opts.IsDefault() || opts.RuntimeOptions() != nil {
+		t.Fatal("unobfuscated link must not change the running server")
+	}
+	if raw, err := opts.ServerTOML(); err != nil || raw != "" {
+		t.Fatal("unobfuscated link changed server options")
 	}
 }

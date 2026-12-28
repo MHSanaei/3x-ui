@@ -35,12 +35,12 @@ func TestTsubasaInboundValidation(t *testing.T) {
 	}
 	nodeID := 1
 	for name, mutate := range map[string]func(*model.Inbound){
-		"remote":       func(i *model.Inbound) { i.NodeID = &nodeID },
-		"quota":        func(i *model.Inbound) { i.Total = 1 },
-		"recurring":    func(i *model.Inbound) { i.TrafficReset = "monthly" },
-		"first-use":    func(i *model.Inbound) { i.ExpiryTime = -1 },
-		"wrong subnet": func(i *model.Inbound) { i.Settings = strings.ReplaceAll(i.Settings, "10.42.0.2", "192.0.2.2") },
-		"bad port":     func(i *model.Inbound) { i.Port = 0 },
+		"remote":         func(i *model.Inbound) { i.NodeID = &nodeID },
+		"negative quota": func(i *model.Inbound) { i.Total = -1 },
+		"recurring":      func(i *model.Inbound) { i.TrafficReset = "monthly" },
+		"first-use":      func(i *model.Inbound) { i.ExpiryTime = -1 },
+		"wrong subnet":   func(i *model.Inbound) { i.Settings = strings.ReplaceAll(i.Settings, "10.42.0.2", "192.0.2.2") },
+		"bad port":       func(i *model.Inbound) { i.Port = 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := ib

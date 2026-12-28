@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -38,6 +39,7 @@ type Config struct {
 	Clients         []Client
 	Server          *ServerOptions `json:"server,omitempty"`
 	Link            *LinkOptions   `json:"link,omitempty"`
+	Carry           *CarryOptions  `json:"carry,omitempty"`
 }
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -50,6 +52,9 @@ func (c Config) Validate() error {
 }
 
 func (c Config) validateRoster(requireClients bool) error {
+	if c.Server != nil && c.Server.Gateway != nil && *c.Server.Gateway != c.Gateway {
+		return errors.New("conflicting Tsubasa gateway configuration")
+	}
 	if err := c.Server.validate(); err != nil {
 		return err
 	}
@@ -57,6 +62,9 @@ func (c Config) validateRoster(requireClients bool) error {
 		return err
 	}
 	if _, _, err := ListenPortRange(c.Port, c.Server); err != nil {
+		return err
+	}
+	if err := ValidateCarryOptions(c.Carry, c.Port, c.Server, c.Clients); err != nil {
 		return err
 	}
 	if c.ListenIP != "" {
@@ -156,12 +164,16 @@ func Prepare(root string, c Config) (*Prepared, error) {
 		}
 		tunAddress += "," + v6.String()
 	}
-	config := fmt.Sprintf("mode = \"server\"\nlisten = %s\ntun-addr = %s\ngateway = %t\nfirewall = false\nstreams = true\nfec = true\nmulti = true\npeers = %s\ncontrol = %s\n", strconv.Quote(net.JoinHostPort(c.ListenIP, port)), strconv.Quote(tunAddress), c.Gateway, strconv.Quote(p.PeersPath), strconv.Quote("unix:"+p.SocketPath))
+	config := fmt.Sprintf("mode = \"server\"\nlisten = %s\ntun-addr = %s\ngateway = %t\nfirewall = false\nstreams = %t\nfec = true\nmulti = true\npeers = %s\ncontrol = %s\n", strconv.Quote(net.JoinHostPort(c.ListenIP, port)), strconv.Quote(tunAddress), c.Gateway, c.Server.streamsEnabled(), strconv.Quote(p.PeersPath), strconv.Quote("unix:"+p.SocketPath))
 	linkTOML, err := c.Link.ServerTOML()
 	if err != nil {
 		return nil, err
 	}
-	config += c.Server.toml() + linkTOML
+	carryTOML, err := c.Carry.ServerTOML(c.ListenIP, c.Port, c.Server, c.Clients)
+	if err != nil {
+		return nil, err
+	}
+	config += c.Server.toml() + linkTOML + carryTOML
 	var peers strings.Builder
 	for _, cl := range c.Clients {
 		addresses := strconv.Quote(cl.IP)
@@ -190,7 +202,11 @@ func (p *Prepared) Close() error { return os.RemoveAll(p.Dir) }
 func cleanEnv() []string {
 	var e []string
 	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "TSUBASA_PASSWORD=") {
+		key, _, _ := strings.Cut(v, "=")
+		switch key {
+		case "TSUBASA_PASSWORD", "TSUBASA_CARRY_PASSWORD", "TSUBASA_VIA_PASSWORD", "TSUBASA_UP_PASSWORD":
+			continue
+		default:
 			e = append(e, v)
 		}
 	}
@@ -263,9 +279,10 @@ func (p *Prepared) Links(ctx context.Context, publicHost string) ([]string, erro
 
 // Manager owns the child process. Controller probes its private socket for readiness.
 type Manager struct {
-	mu   sync.Mutex
-	cmd  *exec.Cmd
-	done chan struct{}
+	mu    sync.Mutex
+	cmd   *exec.Cmd
+	done  chan struct{}
+	ready atomic.Pointer[string]
 }
 
 func (m *Manager) Start(ctx context.Context, p *Prepared) error {
@@ -277,6 +294,7 @@ func (m *Manager) Start(ctx context.Context, p *Prepared) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	m.ready.Store(nil)
 	// The child outlives the reconciliation request; Manager.Stop owns its shutdown.
 	cmd := exec.CommandContext(context.Background(), p.Config.Binary, "-config", p.ConfigPath)
 	cmd.Env = cleanEnv()
@@ -294,6 +312,7 @@ func (m *Manager) Start(ctx context.Context, p *Prepared) error {
 		}
 		_ = cmd.Wait()
 		m.mu.Lock()
+		m.ready.Store(nil)
 		m.cmd = nil
 		close(done)
 		m.mu.Unlock()
@@ -306,6 +325,23 @@ func (m *Manager) Start(ctx context.Context, p *Prepared) error {
 	return nil
 }
 func (m *Manager) Running() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cmd != nil }
+func (m *Manager) readyGeneration() string {
+	if generation := m.ready.Load(); generation != nil {
+		return *generation
+	}
+	return ""
+}
+
+func (m *Manager) markReady(generation string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cmd == nil || generation == "" {
+		return false
+	}
+	m.ready.Store(&generation)
+	return true
+}
+
 func (m *Manager) doneSignal() <-chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -323,6 +359,7 @@ func (m *Manager) pid() int {
 
 func (m *Manager) Stop(ctx context.Context) error {
 	m.mu.Lock()
+	m.ready.Store(nil)
 	cmd, done := m.cmd, m.done
 	m.mu.Unlock()
 	if cmd == nil {

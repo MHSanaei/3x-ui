@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { validTsubasaPortRange } from '@/schemas/protocols/inbound/tsubasa';
+import {
+  TsubasaQuotaBytesSchema,
+  validTsubasaPortRange,
+} from '@/schemas/protocols/inbound/tsubasa';
 
 import { InboundPortSchema, SniffingSchema } from '@/schemas/primitives';
 import { InboundSettingsSchema } from '@/schemas/protocols/inbound';
@@ -121,6 +124,18 @@ export const InboundFormSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema
           message: 'pages.inbounds.tsubasa.portRangeInvalid',
         });
       }
+      const carry = form.settings.carry;
+      if (
+        carry &&
+        carry.port <= (form.settings.server?.portEnd ?? form.port) &&
+        form.port <= (carry.portEnd ?? carry.port)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['settings', 'carry', 'port'],
+          message: 'pages.inbounds.tsubasa.carryOverlap',
+        });
+      }
       if (
         form.port === 0 ||
         (form.listen !== '' && !z.union([z.ipv4(), z.ipv6()]).safeParse(form.listen).success)
@@ -131,9 +146,15 @@ export const InboundFormSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema
           message: 'pages.inbounds.tsubasa.listen',
         });
       }
+      if (!TsubasaQuotaBytesSchema.safeParse(form.total).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['total'],
+          message: 'pages.inbounds.tsubasa.quotaBytesInvalid',
+        });
+      }
       if (
         form.nodeId != null ||
-        form.total ||
         form.trafficReset !== 'never' ||
         form.preserveClientTraffic ||
         form.expiryTime < 0

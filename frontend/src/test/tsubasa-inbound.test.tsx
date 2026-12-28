@@ -97,7 +97,6 @@ describe('Tsubasa inbound', () => {
     for (const overrides of [
       { nodeId: 42 },
       { expiryTime: -1 },
-      { total: 1 },
       { trafficReset: 'daily' },
       { port: 0 },
       { listen: '@socket' },
@@ -105,7 +104,7 @@ describe('Tsubasa inbound', () => {
       expect(InboundFormSchema.safeParse({ ...row, ...overrides }).success).toBe(false);
     }
   });
-  it('offers backend exports without generic reset, clone, move or attach controls', () => {
+  it('offers backend exports and targeted reset without clone, move or attach controls', () => {
     const record = new DBInbound({ protocol: 'tsubasa', id: 41 });
     const menu = buildRowActionsMenu({
       record,
@@ -118,6 +117,7 @@ describe('Tsubasa inbound', () => {
       'export',
       'subs',
       'clipboard',
+      'resetTraffic',
       'delete',
     ]);
     const link =
@@ -237,7 +237,7 @@ describe('Tsubasa inbound', () => {
     expect(protocol).toHaveAccessibleDescription(/Client-side TUN is not required in proxy mode/);
     expect(protocol).toHaveAccessibleDescription(/remote nodes are not supported/);
     expect(protocol).toHaveAccessibleDescription(/change server routes and NAT/);
-    expect(protocol).toHaveAccessibleDescription(/Traffic accounting, quotas/);
+    expect(protocol).toHaveAccessibleDescription(/IP limits, recurring resets/);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await user.click(screen.getByRole('tab', { name: 'Protocol' }));
     const dialog = screen.getByRole('dialog');
@@ -297,6 +297,103 @@ describe('Tsubasa advanced server options', () => {
     expect(parse({ workers: 2 }).success).toBe(false);
   });
 
+  it('normalizes redundant feature modes and rejects incompatible explicit tuning', () => {
+    const parse = (server: unknown) =>
+      TsubasaInboundSettingsSchema.safeParse({ ...settings, server });
+    expect(
+      TsubasaInboundSettingsSchema.parse({
+        ...settings,
+        server: { gateway: true, streams: true, clientToClient: false },
+      }),
+    ).toEqual(settings);
+    const modes = { gateway: false, streams: false, clientToClient: true };
+    expect(TsubasaInboundSettingsSchema.parse({ ...settings, server: modes }).server).toEqual(
+      modes,
+    );
+    for (const tuning of [{ maxRateMbps: 1 }, { connWindowMiB: 1 }, { tailRepair: false }]) {
+      expect(parse({ streams: false, ...tuning }).success).toBe(false);
+    }
+    for (const tuning of [{ reorderHoldMs: 1 }, { reorderDepth: 16 }]) {
+      expect(parse({ reorder: false, ...tuning }).success).toBe(false);
+      expect(parse({ reorder: true, ...tuning }).success).toBe(true);
+    }
+    for (const reorderDepth of [17, 1023, 4095])
+      expect(parse({ reorderDepth }).success).toBe(false);
+    expect(parse({ mtu: 1280, tunMtu: 1380 }).success).toBe(true);
+    for (const key of ['gateway', 'streams', 'clientToClient']) {
+      expect(parse({ [key]: 'false' }).success).toBe(false);
+    }
+  });
+
+  it('retains conflicting controls until an operator clears them in the modal', async () => {
+    const inbound = new DBInbound({
+      id: 41,
+      protocol: 'tsubasa',
+      tsubasaRevision: 'revision1',
+      enable: false,
+      port: 15300,
+      settings: { ...settings, server: { maxRateMbps: 50, tailRepair: false, reorderDepth: 64 } },
+    });
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="edit"
+          dbInbound={inbound}
+          dbInbounds={[]}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    await user.click(modal.getByRole('button', { name: 'Advanced server options' }));
+    const gateway = modal.getByRole('combobox', { name: 'Routed gateway' });
+    expect(gateway).toHaveAccessibleDescription(/streams can still open outbound/);
+    await user.selectOptions(gateway, 'Disabled');
+    await user.selectOptions(
+      modal.getByRole('combobox', { name: 'Client-to-client access' }),
+      'Enabled',
+    );
+    await user.selectOptions(modal.getByRole('combobox', { name: 'Stream mode' }), 'Disabled');
+    await user.selectOptions(
+      modal.getByRole('combobox', { name: 'Packet reordering' }),
+      'Disabled',
+    );
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(modal.getByRole('spinbutton', { name: 'Outgoing stream rate (Mbps)' })).toHaveValue(
+        '50',
+      ),
+    );
+    expect(post).not.toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything());
+    await user.clear(modal.getByRole('spinbutton', { name: 'Outgoing stream rate (Mbps)' }));
+    await user.selectOptions(modal.getByRole('combobox', { name: 'Tail repair' }), 'Core default');
+    const depth = modal.getByRole('spinbutton', { name: 'Reorder depth' });
+    expect(depth).toHaveValue('64');
+    await user.clear(depth);
+    await user.type(modal.getByRole('spinbutton', { name: 'TUN MTU (bytes)' }), '1380');
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/update/41',
+    )?.[1] as Record<string, unknown>;
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      ...settings,
+      server: {
+        gateway: false,
+        streams: false,
+        clientToClient: true,
+        reorder: false,
+        tunMtu: 1380,
+      },
+    });
+  });
   it('edits advanced options and distinguishes default from disabled on the wire', async () => {
     const inbound = new DBInbound({
       id: 41,
@@ -410,6 +507,176 @@ describe('Tsubasa transport and link settings', () => {
       expect(parse(undefined, { ...link, fallbackIPv4: ip }).success).toBe(false);
   });
 
+  it('accepts only distinct public numeric alternate endpoints, independent of link mode', () => {
+    const also = ['1.2.3.4', '5.6.7.8:15300', '2607:F8B0:0000:0000::1', '[2600:1234::2]:443'];
+    const canonical = ['1.2.3.4', '5.6.7.8:15300', '2607:f8b0::1', '[2600:1234::2]:443'];
+    for (const profile of [{ mode: 'obfs' }, link]) {
+      const row = rawInboundToFormValues({
+        protocol: 'tsubasa',
+        port: 15300,
+        settings: {
+          ...settings,
+          link: { ...profile, also },
+        },
+      });
+      const expected = profile.mode === 'quic' ? { ...link, also: canonical } : { also: canonical };
+      expect(JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(row)).settings)).toEqual({
+        ...settings,
+        link: expected,
+      });
+      expect(parse({ transport: 'auto' }, { ...profile, also }).success).toBe(true);
+      expect(parse({ transport: 'faketcp' }, { ...profile, also }).success).toBe(false);
+    }
+    expect(TsubasaInboundSettingsSchema.parse({ ...settings, link: { also: [] } })).toEqual(
+      settings,
+    );
+    for (const value of [
+      'localhost',
+      '1.2.3.4:0',
+      '1.2.3.4:65536',
+      '10.1.2.3',
+      '100.64.0.1',
+      '192.0.2.1',
+      '127.0.0.1',
+      '169.254.1.1',
+      '::1',
+      'fd12::1',
+      'fe80::1',
+      '::ffff:1.2.3.4',
+      '2001:db8::1',
+      '2001:2::1',
+      '2001:20::1',
+      '2001::1',
+      '2001:10::1',
+      '2002::1',
+      '3fff::1',
+      '2600::1%eth0',
+      '[2600::1]',
+      '[1.2.3.4]:443',
+      '1.2.3.4:443\n',
+      '1.2.3.4,5.6.7.8',
+    ])
+      expect(parse(undefined, { also: [value] }).success).toBe(false);
+    expect(parse(undefined, { also: ['2607:f8b0::1', '2607:F8B0:0:0:0:0:0:1'] }).success).toBe(
+      false,
+    );
+    expect(parse(undefined, { also: ['1.2.3.4:443', '1.2.3.4:0443'] }).success).toBe(false);
+    expect(parse(undefined, { also: [...also, '9.10.11.12'] }).success).toBe(false);
+  });
+
+  it('edits alternate endpoint lines on default links without enabling QUIC', async () => {
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="add"
+          dbInbound={null}
+          dbInbounds={[]}
+          tsubasaAvailable
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.selectOptions(modal.getByRole('combobox', { name: 'Protocol' }), 'tsubasa');
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    await user.click(modal.getByRole('button', { name: 'Advanced server options' }));
+    const field = modal.getByRole('textbox', { name: 'Alternate UDP endpoints (optional)' });
+    await user.type(field, '1.2.3.4{Enter}[[2607:F8B0::1]:443');
+    expect(field).toHaveValue('1.2.3.4\n[2607:F8B0::1]:443');
+    await user.click(modal.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/add', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/add',
+    )?.[1] as Record<string, unknown>;
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      tunnelAddress: settings.tunnelAddress,
+      clients: [],
+      link: { also: ['1.2.3.4', '[2607:f8b0::1]:443'] },
+    });
+  });
+  it('distinguishes explicit no-obfuscation from FakeTCP TLS browser look', () => {
+    const tls = { ...link, mode: 'tls' };
+    expect(parse({ transport: 'faketcp' }, tls).success).toBe(true);
+    expect(parse({ transport: 'faketcp' }, { ...tls, also: ['1.2.3.4'] }).success).toBe(false);
+    expect(parse({ transport: 'faketcp' }, { ...tls, hostname: undefined }).success).toBe(false);
+    expect(parse({ transport: 'faketcp' }, { ...tls, fallbackIPv4: '127.0.0.1' }).success).toBe(
+      false,
+    );
+    for (const transport of [undefined, 'udp', 'auto'])
+      expect(parse({ transport }, tls).success).toBe(false);
+    for (const transport of ['udp', 'auto', 'faketcp']) {
+      const row = rawInboundToFormValues({
+        protocol: 'tsubasa',
+        port: 15300,
+        settings: {
+          ...settings,
+          server: { transport },
+          link: { mode: 'none' },
+        },
+      });
+      expect(
+        JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(row)).settings).link,
+      ).toEqual({ mode: 'none' });
+      expect(parse({ transport }, { mode: 'none', hostname: link.hostname }).success).toBe(false);
+    }
+    expect(parse(undefined, { mode: 'none', also: ['1.2.3.4'] }).success).toBe(true);
+    expect(parse({ transport: 'faketcp' }, { mode: 'none', also: ['1.2.3.4'] }).success).toBe(
+      false,
+    );
+  });
+
+  it('retains browser-look destination between QUIC and TLS in the modal', async () => {
+    const inbound = new DBInbound({
+      id: 41,
+      protocol: 'tsubasa',
+      port: 15300,
+      enable: false,
+      tsubasaRevision: 'revision1',
+      settings: { ...settings, link },
+    });
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="edit"
+          dbInbound={inbound}
+          dbInbounds={[]}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    await user.click(modal.getByRole('button', { name: 'Advanced server options' }));
+    await user.selectOptions(
+      modal.getByRole('combobox', { name: 'Share link mode' }),
+      'TLS browser look (FakeTCP)',
+    );
+    expect(modal.getByLabelText('Operator-controlled hostname')).toHaveValue(link.hostname);
+    expect(modal.getByLabelText('Pinned public IPv4')).toHaveValue(link.fallbackIPv4);
+    await user.selectOptions(modal.getByRole('combobox', { name: 'Server transport' }), 'FakeTCP');
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/update/41',
+    )?.[1] as Record<string, unknown>;
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      ...settings,
+      server: { transport: 'faketcp' },
+      link: { ...link, mode: 'tls' },
+    });
+  });
   it('uses configured transport for tags and share link labels without claiming runtime readiness', () => {
     const base = { protocol: 'tsubasa', port: 15300, nodeId: null };
     expect(composeInboundTag(base)).toBe('in-15300-udp');
@@ -724,5 +991,295 @@ describe('Tsubasa fixed IPv6 peers', () => {
       tunnelAddressV6: 'fd12:3456:789a::1/64',
       clients: [{ ...client, allowedIPs: ['10.253.0.2/32', 'fd12:3456:789a::2'] }],
     });
+  });
+});
+
+describe('Tsubasa carry and explicitly assigned external relay links', () => {
+  const carry = { enabled: true, port: 15332, portEnd: 15335, password: 'distinct-carry-secret' };
+  const relay = {
+    enabled: true,
+    endpoint: 'Relay.Example.COM:15300',
+    password: 'distinct-chain-secret',
+    clients: ['alice'],
+  };
+  const parse = (overrides: Record<string, unknown>) =>
+    TsubasaInboundSettingsSchema.safeParse({
+      ...settings,
+      carry,
+      relay,
+      ...overrides,
+    });
+  const form = (overrides: Record<string, unknown>) =>
+    InboundFormSchema.safeParse(
+      rawInboundToFormValues({
+        protocol: 'tsubasa',
+        port: 15300,
+        settings: { ...settings, server: { portEnd: 15331 }, carry, relay, ...overrides },
+      }),
+    );
+  it('preserves old default and canonicalizes only redundant endpoints and profiles', () => {
+    expect(TsubasaInboundSettingsSchema.parse(settings)).toEqual(settings);
+    const result = form({
+      carry: { ...carry, portEnd: carry.port },
+      relay: { ...relay, transport: 'udp', mode: 'obfs' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success)
+      expect(JSON.parse(formValuesToWirePayload(result.data).settings)).toEqual({
+        ...settings,
+        server: { portEnd: 15331 },
+        carry: { enabled: true, port: 15332, password: carry.password },
+        relay: { ...relay, endpoint: 'relay.example.com:15300' },
+      });
+    expect(
+      parse({ relay: { ...relay, endpoint: '[2607:F8B0::1]:443' } }).data?.relay?.endpoint,
+    ).toBe('[2607:f8b0::1]:443');
+  });
+  it('validates reservations and distinct secrets even while disabled', () => {
+    for (const overrides of [
+      { port: 15331 },
+      { port: 15330, portEnd: 15331 },
+      { portEnd: 15364 },
+      { port: 0 },
+      { portEnd: 65536 },
+      { portEnd: 15331 },
+      { password: client.password },
+      { password: 'short' },
+      { password: 'x'.repeat(257) },
+      { password: 'long-secret-string\n' },
+    ]) {
+      expect(
+        form({
+          carry: { ...carry, enabled: false, ...overrides },
+          relay: { ...relay, enabled: false },
+        }).success,
+      ).toBe(false);
+    }
+    expect(parse({ carry: { ...carry, enabled: false } }).success).toBe(false);
+    expect(parse({ carry: undefined }).success).toBe(false);
+    expect(parse({ relay: { ...relay, enabled: false, password: carry.password } }).success).toBe(
+      false,
+    );
+    expect(parse({ relay: { ...relay, password: client.password } }).success).toBe(false);
+  });
+  it('requires a public authority, matching transport and exact assigned roster emails', () => {
+    for (const endpoint of [
+      'localhost:443',
+      'relay.local:443',
+      '10.0.0.1:443',
+      '100.64.0.1:443',
+      '127.0.0.1:443',
+      '[fd12::1]:443',
+      '[fe80::1%eth0]:443',
+      '[2001:db8::1]:443',
+      '[::ffff:1.2.3.4]:443',
+      'https://relay.example.com:443',
+      'relay.example.com:0',
+      'relay.example.com:0443',
+      'relay.example.com:65536',
+      'relay.example.com',
+      '2607:f8b0::1:443',
+    ])
+      expect(parse({ relay: { ...relay, endpoint } }).success).toBe(false);
+    for (const clients of [[], ['other'], ['alice', 'ALICE'], [' alice ']])
+      expect(parse({ relay: { ...relay, clients } }).success).toBe(false);
+    expect(parse({ relay: { ...relay, enabled: false, clients: [] } }).success).toBe(true);
+    const hostname = 'operator.example.com';
+    expect(parse({ relay: { ...relay, mode: 'quic', transport: 'auto', hostname } }).success).toBe(
+      true,
+    );
+    expect(
+      parse({ relay: { ...relay, mode: 'tls', transport: 'faketcp', hostname } }).success,
+    ).toBe(true);
+    expect(parse({ relay: { ...relay, mode: 'tls', transport: 'auto', hostname } }).success).toBe(
+      false,
+    );
+    expect(
+      parse({ relay: { ...relay, mode: 'quic', transport: 'faketcp', hostname } }).success,
+    ).toBe(false);
+    expect(parse({ relay: { ...relay, mode: 'obfs', hostname } }).success).toBe(false);
+    expect(parse({ relay: { ...relay, mode: 'none', hostname } }).success).toBe(false);
+  });
+  it('adds disabled profiles in the modal and removes a draft profile explicitly', async () => {
+    const inbound = new DBInbound({
+      id: 41,
+      protocol: 'tsubasa',
+      port: 15300,
+      enable: false,
+      tsubasaRevision: 'revision1',
+      settings,
+    });
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="edit"
+          dbInbound={inbound}
+          dbInbounds={[]}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    await user.click(modal.getByRole('button', { name: 'Advanced server options' }));
+    await user.click(modal.getByRole('button', { name: 'Add carry configuration' }));
+    expect(modal.getByRole('switch', { name: 'Enable carry listener' })).not.toBeChecked();
+    await user.type(modal.getByRole('spinbutton', { name: 'Carry UDP port' }), '15332');
+    const carryPassword = modal.getByLabelText('Carry password');
+    expect(carryPassword).toHaveAttribute('type', 'password');
+    await user.clear(carryPassword);
+    await user.type(carryPassword, carry.password);
+    await user.click(modal.getByRole('button', { name: 'Add relay profile' }));
+    expect(modal.getByRole('switch', { name: 'Enable carried links' })).not.toBeChecked();
+    expect(modal.getByLabelText('First-hop chain password')).toHaveAttribute('type', 'password');
+    await user.type(modal.getByLabelText('First relay endpoint'), relay.endpoint);
+    await user.click(modal.getByRole('button', { name: 'Remove relay profile' }));
+    expect(modal.queryByLabelText('First relay endpoint')).toBeNull();
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/update/41',
+    )?.[1] as Record<string, unknown>;
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      ...settings,
+      carry: { enabled: false, port: 15332, password: carry.password },
+    });
+  });
+  it('keeps saved assigned clients and prevents enabling links without carry', async () => {
+    const inbound = new DBInbound({
+      id: 41,
+      protocol: 'tsubasa',
+      port: 15300,
+      enable: false,
+      tsubasaRevision: 'revision1',
+      settings: {
+        ...settings,
+        carry: { ...carry, enabled: false },
+        relay: { ...relay, enabled: false },
+      },
+    });
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="edit"
+          dbInbound={inbound}
+          dbInbounds={[]}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    await user.click(modal.getByRole('button', { name: 'Advanced server options' }));
+    expect(modal.getByText('alice')).toBeVisible();
+    await user.click(modal.getByRole('switch', { name: 'Enable carried links' }));
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(screen.getByText(/Carried links require an enabled carry listener/)).toBeVisible(),
+    );
+    expect(post).not.toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything());
+    await user.click(modal.getByRole('switch', { name: 'Enable carry listener' }));
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/update/41',
+    )?.[1] as Record<string, unknown>;
+    expect(JSON.parse(String(payload.settings))).toEqual({
+      ...settings,
+      carry,
+      relay: { ...relay, endpoint: 'relay.example.com:15300' },
+    });
+  });
+});
+
+describe('sampled Tsubasa quota policy', () => {
+  it('preserves legacy unlimited clients and serializes byte caps without changing intent', () => {
+    const parse = (total: number, totalGB?: number) =>
+      InboundFormSchema.safeParse(
+        rawInboundToFormValues({
+          protocol: 'tsubasa',
+          port: 15300,
+          enable: true,
+          total,
+          settings: { ...settings, clients: [{ ...client, totalGB, enable: false }] },
+        }),
+      );
+    for (const invalid of [-1, 1.25, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(parse(invalid, 0).success).toBe(false);
+      expect(parse(0, invalid).success).toBe(false);
+    }
+    const result = parse(4096, 2048);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      const wire = formValuesToWirePayload(result.data);
+      expect(wire.total).toBe(4096);
+      expect(wire.enable).toBe(true);
+      expect(JSON.parse(wire.settings).clients[0]).toEqual({ ...client, totalGB: 2048 });
+    }
+    expect(
+      TsubasaInboundSettingsSchema.parse({ ...settings, clients: [{ ...client, totalGB: 0 }] }),
+    ).toEqual(settings);
+  });
+
+  it('edits sampled caps in basic and client tabs without enabling recurring reset controls', async () => {
+    const inbound = new DBInbound({
+      id: 41,
+      protocol: 'tsubasa',
+      port: 15300,
+      enable: true,
+      tsubasaRevision: 'revision1',
+      total: 4096,
+      settings: { ...settings, clients: [{ ...client, totalGB: 2048 }] },
+    });
+    const user = userEvent.setup();
+    const post = vi.mocked(HttpUtil.post).mockClear();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <InboundFormModal
+          open
+          mode="edit"
+          dbInbound={inbound}
+          dbInbounds={[]}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </ConfigProvider>,
+    );
+    const modal = within(screen.getByRole('dialog'));
+    const inboundCap = modal.getByRole('spinbutton', { name: 'Inbound cap (bytes)' });
+    expect(inboundCap).toHaveValue('4096');
+    expect(inboundCap).toHaveAccessibleDescription(/can be exceeded between samples/);
+    // Inbound enablement is intentionally managed by the list, not the edit modal.
+    expect(modal.queryByRole('switch', { name: 'Enabled' })).toBeNull();
+    expect(modal.queryByRole('combobox', { name: /traffic reset/i })).toBeNull();
+    await user.clear(inboundCap);
+    await user.type(inboundCap, '8192');
+    await user.click(modal.getByRole('tab', { name: 'Protocol' }));
+    const clientCap = modal.getByRole('spinbutton', { name: 'Client cap (bytes)' });
+    expect(clientCap).toHaveValue('2048');
+    await user.clear(clientCap);
+    await user.type(clientCap, '1024');
+    await user.click(modal.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/41', expect.anything()),
+    );
+    const payload = post.mock.calls.find(
+      ([url]) => url === '/panel/api/inbounds/update/41',
+    )?.[1] as Record<string, unknown>;
+    expect(payload.total).toBe(8192);
+    expect(payload.enable).toBe(true);
+    expect(JSON.parse(String(payload.settings)).clients[0]).toEqual({ ...client, totalGB: 1024 });
   });
 });

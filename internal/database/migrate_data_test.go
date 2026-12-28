@@ -1004,4 +1004,48 @@ func TestCopyAcceptsASourceWithoutTheTablesAddedSince(t *testing.T) {
 	if err := dst.Take(&user).Error; err != nil || user.Username != "admin" {
 		t.Fatalf("copied user = %+v (%v), want admin", user, err)
 	}
+	for _, mdl := range []any{&model.TsubasaCounterGeneration{}, &model.TsubasaCounterCursor{}} {
+		var rows int64
+		if err := dst.Model(mdl).Count(&rows).Error; err != nil || rows != 0 {
+			t.Fatalf("pre-ledger source created nonempty/missing destination %T: %d (%v)", mdl, rows, err)
+		}
+	}
+}
+
+func TestCopyPreservesTsubasaCounterLedger(t *testing.T) {
+	src := openCopyTestDB(t, t.TempDir()+"/source.db")
+	dst := openCopyTestDB(t, t.TempDir()+"/destination.db")
+	for _, m := range migrationModels() {
+		if err := src.AutoMigrate(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	generation := model.TsubasaCounterGeneration{
+		Generation: "a011abcd-1234-4567-8123-123456789abc", InboundID: 2,
+		Active: false, StartedAt: 100, LastSampleAt: 200, ClosedAt: 210,
+		BootID: "4f8e61ab-b446-442f-ab32-ac52c7252619", PIDNamespace: "pid:[4026531836]", PID: 12345, StartTicks: 42,
+	}
+	cursor := model.TsubasaCounterCursor{
+		Generation: generation.Generation, InboundID: 2, ClientID: 3,
+		Incarnation: "historical-membership", PeerName: "peer_test",
+		Email: "fixture@test.invalid", TrafficID: 4, RawFrom: 1000,
+		RawTo: 2000, SinceUnix: 1, Sessions: 0, Flows: 1, LastSampleAt: 200,
+	}
+	if err := src.Create(&generation).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Create(&cursor).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := copyAllModels(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	var gotGeneration model.TsubasaCounterGeneration
+	var gotCursor model.TsubasaCounterCursor
+	if err := dst.Take(&gotGeneration).Error; err != nil || gotGeneration != generation {
+		t.Fatalf("generation ledger did not survive copy: %v", err)
+	}
+	if err := dst.Take(&gotCursor).Error; err != nil || gotCursor != cursor {
+		t.Fatalf("counter cursor did not survive copy: %v", err)
+	}
 }

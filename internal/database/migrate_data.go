@@ -49,6 +49,8 @@ func migrationModels() []any {
 		&model.InboundClientIps{},
 		&model.ClientRecord{},
 		&model.ClientInbound{},
+		&model.TsubasaCounterGeneration{},
+		&model.TsubasaCounterCursor{},
 		&model.ClientHwid{},
 		&model.ClientExternalLink{},
 		&model.ClientGroup{},
@@ -317,6 +319,7 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 	table := stmt.Schema.Table
 	switch mdl.(type) {
 	case *model.NodePendingClientDelete, *model.NodeClientReplica, *model.NodePendingReplicaRetirement,
+		*model.TsubasaCounterGeneration, *model.TsubasaCounterCursor,
 		*model.NodePendingDepletion, *model.InboundMoveJob, *model.InboundMoveCheckpoint,
 		*model.InboundMoveParticipant, *model.InboundMoveParticipantAction, *model.InboundMovePeer,
 		*model.NodeRosterRemoval, *model.NodePendingInboundDelete, *model.NodeInboundLink, *model.NodePendingInboundReset:

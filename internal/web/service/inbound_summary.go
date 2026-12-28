@@ -14,6 +14,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/tsubasa"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inboundsummary"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -255,6 +256,23 @@ func inboundSummaryMetadata(ib *model.Inbound, proj *inboundSummaryProjection) i
 		span := inboundPortSpan(ib)
 		if span.first == ib.Port && span.last > span.first && span.last-span.first < 32 {
 			row.TsubasaPortEnd = new(span.last)
+		}
+		// Carry fields describe valid saved configuration, including disabled
+		// profiles. Runtime status and peer authorization are separate.
+		if reservation, ok := carryPortReservation(ib.Settings); ok && reservation.bits == transportUDP {
+			var parsed tsubasa.InboundSettings
+			if json.Unmarshal([]byte(ib.Settings), &parsed) == nil && parsed.Carry != nil {
+				clients := make([]tsubasa.Client, 0, len(parsed.Clients))
+				for _, client := range parsed.Clients {
+					clients = append(clients, tsubasa.Client{Password: client.Password})
+				}
+				if tsubasa.ValidateCarryOptions(parsed.Carry, ib.Port, parsed.Server, clients) == nil {
+					row.TsubasaCarryPort = new(reservation.span.first)
+					if reservation.span.last > reservation.span.first {
+						row.TsubasaCarryPortEnd = new(reservation.span.last)
+					}
+				}
+			}
 		}
 		return row
 	}

@@ -5,12 +5,14 @@ import { Modal, Tag } from 'antd';
 
 import { SizeFormatter, IntlUtil, ColorUtils } from '@/utils';
 import { InfinityIcon } from '@/components/ui';
+import TsubasaRecordedTraffic from '@/components/utility/TsubasaRecordedTraffic';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 import {
   readStreamHints,
   tsubasaStatusKey,
   inboundPortLabel,
+  tsubasaCarryPortLabel,
   tsubasaTransportLabel,
   networkLabel,
   networkL4,
@@ -117,6 +119,15 @@ export default function InboundStatsModal({
             <span className="stat-label">{t('pages.inbounds.port')}</span>
             <Tag>{inboundPortLabel(record)}</Tag>
           </div>
+          {tsubasaCarryPortLabel(record) && (
+            <div className="stat-row">
+              <span className="stat-label">{t('pages.inbounds.tsubasa.carryConfigured')}</span>
+              <Tag title={t('pages.inbounds.tsubasa.carryConfiguredHelp')}>
+                {tsubasaCarryPortLabel(record)}
+              </Tag>
+            </div>
+          )}
+
           {hasActiveNode && (
             <div className="stat-row">
               <span className="stat-label">{t('pages.inbounds.node')}</span>
@@ -134,7 +145,12 @@ export default function InboundStatsModal({
           <div className="stat-row">
             <span className="stat-label">{t('pages.inbounds.traffic')}</span>
             {record.protocol === 'tsubasa' ? (
-              <Tag>{t('pages.inbounds.tsubasa.unsupported')}</Tag>
+              <TsubasaRecordedTraffic
+                showDirections
+                up={record.up}
+                down={record.down}
+                cap={record.total}
+              />
             ) : (
               <Tag
                 color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}
@@ -146,7 +162,7 @@ export default function InboundStatsModal({
           </div>
           {(() => {
             const speed = inboundSpeed[record.id];
-            if (!isActiveSpeed(speed)) return null;
+            if (record.protocol === 'tsubasa' || !isActiveSpeed(speed)) return null;
             return (
               <div className="stat-row">
                 <span className="stat-label">{t('pages.inbounds.speed')}</span>

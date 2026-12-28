@@ -53,6 +53,8 @@ export type DBInboundInit = Partial<{
   tsubasaAvailable: boolean;
   tsubasaRunning: boolean;
   tsubasaPortEnd: number;
+  tsubasaCarryPort: number;
+  tsubasaCarryPortEnd: number;
   fallbackParent: FallbackParentRef | null;
   fallbackDefaults: InboundSummaryFallbackDefaults | null;
   legacyFallbackMasterId: number;
@@ -110,6 +112,8 @@ export class DBInbound {
   tsubasaAvailable: boolean | undefined = undefined;
   tsubasaRunning: boolean | undefined = undefined;
   tsubasaPortEnd: number | undefined = undefined;
+  tsubasaCarryPort: number | undefined = undefined;
+  tsubasaCarryPortEnd: number | undefined = undefined;
   fallbackParent: FallbackParentRef | null;
 
   fallbackDefaults: InboundSummaryFallbackDefaults | null = null;

@@ -20,10 +20,8 @@ const (
 	controlUsersTimeout = time.Second
 )
 
-// ControlUser is a validated sample of cumulative upstream tunnel counters.
-// These are wire traffic counts (excluding outer datagram wrapping), not an
-// application's byte count or a quota. Since is upstream's peer-add time,
-// not a unique process or counter-generation identifier.
+// ControlUser reports cumulative tunnel wire bytes, excluding outer datagram wrapping, not application bytes or quotas.
+// Since is peer-add time, not a unique generation identifier.
 type ControlUser struct {
 	Name                           string
 	Sessions, Flows                int64
@@ -31,9 +29,8 @@ type ControlUser struct {
 	Since                          time.Time
 }
 
-// ReadUsers reads the fixed, read-only endpoint on this managed instance's
-// private control socket. The caller must associate the sample with the
-// exact owned process generation and roster before accounting any traffic.
+// ReadUsers queries the fixed read-only endpoint on the managed private socket.
+// Associate samples with the exact owned generation and roster before accounting.
 func (p *Prepared) ReadUsers(ctx context.Context) ([]ControlUser, error) {
 	if ctx == nil {
 		return nil, errors.New("missing Tsubasa user-counter context")
@@ -85,9 +82,8 @@ func (p *Prepared) ReadUsers(ctx context.Context) ([]ControlUser, error) {
 	return decodeControlUsers(body)
 }
 
-// Decode only the currently supported v1 schema. Unlike an ordinary struct
-// unmarshal, token parsing rejects duplicate fields and missing/null values.
-// Errors deliberately do not include names, URLs, raw fields or JSON errors.
+// Decode only the supported v1 schema, rejecting duplicate, missing and null fields.
+// Errors deliberately omit raw fields, names and URLs.
 func decodeControlUsers(body []byte) ([]ControlUser, error) {
 	bad := errors.New("malformed Tsubasa user-counter response")
 	if len(body) > maxControlUsersBody {

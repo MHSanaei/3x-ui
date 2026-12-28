@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Controller reconciles one opt-in local external core. Callers must supply a
@@ -29,6 +31,9 @@ type Controller struct {
 	manager        Manager
 	prepared       *Prepared
 	fingerprint    [32]byte
+	generation     string
+	startedAt      time.Time
+	identity       ProcessIdentity
 	probe          func(context.Context, *Prepared) error
 	preflight      func(Config) error
 	transportReady func(Config, int) error
@@ -149,6 +154,12 @@ func (c *Controller) Reconcile(ctx context.Context, d InboundDraft, now time.Tim
 		_ = p.Close()
 		return e
 	}
+	generation, err := uuid.NewRandom()
+	if err != nil {
+		_ = p.Close()
+		return errors.New("could not create Tsubasa process generation")
+	}
+	startedAt := time.Now().UTC()
 	if e = c.manager.Start(ctx, p); e != nil {
 		_ = p.Close()
 		return e
@@ -177,6 +188,16 @@ func (c *Controller) Reconcile(ctx context.Context, d InboundDraft, now time.Tim
 		_ = c.stopLocked(context.Background())
 		return errors.New("Tsubasa process exited before readiness")
 	}
+	identity, err := readOwnedProcessIdentity(c.manager.pid())
+	if err != nil || !c.manager.Running() {
+		_ = c.stopLocked(context.Background())
+		return errors.New("could not establish owned Tsubasa process identity")
+	}
+	c.generation, c.startedAt, c.identity = generation.String(), startedAt, identity
+	if !c.manager.markReady(c.generation) {
+		_ = c.stopLocked(context.Background())
+		return errors.New("Tsubasa process exited before readiness")
+	}
 	return nil
 }
 
@@ -190,6 +211,11 @@ func (c *Controller) stopLocked(ctx context.Context) error {
 			e = closeErr
 		}
 	}
+	if !c.manager.Running() {
+		c.generation = ""
+		c.startedAt = time.Time{}
+		c.identity = ProcessIdentity{}
+	}
 	return e
 }
 
@@ -200,9 +226,14 @@ func (c *Controller) Stop(ctx context.Context) error {
 }
 func (c *Controller) Running() bool { return c.manager.Running() }
 
-// Upstream opens its control endpoint before the actual wire listener; wait
-// within the existing readiness deadline rather than treating an early socket
-// response as proof that the configured transport or range is available.
+// ReadyGeneration is the lock-free, ready owned generation, or empty when unconfirmed.
+// Never attribute old samples to a replacement before persisting its generation.
+func (c *Controller) ReadyGeneration() string { return c.manager.readyGeneration() }
+
+func (c *Controller) Ready() bool { return c.ReadyGeneration() != "" }
+
+// Upstream opens control before wire listeners; wait within the readiness deadline.
+// A control response alone does not prove transport or range availability.
 func waitStartedTransport(ctx context.Context, cfg Config, manager *Manager, check func(Config, int) error) error {
 	for {
 		err := check(cfg, manager.pid())
@@ -220,15 +251,14 @@ func waitStartedTransport(ctx context.Context, cfg Config, manager *Manager, che
 	}
 }
 
-// MatchesConfig is fail-closed when reconciliation is in flight. It compares
-// the exact active roster and options after the same trusted-path resolution
-// as Reconcile, without invoking the external binary or touching the network.
+// MatchesConfig fails closed during reconciliation and compares the resolved active configuration.
+// It neither runs the binary nor touches the network.
 func (c *Controller) MatchesConfig(d InboundDraft, now time.Time) bool {
 	if !c.mu.TryLock() {
 		return false
 	}
 	defer c.mu.Unlock()
-	if c.prepared == nil || !c.manager.Running() {
+	if c.prepared == nil || c.generation == "" || c.ReadyGeneration() != c.generation || !c.manager.Running() {
 		return false
 	}
 	cfg, on, err := ConfigForInbound(d, now)
@@ -243,10 +273,8 @@ func (c *Controller) MatchesConfig(d InboundDraft, now time.Time) bool {
 	return err == nil && sha256.Sum256(b) == c.fingerprint
 }
 
-// checkHostPrerequisites never creates a TUN device or changes routes.
-// Non-default wire transports and port ranges briefly probe port availability.
-// The sidecar may
-// only run on a host which has been explicitly configured by its administrator.
+// checkHostPrerequisites only checks an administrator-configured host and probes advanced ports.
+// It never creates TUN devices or changes routes.
 func checkHostPrerequisites(cfg Config) error {
 	st, err := os.Stat(cfg.Binary)
 	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 || st.Mode().Perm()&0o022 != 0 {

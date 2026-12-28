@@ -12,6 +12,11 @@ import (
 // this renewal (newTotal/newExpiry, usage unchanged) clears the depletion (#5619).
 func (s *ClientService) renewalReenables(email string, newTotal, newExpiry int64) bool {
 	db := database.GetDB()
+	// Tsubasa operator intent is not inferred from depletion; raising
+	// its quota only changes the effective managed roster.
+	if err := rejectTsubasaClients(db, []string{email}, errTsubasaTraffic); err != nil {
+		return false
+	}
 	var traffic xray.ClientTraffic
 	if err := db.Where("email = ?", email).First(&traffic).Error; err != nil {
 		return false // no enforcement row: the quota loop never switched this client off

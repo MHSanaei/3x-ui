@@ -359,7 +359,10 @@ func (s *ClientService) ResetAllTraffics() (bool, error) {
 // hand: a disabled record whose quota is not spent. Decide it before a reset zeroes the counters.
 func handDisabledEmails(tx *gorm.DB, emails []string) ([]string, error) {
 	var disabled []string
-	q := func() *gorm.DB { return tx.Model(&model.ClientRecord{}).Where("enable = ?", false) }
+	q := func() *gorm.DB {
+		return tx.Model(&model.ClientRecord{}).Where("enable = ?", false).
+			Where("email NOT IN (?)", tsubasaClientEmails(tx))
+	}
 	if emails == nil {
 		if err := q().Pluck("email", &disabled).Error; err != nil {
 			return nil, err
@@ -386,6 +389,23 @@ func handDisabledEmails(tx *gorm.DB, emails []string) ([]string, error) {
 // zeroClientTraffics zeroes the counters of emails (every row when nil) and lifts their traffic
 // gate, except for keepOff: a master pushes that flag to its nodes as the client's state.
 func zeroClientTraffics(tx *gorm.DB, emails, keepOff []string) (int64, error) {
+	if emails == nil {
+		// Legacy global reset must not archive Tsubasa windows it cannot zero.
+		// Preserve the fast all-row path when no local Tsubasa clients exist.
+		var local []string
+		if err := tsubasaClientEmails(tx).Limit(1).Scan(&local).Error; err != nil {
+			return 0, err
+		}
+		if len(local) != 0 {
+			emails = make([]string, 0)
+			if err := tx.Model(&xray.ClientTraffic{}).Where("email NOT IN (?)", tsubasaClientEmails(tx)).Pluck("email", &emails).Error; err != nil {
+				return 0, err
+			}
+			if len(emails) == 0 {
+				return 0, nil
+			}
+		}
+	}
 	if err := archiveClosedWindowsTx(tx, emails, trafficWindowReset); err != nil {
 		return 0, err
 	}

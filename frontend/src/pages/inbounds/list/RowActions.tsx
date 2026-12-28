@@ -70,12 +70,16 @@ export function buildRowActionsMenu({
     icon: <CopyOutlined aria-hidden />,
     label: t('pages.inbounds.exportInbound'),
   });
+  items.push({
+    key: 'resetTraffic',
+    icon: <RetweetOutlined aria-hidden />,
+    label: t(
+      record.protocol === 'tsubasa'
+        ? 'pages.inbounds.tsubasa.resetInboundRecorded'
+        : 'pages.inbounds.resetTraffic',
+    ),
+  });
   if (record.protocol !== 'tsubasa') {
-    items.push({
-      key: 'resetTraffic',
-      icon: <RetweetOutlined aria-hidden />,
-      label: t('pages.inbounds.resetTraffic'),
-    });
     items.push({
       key: 'clone',
       icon: <BlockOutlined aria-hidden />,

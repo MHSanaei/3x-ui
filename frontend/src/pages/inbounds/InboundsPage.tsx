@@ -594,8 +594,15 @@ function InboundsPageView({
   const confirmResetTraffic = useCallback(
     (dbInbound: DBInbound) => {
       modal.confirm({
-        title: t('pages.inbounds.resetConfirmTitle', { remark: dbInbound.remark }),
-        content: t('pages.inbounds.resetConfirmContent'),
+        title:
+          dbInbound.protocol === 'tsubasa'
+            ? `${t('pages.inbounds.tsubasa.resetInboundRecorded')} · ${dbInbound.remark || '#' + dbInbound.id}`
+            : t('pages.inbounds.resetConfirmTitle', { remark: dbInbound.remark }),
+        content: t(
+          dbInbound.protocol === 'tsubasa'
+            ? 'pages.inbounds.tsubasa.resetInboundRecordedHelp'
+            : 'pages.inbounds.resetConfirmContent',
+        ),
         okText: t('reset'),
         cancelText: t('cancel'),
         onOk: async () => {
@@ -674,6 +681,9 @@ function InboundsPageView({
         case 'resetInbounds':
           modal.confirm({
             title: t('pages.inbounds.resetAllTrafficTitle'),
+            content: dbInbounds.some((inbound) => inbound.protocol === 'tsubasa')
+              ? t('pages.inbounds.tsubasa.resetGlobalExcluded')
+              : undefined,
             okText: t('reset'),
             cancelText: t('cancel'),
             onOk: async () => {
@@ -693,6 +703,7 @@ function InboundsPageView({
       exportAllSubs,
       defaultsReady,
       defaultsError,
+      dbInbounds,
       refresh,
       messageApi,
       t,

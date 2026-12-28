@@ -142,10 +142,8 @@ func processExited(pid int) bool {
 	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
 }
 
-// TestIsolatedPanelDeathAndFirewall proves actual managed official binary
-// behavior: only explicit ingress, normal tunneled gateway NAT, and exact
-// child/route/control cleanup after abrupt parent exit. Both veth endpoints
-// and the documentation-address egress namespace stay entirely in the guest.
+// TestIsolatedPanelDeathAndFirewall proves explicit ingress, gateway NAT and exact cleanup after parent death.
+// Both peer and documentation-address egress namespaces stay entirely in the guest.
 func TestIsolatedPanelDeathAndFirewall(t *testing.T) {
 	requireIsolatedGuest(t)
 	// A local fake WAN/egress, with no route back to the tunnel source network.

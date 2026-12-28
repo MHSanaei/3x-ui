@@ -1,14 +1,28 @@
 import { useId } from 'react';
-import { Button, Card, Collapse, Divider, Form, Input, InputNumber, Space, Switch } from 'antd';
+import {
+  Button,
+  Card,
+  Collapse,
+  Divider,
+  Form,
+  Input,
+  InputNumber,
+  Select,
+  Space,
+  Switch,
+} from 'antd';
 import dayjs from 'dayjs';
 import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
-import { DateTimePicker } from '@/components/form';
+import { DateTimePicker, selectTagRender } from '@/components/form';
 import { NativeSelect } from '@/components/form/NativeSelect';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import {
   TsubasaClientSchema,
+  TSUBASA_MAX_QUOTA_BYTES,
+  TsubasaCarrySettingsSchema,
+  TsubasaRelaySettingsSchema,
   TsubasaFixedV4Schema,
   TsubasaInboundSettingsSchema,
   TSUBASA_SERVER_LIMITS,
@@ -18,6 +32,187 @@ import {
 } from '@/schemas/protocols/inbound/tsubasa';
 import { RandomUtil } from '@/utils';
 
+function TsubasaRelayOptions() {
+  const { t } = useTranslation();
+  const { control, setValue, unregister } = useFormContext();
+  const carry = useWatch({ control, name: 'settings.carry' });
+  const relay = useWatch({ control, name: 'settings.relay' });
+  const clients = useWatch({ control, name: 'settings.clients' }) as
+    | TsubasaInboundSettings['clients']
+    | undefined;
+  const rosterEmails = [
+    ...new Set((clients ?? []).map((client) => client.email.trim()).filter(Boolean)),
+  ];
+  const removeProfile = (name: 'settings.carry' | 'settings.relay') => {
+    unregister(name);
+    setValue(name, undefined, { shouldDirty: true });
+  };
+  return (
+    <>
+      <Divider titlePlacement="start">{t('pages.inbounds.tsubasa.carryTitle')}</Divider>
+      <p>{t('pages.inbounds.tsubasa.carryHelp')}</p>
+      {!carry ? (
+        <Button
+          onClick={() =>
+            setValue(
+              'settings.carry',
+              {
+                enabled: false,
+                port: null,
+                password: RandomUtil.randomUUID(),
+              },
+              { shouldDirty: true },
+            )
+          }
+        >
+          {t('pages.inbounds.tsubasa.carryAdd')}
+        </Button>
+      ) : (
+        <>
+          <FormField
+            name="settings.carry.enabled"
+            label={t('pages.inbounds.tsubasa.carryEnabled')}
+            valueProp="checked"
+          >
+            <Switch />
+          </FormField>
+          <FormField
+            name="settings.carry.port"
+            label={t('pages.inbounds.tsubasa.carryPort')}
+            rules={{ validate: rhfZodValidate(TsubasaCarrySettingsSchema.shape.port) }}
+          >
+            <InputNumber min={1} max={65535} precision={0} style={{ width: '100%' }} />
+          </FormField>
+          <FormField
+            name="settings.carry.portEnd"
+            label={t('pages.inbounds.tsubasa.carryPortEnd')}
+            rules={{ validate: rhfZodValidate(TsubasaCarrySettingsSchema.shape.portEnd) }}
+          >
+            <InputNumber min={1} max={65535} precision={0} style={{ width: '100%' }} />
+          </FormField>
+          <FormField
+            name="settings.carry.password"
+            label={t('pages.inbounds.tsubasa.carryPassword')}
+            tooltip={t('pages.inbounds.tsubasa.relaySecretInvalid')}
+            rules={{ validate: rhfZodValidate(TsubasaCarrySettingsSchema.shape.password) }}
+          >
+            <Input.Password dir="ltr" autoComplete="new-password" />
+          </FormField>
+          <Button danger onClick={() => removeProfile('settings.carry')}>
+            {t('pages.inbounds.tsubasa.carryRemove')}
+          </Button>
+        </>
+      )}
+      <Divider titlePlacement="start">{t('pages.inbounds.tsubasa.relayTitle')}</Divider>
+      <p>{t('pages.inbounds.tsubasa.relayHelp')}</p>
+      {!relay ? (
+        <Button
+          onClick={() =>
+            setValue(
+              'settings.relay',
+              {
+                enabled: false,
+                endpoint: '',
+                password: RandomUtil.randomUUID(),
+                clients: [],
+              },
+              { shouldDirty: true },
+            )
+          }
+        >
+          {t('pages.inbounds.tsubasa.relayAdd')}
+        </Button>
+      ) : (
+        <>
+          <FormField
+            name="settings.relay.enabled"
+            label={t('pages.inbounds.tsubasa.relayEnabled')}
+            valueProp="checked"
+          >
+            <Switch />
+          </FormField>
+          <FormField
+            name="settings.relay.endpoint"
+            label={t('pages.inbounds.tsubasa.relayEndpoint')}
+            tooltip={t('pages.inbounds.tsubasa.relayEndpointInvalid')}
+            rules={{ validate: rhfZodValidate(TsubasaRelaySettingsSchema.shape.endpoint) }}
+          >
+            <Input dir="ltr" autoComplete="off" placeholder="relay.example.com:15300" />
+          </FormField>
+          <FormField
+            name="settings.relay.password"
+            label={t('pages.inbounds.tsubasa.relayPassword')}
+            tooltip={t('pages.inbounds.tsubasa.relaySecretDistinct')}
+            rules={{ validate: rhfZodValidate(TsubasaRelaySettingsSchema.shape.password) }}
+          >
+            <Input.Password dir="ltr" autoComplete="new-password" />
+          </FormField>
+          <FormField
+            name="settings.relay.transport"
+            label={t('pages.inbounds.tsubasa.relayTransport')}
+            rules={{ validate: rhfZodValidate(TsubasaRelaySettingsSchema.shape.transport) }}
+            transform={{
+              input: (value) => value ?? 'udp',
+              output: (value) => (value === 'udp' ? null : value),
+            }}
+          >
+            <NativeSelect
+              options={[
+                { value: 'udp', label: 'UDP' },
+                { value: 'faketcp', label: 'FakeTCP' },
+                { value: 'auto', label: t('pages.inbounds.tsubasa.transportAuto') },
+              ]}
+            />
+          </FormField>
+          <FormField
+            name="settings.relay.mode"
+            label={t('pages.inbounds.tsubasa.relayMode')}
+            rules={{ validate: rhfZodValidate(TsubasaRelaySettingsSchema.shape.mode) }}
+            transform={{
+              input: (value) => value ?? 'obfs',
+              output: (value) => (value === 'obfs' ? null : value),
+            }}
+          >
+            <NativeSelect
+              options={[
+                { value: 'obfs', label: t('pages.inbounds.tsubasa.linkDefault') },
+                { value: 'quic', label: 'QUIC' },
+                { value: 'tls', label: t('pages.inbounds.tsubasa.tlsLook') },
+                { value: 'none', label: t('pages.inbounds.tsubasa.noObfuscation') },
+              ]}
+            />
+          </FormField>
+          {(relay.mode === 'quic' || relay.mode === 'tls' || relay.hostname) && (
+            <FormField
+              name="settings.relay.hostname"
+              label={t('pages.inbounds.tsubasa.relayHostname')}
+              tooltip={t('pages.inbounds.tsubasa.relayHostnameInvalid')}
+              rules={{ validate: rhfZodValidate(TsubasaRelaySettingsSchema.shape.hostname) }}
+            >
+              <Input dir="ltr" autoComplete="off" placeholder="host.example.com" />
+            </FormField>
+          )}
+          <FormField
+            name="settings.relay.clients"
+            label={t('pages.inbounds.tsubasa.relayClients')}
+            tooltip={t('pages.inbounds.tsubasa.relayClientsInvalid')}
+            rules={{ validate: rhfZodValidate(TsubasaRelaySettingsSchema.shape.clients) }}
+          >
+            <Select
+              mode="multiple"
+              tagRender={selectTagRender}
+              allowClear
+              options={rosterEmails.map((email) => ({ value: email, label: email }))}
+            />
+          </FormField>
+          <Button danger onClick={() => removeProfile('settings.relay')}>
+            {t('pages.inbounds.tsubasa.relayRemove')}
+          </Button>
+        </>
+      )}
+    </>
+  );
+}
 function TsubasaServerOptions() {
   const { t } = useTranslation();
   const defaultOption = t('pages.inbounds.tsubasa.serverDefault');
@@ -43,7 +238,11 @@ function TsubasaServerOptions() {
       />
     </FormField>
   );
-  const booleanField = (key: 'tailRepair' | 'reorder', label: string, tooltip: string) => (
+  const booleanField = (
+    key: 'tailRepair' | 'reorder' | 'gateway' | 'streams' | 'clientToClient',
+    label: string,
+    tooltip: string,
+  ) => (
     <FormField
       name={`settings.server.${key}`}
       label={label}
@@ -104,7 +303,7 @@ function TsubasaServerOptions() {
                   output: (value) => (value === 'obfs' ? null : value),
                 }}
                 onAfterChange={(value) => {
-                  if (value !== 'quic') {
+                  if (value !== 'quic' && value !== 'tls') {
                     setValue('settings.link.hostname', '');
                     setValue('settings.link.fallbackIPv4', '');
                   }
@@ -114,10 +313,12 @@ function TsubasaServerOptions() {
                   options={[
                     { value: 'obfs', label: t('pages.inbounds.tsubasa.linkDefault') },
                     { value: 'quic', label: 'QUIC' },
+                    { value: 'tls', label: t('pages.inbounds.tsubasa.tlsLook') },
+                    { value: 'none', label: t('pages.inbounds.tsubasa.noObfuscation') },
                   ]}
                 />
               </FormField>
-              {mode === 'quic' && (
+              {(mode === 'quic' || mode === 'tls') && (
                 <>
                   <FormField
                     name="settings.link.hostname"
@@ -137,10 +338,45 @@ function TsubasaServerOptions() {
                   >
                     <Input dir="ltr" autoComplete="off" />
                   </FormField>
-                  <p>{t('pages.inbounds.tsubasa.quicIncompatible')}</p>
+                  <p>
+                    {t(
+                      mode === 'tls'
+                        ? 'pages.inbounds.tsubasa.tlsIncompatible'
+                        : 'pages.inbounds.tsubasa.quicIncompatible',
+                    )}
+                  </p>
                 </>
               )}{' '}
+              {mode === 'none' && <p>{t('pages.inbounds.tsubasa.noObfuscationHelp')}</p>}
+              <FormField
+                name="settings.link.also"
+                label={t('pages.inbounds.tsubasa.also')}
+                tooltip={t('pages.inbounds.tsubasa.alsoHelp')}
+                rules={{ validate: rhfZodValidate(TsubasaLinkSettingsSchema.shape.also) }}
+                transform={{
+                  input: (value) => (Array.isArray(value) ? value.join('\n') : (value ?? '')),
+                  output: (value) => value,
+                }}
+              >
+                <Input.TextArea dir="ltr" rows={4} autoComplete="off" />
+              </FormField>{' '}
+              <Divider titlePlacement="start">{t('pages.inbounds.tsubasa.accessOptions')}</Divider>
+              {booleanField(
+                'gateway',
+                t('pages.inbounds.tsubasa.gateway'),
+                t('pages.inbounds.tsubasa.gatewayHelp'),
+              )}
+              {booleanField(
+                'clientToClient',
+                t('pages.inbounds.tsubasa.clientToClient'),
+                t('pages.inbounds.tsubasa.clientToClientHelp'),
+              )}
               <Divider titlePlacement="start">{t('pages.inbounds.tsubasa.streamTuning')}</Divider>
+              {booleanField(
+                'streams',
+                t('pages.inbounds.tsubasa.streams'),
+                t('pages.inbounds.tsubasa.streamsHelp'),
+              )}
               {numericField(
                 'maxRateMbps',
                 t('pages.inbounds.tsubasa.maxRateMbps'),
@@ -167,12 +403,28 @@ function TsubasaServerOptions() {
                 t('pages.inbounds.tsubasa.reorder'),
                 t('pages.inbounds.tsubasa.reorderHelp'),
               )}
+              {numericField(
+                'reorderHoldMs',
+                t('pages.inbounds.tsubasa.reorderHoldMs'),
+                t('pages.inbounds.tsubasa.reorderHoldMsHelp'),
+              )}
+              {numericField(
+                'reorderDepth',
+                t('pages.inbounds.tsubasa.reorderDepth'),
+                t('pages.inbounds.tsubasa.reorderDepthHelp'),
+              )}
+              {numericField(
+                'tunMtu',
+                t('pages.inbounds.tsubasa.tunMtu'),
+                t('pages.inbounds.tsubasa.tunMtuHelp'),
+              )}
               <Divider titlePlacement="start">{t('pages.inbounds.tsubasa.sessionTuning')}</Divider>
               {numericField(
                 'idleSeconds',
                 t('pages.inbounds.tsubasa.idleSeconds'),
                 t('pages.inbounds.tsubasa.idleSecondsHelp'),
               )}
+              <TsubasaRelayOptions />
             </>
           ),
         },
@@ -270,6 +522,20 @@ export default function TsubasaFields() {
                 <Input dir="ltr" placeholder="fd12:3456:789a::2" />
               </FormField>
             )}{' '}
+            <FormField
+              name={`${name}.totalGB`}
+              label={t('pages.inbounds.tsubasa.clientQuotaBytes')}
+              tooltip={t('pages.inbounds.tsubasa.quotaBytesHelp')}
+              rules={{ validate: rhfZodValidate(TsubasaClientSchema.shape.totalGB) }}
+              transform={{ input: (value) => value ?? 0, output: (value) => value ?? 0 }}
+            >
+              <InputNumber
+                min={0}
+                max={TSUBASA_MAX_QUOTA_BYTES}
+                precision={0}
+                style={{ width: '100%' }}
+              />
+            </FormField>
             <FormField name={`${name}.enable`} label={t('enable')} valueProp="checked">
               <Switch />
             </FormField>

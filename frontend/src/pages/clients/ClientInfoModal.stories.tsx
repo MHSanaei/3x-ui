@@ -51,10 +51,12 @@ function Fixture({
   rtl = false,
   flowCapable = true,
   overrides = {},
+  tsubasa = false,
 }: {
   rtl?: boolean;
   flowCapable?: boolean;
   overrides?: Partial<ShownClient>;
+  tsubasa?: boolean;
 }) {
   const [query] = useState(() => new QueryClient());
   const modal = (
@@ -83,7 +85,11 @@ function Fixture({
           },
           ...overrides,
         }}
-        inboundsById={inboundsWith(flowCapable)}
+        inboundsById={
+          tsubasa
+            ? { 4: { id: 4, protocol: 'tsubasa', remark: 'Tsubasa' } }
+            : inboundsWith(flowCapable)
+        }
         isOnline={false}
         subSettings={SUB_SETTINGS}
         onOpenChange={() => {}}
@@ -502,5 +508,22 @@ export const DepletedAndExpired: Story = {
     const renewals = within(duration!).getByText('3 / 3');
     await expect(renewals.closest('.ant-tag')!.className).toMatch(/ant-tag-red/);
     await expect(within(duration!).getByText(/ ago$/)).toBeTruthy();
+  },
+};
+
+export const TsubasaRecordedTraffic: Story = {
+  args: {
+    tsubasa: true,
+    overrides: { inboundIds: [4], traffic: { up: 1024, down: 2048 }, totalGB: 0, subId: '' },
+  },
+  play: async () => {
+    const dialog = await within(document.body).findByRole('dialog');
+    const canvas = within(dialog);
+    const recorded = canvas.getByRole('button', { name: /^Recorded:/ });
+    await waitFor(() => expect(recorded).toBeVisible());
+    await expect(recorded).toHaveTextContent('Recorded: 3.00 KB (↑ 1.00 KB / ↓ 2.00 KB)');
+    await expect(canvas.getByText('Manage this client in the Tsubasa inbound.')).toBeVisible();
+    await expect(canvas.queryByRole('button', { name: /IP Log/i })).toBeNull();
+    await expect(canvas.queryByRole('button', { name: /HWID Log/i })).toBeNull();
   },
 };

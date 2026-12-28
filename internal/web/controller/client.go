@@ -992,11 +992,23 @@ func (a *ClientController) unattachedAudit(c *gin.Context) {
 
 func (a *ClientController) resetTrafficByEmail(c *gin.Context) {
 	email := c.Param("email")
-	reset := a.clientService.ResetTrafficByEmail
-	if isScheduledReset(c) {
-		reset = a.clientService.ResetTrafficOnSchedule
+	clientSvc := a.clientService
+	clientSvc.FromNodeSync = isMasterPush(c)
+	clientSvc.MasterGuid = masterPushGuid(c)
+	if !clientSvc.FromNodeSync {
+		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
-	needRestart, err := reset(&a.inboundService, email)
+	inboundSvc := a.inboundService
+	inboundSvc.FromNodeSync = clientSvc.FromNodeSync
+	inboundSvc.MasterGuid = clientSvc.MasterGuid
+	if !inboundSvc.FromNodeSync {
+		inboundSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
+	reset := clientSvc.ResetTrafficByEmail
+	if isScheduledReset(c) {
+		reset = clientSvc.ResetTrafficOnSchedule
+	}
+	needRestart, err := reset(&inboundSvc, email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -1143,11 +1155,10 @@ func (a *ClientController) lastOnline(c *gin.Context) {
 
 func (a *ClientController) getTrafficByEmail(c *gin.Context) {
 	email := c.Param("email")
-	if err := service.CheckClientTrafficSupport(email); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
-		return
+	traffic, local, err := service.TsubasaRecordedTrafficByEmail(email)
+	if err == nil && !local {
+		traffic, err = a.inboundService.GetClientTrafficByEmail(email)
 	}
-	traffic, err := a.inboundService.GetClientTrafficByEmail(email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
 		return
@@ -1157,11 +1168,10 @@ func (a *ClientController) getTrafficByEmail(c *gin.Context) {
 
 func (a *ClientController) getUsageHistory(c *gin.Context) {
 	email := c.Param("email")
-	if err := service.CheckClientTrafficSupport(email); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
-		return
+	history, local, err := service.TsubasaRecordedHistoryByEmail(email)
+	if err == nil && !local {
+		history, err = a.clientService.GetUsageHistory(email)
 	}
-	history, err := a.clientService.GetUsageHistory(email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
 		return

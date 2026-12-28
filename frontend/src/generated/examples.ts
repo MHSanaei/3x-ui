@@ -1433,6 +1433,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "trafficReset": "",
     "trafficResetDay": 0,
     "tsubasaAvailable": null,
+    "tsubasaCarryPort": null,
+    "tsubasaCarryPortEnd": null,
     "tsubasaPortEnd": null,
     "tsubasaRunning": null,
     "udpSupported": false,

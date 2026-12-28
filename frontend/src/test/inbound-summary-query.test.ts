@@ -5,7 +5,7 @@ import {
   summaryTableState,
   summaryToInbound,
 } from '@/pages/inbounds/summaryQuery';
-import { inboundPortLabel } from '@/pages/inbounds/list/helpers';
+import { inboundPortLabel, tsubasaCarryPortLabel } from '@/pages/inbounds/list/helpers';
 
 const row = {
   id: 1,
@@ -61,5 +61,29 @@ describe('summary-first readiness contract', () => {
     expect(inboundPortLabel(summaryToInbound(summary))).toBe('15300–15331');
     const [legacy] = inboundSummarySchema.parse([{ ...row, protocol: 'tsubasa', port: 15300 }]);
     expect(inboundPortLabel(summaryToInbound(legacy))).toBe('15300');
+  });
+  it('projects saved carry range separately from primary and runtime status', () => {
+    const [summary] = inboundSummarySchema.parse([
+      {
+        ...row,
+        protocol: 'tsubasa',
+        port: 15300,
+        tsubasaPortEnd: 15331,
+        tsubasaCarryPort: 15332,
+        tsubasaCarryPortEnd: 15335,
+        tsubasaRunning: false,
+      },
+    ]);
+    const inbound = summaryToInbound(summary);
+    expect(inboundPortLabel(inbound)).toBe('15300–15331');
+    expect(tsubasaCarryPortLabel(inbound)).toBe('15332–15335');
+    expect(inbound.tsubasaRunning).toBe(false);
+    expect(tsubasaCarryPortLabel({ ...inbound, tsubasaCarryPort: 15331 })).toBeUndefined();
+    expect(tsubasaCarryPortLabel({ ...inbound, protocol: 'vless' })).toBeUndefined();
+    expect(
+      tsubasaCarryPortLabel({ ...inbound, settings: { carry: { enabled: false, port: 15400 } } }),
+    ).toBe('15400');
+    const [legacy] = inboundSummarySchema.parse([{ ...row, protocol: 'tsubasa', port: 15300 }]);
+    expect(tsubasaCarryPortLabel(summaryToInbound(legacy))).toBeUndefined();
   });
 });

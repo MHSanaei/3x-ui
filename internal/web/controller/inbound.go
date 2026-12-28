@@ -573,9 +573,10 @@ func (a *InboundController) resetInboundTraffic(c *gin.Context) {
 		return
 	}
 
-	reset := a.inboundService.ResetInboundTraffic
+	svc := a.inboundServiceFor(c)
+	reset := svc.ResetInboundTraffic
 	if isScheduledReset(c) {
-		reset = a.inboundService.ResetInboundTrafficOnSchedule
+		reset = svc.ResetInboundTrafficOnSchedule
 	}
 	needRestart, err := reset(id)
 	if err != nil {

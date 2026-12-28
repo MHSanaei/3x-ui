@@ -46,7 +46,8 @@ func checkTransportPorts(cfg Config) error {
 		return err
 	}
 	transport := cfg.Server.transport()
-	if transport == "udp" && first == last {
+	carry := cfg.Carry != nil && cfg.Carry.Enabled
+	if transport == "udp" && first == last && !carry {
 		return nil // unchanged legacy behavior
 	}
 	// Hold every socket until all requested ports have been checked. Their
@@ -58,6 +59,15 @@ func checkTransportPorts(cfg Config) error {
 		}
 	}()
 	var lc net.ListenConfig
+	holdUDP := func(port int) error {
+		addr := net.JoinHostPort(cfg.ListenIP, strconv.Itoa(port))
+		udp, err := lc.ListenPacket(context.Background(), "udp", addr)
+		if err != nil {
+			return fmt.Errorf("Tsubasa UDP port %d is unavailable: %w", port, err)
+		}
+		held = append(held, udp)
+		return nil
+	}
 	for port := first; port <= last; port++ {
 		addr := net.JoinHostPort(cfg.ListenIP, strconv.Itoa(port))
 		if transport == "faketcp" || transport == "auto" {
@@ -68,11 +78,20 @@ func checkTransportPorts(cfg Config) error {
 			held = append(held, tcp)
 		}
 		if transport == "udp" || transport == "auto" {
-			udp, err := lc.ListenPacket(context.Background(), "udp", addr)
-			if err != nil {
-				return fmt.Errorf("Tsubasa UDP port %d is unavailable: %w", port, err)
+			if err := holdUDP(port); err != nil {
+				return err
 			}
-			held = append(held, udp)
+		}
+	}
+	if carry {
+		first, last, err := cfg.Carry.PortRange()
+		if err != nil {
+			return err
+		}
+		for port := first; port <= last; port++ {
+			if err := holdUDP(port); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -106,13 +125,17 @@ func checkStartedTransport(cfg Config, pid int) error {
 	}
 	// Read each procfs table just once. All ports must be owned in at least
 	// one family; a configured IPv4/IPv6 address is enforced by the child.
-	ownsAll := func(protocol, state string) bool {
-		var tables []string
-		for _, table := range []string{protocol, protocol + "6"} {
-			data, err := os.ReadFile(filepath.Join(proc, "net", table))
-			if err == nil {
-				tables = append(tables, string(data))
+	tablesByProtocol := make(map[string][]string)
+	ownsAll := func(protocol, state string, first, last int) bool {
+		tables, read := tablesByProtocol[protocol]
+		if !read {
+			for _, table := range []string{protocol, protocol + "6"} {
+				data, err := os.ReadFile(filepath.Join(proc, "net", table))
+				if err == nil {
+					tables = append(tables, string(data))
+				}
 			}
+			tablesByProtocol[protocol] = tables
 		}
 		for port := first; port <= last; port++ {
 			found := false
@@ -128,11 +151,20 @@ func checkStartedTransport(cfg Config, pid int) error {
 		}
 		return true
 	}
-	if (transport == "faketcp" || transport == "auto") && !ownsAll("tcp", "0A") {
+	if (transport == "faketcp" || transport == "auto") && !ownsAll("tcp", "0A", first, last) {
 		return errors.New("Tsubasa did not establish every configured TCP listener")
 	}
-	if (transport == "udp" || transport == "auto") && !ownsAll("udp", "07") {
+	if (transport == "udp" || transport == "auto") && !ownsAll("udp", "07", first, last) {
 		return errors.New("Tsubasa did not establish every configured UDP listener")
+	}
+	if cfg.Carry != nil && cfg.Carry.Enabled {
+		first, last, err := cfg.Carry.PortRange()
+		if err != nil {
+			return err
+		}
+		if !ownsAll("udp", "07", first, last) {
+			return errors.New("Tsubasa did not establish every configured carry UDP listener")
+		}
 	}
 	return nil
 }

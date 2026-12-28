@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,11 +52,15 @@ func validateTsubasaInbound(ib, old *model.Inbound) error {
 	if (ib.TrafficReset != "" && ib.TrafficReset != "never") || ib.PreservesClientTraffic() {
 		return errors.New("Tsubasa does not support scheduled traffic reset")
 	}
-	_, _, err := tsubasa.ConfigForInbound(tsubasaDraft(ib), time.Now())
+	draft, err := tsubasaQuotaValidationDraft(ib, time.Now())
+	if err != nil {
+		return err
+	}
+	_, _, err = tsubasa.ConfigForInbound(draft, time.Now())
 	return err
 }
 
-var errTsubasaTraffic = errors.New("Tsubasa does not support traffic accounting, resets or IP tracking")
+var errTsubasaTraffic = errors.New("Tsubasa does not support direct counter edits, scheduled resets or IP tracking")
 
 func tsubasaClientEmails(db *gorm.DB) *gorm.DB {
 	return db.Table("clients c").Select("c.email").
@@ -107,7 +112,7 @@ func checkTsubasaStats(ib *model.Inbound) error {
 	return nil
 }
 
-// The dedicated inbound editor owns only authentication, address and lifetime.
+// The dedicated inbound editor owns authentication, address, lifetime and quota.
 // Retain subscription identities and unrelated metadata across a full roster save.
 func prepareTsubasaClients(clients, stored []model.Client) error {
 	if err := validateClientsNames(clients); err != nil {
@@ -126,6 +131,7 @@ func prepareTsubasaClients(clients, stored []model.Client) error {
 		if previous, found := byEmail[client.Email]; found {
 			previous.Password, previous.AllowedIPs = client.Password, client.AllowedIPs
 			previous.Enable, previous.ExpiryTime = client.Enable, client.ExpiryTime
+			previous.TotalGB = client.TotalGB
 			*client = previous
 		}
 		if client.SubID == "" {
@@ -200,38 +206,131 @@ func tsubasaInboundWithClients(ib *model.Inbound, clients []model.Client) (*mode
 
 var tsubasaRuntime struct {
 	sync.Mutex
-	controller *tsubasa.Controller
-	active     bool
+	operation       sync.Mutex
+	controller      tsubasaRuntimeController
+	active          bool
+	pending         bool
+	readyGeneration string
+	// Only the operation owner reads or changes owned.
+	owned *tsubasaOwnedAccounting
 }
 
 // StartTsubasaRuntime enables the database reconciler. Runtime activation remains
 // opt-in through the external executable path and enabled inbound/client flags.
 func StartTsubasaRuntime() {
+	tsubasaRuntime.operation.Lock()
+	defer tsubasaRuntime.operation.Unlock()
 	tsubasaRuntime.Lock()
 	defer tsubasaRuntime.Unlock()
 	tsubasaRuntime.active = true
+	tsubasaRuntime.readyGeneration = ""
+}
+
+// stopTsubasaOwned requires the operation lock, not the state lock.
+// Pause passes no accounting context: the restore gate has already drained DB writes.
+func stopTsubasaOwned(controller tsubasaRuntimeController, accountingCtx context.Context, cause error) error {
+	clearTsubasaReady()
+	owned := tsubasaRuntime.owned
+	if controller != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := controller.Stop(stopCtx); err != nil {
+			cause = errors.Join(cause, err)
+		}
+		if controller.Running() {
+			return errors.Join(cause, ErrTsubasaAccountingStale)
+		}
+	}
+	if owned != nil {
+		owned.stopped = true
+		if accountingCtx != nil {
+			if err := retireStoppedTsubasaAccounting(accountingCtx, owned, tsubasa.OwnedProcessGone); err != nil {
+				return errors.Join(cause, err)
+			}
+			tsubasaRuntime.owned = nil
+		}
+	}
+	return cause
+}
+
+func stopTsubasaWithFinalSample(controller tsubasaRuntimeController, ctx context.Context, owned *tsubasaOwnedAccounting, sample tsubasa.UserObservation) error {
+	if owned == nil || controller == nil || !owned.matchesObservation(sample) {
+		return stopTsubasaOwned(controller, ctx, ErrTsubasaAccountingStale)
+	}
+	// Stop the exact owned process before closing its ledger. No new
+	// process can launch between the stop and final transaction.
+	if err := stopTsubasaOwned(controller, nil, nil); err != nil {
+		return err
+	}
+	if !owned.stopped || controller.Running() {
+		return ErrTsubasaAccountingStale
+	}
+	if err := finalizeTsubasaAccountingSample(ctx, owned.inboundID, sample, time.Now()); err != nil {
+		return err
+	}
+	tsubasaRuntime.owned = nil
+	return nil
 }
 
 func StopTsubasaRuntime() error {
+	tsubasaRuntime.operation.Lock()
+	defer tsubasaRuntime.operation.Unlock()
 	tsubasaRuntime.Lock()
-	defer tsubasaRuntime.Unlock()
 	tsubasaRuntime.active = false
-	if tsubasaRuntime.controller == nil {
-		return nil
+	tsubasaRuntime.readyGeneration = ""
+	controller := tsubasaRuntime.controller
+	tsubasaRuntime.Unlock()
+	var cause error
+	if end, admitted := BeginDatabaseWork(); admitted {
+		defer end()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if owned := tsubasaRuntime.owned; owned != nil && controller != nil && controller.Running() {
+			defer lockInbound(owned.inboundID).Unlock()
+			sample, err := controller.ObserveUsers(ctx)
+			if err == nil {
+				return stopTsubasaWithFinalSample(controller, ctx, owned, sample)
+			}
+			cause = err
+		}
+		return stopTsubasaOwned(controller, ctx, cause)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return tsubasaRuntime.controller.Stop(ctx)
+	return stopTsubasaOwned(controller, nil, nil)
 }
 
 // PauseTsubasaRuntime stops serving stale credentials during database maintenance.
 func PauseTsubasaRuntime(ctx context.Context) error {
+	tsubasaRuntime.operation.Lock()
+	defer tsubasaRuntime.operation.Unlock()
 	tsubasaRuntime.Lock()
-	defer tsubasaRuntime.Unlock()
-	if tsubasaRuntime.controller == nil {
+	tsubasaRuntime.readyGeneration = ""
+	controller := tsubasaRuntime.controller
+	tsubasaRuntime.Unlock()
+	if controller == nil {
 		return nil
 	}
-	return tsubasaRuntime.controller.Stop(ctx)
+	err := controller.Stop(ctx)
+	if controller.Running() {
+		return errors.Join(err, ErrTsubasaAccountingStale)
+	}
+	if owned := tsubasaRuntime.owned; owned != nil {
+		owned.stopped = true
+	}
+	return err
+}
+
+func clearTsubasaReady() {
+	tsubasaRuntime.Lock()
+	tsubasaRuntime.readyGeneration = ""
+	tsubasaRuntime.Unlock()
+}
+
+// Called only under the short state lock. The controller's readiness
+// generation is nonblocking and changes across actual process replacement.
+func tsubasaReadyLocked() bool {
+	return tsubasaRuntime.active && tsubasaRuntime.readyGeneration != "" &&
+		tsubasaRuntime.controller != nil &&
+		tsubasaRuntime.controller.ReadyGeneration() == tsubasaRuntime.readyGeneration
 }
 
 func TsubasaRunning() bool {
@@ -240,84 +339,218 @@ func TsubasaRunning() bool {
 		return false
 	}
 	defer tsubasaRuntime.Unlock()
-	return tsubasaRuntime.active && tsubasaRuntime.controller != nil && tsubasaRuntime.controller.Running()
+	return tsubasaReadyLocked()
 }
 
-// TsubasaLinkProfileReady only allows publication of advanced subscription
-// links once the requested normalized roster and runtime configuration match.
-// A subscriber must not be handed a new camouflage/transport profile while
-// the process still runs the prior profile. Do not wait on reconciliation:
-// the subscriber may hold a database read transaction.
+// TsubasaLinkProfileReady publishes advanced links only after exact normalized roster/config and accounting match.
+// Do not wait on reconciliation: the subscriber may hold a database read transaction.
 func TsubasaLinkProfileReady(ib *model.Inbound) bool {
 	if ib == nil || ib.Protocol != model.Tsubasa || ib.Id <= 0 || !tsubasaRuntime.TryLock() {
 		return false
 	}
 	defer tsubasaRuntime.Unlock()
-	return tsubasaRuntime.active && tsubasaRuntime.controller != nil &&
+	return !tsubasaRuntime.pending && tsubasaReadyLocked() &&
 		tsubasaRuntime.controller.MatchesConfig(tsubasaDraft(ib), time.Now())
 }
 
-// ReconcileTsubasa is deliberately a full snapshot with one controller rather
-// than per-client Xray RPCs. An unreadable or invalid desired roster fails closed.
+// ReconcileTsubasa serializes lifecycle operations without holding the state lock across DB work.
+// The cron admission gate cancels/drains this operation before restore pauses runtime.
 func ReconcileTsubasa() error {
-	tsubasaRuntime.Lock()
-	defer tsubasaRuntime.Unlock()
-	if !tsubasaRuntime.active {
+	if !tsubasaRuntime.operation.TryLock() {
 		return nil
 	}
+	defer tsubasaRuntime.operation.Unlock()
+	tsubasaRuntime.Lock()
+	if !tsubasaRuntime.active {
+		tsubasaRuntime.Unlock()
+		return nil
+	}
+	tsubasaRuntime.pending = true
+	controller := tsubasaRuntime.controller
+	tsubasaRuntime.Unlock()
+	readyGeneration := ""
+	defer func() {
+		tsubasaRuntime.Lock()
+		tsubasaRuntime.pending = false
+		tsubasaRuntime.readyGeneration = readyGeneration
+		tsubasaRuntime.Unlock()
+	}()
+
 	ctx, cancel := databaseWorkContext(30 * time.Second)
 	defer cancel()
-	stop := func(cause error) error {
-		if tsubasaRuntime.controller != nil {
-			stopCtx, stopCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer stopCancel()
-			return errors.Join(cause, tsubasaRuntime.controller.Stop(stopCtx))
-		}
-		return cause
-	}
+	stop := func(cause error) error { return stopTsubasaOwned(controller, ctx, cause) }
 	if !TsubasaAvailable() {
 		return stop(nil)
 	}
-	var desired []*model.Inbound
-	err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
-		if err := tx.Where("protocol = ?", model.Tsubasa).Limit(2).Find(&desired).Error; err != nil {
-			return err
-		}
-		if len(desired) > 1 {
-			return errors.New("Multiple Tsubasa inbounds are unsupported")
-		}
-		if len(desired) == 0 || !desired[0].Enable {
-			return nil
-		}
-		ib, err := TsubasaNormalizedInbound(tx, desired[0])
-		if err != nil {
-			return err
-		}
-		if err := validateTsubasaInbound(ib, nil); err != nil {
-			return err
-		}
-		conflict, err := checkPortConflictTx(tx, ib, ib.Id)
-		if err != nil {
-			return err
-		}
-		if conflict != nil {
-			return errors.New("Tsubasa inbound port is already assigned")
-		}
-		desired[0] = ib
-		return nil
-	})
+	// Acquire inbound locks outside the runtime state lock and database
+	// writer. Recheck the exact singleton after acquisition.
+	var ids []int
+	if err := database.GetDB().WithContext(ctx).Model(&model.Inbound{}).
+		Where("protocol = ?", model.Tsubasa).Limit(2).Pluck("id", &ids).Error; err != nil {
+		return stop(err)
+	}
+	if len(ids) > 1 {
+		return stop(errors.New("multiple Tsubasa inbounds"))
+	}
+	lockIDs := append([]int(nil), ids...)
+	if prior := tsubasaRuntime.owned; prior != nil {
+		lockIDs = append(lockIDs, prior.inboundID)
+	}
+	unlock := lockInboundsSorted(lockIDs)
+	defer unlock()
+
+	desired, err := desiredTsubasaRuntime(ctx, time.Now())
 	if err != nil {
 		return stop(err)
 	}
-	if len(desired) == 0 || !desired[0].Enable {
+	if (len(ids) == 0 && desired.id() != 0) ||
+		(len(ids) == 1 && desired.id() != ids[0]) {
+		return stop(ErrTsubasaAccountingStale)
+	}
+
+	// Sample the predecessor once before a planned restart; healthy unchanged checks poll/write once after.
+	// Abrupt/unhealthy replacement can lose the unobserved final tail.
+	wantRunning := desired.id() != 0 && len(desired.bindings) != 0
+	prior := tsubasaRuntime.owned
+	if prior != nil {
+		// With a reused email even equal protocol config cannot prove a
+		// continued identity. Force a zero-start process for new membership.
+		plannedStop := !wantRunning || prior.stopped || controller == nil || !controller.Running() ||
+			prior.inboundID != desired.id() || !slices.Equal(prior.bindings, desired.bindings) ||
+			!controller.MatchesConfig(tsubasaDraft(desired.inbound), desired.now)
+		if plannedStop {
+			clearTsubasaReady()
+			// Only credential/address changes within the exact same accounting
+			// memberships may reload in place. Membership changes still restart.
+			if wantRunning && !prior.stopped && controller != nil && controller.Running() &&
+				prior.inboundID == desired.id() && slices.Equal(prior.bindings, desired.bindings) {
+				if reloader, ok := controller.(tsubasaRosterReloader); ok {
+					before, sample, attempted, err := reloader.ReloadRoster(ctx, tsubasaDraft(desired.inbound), desired.now)
+					if err != nil {
+						return stop(err)
+					}
+					if attempted {
+						if !prior.matchesObservation(before) || !prior.matchesObservation(sample) ||
+							sample.CapturedAt.Before(before.CapturedAt) {
+							return stop(ErrTsubasaAccountingStale)
+						}
+						fresh, err := desiredTsubasaRuntime(ctx, time.Now())
+						if err != nil || !desired.sameSnapshot(fresh) ||
+							!controller.MatchesConfig(tsubasaDraft(fresh.inbound), fresh.now) {
+							return stop(errors.Join(ErrTsubasaAccountingStale, err))
+						}
+						// One durable monotonic observation includes traffic before
+						// and during reload; do not account both snapshots.
+						if err := prior.apply(ctx, sample); err != nil {
+							return stop(err)
+						}
+						after, err := desiredTsubasaRuntime(ctx, time.Now())
+						if err != nil {
+							return stop(err)
+						}
+						if !fresh.sameSnapshot(after) || !controller.MatchesConfig(tsubasaDraft(after.inbound), after.now) {
+							return stop(nil)
+						}
+						readyGeneration = sample.Generation
+						return nil
+					}
+				}
+			}
+			if !prior.stopped && controller != nil && controller.Running() {
+				sample, err := controller.ObserveUsers(ctx)
+				if err != nil {
+					return stop(err)
+				}
+				if err := stopTsubasaWithFinalSample(controller, ctx, prior, sample); err != nil {
+					return err
+				}
+			} else if err := stop(nil); err != nil {
+				return err
+			}
+			if !wantRunning {
+				return nil
+			}
+			// The final scrape can exhaust another peer or the inbound.
+			// Never launch a previously captured pre-scrape roster.
+			next, err := desiredTsubasaRuntime(ctx, time.Now())
+			if err != nil || next.id() != desired.id() {
+				return errors.Join(ErrTsubasaAccountingStale, err)
+			}
+			desired = next
+			wantRunning = len(desired.bindings) != 0
+			if !wantRunning {
+				return nil
+			}
+		}
+	}
+	if !wantRunning {
 		return stop(nil)
 	}
-	if tsubasaRuntime.controller == nil {
-		tsubasaRuntime.controller = tsubasa.NewController(filepath.Join(config.GetDBFolderPath(), "tsubasa-runtime"))
+	if controller == nil {
+		controller = tsubasa.NewController(filepath.Join(config.GetDBFolderPath(), "tsubasa-runtime"))
+		tsubasaRuntime.Lock()
+		tsubasaRuntime.controller = controller
+		tsubasaRuntime.Unlock()
 	}
-	if err := tsubasaRuntime.controller.Reconcile(ctx, tsubasaDraft(desired[0]), time.Now()); err != nil {
+	if tsubasaRuntime.owned == nil {
+		clearTsubasaReady()
+		if controller.Running() {
+			return stop(ErrTsubasaAccountingStale)
+		}
+		if err := retireStoppedTsubasaAccounting(ctx, nil, tsubasa.OwnedProcessGone); err != nil {
+			return err
+		}
+	}
+	// Freeze one time for constructing the launch configuration. On return
+	// check the active expiry/filter again using a fresh time and DB snapshot.
+	if err := controller.Reconcile(ctx, tsubasaDraft(desired.inbound), desired.now); err != nil {
 		return stop(err)
 	}
+	sample, err := controller.ObserveUsers(ctx)
+	if err != nil {
+		return stop(err)
+	}
+	fresh, err := desiredTsubasaRuntime(ctx, time.Now())
+	if err != nil || !desired.sameSnapshot(fresh) ||
+		!controller.MatchesConfig(tsubasaDraft(fresh.inbound), fresh.now) {
+		return stop(errors.Join(ErrTsubasaAccountingStale, err))
+	}
+	if prior := tsubasaRuntime.owned; prior != nil && !prior.matchesObservation(sample) {
+		// Reconcile may replace an unhealthy process even when desired
+		// config is unchanged. Its replacement must have a new generation.
+		if sample.Generation == prior.generation {
+			return stop(ErrTsubasaAccountingStale)
+		}
+		gone, err := tsubasa.OwnedProcessGone(prior.identity)
+		if err != nil || !gone {
+			return stop(errors.Join(ErrTsubasaAccountingStale, err))
+		}
+		prior.stopped = true
+		if err := retireStoppedTsubasaAccounting(ctx, prior, tsubasa.OwnedProcessGone); err != nil {
+			return stop(err)
+		}
+		tsubasaRuntime.owned = nil
+	}
+	if tsubasaRuntime.owned == nil {
+		owned, err := newOwnedTsubasaAccounting(ctx, desired, sample)
+		if err != nil {
+			return stop(err)
+		}
+		tsubasaRuntime.owned = owned
+	}
+	if err := tsubasaRuntime.owned.apply(ctx, sample); err != nil {
+		return stop(err)
+	}
+	// Quotas are sampled, not hard limits: stop the old roster when accepted deltas change eligibility.
+	// Next tick may start the remaining eligible peers; do not advertise stale readiness.
+	after, err := desiredTsubasaRuntime(ctx, time.Now())
+	if err != nil {
+		return stop(err)
+	}
+	if !fresh.sameSnapshot(after) || !controller.MatchesConfig(tsubasaDraft(after.inbound), after.now) {
+		return stop(nil)
+	}
+	readyGeneration = sample.Generation
 	return nil
 }
 

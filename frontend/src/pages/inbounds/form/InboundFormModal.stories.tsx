@@ -131,10 +131,12 @@ export const Tsubasa: Story = {
     await userEvent.selectOptions(protocol, 'tsubasa');
     await userEvent.type(dialog.getByRole('spinbutton', { name: 'End port (optional)' }), '15331');
     await expect(dialog.getByRole('switch', { name: 'Enabled' })).not.toBeChecked();
+    await userEvent.type(dialog.getByRole('spinbutton', { name: 'Inbound cap (bytes)' }), '4096');
     await expect(dialog.queryByRole('tab', { name: 'Stream' })).toBeNull();
     await userEvent.click(dialog.getByRole('tab', { name: 'Protocol' }));
     await userEvent.click(dialog.getByRole('button', { name: 'Add Client' }));
     await userEvent.type(dialog.getByLabelText('Email'), 'alice@example.test');
+    await userEvent.type(dialog.getByRole('spinbutton', { name: 'Client cap (bytes)' }), '2048');
     await userEvent.type(dialog.getByPlaceholderText('10.253.0.2/32'), '10.253.0.2/32');
     await expect(dialog.getByDisplayValue('10.253.0.1/24')).toBeVisible();
     await expect(dialog.getByDisplayValue('10.253.0.2/32')).toBeVisible();
@@ -151,6 +153,16 @@ export const Tsubasa: Story = {
     await expect(dialog.getByRole('combobox', { name: 'Tail repair' })).toHaveDisplayValue(
       'Core default',
     );
+    const gateway = dialog.getByRole('combobox', { name: 'Routed gateway' });
+    await expect(gateway).toHaveDisplayValue('Core default');
+    await userEvent.selectOptions(gateway, 'Disabled');
+    await userEvent.selectOptions(
+      dialog.getByRole('combobox', { name: 'Client-to-client access' }),
+      'Enabled',
+    );
+    await userEvent.type(dialog.getByRole('spinbutton', { name: 'Reorder hold (ms)' }), '100');
+    await userEvent.type(dialog.getByRole('spinbutton', { name: 'Reorder depth' }), '64');
+    await userEvent.type(dialog.getByRole('spinbutton', { name: 'TUN MTU (bytes)' }), '1380');
     const transport = dialog.getByRole('combobox', { name: 'Server transport' });
     await expect(transport).toHaveDisplayValue('UDP');
     await userEvent.selectOptions(transport, 'Auto (UDP / FakeTCP)');
@@ -163,5 +175,29 @@ export const Tsubasa: Story = {
       'operator.example.com',
     );
     await userEvent.type(dialog.getByLabelText('Pinned public IPv4'), '1.2.3.4');
+    await userEvent.type(
+      dialog.getByRole('textbox', { name: 'Alternate UDP endpoints (optional)' }),
+      '5.6.7.8{Enter}[[2607:f8b0::1]:443',
+    );
+    const linkMode = dialog.getByRole('combobox', { name: 'Share link mode' });
+    await userEvent.selectOptions(linkMode, 'TLS browser look (FakeTCP)');
+    await expect(dialog.getByLabelText('Operator-controlled hostname')).toHaveValue(
+      'operator.example.com',
+    );
+    await userEvent.selectOptions(linkMode, 'No outer obfuscation');
+    await expect(dialog.queryByLabelText('Operator-controlled hostname')).toBeNull();
+    await userEvent.click(dialog.getByRole('button', { name: 'Add carry configuration' }));
+    await expect(dialog.getByRole('switch', { name: 'Enable carry listener' })).not.toBeChecked();
+    await userEvent.type(dialog.getByRole('spinbutton', { name: 'Carry UDP port' }), '15332');
+    await expect(dialog.getByLabelText('Carry password')).toHaveAttribute('type', 'password');
+    await userEvent.click(dialog.getByRole('button', { name: 'Add relay profile' }));
+    await expect(dialog.getByRole('switch', { name: 'Enable carried links' })).not.toBeChecked();
+    await userEvent.type(dialog.getByLabelText('First relay endpoint'), 'relay.example.com:15300');
+    await expect(dialog.getByLabelText('First-hop chain password')).toHaveAttribute(
+      'type',
+      'password',
+    );
+    await userEvent.click(dialog.getByRole('button', { name: 'Remove relay profile' }));
+    await expect(dialog.queryByLabelText('First relay endpoint')).toBeNull();
   },
 };

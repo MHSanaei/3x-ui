@@ -119,6 +119,41 @@ export function inboundPortLabel(
     ? `${start}–${end}`
     : String(start);
 }
+export function tsubasaCarryPortLabel(
+  record: Pick<
+    DBInboundRecord,
+    'protocol' | 'port' | 'settings' | 'tsubasaPortEnd' | 'tsubasaCarryPort' | 'tsubasaCarryPortEnd'
+  >,
+): string | undefined {
+  if (record.protocol !== 'tsubasa') return undefined;
+  const settings = coerceInboundJsonField(record.settings);
+  const carry = settings.carry;
+  const profile =
+    carry && typeof carry === 'object' && !Array.isArray(carry)
+      ? (carry as Record<string, unknown>)
+      : undefined;
+  const start = profile ? profile.port : record.tsubasaCarryPort;
+  const end = profile ? (profile.portEnd ?? start) : (record.tsubasaCarryPortEnd ?? start);
+  if (
+    typeof start !== 'number' ||
+    typeof end !== 'number' ||
+    !Number.isInteger(start) ||
+    start < 1 ||
+    !validTsubasaPortRange(start, end)
+  )
+    return undefined;
+  const mainServer = settings.server;
+  const mainEnd =
+    mainServer && typeof mainServer === 'object' && !Array.isArray(mainServer)
+      ? (mainServer as Record<string, unknown>).portEnd
+      : record.tsubasaPortEnd;
+  const primaryEnd =
+    typeof mainEnd === 'number' && validTsubasaPortRange(record.port, mainEnd)
+      ? mainEnd
+      : record.port;
+  if (start <= primaryEnd && record.port <= end) return undefined;
+  return start === end ? String(start) : `${start}–${end}`;
+}
 export function tsubasaStatusKey(record: DBInboundRecord) {
   if (record.tsubasaAvailable === false) return 'pages.inbounds.tsubasa.unavailable';
   if (record.tsubasaRunning == null) return 'pages.nodes.statusValues.unknown';

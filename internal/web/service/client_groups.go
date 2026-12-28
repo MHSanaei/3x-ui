@@ -84,7 +84,7 @@ func adjustGroupBaselinesForRemovedTraffic(tx *gorm.DB, emails []string) error {
 }
 
 func adjustAllGroupBaselinesForRemovedTraffic(tx *gorm.DB) error {
-	totals, err := sumGroupTraffic(tx, "c.group_name <> ''")
+	totals, err := sumGroupTraffic(tx, "c.group_name <> '' AND c.email NOT IN (?)", tsubasaClientEmails(tx))
 	if err != nil {
 		return err
 	}

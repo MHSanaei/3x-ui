@@ -3262,6 +3262,7 @@ func bulkAdjustDisabledDepleted(tx *gorm.DB, emails []string, cond string, condA
 		var rows []string
 		if err := tx.Model(xray.ClientTraffic{}).
 			Where(cond+" AND enable = ? AND email IN ?", append(append([]any{}, condArgs...), false, batch)...).
+			Where("email NOT IN (?)", tsubasaClientEmails(tx)).
 			Pluck("email", &rows).Error; err != nil {
 			return nil, err
 		}

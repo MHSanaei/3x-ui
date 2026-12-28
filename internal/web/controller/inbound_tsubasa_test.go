@@ -13,12 +13,13 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // Exercise the same JSON endpoints as the inbound editor, including the
 // restricted node token. No runtime or tunnel is started in this test.
 func TestTsubasaInboundAPI(t *testing.T) {
-	engine, auth := newAPIAuthTestEngine(t)
+	engine, auth := newAPIAuthBareTestEngine(t)
 	api := engine.Group("/panel/api", auth.checkAPIAuth, auth.enforceTokenScope)
 	ib := &InboundController{}
 	cc := &ClientController{}
@@ -28,6 +29,7 @@ func TestTsubasaInboundAPI(t *testing.T) {
 	api.GET("/inbounds/trafficSnapshot", ib.getTrafficSnapshot)
 	api.POST("/inbounds/update/:id", ib.updateInbound)
 	api.POST("/inbounds/setEnable/:id", ib.setInboundEnable)
+	api.POST("/inbounds/:id/resetTraffic", ib.resetInboundTraffic)
 	api.POST("/inbounds/del/:id", ib.delInbound)
 	api.POST("/clients/update/:email", cc.update)
 	api.POST("/clients/resetTraffic/:email", cc.resetTrafficByEmail)
@@ -124,7 +126,36 @@ func TestTsubasaInboundAPI(t *testing.T) {
 	call(node, "clients/del/alice", map[string]any{}, false)
 	call(node, "inbounds/del/"+id, map[string]any{}, false)
 	call(operator, "clients/update/alice", map[string]any{"limitIp": 1}, false)
-	call(operator, "clients/resetTraffic/alice", map[string]any{}, false)
+	// Node tokens may use these routes for their own replicated inbounds,
+	// but must not reset either independent local Tsubasa accounting window.
+	db := database.GetDB()
+	if err := db.Model(&model.Inbound{}).Where("id = ?", created.Id).Updates(map[string]any{"up": 73, "down": 83}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Where("inbound_id = ? AND email = ?", created.Id, "alice").Updates(map[string]any{"up": 17, "down": 29}).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkUsage := func(inUp, inDown, clientUp, clientDown int64) {
+		t.Helper()
+		var inbound model.Inbound
+		var traffic xray.ClientTraffic
+		if err := db.First(&inbound, created.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Where("inbound_id = ? AND email = ?", created.Id, "alice").First(&traffic).Error; err != nil {
+			t.Fatal(err)
+		}
+		if inbound.Up != inUp || inbound.Down != inDown || traffic.Up != clientUp || traffic.Down != clientDown {
+			t.Fatal("unexpected local usage after scoped reset")
+		}
+	}
+	call(node, "clients/resetTraffic/alice", map[string]any{}, false)
+	call(node, "inbounds/"+id+"/resetTraffic", map[string]any{}, false)
+	checkUsage(73, 83, 17, 29)
+	call(operator, "clients/resetTraffic/alice", map[string]any{}, true)
+	checkUsage(73, 83, 0, 0)
+	call(operator, "inbounds/"+id+"/resetTraffic", map[string]any{}, true)
+	checkUsage(0, 0, 0, 0)
 	call(operator, "inbounds/setEnable/"+id, map[string]any{"enable": true}, true)
 	row, clients = detail()
 	if !row.Enable || len(clients) != 2 || !clients[0].Enable || clients[0].LimitIP != 0 {

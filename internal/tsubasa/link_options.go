@@ -11,14 +11,13 @@ import (
 	"strings"
 )
 
-// LinkOptions controls only the advertised client profile and its matching
-// server fallback. The default retains the original obfuscated UDP link.
-// A QUIC look is opt-in: the administrator must own or be authorized to use
-// both the hostname and the fixed public IPv4 endpoint.
+// LinkOptions controls the advertised client profile and matching fallback; default is obfuscated UDP.
+// Browser-look is opt-in and requires authorization for its hostname and public IPv4 endpoint.
 type LinkOptions struct {
-	Mode         string `json:"mode,omitempty"`
-	Hostname     string `json:"hostname,omitempty"`
-	FallbackIPv4 string `json:"fallbackIPv4,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+	Hostname     string   `json:"hostname,omitempty"`
+	FallbackIPv4 string   `json:"fallbackIPv4,omitempty"`
+	Also         []string `json:"also,omitempty"`
 }
 
 // UnmarshalJSON rejects arbitrary fields instead of pretending the core
@@ -38,12 +37,32 @@ func (o *LinkOptions) UnmarshalJSON(data []byte) error {
 // IsDefault allows absent and explicit default objects to have the same
 // runtime fingerprint and exactly the same links as before.
 func (o *LinkOptions) IsDefault() bool {
-	return o == nil || ((o.Mode == "" || o.Mode == "obfs") && o.Hostname == "" && o.FallbackIPv4 == "")
+	return o == nil || (o.isObfs() && o.Hostname == "" && o.FallbackIPv4 == "" && len(o.Also) == 0)
 }
 
-// The standard netip global-unicast check also accepts several special-use
-// ranges, so explicitly exclude private, documentation, benchmarking,
-// carrier-grade NAT, and other non-public/special-purpose IPv4 blocks.
+func (o *LinkOptions) isObfs() bool {
+	return o == nil || o.Mode == "" || o.Mode == "obfs"
+}
+
+// RuntimeOptions drops client-only alternate UDP endpoint hints. Callers
+// validate the complete requested link profile before selecting runtime options.
+func (o *LinkOptions) RuntimeOptions() *LinkOptions {
+	if o == nil {
+		return nil
+	}
+	runtime := *o
+	runtime.Also = nil
+	if runtime.Mode == "none" {
+		runtime.Mode = ""
+	}
+	if runtime.IsDefault() {
+		return nil
+	}
+	return &runtime
+}
+
+// netip global-unicast includes special-use ranges; exclude private, documentation,
+// benchmarking, carrier-grade NAT and other non-public blocks explicitly.
 var nonPublicFallbackV4 = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("10.0.0.0/8"),
@@ -109,46 +128,121 @@ func validLookHostname(name string) bool {
 	return strings.ContainsAny(top, "abcdefghijklmnopqrstuvwxyz")
 }
 
-// Validate rejects mode combinations and destination syntax that could
-// accidentally permit dynamic fallback or forwarding to special-use ranges.
-// Runtime preflight must additionally reject addresses of local interfaces.
+var nonPublicAlternateV6 = []netip.Prefix{
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+func canonicalAlternate(text string) (string, bool) {
+	a, err := netip.ParseAddr(text)
+	var port uint16
+	if err != nil {
+		endpoint, err := netip.ParseAddrPort(text)
+		if err != nil || endpoint.Port() == 0 {
+			return "", false
+		}
+		a, port = endpoint.Addr(), endpoint.Port()
+	}
+	if a.Zone() != "" || a.Is4In6() {
+		return "", false
+	}
+	if a.Is4() {
+		if _, ok := publicFallbackIPv4(a.String()); !ok {
+			return "", false
+		}
+	} else if a.Is6() && netip.MustParsePrefix("2000::/3").Contains(a) {
+		for _, prefix := range nonPublicAlternateV6 {
+			if prefix.Contains(a) {
+				return "", false
+			}
+		}
+	} else {
+		return "", false
+	}
+	if port != 0 {
+		return netip.AddrPortFrom(a, port).String(), true
+	}
+	return a.String(), true
+}
+
+func (o *LinkOptions) alternateEndpoints() ([]string, error) {
+	if o == nil {
+		return nil, nil
+	}
+	if len(o.Also) > 4 {
+		return nil, errors.New("Tsubasa allows at most four additional UDP endpoints")
+	}
+	seen := make(map[string]bool, len(o.Also))
+	alternate := make([]string, 0, len(o.Also))
+	for _, text := range o.Also {
+		endpoint, ok := canonicalAlternate(text)
+		if !ok || seen[endpoint] {
+			return nil, errors.New("Tsubasa additional endpoints must be distinct authorized public IP addresses or IP:port")
+		}
+		seen[endpoint] = true
+		alternate = append(alternate, endpoint)
+	}
+	return alternate, nil
+}
+
+// Validate rejects incompatible modes and dynamic or special-use fallback targets.
+// Runtime preflight also rejects local interface addresses.
 func (o *LinkOptions) Validate() error {
-	if o.IsDefault() {
+	if o == nil {
 		return nil
 	}
-	if o.Mode != "quic" {
-		return errors.New("Tsubasa link must be default obfs or opt-in quic")
+	if _, err := o.alternateEndpoints(); err != nil {
+		return err
+	}
+	if o.isObfs() || o.Mode == "none" {
+		if o.Hostname != "" || o.FallbackIPv4 != "" {
+			return errors.New("Tsubasa obfs profile does not accept browser-look fallback settings")
+		}
+		return nil
+	}
+	if o.Mode != "quic" && o.Mode != "tls" {
+		return errors.New("Tsubasa link mode must be obfs, none, quic, or tls")
 	}
 	if !validLookHostname(o.Hostname) {
-		return errors.New("Tsubasa QUIC link requires an authorized DNS hostname")
+		return errors.New("Tsubasa browser-look link requires an authorized DNS hostname")
 	}
 	if _, ok := publicFallbackIPv4(o.FallbackIPv4); !ok {
-		return errors.New("Tsubasa QUIC fallback requires an authorized public IPv4 address")
+		return errors.New("Tsubasa browser-look fallback requires an authorized public IPv4 address")
 	}
 	return nil
 }
 
 // PinnedIPv4 identifies the single fallback destination for runtime preflight.
 func (o *LinkOptions) PinnedIPv4() (netip.Addr, bool) {
-	if o.IsDefault() || o.Validate() != nil {
+	if o.isObfs() || o.Mode == "none" || o.Validate() != nil {
 		return netip.Addr{}, false
 	}
 	return publicFallbackIPv4(o.FallbackIPv4)
 }
 
-// ValidateTransport checks the advertised mode against the server transport.
-// Upstream's URI parser accepts QUIC look for UDP and faketcp-auto, not
-// faketcp alone. Server auto maps to the client's faketcp-auto spelling.
+// ValidateTransport requires QUIC and alternates on UDP/auto, TLS on FakeTCP.
+// Auto maps to the client's faketcp-auto spelling.
 func (o *LinkOptions) ValidateTransport(transport string) error {
 	if err := o.Validate(); err != nil {
 		return err
 	}
 	switch transport {
 	case "", "udp", "auto":
+		if o != nil && o.Mode == "tls" {
+			return errors.New("Tsubasa TLS look requires FakeTCP transport")
+		}
 		return nil
 	case "faketcp":
-		if !o.IsDefault() {
+		if o != nil && o.Mode == "quic" {
 			return errors.New("Tsubasa QUIC link requires UDP or auto transport")
+		}
+		if o != nil && len(o.Also) != 0 {
+			return errors.New("Tsubasa additional endpoints require UDP or auto transport")
 		}
 		return nil
 	default:
@@ -167,10 +261,12 @@ func (o *LinkOptions) QueryValuesForTransport(transport string) (url.Values, err
 		return nil, err
 	}
 	var params url.Values
-	if o.IsDefault() {
+	if o.isObfs() {
 		params = url.Values{"obfs": {"tls"}}
+	} else if o.Mode == "none" {
+		params = url.Values{"obfs": {"none"}}
 	} else {
-		params = url.Values{"look": {"quic"}, "hello": {"browser"}, "sni": {o.Hostname}}
+		params = url.Values{"look": {o.Mode}, "hello": {"browser"}, "sni": {o.Hostname}}
 	}
 	switch transport {
 	case "auto":
@@ -178,19 +274,20 @@ func (o *LinkOptions) QueryValuesForTransport(transport string) (url.Values, err
 	case "faketcp":
 		params.Set("transport", "faketcp")
 	}
+	if alternates, _ := o.alternateEndpoints(); len(alternates) != 0 {
+		params.Set("also", strings.Join(alternates, ","))
+	}
 	return params, nil
 }
 
-// ServerTOML matches the link without relying on client-chosen fallback
-// destinations. Upstream's fixed look-site is resolved once and disables
-// following client-selected sites; a literal IP prevents DNS rebinding.
-// Upstream does not learn a site's response shape from an IP literal.
+// ServerTOML pins look-site to a literal address, disabling dynamic fallback and DNS rebinding.
+// Upstream cannot learn the site's response shape from an IP literal.
 func (o *LinkOptions) ServerTOML() (string, error) {
 	if err := o.Validate(); err != nil {
 		return "", err
 	}
-	if o.IsDefault() {
+	if o.isObfs() || o.Mode == "none" {
 		return "", nil
 	}
-	return "look = \"quic\"\nlook-site = " + strconv.Quote(net.JoinHostPort(o.FallbackIPv4, "443")) + "\n", nil
+	return "look = " + strconv.Quote(o.Mode) + "\nlook-site = " + strconv.Quote(net.JoinHostPort(o.FallbackIPv4, "443")) + "\n", nil
 }

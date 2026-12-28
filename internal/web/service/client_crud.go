@@ -163,7 +163,8 @@ func (c ClientResetCycle) Depleted() bool {
 func clientResetCycles(tx *gorm.DB) *gorm.DB {
 	return tx.Table("clients c").
 		Select("c.email, c.traffic_reset_day, c.enable, COALESCE(ct.total, 0) AS total, COALESCE(ct.up, 0) AS up, COALESCE(ct.down, 0) AS down").
-		Joins("LEFT JOIN client_traffics ct ON ct.email = c.email")
+		Joins("LEFT JOIN client_traffics ct ON ct.email = c.email").
+		Where("c.email NOT IN (?)", tsubasaClientEmails(tx))
 }
 
 // GetClientsByTrafficReset returns the clients whose own reset cycle matches the

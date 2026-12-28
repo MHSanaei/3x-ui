@@ -1,4 +1,8 @@
-import { TsubasaServerSettingsSchema } from '@/schemas/protocols/inbound/tsubasa';
+import {
+  TSUBASA_MAX_QUOTA_BYTES,
+  TsubasaQuotaBytesSchema,
+  TsubasaServerSettingsSchema,
+} from '@/schemas/protocols/inbound/tsubasa';
 import { NativeSelect } from '@/components/form/NativeSelect';
 import { useEffect, useRef, useState, useId } from 'react';
 import type { KeyboardEvent } from 'react';
@@ -905,6 +909,22 @@ export default function InboundFormModal({
         </FormField>
       )}
 
+      {protocol === Protocols.TSUBASA && (
+        <FormField
+          name="total"
+          label={t('pages.inbounds.tsubasa.inboundQuotaBytes')}
+          tooltip={t('pages.inbounds.tsubasa.quotaBytesHelp')}
+          rules={{ validate: rhfZodValidate(TsubasaQuotaBytesSchema) }}
+          transform={{ input: (value) => value ?? 0, output: (value) => value ?? 0 }}
+        >
+          <InputNumber
+            min={0}
+            max={TSUBASA_MAX_QUOTA_BYTES}
+            precision={0}
+            style={{ width: '100%' }}
+          />
+        </FormField>
+      )}
       {protocol !== Protocols.TSUBASA && (
         <>
           <Form.Item

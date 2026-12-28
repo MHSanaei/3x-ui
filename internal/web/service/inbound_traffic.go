@@ -573,6 +573,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 		// A prepaid plan stops itself: once as many renewals have fired as the
 		// operator allowed, the client is left to expire like any other.
 		Where("reset_max <= 0 or reset_count < reset_max").
+		Where("email NOT IN (?)", tsubasaClientEmails(tx)).
 		Where("email IN (?)", tx.Table("client_inbounds ci").
 			Select("c.email").
 			Joins("JOIN clients c ON c.id = ci.client_id")).
@@ -913,6 +914,16 @@ func (s *InboundService) ResetClientTraffic(id int, clientEmail string) (needRes
 }
 
 func (s *InboundService) resetClientTraffic(id int, clientEmail string, onSchedule bool) (needRestart bool, err error) {
+	local, err := isTsubasaResetTarget(id)
+	if err != nil {
+		return false, err
+	}
+	if local {
+		if onSchedule || s.FromNodeSync || clientEmail == "" {
+			return false, errTsubasaTraffic
+		}
+		return false, resetTsubasaUsage(id, clientEmail)
+	}
 	var ownNode *int
 	err = submitTrafficWrite(func() error {
 		var inner error
@@ -1111,6 +1122,16 @@ func (s *InboundService) ResetInboundTrafficOnSchedule(id int) (bool, error) {
 }
 
 func (s *InboundService) resetInboundTraffic(id int, onSchedule bool) (bool, error) {
+	local, err := isTsubasaResetTarget(id)
+	if err != nil {
+		return false, err
+	}
+	if local {
+		if onSchedule || s.FromNodeSync {
+			return false, errTsubasaTraffic
+		}
+		return false, resetTsubasaUsage(id, "")
+	}
 	var quotaOff bool
 	var nodeIDs []int
 	if err := runSerializedTx(func(tx *gorm.DB) error {

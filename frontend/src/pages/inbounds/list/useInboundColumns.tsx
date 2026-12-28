@@ -10,6 +10,7 @@ import { InboundBadgePageSchema } from '@/generated/zod';
 import { SizeFormatter, IntlUtil, ColorUtils, HttpUtil } from '@/utils';
 import { SUMMARY_REFRESH_INTERVAL_MS } from '../summaryQuery';
 import { InfinityIcon } from '@/components/ui';
+import TsubasaRecordedTraffic from '@/components/utility/TsubasaRecordedTraffic';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { coerceInboundJsonField } from '@/models/dbinbound';
@@ -26,6 +27,7 @@ import {
   readStreamHints,
   tsubasaStatusKey,
   inboundPortLabel,
+  tsubasaCarryPortLabel,
   tsubasaTransportLabel,
   networkLabel,
   networkL4,
@@ -357,7 +359,21 @@ export function useInboundColumns({
         align: 'center',
         width: 80,
         sorter: (a, b) => a.port - b.port,
-        render: (_, record) => inboundPortLabel(record),
+        render: (_, record) => {
+          const carry = tsubasaCarryPortLabel(record);
+          return carry ? (
+            <div>
+              <div>{inboundPortLabel(record)}</div>
+              <Tooltip title={t('pages.inbounds.tsubasa.carryConfiguredHelp')}>
+                <div>
+                  {t('pages.inbounds.tsubasa.carryConfigured')}: {carry}
+                </div>
+              </Tooltip>
+            </div>
+          ) : (
+            inboundPortLabel(record)
+          );
+        },
       },
       {
         title: t('pages.inbounds.protocol'),
@@ -534,7 +550,7 @@ export function useInboundColumns({
         sorter: (a, b) => a.up + a.down - (b.up + b.down),
         render: (_, record) =>
           record.protocol === 'tsubasa' ? (
-            <Tag>{t('pages.inbounds.tsubasa.unsupported')}</Tag>
+            <TsubasaRecordedTraffic up={record.up} down={record.down} cap={record.total} />
           ) : (
             <Popover
               content={
@@ -571,7 +587,7 @@ export function useInboundColumns({
         sorter: (a, b) => speedTotal(a) - speedTotal(b),
         render: (_, record) => {
           const speed = inboundSpeed[record.id];
-          if (!isActiveSpeed(speed)) {
+          if (record.protocol === 'tsubasa' || !isActiveSpeed(speed)) {
             return (
               <Tag color="default" className={SPEED_TAG_CLASS_NAME} style={SPEED_TAG_STYLE}>
                 —

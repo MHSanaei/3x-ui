@@ -2124,6 +2124,9 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	var postCommitApply, nodePush func()
 	var ib model.Inbound
 	loadErr := db.Model(model.Inbound{}).Where("id = ?", id).First(&ib).Error
+	if loadErr == nil && ib.Protocol == model.Tsubasa {
+		defer lockInbound(id).Unlock()
+	}
 	if loadErr == nil {
 		shouldPushToRuntime := ib.Protocol != model.Tsubasa && (ib.NodeID != nil || ib.Enable)
 		if shouldPushToRuntime {
@@ -2174,7 +2177,11 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
 			return err
 		}
-		if loadErr == nil && stored.Id != 0 && (differentInboundHosts(ib.NodeID, stored.NodeID) || ib.Tag != stored.Tag) {
+		if stored.Protocol == model.Tsubasa && (loadErr != nil || ib.Protocol != model.Tsubasa) {
+			return inboundmove.ErrIdentityMismatch
+		}
+		if loadErr == nil && stored.Id != 0 && (differentInboundHosts(ib.NodeID, stored.NodeID) || ib.Tag != stored.Tag ||
+			(ib.Protocol == model.Tsubasa) != (stored.Protocol == model.Tsubasa)) {
 			return inboundmove.ErrIdentityMismatch
 		}
 		if s.FromNodeSync && stored.Protocol == model.Tsubasa {
@@ -2444,6 +2451,18 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if inbound.Protocol == model.Tsubasa {
+		defer lockInbound(id).Unlock()
+		// The reconciler and another edit may have advanced state while
+		// this caller waited. Use the post-lock stored identity.
+		inbound, err = s.GetInbound(id)
+		if err != nil {
+			return false, err
+		}
+		if inbound.Protocol != model.Tsubasa {
+			return false, inboundmove.ErrIdentityMismatch
+		}
+	}
 	if inbound.Enable == enable {
 		return false, nil
 	}
@@ -2474,6 +2493,7 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return err
 		}
 		if differentInboundHosts(inbound.NodeID, stored.NodeID) || inbound.Tag != stored.Tag ||
+			(inbound.Protocol == model.Tsubasa) != (stored.Protocol == model.Tsubasa) ||
 			(enable && stored.StreamSettings != stream) {
 			return inboundmove.ErrIdentityMismatch
 		}
@@ -2697,9 +2717,20 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if s.FromNodeSync || inbound.NodeID != nil {
 			return inbound, false, wirecodec.InboundCapabilityUnsupported
 		}
-		if err := checkTsubasaStats(inbound); err != nil {
+		// Ignore stale caller usage: persisted row and normalized clients own counters.
+		// Unsupported policy fields still fail validation, including legacy clientStats payloads.
+		statsCheck := *inbound
+		statsCheck.Up, statsCheck.Down, statsCheck.LastTrafficResetTime = 0, 0, 0
+		statsCheck.ClientStats = slices.Clone(inbound.ClientStats)
+		for i := range statsCheck.ClientStats {
+			statsCheck.ClientStats[i].Up, statsCheck.ClientStats[i].Down = 0, 0
+			statsCheck.ClientStats[i].Total = 0
+		}
+		if err := checkTsubasaStats(&statsCheck); err != nil {
 			return inbound, false, err
 		}
+		inbound.Up, inbound.Down, inbound.LastTrafficResetTime = 0, 0, 0
+		inbound.ClientStats = nil
 		defer lockInbound(inbound.Id).Unlock()
 	}
 	// Restore the stored NodeID before any host-scoped check so a node inbound
@@ -3217,6 +3248,17 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if err := clientSync.SyncInbound(tx, oldInbound.Id, newClients); err != nil {
 			return err
 		}
+		if oldInbound.Protocol == model.Tsubasa {
+			// Return writer-consistent, server-owned usage from current normalized membership,
+			// not caller rows or the legacy ClientTraffic.InboundId association.
+			ownedEmails := tx.Table("clients c").Select("c.email").
+				Joins("JOIN client_inbounds ci ON ci.client_id = c.id").
+				Where("ci.inbound_id = ?", oldInbound.Id)
+			if err := tx.Where("email IN (?)", ownedEmails).Order("email ASC").
+				Find(&oldInbound.ClientStats).Error; err != nil {
+				return err
+			}
+		}
 		if oldInbound.NodeID != nil {
 			if err := (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID); err != nil {
 				return err
@@ -3286,6 +3328,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	InvalidateInboundSettingsCache(oldInbound.Id)
 	if inbound.Protocol == model.Tsubasa {
 		inbound.TsubasaRevision = ""
+		inbound.Up, inbound.Down = oldInbound.Up, oldInbound.Down
+		inbound.LastTrafficResetTime = oldInbound.LastTrafficResetTime
+		inbound.ClientStats = oldInbound.ClientStats
 		return inbound, false, nil
 	}
 	var revokesAccess bool

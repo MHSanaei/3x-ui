@@ -1054,9 +1054,8 @@ func TestCheckPortConflict_V6OnlyWildcardLeavesIPv4AddressFree(t *testing.T) {
 	}
 }
 
-// Both creation orders matter: a stored Tsubasa row can block creation of a
-// regular inbound, and choosing a Tsubasa transport cannot steal an existing
-// socket. Disabled rows still reserve their future ports.
+// Both creation orders matter: Tsubasa blocks ordinary inbounds, and cannot steal their existing sockets.
+// Disabled rows still reserve future ports.
 func TestTsubasaSinglePortTransportConflicts(t *testing.T) {
 	setupConflictDB(t)
 	svc := &InboundService{}

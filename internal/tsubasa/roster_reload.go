@@ -127,9 +127,8 @@ func replaceOwnedPeers(p *Prepared, contents string) error {
 	return nil
 }
 
-// reloadRoster may be called only while the controller owns a healthy process.
-// Any error after a requested replacement must stop that process. An uncertain
-// POST cannot be retried safely, and old credentials must not remain serving.
+// reloadRoster requires a healthy owned process; any uncertain replacement error must stop it.
+// Never retry uncertain POST or leave old credentials serving.
 func (p *Prepared) reloadRoster(ctx context.Context, desired Config) (ControlReloadResult, error) {
 	var empty ControlReloadResult
 	if ctx == nil || p == nil || !rosterOnlyChange(p.Config, desired) {

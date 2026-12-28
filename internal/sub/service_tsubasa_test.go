@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/tsubasa"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestTsubasaShareLink(t *testing.T) {
@@ -59,6 +60,43 @@ func TestTsubasaShareLink(t *testing.T) {
 	}
 }
 
+func TestTsubasaCarriedLinkAssignedOnly(t *testing.T) {
+	inbound := &model.Inbound{
+		Enable: true, Listen: "198.51.100.1", Port: 15300, Protocol: model.Tsubasa, Remark: "Tsubasa",
+		Settings: `{"tunnelAddress":"10.9.0.1/24","carry":{"enabled":true,"port":15310,"password":"carry-secret-fixture-01"},"relay":{"enabled":true,"endpoint":"relay.example.net:15400","password":"first-hop-fixture-001","transport":"udp","clients":["assigned@test"]},"clients":[{"email":"assigned@test","enable":true,"password":"peer-fixture-secret-a","allowedIPs":["10.9.0.2/32"]},{"email":"other@test","enable":true,"password":"peer-fixture-secret-b","allowedIPs":["10.9.0.3/32"]}]}`,
+	}
+	s := &SubService{}
+	links := splitLinkLines(s.GetLink(inbound, "assigned@test"))
+	if len(links) != 2 {
+		t.Fatal("assigned peer did not get separate direct and carried links")
+	}
+	direct, e1 := url.Parse(links[0])
+	carried, e2 := url.Parse(links[1])
+	if e1 != nil || e2 != nil || direct.User == nil || carried.User == nil ||
+		direct.Host != "198.51.100.1:15300" || carried.Host != "relay.example.net:15400" ||
+		direct.User.Username() != "peer-fixture-secret-a" || carried.User.Username() != "peer-fixture-secret-a" ||
+		direct.Query().Get("via") != "" || carried.Query().Get("via") != "first-hop-fixture-001" ||
+		carried.Query().Get("ip") != "10.9.0.2/24" || !strings.HasSuffix(carried.Fragment, " - Relay") {
+		t.Fatal("direct/carried URI credentials, authority or addresses incorrect")
+	}
+	if strings.Contains(strings.Join(links, " "), "carry-secret-fixture") || strings.Contains(strings.Join(links, " "), "peer-fixture-secret-b") {
+		t.Fatal("carried link leaked another credential")
+	}
+	other := splitLinkLines(s.GetLink(inbound, "other@test"))
+	if len(other) != 1 || strings.Contains(other[0], "first-hop-fixture") {
+		t.Fatal("unassigned peer obtained first-hop credentials")
+	}
+	disabled := *inbound
+	disabled.Settings = strings.Replace(disabled.Settings, `"relay":{"enabled":true`, `"relay":{"enabled":false`, 1)
+	if links := splitLinkLines(s.GetLink(&disabled, "assigned@test")); len(links) != 1 {
+		t.Fatal("disabled relay share profile returned a carried link")
+	}
+	disabled.Settings = strings.Replace(inbound.Settings, `"carry":{"enabled":true`, `"carry":{"enabled":false`, 1)
+	if s.GetLink(&disabled, "assigned@test") != "" {
+		t.Fatal("enabled relay advertised without a carry listener")
+	}
+}
+
 func TestTsubasaDualStackShareLink(t *testing.T) {
 	inbound := &model.Inbound{
 		Enable: true, Listen: "198.51.100.1", Port: 15300, Protocol: model.Tsubasa,
@@ -89,7 +127,7 @@ func TestTsubasaDualStackAuthorizationRechecksCurrentPeer(t *testing.T) {
 	service.InvalidateAllInboundMeta()
 	db := database.GetDB()
 	inbound := model.Inbound{
-		Protocol: model.Tsubasa, Tag: "tsubasa-dual-auth", Enable: true, Port: 15300,
+		Protocol: model.Tsubasa, Tag: "tsubasa-dual-auth", Enable: true, Port: 15300, Listen: "198.51.100.1",
 		Settings: `{"tunnelAddress":"10.9.0.1/24","tunnelAddressV6":"fd09::1/64"}`,
 	}
 	if err := db.Create(&inbound).Error; err != nil {
@@ -103,6 +141,9 @@ func TestTsubasaDualStackAuthorizationRechecksCurrentPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Create(&model.ClientInbound{ClientId: record.Id, InboundId: inbound.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{Email: record.Email, InboundId: inbound.Id, Enable: true}).Error; err != nil {
 		t.Fatal(err)
 	}
 	authorized := *record.ToClient()
@@ -122,6 +163,25 @@ func TestTsubasaDualStackAuthorizationRechecksCurrentPeer(t *testing.T) {
 	}
 }
 
+func TestTsubasaAlternateEndpointShareLink(t *testing.T) {
+	inbound := &model.Inbound{
+		Enable: true, Listen: "198.51.100.1", Port: 15300, Protocol: model.Tsubasa,
+		Settings: `{"tunnelAddress":"10.9.0.1/24","server":{"transport":"auto"},"link":{"also":["1.1.1.1","[2606:4700:0:0:0:0:0:1111]:15301"]},"clients":[{"email":"laptop@x","enable":true,"password":"alternate-route-secret","allowedIPs":["10.9.0.2/32"]}]}`,
+	}
+	s := &SubService{}
+	u, err := url.Parse(s.GetLink(inbound, "laptop@x"))
+	if err != nil || u.Scheme != "tsubasa" || u.Port() != "15300" ||
+		u.Query().Get("also") != "1.1.1.1,[2606:4700::1111]:15301" ||
+		u.Query().Get("obfs") != "tls" || u.Query().Get("transport") != "faketcp-auto" {
+		t.Fatal("alternate UDP paths were not advertised in the official link format")
+	}
+	invalid := *inbound
+	invalid.Settings = strings.Replace(invalid.Settings, `"auto"`, `"faketcp"`, 1)
+	if s.GetLink(&invalid, "laptop@x") != "" {
+		t.Fatal("FakeTCP-only profile advertised UDP alternate endpoints")
+	}
+}
+
 func TestTsubasaAdvancedShareLinkProfiles(t *testing.T) {
 	inbound := &model.Inbound{
 		Enable: true, Listen: "198.51.100.1", Port: 15300, Protocol: model.Tsubasa,
@@ -129,15 +189,18 @@ func TestTsubasaAdvancedShareLinkProfiles(t *testing.T) {
 	}
 	s := &SubService{}
 	validQUIC := `"link":{"mode":"quic","hostname":"vpn.example.net","fallbackIPv4":"93.184.216.34"}`
+	validTLS := `"link":{"mode":"tls","hostname":"vpn.example.net","fallbackIPv4":"93.184.216.34"}`
 	for _, tc := range []struct {
 		name, settingsSuffix, transport, look, obfs string
 	}{
 		{"default", "", "", "", "tls"},
+		{"no obfuscation", `,"link":{"mode":"none"}`, "", "", "none"},
 		{"explicit UDP", `,"server":{"transport":"udp"}`, "", "", "tls"},
 		{"fake TCP", `,"server":{"transport":"faketcp"}`, "faketcp", "", "tls"},
 		{"auto", `,"server":{"transport":"auto"}`, "faketcp-auto", "", "tls"},
 		{"QUIC UDP", "," + validQUIC, "", "quic", ""},
 		{"QUIC auto", `,"server":{"transport":"auto"},` + validQUIC, "faketcp-auto", "quic", ""},
+		{"TLS look", `,"server":{"transport":"faketcp"},` + validTLS, "faketcp", "tls", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clone := *inbound
@@ -151,7 +214,7 @@ func TestTsubasaAdvancedShareLinkProfiles(t *testing.T) {
 				q.Get("look") != tc.look || q.Get("obfs") != tc.obfs {
 				t.Fatal("incorrect advanced URI fields")
 			}
-			if tc.look == "quic" && (q.Get("hello") != "browser" || q.Get("sni") != "vpn.example.net") {
+			if tc.look != "" && (q.Get("hello") != "browser" || q.Get("sni") != "vpn.example.net") {
 				t.Fatal("incorrect QUIC hostname or hello")
 			}
 			if tc.look == "" && (q.Get("hello") != "" || q.Get("sni") != "") {
@@ -164,6 +227,8 @@ func TestTsubasaAdvancedShareLinkProfiles(t *testing.T) {
 	}
 	for _, suffix := range []string{
 		`,"server":{"transport":"faketcp"},` + validQUIC,
+		"," + validTLS,
+		`,"server":{"transport":"auto"},` + validTLS,
 		`,"link":{"mode":"quic","hostname":"vpn.example.net","fallbackIPv4":"127.0.0.1"}`,
 		`,"link":{"mode":"quic","hostname":"vpn.example.net"}`,
 		`,"server":{"transport":"faketcp-auto"}`,
@@ -227,6 +292,9 @@ func TestTsubasaSubscriptionUsesOnlyAuthorizedRosterClient(t *testing.T) {
 		if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: inbound.Id}).Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := db.Create(&xray.ClientTraffic{Email: rec.Email, InboundId: inbound.Id, Enable: rec.Enable, ExpiryTime: rec.ExpiryTime}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	normalized, err := service.TsubasaNormalizedInbound(db, &inbound)
 	if err != nil {
@@ -254,6 +322,69 @@ func TestTsubasaSubscriptionUsesOnlyAuthorizedRosterClient(t *testing.T) {
 	if err != nil || u.User == nil || u.User.Username() != "rotated-secret-0001" || strings.Contains(links[0], "rotated-secret-0002") || u.Query().Get("ip") != "10.9.0.12/24" {
 		t.Fatal("subscription used a stale credential or tunnel address instead of the running roster")
 	}
+	// Quotas use the current persisted traffic row even for an existing
+	// request that cached its authorized client. Equality exhausts the cap.
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", "laptop@x").UpdateColumn("total_gb", 10).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "laptop@x").
+		UpdateColumns(map[string]any{"total": 10, "up": 5, "down": 4}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if direct.GetLink(&inbound, "laptop@x") == "" {
+		t.Fatal("one-byte-remaining quota lost direct link")
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "laptop@x").UpdateColumn("down", 5).Error; err != nil {
+		t.Fatal(err)
+	}
+	if direct.GetLink(&inbound, "laptop@x") != "" {
+		t.Fatal("cached request exported exhausted peer")
+	}
+	if got, err := provider.SubLinksForSubId("example.com", "laptop@x"); err != nil || len(got) != 0 {
+		t.Fatal("exhausted peer obtained subscription")
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "laptop@x").
+		UpdateColumns(map[string]any{"up": 0, "down": 0}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if direct.GetLink(&inbound, "laptop@x") == "" {
+		t.Fatal("operator-enabled peer with available quota was not restored")
+	}
+	if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).
+		UpdateColumns(map[string]any{"total": 10, "up": 10}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if direct.GetLink(&inbound, "laptop@x") != "" {
+		t.Fatal("cached request exported link after inbound quota exhausted")
+	}
+	if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).
+		UpdateColumns(map[string]any{"total": 0, "up": 0}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", "laptop@x").UpdateColumn("total_gb", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "laptop@x").UpdateColumn("total", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Carry is an additional link only. Without a matching ready runtime
+	// even its assigned peer obtains only the ordinary direct URI.
+	carried := strings.TrimSuffix(inbound.Settings, "}") +
+		`,"carry":{"enabled":true,"port":15310,"password":"carry-secret-fixture-01"},"relay":{"enabled":true,"endpoint":"relay.example.net:15400","password":"first-hop-fixture-001","transport":"udp","clients":["laptop@x"]}}`
+	if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).UpdateColumn("settings", carried).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, subID := range []string{"laptop@x", "phone@x"} {
+		got, err := provider.SubLinksForSubId("example.com", subID)
+		if err != nil || len(got) != 1 || strings.Contains(got[0], "first-hop-fixture") ||
+			strings.Contains(got[0], "relay.example.net") || strings.Contains(got[0], "carry-secret-fixture") {
+			t.Fatal("unready or unassigned carried profile leaked into subscription")
+		}
+	}
+	if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).UpdateColumn("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	service.InvalidateSettingsCache()
 	// A persisted advanced profile must not be advertised merely because
 	// its binary exists. This fixture has no matching running controller.
 	for _, suffix := range []string{
@@ -282,6 +413,9 @@ func TestTsubasaSubscriptionUsesOnlyAuthorizedRosterClient(t *testing.T) {
 		t.Fatal("missing manual-import Tsubasa link")
 	}
 	if err := db.Model(&model.ClientRecord{}).Where("email = ?", "laptop@x").Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "laptop@x").Update("enable", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	if links, err := provider.SubLinksForSubId("example.com", "laptop@x"); err != nil || len(links) != 0 {
@@ -362,6 +496,9 @@ func TestTsubasaSubscriptionUsesOnlyAuthorizedRosterClient(t *testing.T) {
 	}
 
 	if err := db.Model(&model.ClientRecord{}).Where("email = ?", "laptop@x").Update("enable", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "laptop@x").Update("enable", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XUI_TSUBASA_BINARY", "")

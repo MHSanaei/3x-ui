@@ -71,6 +71,7 @@ import type {
   ExternalLinkInput,
 } from '@/hooks/useClients';
 import ClientTrafficCell from '@/components/clients/ClientTrafficCell';
+import TsubasaRecordedTraffic from '@/components/utility/TsubasaRecordedTraffic';
 import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 import ClientCardComment from '@/components/clients/ClientCardComment';
 import AppSidebar from '@/layouts/AppSidebar';
@@ -851,9 +852,14 @@ export default function ClientsPage() {
         return;
       }
       claimDialogTurn();
+      const managed = isTsubasa(row);
       modal.confirm({
-        title: `${t('pages.inbounds.resetTraffic')} — ${row.email}`,
-        content: t('pages.inbounds.resetTrafficContent'),
+        title: `${t(managed ? 'pages.inbounds.tsubasa.resetClientRecorded' : 'pages.inbounds.resetTraffic')} · ${row.email}`,
+        content: t(
+          managed
+            ? 'pages.inbounds.tsubasa.resetClientRecordedHelp'
+            : 'pages.inbounds.resetTrafficContent',
+        ),
         okText: t('reset'),
         cancelText: t('cancel'),
         onOk: async () => {
@@ -862,7 +868,7 @@ export default function ClientsPage() {
         },
       });
     },
-    [modal, t, resetTraffic, messageApi, claimDialogTurn],
+    [modal, t, resetTraffic, messageApi, claimDialogTurn, isTsubasa],
   );
 
   const onShowInfo = useCallback(
@@ -954,7 +960,12 @@ export default function ClientsPage() {
     claimDialogTurn();
     modal.confirm({
       title: t('pages.clients.resetAllTrafficsTitle'),
-      content: t('pages.clients.resetAllTrafficsContent'),
+      content: (inbounds ?? []).some((inbound) => inbound.protocol === 'tsubasa')
+        ? [
+            t('pages.clients.resetAllTrafficsContent'),
+            t('pages.inbounds.tsubasa.resetGlobalExcluded'),
+          ].join(' ')
+        : t('pages.clients.resetAllTrafficsContent'),
       okText: t('reset'),
       okType: 'danger',
       cancelText: t('cancel'),
@@ -1399,8 +1410,11 @@ export default function ClientsPage() {
         className: 'client-status-speed-col',
         render: (_v, record) => {
           const bucket = clientBucket(record);
-          if (isTsubasa(record) && record.enable && bucket !== 'depleted' && bucket !== 'expiring')
+          if (isTsubasa(record)) {
+            if (!record.enable) return <Tag>{t('disabled')}</Tag>;
+            if (bucket === 'expiring') return <Tag color="orange">{t('depletingSoon')}</Tag>;
             return <Tag>{t('enabled')}</Tag>;
+          }
           const lastOnline = record.traffic?.lastOnline ?? 0;
           const lastSubFetch = record.traffic?.lastSubFetch ?? 0;
           const lastOnlineTitle = `${t('lastOnline')}: ${lastOnline > 0 ? IntlUtil.formatDate(lastOnline, datepicker) : '-'}\n${t('lastSubFetch')}: ${lastSubFetch > 0 ? IntlUtil.formatDate(lastSubFetch, datepicker) : '-'}`;
@@ -1451,7 +1465,11 @@ export default function ClientsPage() {
         onHeaderCell: headerCellFor('traffic', trafficLabel),
         render: (_v, record) =>
           isTsubasa(record) ? (
-            <Tag>{t('pages.inbounds.tsubasa.unsupported')}</Tag>
+            <TsubasaRecordedTraffic
+              up={record.traffic?.up}
+              down={record.traffic?.down}
+              cap={record.totalGB}
+            />
           ) : (
             <ClientTrafficCell
               up={record.traffic?.up}
@@ -2099,7 +2117,10 @@ export default function ClientsPage() {
                                       checked={selectedRowKeys.includes(row.email)}
                                       onChange={(e) => toggleSelect(row.email, e.target.checked)}
                                     />
-                                    {row.enable && bucket !== 'depleted' && isOnline(row.email) ? (
+                                    {!managedByInbound &&
+                                    row.enable &&
+                                    bucket !== 'depleted' &&
+                                    isOnline(row.email) ? (
                                       <span className="online-dot" style={{ marginInlineEnd: 0 }} />
                                     ) : (
                                       <Badge status={bucketBadgeStatus(bucket)} />
@@ -2150,11 +2171,14 @@ export default function ClientsPage() {
                                             },
                                             {
                                               key: 'reset',
-                                              disabled: managedByInbound,
                                               label: (
                                                 <>
                                                   <RetweetOutlined aria-hidden />{' '}
-                                                  {t('pages.inbounds.resetTraffic')}
+                                                  {t(
+                                                    managedByInbound
+                                                      ? 'pages.inbounds.tsubasa.resetClientRecorded'
+                                                      : 'pages.inbounds.resetTraffic',
+                                                  )}
                                                 </>
                                               ),
                                               onClick: () => onResetTraffic(row.email),
@@ -2204,7 +2228,16 @@ export default function ClientsPage() {
                                   </div>
                                   <ClientCardComment comment={row.comment} />
                                   {managedByInbound ? (
-                                    <Tag>{t('pages.inbounds.tsubasa.manage')}</Tag>
+                                    <div>
+                                      <TsubasaRecordedTraffic
+                                        up={row.traffic?.up}
+                                        down={row.traffic?.down}
+                                        cap={row.totalGB}
+                                      />
+                                      <div>
+                                        <Tag>{t('pages.inbounds.tsubasa.manage')}</Tag>
+                                      </div>
+                                    </div>
                                   ) : (
                                     <ClientTrafficCell
                                       compact
@@ -2217,7 +2250,7 @@ export default function ClientsPage() {
                                   )}
                                   {(() => {
                                     const speed = clientSpeed[row.email];
-                                    if (!isActiveSpeed(speed)) return null;
+                                    if (managedByInbound || !isActiveSpeed(speed)) return null;
                                     return (
                                       <div className="client-card-speed">
                                         <ClientSpeedTag speed={speed} />

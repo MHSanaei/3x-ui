@@ -1313,6 +1313,8 @@ export const InboundSummaryRowSchema = z.object({
   trafficReset: z.string(),
   trafficResetDay: z.number().int(),
   tsubasaAvailable: z.boolean().nullable().optional(),
+  tsubasaCarryPort: z.number().int().nullable().optional(),
+  tsubasaCarryPortEnd: z.number().int().nullable().optional(),
   tsubasaPortEnd: z.number().int().nullable().optional(),
   tsubasaRunning: z.boolean().nullable().optional(),
   udpSupported: z.boolean(),

@@ -46,6 +46,8 @@ type InboundSummaryRow struct {
 	TsubasaRunning         *bool                           `json:"tsubasaRunning,omitempty"`
 	TsubasaAvailable       *bool                           `json:"tsubasaAvailable,omitempty"`
 	TsubasaPortEnd         *int                            `json:"tsubasaPortEnd,omitempty"`
+	TsubasaCarryPort       *int                            `json:"tsubasaCarryPort,omitempty"`
+	TsubasaCarryPortEnd    *int                            `json:"tsubasaCarryPortEnd,omitempty"`
 	OnlineAttribution      string                          `json:"onlineAttribution"`
 	ObservedAt             int64                           `json:"observedAt,omitempty"`
 	NextRefreshAt          int64                           `json:"nextRefreshAt,omitempty"`

@@ -5253,6 +5253,14 @@
             "nullable": true,
             "type": "boolean"
           },
+          "tsubasaCarryPort": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "tsubasaCarryPortEnd": {
+            "nullable": true,
+            "type": "integer"
+          },
           "tsubasaPortEnd": {
             "nullable": true,
             "type": "integer"
@@ -9942,6 +9950,8 @@
                       "trafficReset": "",
                       "trafficResetDay": 0,
                       "tsubasaAvailable": null,
+                      "tsubasaCarryPort": null,
+                      "tsubasaCarryPortEnd": null,
                       "tsubasaPortEnd": null,
                       "tsubasaRunning": null,
                       "udpSupported": false,

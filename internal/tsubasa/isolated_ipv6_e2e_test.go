@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// TestIsolatedDualStackLifecycle verifies real v4/v6 tunnel traffic, v6 NAT
-// to an isolated fake WAN, fixed-source authentication, password changes and
-// expiry. It never uses a real external network.
+// TestIsolatedDualStackLifecycle proves v4/v6 traffic, fake-WAN NAT, fixed-source auth and revocation.
+// It never uses a real external network.
 func TestIsolatedDualStackLifecycle(t *testing.T) {
 	requireIsolatedGuest(t)
 	fixtureRun(t, "ip", "netns", "add", "ts-v6-egress")

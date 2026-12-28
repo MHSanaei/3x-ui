@@ -83,18 +83,28 @@ export const ClientRowActions = memo(function ClientRowActions({
                 onClick={() => onClone(email)}
               />
             </Tooltip>
-            <Tooltip title={t('pages.inbounds.resetTraffic')}>
-              <Button
-                size="small"
-                type="text"
-                style={ICON_BUTTON_STYLE}
-                icon={<RetweetOutlined aria-hidden />}
-                aria-label={t('pages.inbounds.resetTraffic')}
-                onClick={() => onResetTraffic(email)}
-              />
-            </Tooltip>
           </>
         )}
+        <Tooltip
+          title={t(
+            managedByInbound
+              ? 'pages.inbounds.tsubasa.resetClientRecorded'
+              : 'pages.inbounds.resetTraffic',
+          )}
+        >
+          <Button
+            size="small"
+            type="text"
+            style={ICON_BUTTON_STYLE}
+            icon={<RetweetOutlined aria-hidden />}
+            aria-label={t(
+              managedByInbound
+                ? 'pages.inbounds.tsubasa.resetClientRecorded'
+                : 'pages.inbounds.resetTraffic',
+            )}
+            onClick={() => onResetTraffic(email)}
+          />
+        </Tooltip>
         <Tooltip title={t(managedByInbound ? 'pages.inbounds.tsubasa.manage' : 'edit')}>
           <Button
             size="small"

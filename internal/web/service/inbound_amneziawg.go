@@ -369,9 +369,8 @@ type portConflictContext struct {
 	onNode bool
 }
 
-// loadPortConflictContext loads every enabled inbound on the server the given one runs
-// on -- this panel for a nil nodeID, else a node -- plus this panel's own port
-// and any reserved local Tsubasa range, even when disabled.
+// loadPortConflictContext loads enabled inbounds on the target server (local panel if nil nodeID),
+// panel listener ports and reserved local Tsubasa ranges even when disabled.
 func (s *InboundService) loadPortConflictContext(db *gorm.DB, nodeID *int, inboundID int) (portConflictContext, error) {
 	var ctx portConflictContext
 	q := db.Model(model.Inbound{})
@@ -442,9 +441,9 @@ func (s *InboundService) checkForwardedPortsConflict(ctx portConflictContext, fo
 			if expanded == nil {
 				expanded = amneziawg.ExpandForwardedPorts(forwardedPorts)
 			}
-			span := inboundPortSpan(ib)
+			reservations := inboundPortReservations(ib)
 			for _, candidate := range expanded {
-				if span.contains(candidate) {
+				if slices.ContainsFunc(reservations, func(r portReservation) bool { return r.span.contains(candidate) }) {
 					port, hit = candidate, true
 					break
 				}

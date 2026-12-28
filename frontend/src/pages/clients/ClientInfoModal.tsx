@@ -23,6 +23,8 @@ import { LinkTags, linkMetaText, parseLinkParts } from '@/lib/xray/link-label';
 import { QrPanel } from '@/pages/inbounds/qr';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
 import ConfigBlock from '@/components/clients/ConfigBlock';
+import ClientUsageHistoryModal from '@/components/clients/ClientUsageHistoryModal';
+import TsubasaRecordedTraffic from '@/components/utility/TsubasaRecordedTraffic';
 import {
   buildWireguardDeviceConfigs,
   findWireguardInbounds,
@@ -136,6 +138,7 @@ export default function ClientInfoModal({
     resetHwids,
   } = useClientHwids(client?.email);
   const [hwidsModalOpen, setHwidsModalOpen] = useState(false);
+  const [historyEmail, setHistoryEmail] = useState<string | null>(null);
   const openSubId = open ? (client?.subId ?? '') : null;
   const [downloadingFormat, setDownloadingFormat] = useState<
     keyof typeof SUBSCRIPTION_DOWNLOAD_NAMES | null
@@ -157,6 +160,7 @@ export default function ClientInfoModal({
       setIpsModalOpen(false);
       resetHwids();
       setHwidsModalOpen(false);
+      setHistoryEmail(null);
     }
   }
 
@@ -400,7 +404,20 @@ export default function ClientInfoModal({
             </Divider>
             <div className="client-info-grid client-info-usage">
               {isTsubasa ? (
-                <div className="client-info-box">{t('pages.inbounds.tsubasa.manage')}</div>
+                <div className="client-info-box">
+                  <div className="client-info-line">
+                    <TsubasaRecordedTraffic
+                      showDirections
+                      up={traffic?.up}
+                      down={traffic?.down}
+                      cap={totalBytes}
+                    />
+                  </div>
+                  <div>{t('pages.inbounds.tsubasa.manage')}</div>
+                  <Button size="small" onClick={() => setHistoryEmail(client.email)}>
+                    {t('pages.inbounds.tsubasa.recordedHistory')}
+                  </Button>
+                </div>
               ) : (
                 <div className="client-info-box">
                   <div className="client-info-line">
@@ -437,13 +454,13 @@ export default function ClientInfoModal({
                     </Tag>
                   )}
                 </div>
-                {((client.expiryTime ?? 0) > 0 || (traffic?.resetMax ?? 0) > 0) && (
+                {((client.expiryTime ?? 0) > 0 || (!isTsubasa && (traffic?.resetMax ?? 0) > 0)) && (
                   <div className="client-info-line">
                     <span className="hint">
                       {(client.expiryTime ?? 0) > 0 &&
                         IntlUtil.formatRelativeTime(client.expiryTime)}
                     </span>
-                    {(traffic?.resetMax ?? 0) > 0 && (
+                    {!isTsubasa && (traffic?.resetMax ?? 0) > 0 && (
                       <span className="client-info-pair">
                         <span className="hint">{t('pages.clients.renewsUsed')}:</span>
                         <Tag
@@ -463,48 +480,52 @@ export default function ClientInfoModal({
             <Divider titlePlacement="start" plain className="client-info-section">
               {t('pages.clients.infoLimits')}
             </Divider>
-            <div className="client-info-grid">
-              <div className="client-info-box">
-                <div className="client-info-line">
-                  <span className="client-info-pair">
-                    <span className="client-info-label">{t('pages.clients.ipLimit')}:</span>
-                    <Tag>{client.limitIp || '∞'}</Tag>
-                  </span>
-                  <span className="client-info-pair">
-                    <span className="hint">{t('pages.inbounds.IPLimitlog')}</span>
-                    <Button
-                      size="small"
-                      icon={<EyeOutlined aria-hidden />}
-                      aria-label={t('pages.clients.ipLog')}
-                      loading={ipsLoading}
-                      onClick={openIpsModal}
-                    >
-                      {clientIps.length > 0 ? clientIps.length : ''}
-                    </Button>
-                  </span>
+            {isTsubasa ? (
+              <div className="client-info-box">{t('pages.inbounds.tsubasa.limits')}</div>
+            ) : (
+              <div className="client-info-grid">
+                <div className="client-info-box">
+                  <div className="client-info-line">
+                    <span className="client-info-pair">
+                      <span className="client-info-label">{t('pages.clients.ipLimit')}:</span>
+                      <Tag>{client.limitIp || '∞'}</Tag>
+                    </span>
+                    <span className="client-info-pair">
+                      <span className="hint">{t('pages.inbounds.IPLimitlog')}</span>
+                      <Button
+                        size="small"
+                        icon={<EyeOutlined aria-hidden />}
+                        aria-label={t('pages.clients.ipLog')}
+                        loading={ipsLoading}
+                        onClick={openIpsModal}
+                      >
+                        {clientIps.length > 0 ? clientIps.length : ''}
+                      </Button>
+                    </span>
+                  </div>
+                </div>
+                <div className="client-info-box">
+                  <div className="client-info-line">
+                    <span className="client-info-pair">
+                      <span className="client-info-label">{t('pages.clients.limitHwid')}:</span>
+                      <Tag>{client.limitHwid || '∞'}</Tag>
+                    </span>
+                    <span className="client-info-pair">
+                      <span className="hint">{t('pages.clients.hwidLog')}</span>
+                      <Button
+                        size="small"
+                        icon={<EyeOutlined aria-hidden />}
+                        aria-label={t('pages.clients.hwidLog')}
+                        loading={hwidsLoading}
+                        onClick={openHwidsModal}
+                      >
+                        {clientHwids.length > 0 ? clientHwids.length : ''}
+                      </Button>
+                    </span>
+                  </div>
                 </div>
               </div>
-              <div className="client-info-box">
-                <div className="client-info-line">
-                  <span className="client-info-pair">
-                    <span className="client-info-label">{t('pages.clients.limitHwid')}:</span>
-                    <Tag>{client.limitHwid || '∞'}</Tag>
-                  </span>
-                  <span className="client-info-pair">
-                    <span className="hint">{t('pages.clients.hwidLog')}</span>
-                    <Button
-                      size="small"
-                      icon={<EyeOutlined aria-hidden />}
-                      aria-label={t('pages.clients.hwidLog')}
-                      loading={hwidsLoading}
-                      onClick={openHwidsModal}
-                    >
-                      {clientHwids.length > 0 ? clientHwids.length : ''}
-                    </Button>
-                  </span>
-                </div>
-              </div>
-            </div>
+            )}
 
             <Divider titlePlacement="start" plain className="client-info-section">
               {t('pages.clients.infoIdentifiers')}
@@ -916,6 +937,12 @@ export default function ClientInfoModal({
         onDelete={deleteHwid}
         onSetBlocked={setHwidBlocked}
         onClose={() => setHwidsModalOpen(false)}
+      />
+      <ClientUsageHistoryModal
+        open={open && !!isTsubasa && historyEmail === client?.email}
+        email={historyEmail ?? undefined}
+        recorded
+        onClose={() => setHistoryEmail(null)}
       />
     </>
   );

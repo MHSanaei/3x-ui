@@ -31,15 +31,7 @@ import (
 // auth path. A fresh temp DB is initialised per test.
 func newAPIAuthTestEngine(t *testing.T) (*gin.Engine, *APIController) {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
-	dbDir := t.TempDir()
-	t.Setenv("XUI_DB_FOLDER", dbDir)
-	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
-	engine := gin.New()
-	store := cookie.NewStore([]byte("api-auth-test-secret"))
-	engine.Use(sessions.Sessions("3x-ui", store))
-
-	a := &APIController{}
+	engine, a := newAPIAuthBareTestEngine(t)
 
 	// Logs in as the first user so the session path can be exercised over a
 	// cookie round-trip without reaching into checkAPIAuth's internals.
@@ -81,6 +73,20 @@ func newAPIAuthTestEngine(t *testing.T) (*gin.Engine, *APIController) {
 		c.JSON(http.StatusOK, gin.H{"reached": true})
 	})
 	return engine, a
+}
+
+// newAPIAuthBareTestEngine sets up the isolated DB/session stack without sentinel routes.
+// Endpoint tests can mount real handlers at production paths and exercise token scope checks.
+func newAPIAuthBareTestEngine(t *testing.T) (*gin.Engine, *APIController) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	dbDir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dbDir)
+	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+	engine := gin.New()
+	store := cookie.NewStore([]byte("api-auth-test-secret"))
+	engine.Use(sessions.Sessions("3x-ui", store))
+	return engine, &APIController{}
 }
 
 // TestCheckAPIAuth_BearerSuccess characterizes the bearer-token path: a valid

@@ -6,9 +6,8 @@ import (
 	"strconv"
 )
 
-// The optional dual-stack panel integration deliberately uses one locally
-// assigned ULA /64 alongside the existing private IPv4 network. It does not
-// accept public IPv6 routes, delegated prefixes, or arbitrary client subnets.
+// Dual-stack accepts one locally assigned ULA /64 with private IPv4.
+// Public IPv6, delegated prefixes and arbitrary client subnets are excluded.
 func parseTunnelIPv6(text string) (netip.Prefix, error) {
 	if text == "" {
 		return netip.Prefix{}, nil

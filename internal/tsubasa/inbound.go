@@ -1,6 +1,7 @@
 package tsubasa
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -40,11 +41,49 @@ type RosterClient struct {
 }
 
 type InboundSettings struct {
-	TunnelAddress   string         `json:"tunnelAddress"`
-	TunnelAddressV6 string         `json:"tunnelAddressV6,omitempty"`
-	Clients         []RosterClient `json:"clients"`
-	Server          *ServerOptions `json:"server,omitempty"`
-	Link            *LinkOptions   `json:"link,omitempty"`
+	TunnelAddress   string            `json:"tunnelAddress"`
+	TunnelAddressV6 string            `json:"tunnelAddressV6,omitempty"`
+	Clients         []RosterClient    `json:"clients"`
+	Server          *ServerOptions    `json:"server,omitempty"`
+	Link            *LinkOptions      `json:"link,omitempty"`
+	Carry           *CarryOptions     `json:"carry,omitempty"`
+	Relay           *RelayLinkOptions `json:"relay,omitempty"`
+}
+
+// UnmarshalJSON preserves existing fields but rejects ambiguous carry/relay objects.
+// Stored ports and credentials must agree with collision and subscription validation.
+func (s *InboundSettings) UnmarshalJSON(raw []byte) error {
+	type settings InboundSettings
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return errors.New("invalid Tsubasa inbound settings")
+	}
+	seen := make(map[string]bool, 2)
+	for dec.More() {
+		token, err = dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return errors.New("invalid Tsubasa inbound settings")
+		}
+		var value json.RawMessage
+		if err = dec.Decode(&value); err != nil {
+			return errors.New("invalid Tsubasa inbound settings")
+		}
+		canonical := strings.ToLower(key)
+		if canonical == "carry" || canonical == "relay" {
+			if seen[canonical] || key != canonical || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return errors.New("invalid or ambiguous Tsubasa carry/relay settings")
+			}
+			seen[canonical] = true
+		}
+	}
+	var decoded settings
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	*s = InboundSettings(decoded)
+	return nil
 }
 
 func stablePeerName(email string) string {
@@ -88,7 +127,7 @@ func activeRoster(d InboundDraft, now time.Time) (Config, bool, error) {
 	if err := json.Unmarshal([]byte(d.Settings), &s); err != nil {
 		return Config{}, false, errors.New("invalid Tsubasa settings JSON")
 	}
-	c := Config{Binary: d.Binary, ListenIP: d.ListenIP, Port: d.Port, TunnelAddress: s.TunnelAddress, TunnelAddressV6: s.TunnelAddressV6, Gateway: true, Server: s.Server, Link: s.Link}
+	c := Config{Binary: d.Binary, ListenIP: d.ListenIP, Port: d.Port, TunnelAddress: s.TunnelAddress, TunnelAddressV6: s.TunnelAddressV6, Gateway: true, Server: s.Server, Link: s.Link, Carry: s.Carry}
 	v6, err := parseTunnelIPv6(c.TunnelAddressV6)
 	if err != nil {
 		return Config{}, false, err
@@ -96,6 +135,7 @@ func activeRoster(d InboundDraft, now time.Time) (Config, bool, error) {
 	if v6.IsValid() {
 		c.TunnelAddressV6 = v6.String()
 	}
+	c.Server.normalizeModes(&c.Gateway)
 	if c.Server != nil && c.Server.Transport == "udp" {
 		c.Server.Transport = ""
 	}
@@ -131,6 +171,15 @@ func activeRoster(d InboundDraft, now time.Time) (Config, bool, error) {
 	if err := c.validateRoster(false); err != nil {
 		return Config{}, false, err
 	}
+	carryPassword, carryEnabled := "", false
+	if s.Carry != nil {
+		carryPassword, carryEnabled = s.Carry.Password, s.Carry.Enabled
+	}
+	if err := s.Relay.ValidateRoster(carryPassword, carryEnabled, s.Clients); err != nil {
+		return Config{}, false, err
+	}
+	c.Carry = c.Carry.RuntimeOptions()
+	c.Link = c.Link.RuntimeOptions()
 	if c.Link.IsDefault() {
 		c.Link = nil
 	}

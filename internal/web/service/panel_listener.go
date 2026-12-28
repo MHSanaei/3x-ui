@@ -82,9 +82,7 @@ func livePanelListeners() ([]panelListener, error) {
 // claims reports whether the TCP bind of an inbound hosted on this panel lands on
 // the listener's socket; a node-hosted row binds on another machine.
 func (l panelListener) claims(ib *model.Inbound) bool {
-	span := inboundPortSpan(ib)
-	return ib.NodeID == nil && span.contains(l.port) &&
-		collisionTransports(ib, span)&transportTCP != 0 &&
+	return ib.NodeID == nil && reservationAt(ib, l.port)&transportTCP != 0 &&
 		listenOverlaps(l.bind, inboundBindAddr(ib))
 }
 
@@ -122,9 +120,8 @@ func checkPanelListenersFreeFrom(db *gorm.DB, current, next []panelListener) err
 		return err
 	}
 	for _, row := range rows {
-		// A collision that predates the change must not hold every later save hostage.
-		// Preserve that scalar rule, but a Tsubasa range must not let a second
-		// listener newly collide just because another one already overlaps.
+		// Preserve preexisting scalar collisions without blocking unrelated saves.
+		// A Tsubasa range must not allow a newly overlapping listener merely because another already overlaps.
 		if row.Protocol != model.Tsubasa && panelListenerClaiming(current, row) != nil {
 			continue
 		}
