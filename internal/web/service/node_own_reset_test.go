@@ -305,7 +305,7 @@ func TestUsageAfterTheNodesOwnReset(t *testing.T) {
 // history of its own. The panel's count of the inbound neither follows it nor takes that history over.
 func TestInboundUsageOnAReplacedNode(t *testing.T) {
 	p := newCutOffPanel(t, true, 900)
-	if err := database.GetDB().Transaction(func(tx *gorm.DB) error { return (&NodeService{}).forgetNodeServerTx(tx, p.node.Id) }); err != nil {
+	if err := database.GetDB().Transaction(func(tx *gorm.DB) error { return (&NodeService{}).forgetNodeServerTx(tx, p.node.Id, p.node.Guid) }); err != nil {
 		t.Fatal(err)
 	}
 	p.rt.client, p.rt.inbound, p.rt.clientEpoch, p.rt.inboundEpoch = 700, 700, 5, 5

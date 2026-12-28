@@ -1408,7 +1408,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 					if rows == 0 {
 						return nil
 					}
-					return s.forgetNodeServerTx(tx, id)
+					return s.forgetNodeServerTx(tx, id, old.Guid)
 				}, nil)
 				if err != nil {
 					return false, err
@@ -1449,7 +1449,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 				if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 					return err
 				}
-				return s.forgetNodeServerTx(tx, id)
+				return s.forgetNodeServerTx(tx, id, old.Guid)
 			}, nil); err != nil {
 				return false, err
 			}
@@ -1534,13 +1534,13 @@ func (s *NodeService) warnOnDuplicateGuid(id int, guid string) {
 	logger.Warningf("node %d reports panelGuid %s already used by another node or the master (cloned server?) — regenerate it on that node so online and IP attribution stay per-node", id, guid)
 }
 
-// forgetNodeServerTx drops what was learned from a node's previous server when another one answers for
-// it: its counters, its record of our inbounds and what it still owed say nothing about the new one.
-func (s *NodeService) forgetNodeServerTx(tx *gorm.DB, id int) error {
+// forgetNodeServerTx drops what the previous server of a node, oldGuid, said: it is not true of the one that
+// answers now. An inbound of a server below keeps its origin, or the new server would be told to run it.
+func (s *NodeService) forgetNodeServerTx(tx *gorm.DB, id int, oldGuid string) error {
 	if err := clearNodeDeliveredFingerprintsTx(tx, id); err != nil {
 		return err
 	}
-	if err := tx.Model(&model.Inbound{}).Where("node_id = ? AND origin_node_guid <> ''", id).
+	if err := tx.Model(&model.Inbound{}).Where("node_id = ? AND origin_node_guid IN ?", id, []string{oldGuid, synthNodeGuid(id)}).
 		UpdateColumn("origin_node_guid", "").Error; err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -244,6 +245,15 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 	rename := func(remark string) func(*syncedNode) {
 		return func(n *syncedNode) { n.edit(remark, func(ib *model.Inbound) { ib.Remark += "2" }) }
 	}
+	reinstalled := func(rows ...model.Inbound) func(*syncedNode) {
+		return func(n *syncedNode) {
+			n.remote.restore(len(rows)+1, rows...)
+			patch := HeartbeatPatch{Status: "online", LastHeartbeat: time.Now().Unix(), Guid: "reinstalled-guid"}
+			if updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(n.t.Context(), reloadNode(n.t, n.node.Id), patch); err != nil || !updated {
+				n.t.Fatalf("heartbeat of the reinstalled node: updated=%t %v", updated, err)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name                string
 		mode                string
@@ -268,6 +278,16 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 			name: "one that was deleted while the node was away goes there too", mode: "all", rows: []model.Inbound{own, lone},
 			do:       []func(*syncedNode){away(func(n *syncedNode) { n.remove("lone") })},
 			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "443:own:700",
+		},
+		{
+			name: "one is not made on a node that was reinstalled", mode: "all", rows: []model.Inbound{own, lone},
+			do:       []func(*syncedNode){reinstalled()},
+			wantNode: "1:in-443-tcp:443:own:0", wantPanel: "443:own:0",
+		},
+		{
+			name: "one is known again when a reinstalled node has its server back", mode: "all", rows: []model.Inbound{own, lone},
+			do:       []func(*syncedNode){reinstalled(lone)},
+			wantNode: "1:in-8443-tcp:8443:lone:50 2:in-443-tcp:443:own:0", wantPanel: "443:own:0 8443:lone:50",
 		},
 		{
 			name: "one with the same client is not taken for a deleted one", mode: "selected", rows: []model.Inbound{own, below},
