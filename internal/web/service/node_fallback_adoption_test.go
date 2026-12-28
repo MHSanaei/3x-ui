@@ -2,11 +2,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -187,4 +189,79 @@ func TestFallbacksInTheSettingsOfANodeInboundAreKept(t *testing.T) {
 	n.sync()
 	assertFallbackDests(t, "the node", n.remote.inbounds()[0].Settings, "127.0.0.1:8080")
 	assertFallbackDests(t, "the stored row", n.row("host").Settings, "127.0.0.1:8080")
+}
+
+// A rule without a destination of its own leads to a port of its target on the server of the host.
+func TestFallbackTargetHasToRunOnTheSameServer(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	node := &model.Node{Name: "n", Address: "192.0.2.1", Port: 2053, Enable: true, Status: "online", Guid: "node-guid"}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]int)
+	for i, at := range []struct {
+		name   string
+		nodeID *int
+		origin string
+	}{
+		{"here", nil, ""},
+		{"here too", nil, ""},
+		{"node", &node.Id, "node-guid"},
+		{"node, not taken yet", &node.Id, ""},
+		{"below the node", &node.Id, "below-guid"},
+	} {
+		ib := identityInbound(fmt.Sprintf("in-%d", i), 1000+i, at.name, oursUUID, 0)
+		ib.StreamSettings, ib.UserId, ib.NodeID, ib.OriginNodeGuid = fallbackHostStream, 1, at.nodeID, at.origin
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids[at.name] = ib.Id
+	}
+	for _, tc := range []struct {
+		host, target, dest string
+		ok                 bool
+	}{
+		{"here", "here too", "", true},
+		{"here", "node", "", false},
+		{"here", "node", "192.0.2.1:1002", true},
+		{"node", "node, not taken yet", "", true},
+		{"node", "here", "", false},
+		{"node", "below the node", "", false},
+		{"below the node", "node", "", false},
+	} {
+		if err := db.Where("1 = 1").Delete(&model.InboundFallback{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		err := (&FallbackService{}).SetByMaster(ids[tc.host], []FallbackInput{{ChildId: ids[tc.target], Dest: tc.dest}})
+		if (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "another server") {
+			t.Errorf("%s to %s with destination %q: %v, want accepted=%t", tc.host, tc.target, tc.dest, err, tc.ok)
+		}
+	}
+}
+
+// The move has checked that no rule leads from or to the inbound, and takes only the inbound along.
+func TestFallbacksWaitForAMove(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	var ids []int
+	for i := range 3 {
+		ib := identityInbound(fmt.Sprintf("in-%d", i), 1000+i, "r", oursUUID, 0)
+		ib.StreamSettings, ib.UserId = fallbackHostStream, 1
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, ib.Id)
+	}
+	if err := db.Create(&model.InboundMoveJob{OperationID: "op", InboundID: ids[0], ActiveInboundID: &ids[0], Phase: "reserved"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for name, pair := range map[string][2]int{"from the moving inbound": {ids[0], ids[1]}, "to the moving inbound": {ids[1], ids[0]}} {
+		if err := (&FallbackService{}).SetByMaster(pair[0], []FallbackInput{{ChildId: pair[1]}}); !errors.Is(err, inboundmove.ErrReserved) {
+			t.Errorf("a rule %s: %v, want %v", name, err, inboundmove.ErrReserved)
+		}
+	}
+	if err := (&FallbackService{}).SetByMaster(ids[1], []FallbackInput{{ChildId: ids[2]}}); err != nil {
+		t.Errorf("a rule between two others: %v", err)
+	}
 }

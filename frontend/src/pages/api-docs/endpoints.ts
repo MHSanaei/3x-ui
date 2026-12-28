@@ -853,7 +853,7 @@ export const sections: readonly Section[] = [
             name: 'fallbacks',
             in: 'body (json)',
             type: 'object[]',
-            desc: 'Array of {childId, name, alpn, path, dest, xver, sortOrder} entries. Leave dest empty to auto-resolve from the child inbound\'s listen+port; set it (e.g. "8443", "127.0.0.1:8443", "/dev/shm/x.sock") to override.',
+            desc: 'Array of {childId, name, alpn, path, dest, xver, sortOrder} entries. Leave dest empty to auto-resolve from the child inbound\'s listen+port, which needs a child on the same server; set it (e.g. "8443", "127.0.0.1:8443", "/dev/shm/x.sock") to override.',
           },
         ],
         body: '{\n  "fallbacks": [\n    { "childId": 11, "path": "/vlws", "xver": 2 },\n    { "childId": 12, "alpn": "h2", "dest": "8443" }\n  ]\n}',

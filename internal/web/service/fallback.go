@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 
 	"github.com/xtls/xray-core/infra/conf"
@@ -70,6 +72,9 @@ func (s *FallbackService) SetByMaster(masterId int, items []FallbackInput) error
 		if len(items) > 0 && !inboundCanHostFallbacks(&master) {
 			return fmt.Errorf("inbound %d cannot host fallbacks: use TCP with TLS/REALITY and disable VLESS decryption first", masterId)
 		}
+		if err := checkFallbackTargets(tx, &master, items); err != nil {
+			return err
+		}
 		if err := tx.Where("master_id = ?", masterId).Delete(&model.InboundFallback{}).Error; err != nil {
 			return err
 		}
@@ -107,6 +112,38 @@ func (s *FallbackService) SetByMaster(masterId int, items []FallbackInput) error
 		}
 		return (&NodeService{}).MarkNodeDirtyTx(tx, *master.NodeID)
 	})
+}
+
+// checkFallbackTargets refuses targets the host does not reach under their own address, as they run on another
+// server, and any change while the host or a target is moved to one.
+func checkFallbackTargets(tx *gorm.DB, host *model.Inbound, items []FallbackInput) error {
+	ids := []int{host.Id}
+	local := make(map[int]bool)
+	for _, item := range items {
+		if item.ChildId > 0 {
+			ids = append(ids, item.ChildId)
+			local[item.ChildId] = local[item.ChildId] || strings.TrimSpace(item.Dest) == ""
+		}
+	}
+	onServer, err := inboundsOnServer(tx, host.NodeID, host.Id)
+	if err != nil {
+		return err
+	}
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		if err := inboundmove.CheckInboundFences(tx.Statement.Context, tx, batch); err != nil {
+			return err
+		}
+		var targets []model.Inbound
+		if err := tx.Select("id", "remark", "tag", "node_id", "origin_node_guid").Where("id IN ?", batch).Order("id").Find(&targets).Error; err != nil {
+			return err
+		}
+		for i := range targets {
+			if target := &targets[i]; local[target.Id] && !onServer(target) {
+				return fmt.Errorf("inbound %d (%s) runs on another server; set a destination that leads there, or choose an inbound on the same server", target.Id, cmp.Or(target.Remark, target.Tag))
+			}
+		}
+	}
+	return nil
 }
 
 // checkFallbacksBuild refuses a list the core would refuse at startup, for VLESS and Trojan alike.
