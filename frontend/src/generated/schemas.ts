@@ -4403,6 +4403,13 @@ export const SCHEMAS: Record<string, unknown> = {
         "maxLength": 256,
         "type": "string"
       },
+      "rows": {
+        "description": "Rows are the ids behind Hosts on each inbound, which the host bindings of clients name.",
+        "items": {
+          "$ref": "#/components/schemas/HostRowRef"
+        },
+        "type": "array"
+      },
       "security": {
         "enum": [
           "same",
@@ -4486,6 +4493,29 @@ export const SCHEMAS: Record<string, unknown> = {
       "tags",
       "verifyPeerCertByName",
       "vlessRoute"
+    ],
+    "type": "object"
+  },
+  "HostRowRef": {
+    "description": "HostRowRef is one address of a host group on one inbound.",
+    "properties": {
+      "host": {
+        "example": "cdn.example.com:443",
+        "type": "string"
+      },
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "inboundId": {
+        "example": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "host",
+      "id",
+      "inboundId"
     ],
     "type": "object"
   },

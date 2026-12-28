@@ -50,6 +50,8 @@ type NodeSnapshotStructure struct {
 	Inbounds    []*model.Inbound         `json:"inbounds"`
 	InboundRefs []NodeSnapshotInboundRef `json:"inboundRefs,omitempty"`
 	Attachments []NodeSnapshotAttachment `json:"attachments"`
+	// HostRules are what keepHostRulesApart took out of Inbounds.
+	HostRules map[string][]int `json:"-"`
 }
 
 type NodeInboundTraffic struct {
@@ -583,6 +585,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 			structure = assembled
 			paged = true
 		}
+		structure.HostRules = keepHostRulesApart(structure.Inbounds)
 	}
 	if a != nil {
 		a.Stage = "expand"
@@ -821,7 +824,7 @@ func (w *NodeTrafficSnapshotV1) expand(ctx context.Context, structure *NodeSnaps
 	if structure.Inbounds == nil || structure.Attachments == nil {
 		return nil, fmt.Errorf("incomplete traffic snapshot structure")
 	}
-	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ConfigMark: model.ConfigMark{Sequence: w.ConfigSequence, Run: w.ConfigRun}}
+	snap := &TrafficSnapshot{HostRules: structure.HostRules, Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ConfigMark: model.ConfigMark{Sequence: w.ConfigSequence, Run: w.ConfigRun}}
 	byID := make(map[int]*model.Inbound, len(structure.Inbounds))
 	seen := make(map[int]map[string]bool, len(structure.Inbounds))
 	for _, ib := range structure.Inbounds {

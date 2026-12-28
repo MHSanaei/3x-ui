@@ -1228,6 +1228,13 @@ export const EXAMPLES: Record<string, unknown> = {
     "port": 0,
     "randomCount": 1,
     "remark": "",
+    "rows": [
+      {
+        "host": "cdn.example.com:443",
+        "id": 1,
+        "inboundId": 1
+      }
+    ],
     "security": "same",
     "serverDescription": "",
     "shuffleHost": false,
@@ -1243,6 +1250,11 @@ export const EXAMPLES: Record<string, unknown> = {
     ],
     "verifyPeerCertByName": "",
     "vlessRoute": ""
+  },
+  "HostRowRef": {
+    "host": "cdn.example.com:443",
+    "id": 1,
+    "inboundId": 1
   },
   "HwidSlotStatus": {
     "active": true,

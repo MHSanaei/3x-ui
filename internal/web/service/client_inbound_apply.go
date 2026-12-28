@@ -965,7 +965,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 				mutation.unlock()
 				client := clients[0]
 				// Create already selected the effective addresses for this inbound.
-				client.AllowedIPsByInbound = nil
+				client = client.ForOtherPanel()
 				raw, err := json.Marshal(client)
 				if err != nil {
 					s.recordClientNodePush(*oldInbound.NodeID, true, runtime.ClientApplyResult{}, err)

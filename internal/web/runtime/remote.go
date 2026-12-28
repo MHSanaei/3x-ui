@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -1253,7 +1254,7 @@ func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.
 	if err != nil {
 		return ClientApplyResult{}, fmt.Errorf("remote AddClient: resolve tag %q: %w", ib.Tag, err)
 	}
-	return remoteClientApplyResult(r.postClientAdd(ctx, []int{id}, client))
+	return remoteClientApplyResult(r.postClientAdd(ctx, []int{id}, client.ForOtherPanel()))
 }
 
 // AddClientGroup returns the subset of inbounds acknowledged by one existing add RPC.
@@ -1569,6 +1570,7 @@ func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail str
 	}
 	path := "panel/api/clients/update/" + url.PathEscape(oldEmail) +
 		"?inboundIds=" + strconv.Itoa(id)
+	payload = payload.ForOtherPanel()
 	var body any = pushedClient{payload, payload.Flow, payload.Reverse, payload.Group, payload.AdTag}
 	if r.nodeSupportsProtobuf() {
 		body = &nodepb.ClientUpdateRequest{Client: pushedClientToProto(payload)}
@@ -1787,6 +1789,8 @@ type TrafficSnapshot struct {
 	// HostGroups carries the node's per-inbound host overrides (TLS/SNI/
 	// fingerprint), fetched only when the snapshot holds a not-yet-adopted tag.
 	HostGroups []*entity.HostGroup
+	// HostRules are the host rules the node binds its clients to, by email and as ids of its own.
+	HostRules map[string][]int
 	// HostGroupsUnknown keeps the merge from adopting an inbound, as its host rows are only taken over then.
 	HostGroupsUnknown bool
 }
@@ -1817,6 +1821,25 @@ func NodeEndpointUnsupported(err error) bool {
 	var status *remoteHTTPError
 	return errors.As(err, &status) &&
 		(status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
+}
+
+// keepHostRulesApart takes the row ids of the node out of its inbounds, where they would pass for this panel's.
+func keepHostRulesApart(inbounds []*model.Inbound) map[string][]int {
+	var rules map[string][]int
+	for _, ib := range inbounds {
+		if ib == nil {
+			continue
+		}
+		var named map[string][]int
+		if ib.Settings, named = model.SettingsForOtherPanel(ib.Settings); len(named) == 0 {
+			continue
+		}
+		if rules == nil {
+			rules = make(map[string][]int, len(named))
+		}
+		maps.Copy(rules, named)
+	}
+	return rules
 }
 
 func (r *Remote) scopeServerKeys(snap *TrafficSnapshot) {
@@ -1905,6 +1928,7 @@ func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapsh
 		_ = decodeCappedValues(envActiveInbounds.Obj, &snap.ActiveInboundTree, maxNodeMapValues)
 	}
 
+	snap.HostRules = keepHostRulesApart(snap.Inbounds)
 	r.scopeServerKeys(snap)
 	return snap, nil
 }
@@ -2028,9 +2052,10 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	return v
 }
 
-// sanitizeSettingsForRemote strips legacy invalid VLESS testseed entries on the
-// wire so pre-upgrade Master rows reconcile cleanly instead of stalling nodes.
+// sanitizeSettingsForRemote leaves out row ids of this panel, and legacy invalid VLESS testseed
+// entries, so pre-upgrade master rows reconcile cleanly instead of stalling nodes.
 func sanitizeSettingsForRemote(protocol model.Protocol, settings string) string {
+	settings, _ = model.SettingsForOtherPanel(settings)
 	if protocol == model.VLESS {
 		if sanitized, ok := model.SanitizeVlessInboundTestseed(settings); ok {
 			return sanitized

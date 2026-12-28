@@ -283,7 +283,9 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	if strings.TrimSpace(client.Email) == "" {
 		return false, common.NewError("client email is required")
 	}
-	if !s.FromNodeSync {
+	if s.FromNodeSync {
+		client = client.ForOtherPanel()
+	} else {
 		if err := validateClientsNames([]model.Client{client}); err != nil {
 			return false, err
 		}
@@ -900,7 +902,7 @@ func (s *ClientService) queueBatchedNodeCreates(inboundSvc *InboundService, batc
 			continue
 		}
 		client := plan.client
-		client.AllowedIPsByInbound = nil
+		client = client.ForOtherPanel()
 		raw, err := json.Marshal(client)
 		if err != nil {
 			s.recordClientNodePush(*batch.nodeID, true, runtime.ClientApplyResult{}, err)
@@ -1350,6 +1352,9 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 // keepInboundFlows: the caller sent no flow, so every inbound keeps its own and an
 // unlinked record keeps its stored one.
 func (s *ClientService) update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, keepInboundFlows bool, inboundFilter []int) (bool, error) {
+	if s.FromNodeSync {
+		updated = updated.ForOtherPanel()
+	}
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err

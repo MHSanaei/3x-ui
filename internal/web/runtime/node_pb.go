@@ -1368,6 +1368,9 @@ func HostGroupListToProto(groups []*entity.HostGroup) *nodepb.HostGroupList {
 			ShuffleHost:            g.ShuffleHost,
 			RandomCount:            int32(g.RandomCount),
 		}
+		for _, row := range g.Rows {
+			items[i].Rows = append(items[i].Rows, &nodepb.HostRowRef{Id: int64(row.Id), InboundId: int64(row.InboundId), Host: row.Host})
+		}
 	}
 	return &nodepb.HostGroupList{Items: items}
 }
@@ -1424,6 +1427,9 @@ func HostGroupListFromProto(pb *nodepb.HostGroupList) []*entity.HostGroup {
 			MihomoX25519:           g.MihomoX25519,
 			ShuffleHost:            g.ShuffleHost,
 			RandomCount:            int(g.RandomCount),
+		}
+		for _, row := range g.Rows {
+			out[i].Rows = append(out[i].Rows, entity.HostRowRef{Id: int(row.GetId()), InboundId: int(row.GetInboundId()), Host: row.GetHost()})
 		}
 	}
 	return out

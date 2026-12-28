@@ -1117,6 +1117,7 @@ export const HostGroupSchema = z.object({
   port: z.number().int().min(0).max(65535),
   randomCount: z.number().int().min(1).max(100),
   remark: z.string().max(256),
+  rows: z.array(z.lazy(() => HostRowRefSchema)).optional(),
   security: z.enum(['same', 'tls', 'none', 'reality']),
   serverDescription: z.string().max(64),
   shuffleHost: z.boolean(),
@@ -1130,6 +1131,13 @@ export const HostGroupSchema = z.object({
   vlessRoute: z.string(),
 });
 export type HostGroup = z.infer<typeof HostGroupSchema>;
+
+export const HostRowRefSchema = z.object({
+  host: z.string(),
+  id: z.number().int(),
+  inboundId: z.number().int(),
+});
+export type HostRowRef = z.infer<typeof HostRowRefSchema>;
 
 export const HwidSlotStatusSchema = z.object({
   active: z.boolean(),

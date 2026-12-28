@@ -602,6 +602,13 @@ message HostGroup {
   bool mihomo_x25519 = 33;
   bool shuffle_host = 34;
   int32 random_count = 35;
+  repeated HostRowRef rows = 36;
+}
+
+message HostRowRef {
+  int64 id = 1;
+  int64 inbound_id = 2;
+  string host = 3;
 }
 
 message HostGroupList {

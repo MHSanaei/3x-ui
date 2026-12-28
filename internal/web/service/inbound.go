@@ -1714,6 +1714,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	inbound.Id = 0
 	// An export names the server the inbound ran on. The new one has none until its node takes it.
 	inbound.OriginNodeGuid = ""
+	if s.FromNodeSync {
+		inbound.Settings, _ = model.SettingsForOtherPanel(inbound.Settings)
+	}
 	canonicalizeSettingsUsers(inbound)
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
@@ -2638,6 +2641,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	oldInbound, err := s.GetInbound(inbound.Id)
 	if err != nil {
 		return inbound, false, err
+	}
+	if s.FromNodeSync {
+		inbound.Settings, _ = model.SettingsForOtherPanel(inbound.Settings)
 	}
 	var checkedAgainst model.Inbound
 	mergesChanges := s.FromNodeSync && inbound.NamesChanges

@@ -1798,6 +1798,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		config       map[string]any
 	}
 	pendingAdopts := make(map[int]pendingAdopt)
+	hostIds := make(map[int]int)
 	degradedInbounds := map[int]string{}
 
 	newInboundIDs := make(map[int]struct{})
@@ -2002,6 +2003,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					}
 					if rejected == nil {
 						hostRowBudget -= len(rows)
+						adoptedHostIds(hostGroups, snapIb.Id, rows, hostIds)
 					} else if isNodeSerializationFailure(rejected) {
 						return false, rejected
 					} else {
@@ -2679,6 +2681,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 				if err := s.clientService.syncInboundClients(tx, c.Id, filtered, nil, true, &linkResult); err != nil {
 					return err
+				}
+				if isNew {
+					if err := bindAdoptedHosts(tx, filtered, snap.HostRules, hostIds); err != nil {
+						return err
+					}
 				}
 				reported, hasRaw := rawSettings[snapIb]
 				if !hasRaw {

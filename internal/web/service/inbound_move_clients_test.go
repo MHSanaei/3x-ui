@@ -17,7 +17,7 @@ func TestInboundMovesToANodeThatKnowsItsClient(t *testing.T) {
 	keepAlive := model.KeepAliveValue("25")
 	moved := model.Client{
 		ID: oursUUID, Password: "of-a-trojan-inbound", KeepAlive: &keepAlive, Email: "c", SubID: "sub", Enable: true, TotalGB: 2 << 30,
-		TrafficReset: "never", TrafficResetDay: 1,
+		TrafficReset: "never", TrafficResetDay: 1, ClientHostRuleIds: []int{3},
 	}
 	entry := func(id, email, sub string) string {
 		return `{"id":"` + id + `","email":"` + email + `","subId":"` + sub + `","enable":true,"totalGB":1024,"group":"vip"}`
@@ -73,6 +73,9 @@ func TestInboundMovesToANodeThatKnowsItsClient(t *testing.T) {
 			got := storedClient(t, "c")
 			if got.UUID != moved.ID || got.Password != moved.Password || got.SubID != moved.SubID || got.TotalGB != moved.TotalGB {
 				t.Errorf("client is %+v, want it as the master sent it", got)
+			}
+			if got.ClientHostRuleIds != nil {
+				t.Errorf("client is bound to host rules %v, which are ids of the master", got.ClientHostRuleIds)
 			}
 			var stats xray.ClientTraffic
 			if err := db.Where("email = ?", "c").Take(&stats).Error; err != nil || stats.Total != moved.TotalGB {

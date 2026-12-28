@@ -231,6 +231,9 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	if err := json.Unmarshal([]byte(row.Settings), &fields); err != nil || fields == nil {
 		return inboundmove.ErrInvalidPlan
 	}
+	for i := range payload.Clients {
+		payload.Clients[i] = payload.Clients[i].ForOtherPanel()
+	}
 	if len(payload.Clients) > 0 {
 		clients, err := json.Marshal(payload.Clients)
 		if err != nil {

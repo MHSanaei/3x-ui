@@ -1032,6 +1032,7 @@ export interface HostGroup {
   port: number;
   randomCount: number;
   remark: string;
+  rows?: HostRowRef[];
   security: string;
   serverDescription: string;
   shuffleHost: boolean;
@@ -1043,6 +1044,12 @@ export interface HostGroup {
   tags: string[];
   verifyPeerCertByName: string;
   vlessRoute: string;
+}
+
+export interface HostRowRef {
+  host: string;
+  id: number;
+  inboundId: number;
 }
 
 export interface HwidSlotStatus {
