@@ -19128,7 +19128,12 @@
                 "apiToken": "abcdef...",
                 "clearApiToken": false,
                 "enable": true,
-                "allowPrivateAddress": false
+                "allowPrivateAddress": false,
+                "tlsVerifyMode": "verify",
+                "pinnedCertSha256": "",
+                "inboundSyncMode": "all",
+                "inboundTags": [],
+                "outboundTag": ""
               }
             }
           }
@@ -19221,7 +19226,7 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Replace a node’s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it.",
+        "summary": "Replace a node’s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned.",
         "operationId": "post_panel_api_nodes_update_id",
         "parameters": [
           {
@@ -19251,7 +19256,12 @@
                 "apiToken": "",
                 "clearApiToken": false,
                 "enable": true,
-                "allowPrivateAddress": false
+                "allowPrivateAddress": false,
+                "tlsVerifyMode": "verify",
+                "pinnedCertSha256": "",
+                "inboundSyncMode": "all",
+                "inboundTags": [],
+                "outboundTag": ""
               }
             }
           }
@@ -19389,6 +19399,7 @@
                 "type": "object"
               },
               "example": {
+                "name": "de-fra-1",
                 "scheme": "https",
                 "address": "node1.example.com",
                 "port": 2053,
@@ -19456,6 +19467,7 @@
                 "type": "object"
               },
               "example": {
+                "name": "de-fra-1",
                 "scheme": "https",
                 "address": "node1.example.com",
                 "port": 2053,
