@@ -185,6 +185,8 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 			t.Fatal(err)
 		}
 	}
+	// Set while the node's settings lag behind a renewal its counters show.
+	renewalPending := false
 	assertAccounting := func(want xray.ClientTraffic, baseUp, baseDown int64) {
 		t.Helper()
 		got := readTraffic(t, db, email)
@@ -198,8 +200,8 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 			t.Fatal(err)
 		}
 		if len(bases) != 2 || bases[0].NodeId != nodeID || bases[0].Up != baseUp || bases[0].Down != baseDown ||
-			bases[0].DippedWhileFrozen || bases[1] != sibling {
-			t.Fatalf("baselines=%+v, want node 1=%d/%d and unchanged sibling", bases, baseUp, baseDown)
+			bases[0].DippedWhileFrozen != renewalPending || bases[1] != sibling {
+			t.Fatalf("baselines=%+v, want node 1=%d/%d, a pending renewal %t and unchanged sibling", bases, baseUp, baseDown, renewalPending)
 		}
 	}
 
@@ -281,10 +283,12 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 	acknowledgeConfigPush()
 	if err := source.Model(&stats).Updates(map[string]any{
 		"up": 7, "down": 3, "enable": true, "expiry_time": renewedExpiry, "reset_count": 1,
+		"counter_epoch": gorm.Expr("counter_epoch + 1"),
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	merge(fetch("counters"))
+	afterDisable.Up, afterDisable.Down, renewalPending = 1138, 130, true
 	assertAccounting(afterDisable, 7, 3)
 	client.ExpiryTime = renewedExpiry
 	if err := source.Model(&model.Inbound{}).Where("user_id = ?", 1).
@@ -294,5 +298,6 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 	acknowledgeConfigPush()
 	merge(fetch("full"))
 	merge(fetch("counters"))
+	renewalPending = false
 	assertAccounting(xray.ClientTraffic{Up: 7, Down: 3, Enable: true, Total: panelQuota, ExpiryTime: renewedExpiry, ResetCount: 1}, 7, 3)
 }

@@ -601,12 +601,13 @@ func nodeClientRenewed(existing *xray.ClientTraffic, cs xray.ClientTraffic, last
 	if cs.ExpiryTime <= existing.ExpiryTime {
 		return false
 	}
-	// A client that used no traffic in the period never dips, so the renewal
-	// counter is the only evidence autoRenewClients leaves behind (#6228).
-	if cs.ResetCount > lastCount {
-		return true
-	}
-	return counterDipped
+	return counterDipped || countsOwnRenewals(cs, lastCount)
+}
+
+// countsOwnRenewals reports a renewal by a node that has only its renewal count to tell it by, as a client
+// without usage never dips (#6228). One that sends an epoch dips then too, and takes over the panel's count.
+func countsOwnRenewals(cs xray.ClientTraffic, lastCount int) bool {
+	return cs.CounterEpoch == 0 && cs.ResetCount > lastCount
 }
 
 // renewsOnPanelCalendar reports a renewal that waits for this panel's own: a node's midnight can be hours
@@ -637,9 +638,9 @@ func nodeRenewedItself(master *xray.ClientTraffic, cs xray.ClientTraffic, lastCo
 		return false
 	}
 	if !seen {
-		return cs.ResetCount >= master.ResetCount
+		return cs.CounterEpoch == 0 && cs.ResetCount >= master.ResetCount
 	}
-	return dipped || cs.ResetCount > lastCount
+	return dipped || countsOwnRenewals(cs, lastCount)
 }
 
 // liftActivatedClientRecordExpiries copies a node-activated deadline from
@@ -2110,7 +2111,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				switch {
 				case owedReset.AfterRenewal && nodeRenewedItself(master, cs, lastCount, known, counterDipped, now):
 					sameRenewal = true
-					fromZero = known && (dippedNow || cs.ResetCount > lastCount)
+					fromZero = known && (dippedNow || countsOwnRenewals(cs, lastCount))
 					otherDeadline = otherDeadline || cs.ExpiryTime != master.ExpiryTime
 				case owedReset.OnSchedule && dippedNow:
 					fromZero = true
@@ -2221,8 +2222,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				// The node counted fewer periods than the panel allows in all: the plan has ended.
 				renewed, lifecycleLifted = false, true
 			}
-			awaitsPanel := renewed && renewsOnPanelCalendar(existing, cs, now)
-			if awaitsPanel {
+			if renewed && renewsOnPanelCalendar(existing, cs, now) {
 				renewed, unjudged = false, true
 			}
 			if renewed {
@@ -2286,9 +2286,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					*row = next
 				}
 			}
-			// The baseline follows the node so a delta is added once. A tick that cannot judge a renewal
-			// keeps the old count, and a frozen one the dip too, unless that was seen in a period that has ended.
-			stillOwed := (clientFrozen || awaitsPanel) && counterDipped && !owedResets[cs.Email].AfterRenewal
+			// The baseline follows the node so a delta is added once. A tick that cannot judge a renewal keeps
+			// its evidence, the old count and the dip, unless that was seen in a period that has ended.
+			stillOwed := (clientFrozen || unjudged) && counterDipped && !owedResets[cs.Email].AfterRenewal
 			if known && unjudged {
 				nodeCount = lastCount
 			}

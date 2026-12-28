@@ -609,6 +609,24 @@ func TestNodeThatRenewedItselfKeepsItsUsage(t *testing.T) {
 	}
 }
 
+// The panel sends its renewal count to the nodes. One that took it over with the new deadline, but still
+// counts the closed period, has not renewed: its counters must be reset.
+func TestNodeThatTookOverTheCountIsStillReset(t *testing.T) {
+	f := newRenewalFixture(t, initTrafficTestDB(t))
+	away := f.onSibling(t)
+	away.report(t, xray.ClientTraffic{Up: 1000, ExpiryTime: f.ended, CounterEpoch: 1})
+	f.maintain(t)
+	f.cleanNodes(t)
+	start := readTraffic(t, f.db, f.email)
+	away.report(t, xray.ClientTraffic{Up: 1000, ExpiryTime: start.ExpiryTime, ResetCount: 1, CounterEpoch: 1})
+	if got := away.deliverResets(t); len(got) != 1 || got[0] != f.email {
+		t.Errorf("resets sent = %v, want the client's", got)
+	}
+	if got := readTraffic(t, f.db, f.email); got.Up != start.Up {
+		t.Errorf("the closed period's usage was charged to the new one: up %d, want %d", got.Up, start.Up)
+	}
+}
+
 // An operator's reset is owed whatever the node does, also on top of one that waits for its renewal.
 func TestOperatorResetDoesNotWaitForNodeRenewal(t *testing.T) {
 	f := newRenewalFixture(t, initTrafficTestDB(t))

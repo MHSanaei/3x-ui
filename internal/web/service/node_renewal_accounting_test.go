@@ -233,3 +233,19 @@ func TestNodeEditOfARenewalCapReachesThePanel(t *testing.T) {
 		t.Fatalf("resetMax = %d, want the 4 set on the node", got.ResetMax)
 	}
 }
+
+// A node counts only the renewals it made itself, so its count of a prepaid plan falls behind the panel's.
+// Once the plan had ended it went on with periods of its own, which the panel took back one by one.
+func TestNodeEndsAPrepaidPlanWithItsPanel(t *testing.T) {
+	ended := time.Now().Add(-time.Second).UnixMilli()
+	db, svc, _ := seedPlan(t, planPeriod{expiry: ended, total: 1000, resetMax: 2}, true)
+	pushed := planPeriod{expiry: ended, total: 1000, resetMax: 2, count: 2, used: 300}.stats()
+	if err := svc.AcceptGlobalTraffic("panel-guid", []*xray.ClientTraffic{&pushed}); err != nil {
+		t.Fatal(err)
+	}
+	maintainPlans(t, svc)
+	got := readTraffic(t, db, planEmail)
+	if got.ExpiryTime != ended || got.Enable || got.ResetCount != 2 {
+		t.Fatalf("the plan runs to %d, enabled=%v, after %d renewals; want it ended at %d after 2", got.ExpiryTime, got.Enable, got.ResetCount, ended)
+	}
+}
