@@ -304,6 +304,14 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	for i := range s.pushedOver {
 		pushedOver[strings.TrimSpace(s.pushedOver[i].Email)] = s.pushedOver[i].ToRecord()
 	}
+	leftOver, err := loadUnattachedReplicas(tx, s.pushingMaster(), existing)
+	if err != nil {
+		return err
+	}
+	for email, record := range leftOver {
+		before := *record
+		pushedOver[email] = &before
+	}
 
 	owners, err := resolveTunnelClientOwners(tx, deltas, metaByInbound, existing, prune)
 	if err != nil {

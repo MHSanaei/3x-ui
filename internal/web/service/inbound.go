@@ -822,6 +822,7 @@ type existingClientIdentity struct {
 	Email     string
 	SubID     string `gorm:"column:sub_id"`
 	CreatedAt int64  `gorm:"column:created_at"`
+	Owner     string `gorm:"column:replica_owner_guid"`
 	Ambiguous bool   `gorm:"-"`
 }
 
@@ -839,7 +840,7 @@ func loadExistingClientIdentities(db *gorm.DB, clients []model.Client) (map[stri
 	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
 		var rows []existingClientIdentity
 		if err := db.Model(&model.ClientRecord{}).
-			Select("email, sub_id, created_at").
+			Select("email, sub_id, created_at, replica_owner_guid").
 			Where("LOWER(email) IN ? OR email IN ?", batch, batch).
 			Scan(&rows).Error; err != nil {
 			return nil, err
@@ -872,7 +873,7 @@ func normalizeImportedInboundClientsTx(tx *gorm.DB, clients []model.Client, rawC
 	if err != nil {
 		return nil, nil, false, err
 	}
-	if existEmail := checkEmailsExistAgainstIdentities(clients, txIdentities); existEmail != "" {
+	if existEmail := checkEmailsExistAgainstIdentities(clients, txIdentities, ""); existEmail != "" {
 		return nil, nil, false, common.NewError("Duplicate email:", existEmail)
 	}
 	seenLower := make(map[string]string, len(clients))
@@ -1823,7 +1824,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if err != nil {
 		return inbound, false, err
 	}
-	if existEmail := checkEmailsExistAgainstIdentities(clients, existingIdentities); existEmail != "" {
+	if existEmail := checkEmailsExistAgainstIdentities(clients, existingIdentities, s.clientSyncService().pushingMaster()); existEmail != "" {
 		return inbound, false, common.NewError("Duplicate email:", existEmail)
 	}
 

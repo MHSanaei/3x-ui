@@ -520,7 +520,9 @@ func (s *ClientService) otherTunnelAllowedIPs(db *gorm.DB, inboundSvc *InboundSe
 	return used, nil
 }
 
-func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[string]existingClientIdentity) string {
+// checkEmailsExistAgainstIdentities names a client whose email is another client's: the same one has the same
+// subscription. What master, the panel these come from, put here itself stays its own whatever it changes.
+func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[string]existingClientIdentity, master string) string {
 	seen := make(map[string]string, len(clients))
 	for _, client := range clients {
 		if client.Email == "" {
@@ -535,6 +537,9 @@ func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[stri
 		}
 		seen[key] = client.SubID
 		if rec, ok := existing[key]; ok {
+			if !rec.Ambiguous && master != "" && rec.Owner == master && rec.Email == client.Email {
+				continue
+			}
 			if rec.Ambiguous || client.SubID == "" || rec.SubID == "" || rec.SubID != client.SubID {
 				return client.Email
 			}
@@ -543,12 +548,12 @@ func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[stri
 	return ""
 }
 
-func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, clients []model.Client) (string, error) {
+func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, clients []model.Client, master string) (string, error) {
 	identities, err := inboundSvc.emailIdentitiesForClients(clients)
 	if err != nil {
 		return "", err
 	}
-	return checkEmailsExistAgainstIdentities(clients, identities), nil
+	return checkEmailsExistAgainstIdentities(clients, identities, master), nil
 }
 
 // normalizeReusedInboundAddClientsTx revalidates reuse inside tx and aligns
@@ -558,7 +563,7 @@ func normalizeReusedInboundAddClientsTx(tx *gorm.DB, clients []model.Client, int
 	if err != nil {
 		return false, err
 	}
-	if existEmail := checkEmailsExistAgainstIdentities(addedClients, existingByEmail); existEmail != "" {
+	if existEmail := checkEmailsExistAgainstIdentities(addedClients, existingByEmail, ""); existEmail != "" {
 		return false, common.NewError("Duplicate email:", existEmail)
 	}
 	changed := false
@@ -693,7 +698,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 	// Explicit attachment binds each existing row in its write transaction.
 	// The add-by-email preflight cannot recognize that row's missing legacy SubID.
 	if bindings == nil {
-		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients)
+		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients, s.pushingMaster())
 		if err != nil {
 			return false, err
 		}
@@ -1088,7 +1093,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 
 	if clients[0].Email != oldEmail {
-		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients)
+		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients, "")
 		if err != nil {
 			return false, err
 		}
