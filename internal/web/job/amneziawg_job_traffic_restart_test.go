@@ -61,7 +61,7 @@ func TestKernelTrafficJobDoesNotRechargeAfterAdoptingInterface(t *testing.T) {
 	current := []amneziawgkern.PeerStat{{PublicKey: publicKey, RxBytes: 100, TxBytes: 200}}
 	collect := func(manager *kernelTrafficTestManager, collector *amneziawgkern.Collector, dump kernelTrafficDumper) {
 		t.Helper()
-		collectKernelTrafficWith(&service.InboundService{}, desired, manager, collector, dump)
+		collectKernelTrafficWith(&service.InboundService{}, desired, manager, collector, &unsavedUsage{}, dump)
 	}
 	collect(firstManager, firstCollector, func(string) ([]amneziawgkern.PeerStat, error) { return current, nil })
 
@@ -157,8 +157,8 @@ func TestKernelTrafficChargesPeersLeavingTheDesiredSet(t *testing.T) {
 			first := []amneziawgkern.Desired{{Instance: amneziawg.Instance{
 				Id: inbound.Id, Peers: []amneziawg.Peer{{Email: email, PublicKey: publicKey}},
 			}}}
-			collectKernelTrafficWith(&service.InboundService{}, first, manager, collector, dump(100, 200))
-			collectKernelTrafficWith(&service.InboundService{}, nextDesired(inbound.Id), manager, collector, dump(150, 260))
+			collectKernelTrafficWith(&service.InboundService{}, first, manager, collector, &unsavedUsage{}, dump(100, 200))
+			collectKernelTrafficWith(&service.InboundService{}, nextDesired(inbound.Id), manager, collector, &unsavedUsage{}, dump(150, 260))
 
 			var got xray.ClientTraffic
 			if err := db.Where("email = ?", email).First(&got).Error; err != nil {
@@ -230,5 +230,53 @@ func TestKernelToEmbeddedWaitsForKernelTeardownRetry(t *testing.T) {
 	}
 	if len(embeddedManager.started) != 1 || embeddedManager.started[0] != id {
 		t.Fatalf("embedded reconcile after teardown = %v, want inbound %d", embeddedManager.started, id)
+	}
+}
+
+// kernelPeer is one AmneziaWG inbound of the kernel datapath with a single client, read by the traffic job.
+func kernelPeer(t *testing.T, inbound *model.Inbound, email string) (read func(received, sent int64)) {
+	t.Helper()
+	setupIntegrationDB(t)
+	db := database.GetDB()
+	if err := db.Create(inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: email, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	desired := []amneziawgkern.Desired{{Instance: amneziawg.Instance{
+		Id: inbound.Id, Tag: inbound.Tag, Peers: []amneziawg.Peer{{Email: email, PublicKey: "k"}},
+	}}}
+	manager := &kernelTrafficTestManager{id: inbound.Id, state: amneziawgkern.TrafficInterfaceState{Name: "awg", Generation: 1}}
+	collector, unsaved := amneziawgkern.NewCollector(), &unsavedUsage{}
+	return func(received, sent int64) {
+		t.Helper()
+		collectKernelTrafficWith(&service.InboundService{}, desired, manager, collector, unsaved, func(string) ([]amneziawgkern.PeerStat, error) {
+			return []amneziawgkern.PeerStat{{PublicKey: "k", RxBytes: received, TxBytes: sent}}, nil
+		})
+	}
+}
+
+// The interface counts on while the database is locked, and the next reading only holds what is new since.
+func TestKernelTrafficSurvivesAFailedWrite(t *testing.T) {
+	read := kernelPeer(t, &model.Inbound{UserId: 1, Tag: "awg", Enable: true, Port: 45302, Protocol: model.AmneziaWG, Settings: `{"clients":[]}`}, "a@x")
+	db := database.GetDB()
+	read(100, 10)
+	if err := db.Exec(`CREATE TRIGGER busy BEFORE UPDATE ON client_traffics BEGIN SELECT RAISE(ABORT, 'database is locked'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	read(4000, 400)
+	read(5000, 500)
+	if err := db.Exec(`DROP TRIGGER busy`).Error; err != nil {
+		t.Fatal(err)
+	}
+	read(5000, 500)
+	read(5010, 501)
+	var got xray.ClientTraffic
+	if err := db.Where("email = ?", "a@x").Take(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Up != 5010 || got.Down != 501 {
+		t.Fatalf("the panel counts %d/%d, want the peer's 5010/501", got.Up, got.Down)
 	}
 }

@@ -166,7 +166,7 @@ func (j *AmneziaWGJob) desiredOutboundInstances() ([]amneziawgnet.OutboundDesire
 func (j *AmneziaWGJob) collectKernelTraffic(kernel []amneziawgkern.Desired) {
 	collectKernelTrafficWith(
 		&j.inboundService, kernel, amneziawgkern.GetManager(),
-		amneziawgkern.GetCollector(), amneziawgkern.Dump,
+		amneziawgkern.GetCollector(), &unsavedKernelUsage, amneziawgkern.Dump,
 	)
 }
 
@@ -180,7 +180,7 @@ type kernelTrafficDumper func(string) ([]amneziawgkern.PeerStat, error)
 
 // collectKernelTrafficWith reads every managed interface, not only desired
 // ones, so a peer or inbound that is about to be dropped is still charged.
-func collectKernelTrafficWith(inboundService *service.InboundService, kernel []amneziawgkern.Desired, manager kernelTrafficManager, collector *amneziawgkern.Collector, dump kernelTrafficDumper) {
+func collectKernelTrafficWith(inboundService *service.InboundService, kernel []amneziawgkern.Desired, manager kernelTrafficManager, collector *amneziawgkern.Collector, unsaved *unsavedUsage, dump kernelTrafficDumper) {
 	emailsByID := make(map[int]map[string]string, len(kernel))
 	for _, d := range kernel {
 		emails := make(map[string]string, len(d.Instance.Peers))
@@ -240,14 +240,11 @@ func collectKernelTrafficWith(inboundService *service.InboundService, kernel []a
 		collector.ObserveHandshakes(state.Name, stats)
 	}
 
-	if len(traffics) == 0 {
-		return
-	}
 	// A client that just crossed its limit is disabled here; the next reconcile
 	// tick drops its peer from the interface, which is what cuts it off.
-	needRestart, clientsDisabled, err := inboundService.AddTraffic(nil, traffics)
+	needRestart, clientsDisabled, err := unsaved.submit(inboundService, nil, traffics)
 	if err != nil {
-		logger.Warning("amneziawg job: recording kernel-mode traffic:", err)
+		logger.Warning("amneziawg job: recording kernel-mode traffic failed, keeping it for the next run:", err)
 	}
 	(&service.XrayService{}).ApplyTrafficMaintenance(needRestart, clientsDisabled)
 }
