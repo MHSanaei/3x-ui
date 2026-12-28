@@ -587,6 +587,9 @@ func TestMasterNodeContract(t *testing.T) {
 						if !snapshot.RunsResetZones {
 							return fmt.Errorf("node does not say that it runs reset schedules by the zone it is given")
 						}
+						if slices.ContainsFunc(snapshot.Inbounds, func(ib *model.Inbound) bool { return ib.LacksFlags }) {
+							return fmt.Errorf("node is taken for a build without the switches of an inbound")
+						}
 					}
 					return nil
 				}, nil},

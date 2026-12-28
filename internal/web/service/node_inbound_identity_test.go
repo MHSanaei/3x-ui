@@ -33,6 +33,8 @@ type inboundNode struct {
 	oldCatalog bool
 	// oldSchedules is a build that runs every reset schedule by its own clock.
 	oldSchedules bool
+	// oldFlags is a build without the switches for the subscription and the flow.
+	oldFlags bool
 }
 
 func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httptest.Server) {
@@ -61,6 +63,7 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			Id: id, Tag: r.Form.Get("tag"), Port: port, Protocol: model.Protocol(r.Form.Get("protocol")), Listen: r.Form.Get("listen"),
 			Remark: r.Form.Get("remark"), Settings: r.Form.Get("settings"), StreamSettings: r.Form.Get("streamSettings"), Enable: r.Form.Get("enable") == "true",
 			Total: total, TrafficReset: r.Form.Get("trafficReset"), TrafficResetZone: r.Form.Get("trafficResetZone"),
+			ExcludeFromSub: r.Form.Get("excludeFromSub") == "true", DisableFlow: r.Form.Get("disableFlow") == "true",
 		}
 		if old := n.rows[id]; old != nil && r.Form.Get("namesChanges") == "true" {
 			next.NamesChanges, next.ChangedFields, next.ChangedClients = true, r.Form["changedFields"], r.Form["changedClients"]
@@ -71,6 +74,9 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		}
 		if n.oldSchedules {
 			next.TrafficResetZone = ""
+		}
+		if n.oldFlags {
+			next.ExcludeFromSub, next.DisableFlow = false, false
 		}
 		if n.refuse != nil && n.refuse(next) {
 			return nil, fmt.Errorf("refused %s", next.Tag)

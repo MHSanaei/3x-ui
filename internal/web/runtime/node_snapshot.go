@@ -261,7 +261,14 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	if snap != nil {
 		r.mu.RLock()
 		snap.RunsResetZones = slices.Contains(r.nodeCaps, wirecodec.CapResetZone)
+		// The flags came with v3.10.0, which cannot be told from the builds before it; v3.12.0 can.
+		lacksFlags := !slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot)
 		r.mu.RUnlock()
+		for _, ib := range snap.Inbounds {
+			if lacksFlags && ib != nil {
+				ib.LacksFlags = true
+			}
+		}
 	}
 	return snap, err
 }

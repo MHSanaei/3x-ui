@@ -78,6 +78,10 @@ func digestInbound(ib *model.Inbound, settings string, nodeID int, clients, own 
 	for part, values := range parts {
 		base.Fields[part] = shortDigest([]byte(values.Encode()))
 	}
+	if ib.LacksFlags {
+		delete(base.Fields, InboundPartSubExclude)
+		delete(base.Fields, InboundPartDisableFlow)
+	}
 	stamps := make(map[string]int64, len(own))
 	for i := range own {
 		stamps[strings.TrimSpace(own[i].Email)] = own[i].UpdatedAt
@@ -112,6 +116,15 @@ func InboundChanges(ib *model.Inbound, nodeID int) (fields, clients []string, na
 	// The node can only keep a client it finds by its email.
 	delete(before, "")
 	return changedDigests(ib.NodeBase.Fields, now.Fields), changedDigests(before, now.Clients), true
+}
+
+// InboundPartHeld reports whether the node was last known to hold this part of ib as it is here.
+func InboundPartHeld(ib *model.Inbound, part string, nodeID int) bool {
+	if ib.NodeBase == nil {
+		return false
+	}
+	now, err := digestInbound(ib, "", nodeID, nil, nil)
+	return err == nil && now.Fields[part] == ib.NodeBase.Fields[part]
 }
 
 // InboundMovedSinceBase reports whether this panel gave ib another tag, port or address than the node knows of.

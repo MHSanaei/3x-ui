@@ -114,7 +114,7 @@ func (n *syncedNode) sync() {
 		snap.ConfigMark = model.ConfigMark{Sequence: n.sequence, Run: n.run}
 		snap.RunsResetZones = !n.remote.oldSchedules
 		for _, ib := range snap.Inbounds {
-			ib.OriginNodeGuid = row.ScopedKey(ib.OriginNodeGuid)
+			ib.OriginNodeGuid, ib.LacksFlags = row.ScopedKey(ib.OriginNodeGuid), n.remote.oldFlags
 		}
 		authority, err := n.fence.Capture(n.t.Context(), row)
 		if err != nil {

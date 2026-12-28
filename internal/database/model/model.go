@@ -105,6 +105,8 @@ type Inbound struct {
 	ChangedClients []string `json:"-" form:"changedClients" gorm:"-"`
 	// NodeBase is what a push is compared with to name its changes; without one it claims everything.
 	NodeBase *NodeInboundBase `json:"-" form:"-" gorm:"-"`
+	// LacksFlags marks a report of a build without ExcludeFromSub and DisableFlow, which says nothing of them.
+	LacksFlags bool `json:"-" form:"-" gorm:"-"`
 	// Highest removal row a push carries, which its delivery acknowledges.
 	RosterRemovalMark int64 `json:"-" form:"-" gorm:"-"`
 	// The id its node gave it, kept for the push that deletes the copy once the row and its record are gone.

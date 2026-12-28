@@ -1128,6 +1128,26 @@ func adoptedShareAddress(c, snapIb *model.Inbound) (strategy, addr string) {
 	return set.ShareAddrStrategy, set.ShareAddr
 }
 
+// adoptedFlag is a switch of an inbound as it is set on the node. One that is on here and off there was never
+// told to the node, unless the node is known to have had it on.
+func adoptedFlag(c, snapIb *model.Inbound, part string, here, there bool) bool {
+	if snapIb.LacksFlags {
+		return here
+	}
+	return there || here && !runtime.InboundPartHeld(c, part, *c.NodeID)
+}
+
+func adoptedFlags(c, snapIb *model.Inbound) (excludeFromSub, disableFlow bool) {
+	return adoptedFlag(c, snapIb, runtime.InboundPartSubExclude, c.ExcludeFromSub, snapIb.ExcludeFromSub),
+		adoptedFlag(c, snapIb, runtime.InboundPartDisableFlow, c.DisableFlow, snapIb.DisableFlow)
+}
+
+// missesFlags reports an inbound whose switches the node was never told.
+func missesFlags(c, snapIb *model.Inbound) bool {
+	excluded, noFlow := adoptedFlags(c, snapIb)
+	return !snapIb.LacksFlags && (excluded != snapIb.ExcludeFromSub || noFlow != snapIb.DisableFlow)
+}
+
 // missesResetZone reports an inbound whose schedules, its clients' included, the node would run by its own
 // clock, as it got them before it knew of zones.
 func missesResetZone(c, snapIb *model.Inbound, snap *runtime.TrafficSnapshot) bool {
@@ -1136,7 +1156,8 @@ func missesResetZone(c, snapIb *model.Inbound, snap *runtime.TrafficSnapshot) bo
 
 func adoptedWireConfigChanged(c, snapIb *model.Inbound) bool {
 	strategy, addr := adoptedShareAddress(c, snapIb)
-	return cmp.Or(snapIb.TrafficResetZone, c.TrafficResetZone) != c.TrafficResetZone || c.ShareAddrStrategy != strategy || c.ShareAddr != addr || c.Enable != snapIb.Enable ||
+	excluded, noFlow := adoptedFlags(c, snapIb)
+	return c.ExcludeFromSub != excluded || c.DisableFlow != noFlow || cmp.Or(snapIb.TrafficResetZone, c.TrafficResetZone) != c.TrafficResetZone || c.ShareAddrStrategy != strategy || c.ShareAddr != addr || c.Enable != snapIb.Enable ||
 		c.Remark != snapIb.Remark ||
 		c.SubSortIndex != normalizeSubSortIndex(snapIb.SubSortIndex) ||
 		c.Listen != snapIb.Listen ||
@@ -1158,7 +1179,10 @@ func nodeInboundConfigUpdates(c, snapIb *model.Inbound) map[string]any {
 		return nil
 	}
 	strategy, addr := adoptedShareAddress(c, snapIb)
+	excluded, noFlow := adoptedFlags(c, snapIb)
 	updates := map[string]any{
+		"exclude_from_sub":        excluded,
+		"disable_flow":            noFlow,
 		"share_addr_strategy":     strategy,
 		"share_addr":              addr,
 		"enable":                  snapIb.Enable,
@@ -1189,8 +1213,10 @@ func adoptedWireInbound(c, snapIb *model.Inbound, adoptedSettings string) *model
 	a.Enable = snapIb.Enable
 	a.Remark = snapIb.Remark
 	a.SubSortIndex = normalizeSubSortIndex(snapIb.SubSortIndex)
-	// ExcludeFromSub stays master-authored: older nodes omit the field and
-	// would otherwise reset it to false on every heartbeat mirror.
+	// What the node was not told yet stays a difference here, as the zone below does.
+	if a.LacksFlags = snapIb.LacksFlags; !a.LacksFlags {
+		a.ExcludeFromSub, a.DisableFlow = snapIb.ExcludeFromSub, snapIb.DisableFlow
+	}
 	a.Listen = snapIb.Listen
 	a.Port = snapIb.Port
 	a.Protocol = snapIb.Protocol
@@ -1994,8 +2020,13 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if !dirty && !protected && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings, &settingsCache) {
 				degradedInbounds[c.Id] = c.Tag
 			} else if !dirty && !protected {
+				if c.ExcludeFromSub && !snapIb.ExcludeFromSub || c.DisableFlow && !snapIb.DisableFlow {
+					if err := loadInboundBasesTx(tx, []*model.Inbound{c}); err != nil {
+						return false, err
+					}
+				}
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
-				owesConfig = owesConfig || missesResetZone(c, snapIb, snap)
+				owesConfig = owesConfig || missesResetZone(c, snapIb, snap) || missesFlags(c, snapIb)
 			}
 			// Physical-home attribution is independent of config-dirty state, so
 			// keep it current even while the node has pending offline edits. Writes
