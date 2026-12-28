@@ -204,8 +204,8 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 		a.BasePath == b.BasePath &&
 		a.ApiToken == b.ApiToken &&
 		a.AllowPrivateAddress == b.AllowPrivateAddress &&
-		a.TlsVerifyMode == b.TlsVerifyMode &&
-		a.PinnedCertSha256 == b.PinnedCertSha256 &&
+		// Without TLS the mode says nothing, and the form and the API store different ones for it.
+		(a.Scheme == "http" || a.TlsVerifyMode == b.TlsVerifyMode && a.PinnedCertSha256 == b.PinnedCertSha256) &&
 		a.OutboundTag == b.OutboundTag
 }
 

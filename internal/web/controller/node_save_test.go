@@ -145,6 +145,10 @@ func TestUpdateNodeProbesOnlyAChangedConnection(t *testing.T) {
 	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "renamed", "address": host, "port": port, "apiToken": ""}); !ok || probes.Load() != 0 {
 		t.Fatalf("rename: ok=%t %q after %d probes, want none", ok, msg, probes.Load())
 	}
+	// The form sends another mode for a node without TLS than the one stored for it.
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "renamed", "address": host, "port": port, "apiToken": "", "tlsVerifyMode": "skip"}); !ok || probes.Load() != 0 {
+		t.Fatalf("rename in the form: ok=%t %q after %d probes, want none", ok, msg, probes.Load())
+	}
 	if ok, _ := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": "127.0.0.1", "port": 1, "apiToken": ""}); ok {
 		t.Fatal("an address that does not answer was accepted")
 	}
@@ -154,6 +158,29 @@ func TestUpdateNodeProbesOnlyAChangedConnection(t *testing.T) {
 	}
 	if node := storedNodes(t)[0]; node.Name != "moved" || node.Guid != "guid-5" || node.Status != "online" || !node.ConfigDirty {
 		t.Fatalf("after the move: %s guid=%s status=%s pending=%t, want the new server identified and owed the config", node.Name, node.Guid, node.Status, node.ConfigDirty)
+	}
+}
+
+func TestNodeNameIsTakenOnce(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	add := func(name string, port int) (bool, string) {
+		return postNode(t, engine, "/add", map[string]any{"name": name, "address": "127.0.0.1", "port": port, "enable": false})
+	}
+	for i, name := range []string{"tokyo", "osaka"} {
+		if ok, msg := add(name, i+1); !ok {
+			t.Fatalf("add %s: %s", name, msg)
+		}
+	}
+	const refusal = `another node is already named "tokyo"`
+	if ok, msg := add("tokyo", 3); ok || !strings.Contains(msg, refusal) {
+		t.Errorf("a second tokyo: accepted=%t %q, want %q", ok, msg, refusal)
+	}
+	rename := map[string]any{"name": "tokyo", "address": "127.0.0.1", "port": 2, "enable": false, "apiToken": ""}
+	if ok, msg := postNode(t, engine, "/update/2", rename); ok || !strings.Contains(msg, refusal) {
+		t.Errorf("osaka renamed to tokyo: accepted=%t %q, want %q", ok, msg, refusal)
+	}
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "tokyo", "address": "127.0.0.1", "port": 9, "enable": false, "apiToken": ""}); !ok {
+		t.Errorf("tokyo moved under its own name: %s", msg)
 	}
 }
 

@@ -373,6 +373,9 @@ func (s *NodeService) Create(n *model.Node) error {
 			n.ApiToken = ""
 			defer func() { n.ApiToken = plaintext }()
 		}
+		if err := refuseTakenNodeName(tx, n.Id, n.Name); err != nil {
+			return err
+		}
 		if err := tx.Create(n).Error; err != nil {
 			return err
 		}
@@ -396,6 +399,14 @@ func (s *NodeService) Create(n *model.Node) error {
 		// create response echoes the same usable value GetById would return.
 		return tx.Model(model.Node{}).Where("id = ?", n.Id).Update("api_token", enc).Error
 	})
+}
+
+func refuseTakenNodeName(tx *gorm.DB, id int, name string) error {
+	var taken int64
+	if err := tx.Model(&model.Node{}).Where("name = ? AND id <> ?", name, id).Count(&taken).Error; err != nil || taken == 0 {
+		return err
+	}
+	return common.NewErrorf("another node is already named %q", name)
 }
 
 func (s *NodeService) CreateFromRequest(req *NodeMutationRequest) (*NodeView, error) {
@@ -537,6 +548,9 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, update
 		}
 		current := &model.Node{}
 		if err := tx.Where("id = ?", id).First(current).Error; err != nil {
+			return err
+		}
+		if err := refuseTakenNodeName(tx, id, in.Name); err != nil {
 			return err
 		}
 		next := *in
