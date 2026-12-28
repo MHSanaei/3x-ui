@@ -79,10 +79,11 @@ func (t *Tgbot) homeSummary() string {
 		logger.Warning("Unable to load inbounds for the menu:", err)
 	}
 	clients := 0
-	traffic := int64(0)
+	var up, down int64
 	for _, ib := range inbounds {
 		clients += len(ib.ClientStats)
-		traffic += ib.Up + ib.Down
+		up += ib.Up
+		down += ib.Down
 	}
 	online := len(t.inboundService.GetOnlineClients())
 	body := ""
@@ -91,8 +92,8 @@ func (t *Tgbot) homeSummary() string {
 	body += t.I18nBot("tgbot.messages.inboundsCount", "Count=="+strconv.Itoa(len(inbounds)))
 	body += t.I18nBot("tgbot.messages.clientsCount", "Count=="+strconv.Itoa(clients))
 	body += t.I18nBot("tgbot.messages.onlinesCount", "Count=="+strconv.Itoa(online))
-	body += t.I18nBot("tgbot.messages.traffic", "Total=="+common.FormatTraffic(traffic),
-		"Upload=="+common.FormatTraffic(traffic), "Download=="+common.FormatTraffic(0))
+	body += t.I18nBot("tgbot.messages.traffic", "Total=="+common.FormatTraffic(up+down),
+		"Upload=="+common.FormatTraffic(up), "Download=="+common.FormatTraffic(down))
 	return body
 }
 
@@ -110,11 +111,15 @@ func (t *Tgbot) screenServer(chatID int64, delivery ...screenDelivery) {
 // (the inline browser takes over the per-client pick next).
 func (t *Tgbot) screenOnlines(chatID int64) {
 	onlines := t.inboundService.GetOnlineClients()
+	remarks, err := t.inboundService.InboundRemarksByEmail(onlines)
+	if err != nil {
+		logger.Warning("Unable to load the inbounds of the online clients:", err)
+	}
 	body := t.I18nBot("tgbot.messages.onlinesCount", "Count=="+strconv.Itoa(len(onlines)))
 	for _, online := range onlines {
 		label := online
-		if _, inbound, err := t.inboundService.GetClientInboundByEmail(online); err == nil && inbound != nil && inbound.Remark != "" {
-			label = online + " · " + inbound.Remark
+		if remark := remarks[online]; remark != "" {
+			label += " · " + remark
 		}
 		body += "• " + html.EscapeString(label) + "\n"
 	}
