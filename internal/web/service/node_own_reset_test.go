@@ -241,6 +241,35 @@ func TestResetThatThePanelMissed(t *testing.T) {
 	}
 }
 
+// The resets made up for are queued one inbound after the other, while the first is already on its way.
+func TestMissedResetIsNotSentWithTheOneBeforeIt(t *testing.T) {
+	p := newCutOffPanel(t, true, 900)
+	db, hook := database.GetDB(), t.Name()
+	queued := false
+	if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if _, reads := tx.Statement.Model.(*[]model.NodePendingReset); !reads || queued {
+			return
+		}
+		queued = true
+		fresh := db.Session(&gorm.Session{NewDB: true})
+		if _, err := queueNodeResets(fresh, []string{"a"}, ResetMissed); err != nil {
+			t.Error(err)
+		}
+		if _, err := queueNodeInboundResets(fresh, p.ib.Id, ResetMissed); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(hook) })
+	if err := p.svc.DeliverNodeResets(t.Context(), p.node.Id, p.rt); err != nil {
+		t.Fatal(err)
+	}
+	if !queued || len(p.rt.told) != 0 {
+		t.Fatalf("queued in between: %v; the node was told %q, want nothing", queued, p.rt.told)
+	}
+}
+
 // Going back to 3.13.0 and forward again leaves the epochs of the first run behind, which that build neither
 // reads nor writes: a reset it saw was taken for a new one, and what it had counted was added once more.
 func TestUsageAfterAnOlderBuildRanInBetween(t *testing.T) {

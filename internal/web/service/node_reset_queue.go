@@ -36,17 +36,10 @@ const (
 	ResetMissed
 )
 
-func (r ResetReason) queuedAt(now time.Time) int64 {
-	if r == ResetMissed {
-		now = now.Add(-ScheduledResetWindow)
-	}
-	return now.UnixNano()
-}
-
 // queueNodeResets records a reset for every node that counts one of emails (every client when nil), and
 // returns the nodes involved. It runs before the reset drops the node baselines.
 func queueNodeResets(tx *gorm.DB, emails []string, reason ResetReason) ([]int, error) {
-	return queueNodeResetsOn(tx, emails, 0, model.NodePendingReset{QueuedAt: reason.queuedAt(time.Now()), OnSchedule: reason != ResetByHand})
+	return queueNodeResetsOn(tx, emails, 0, model.NodePendingReset{QueuedAt: time.Now().UnixNano(), OnSchedule: reason != ResetByHand, Missed: reason == ResetMissed})
 }
 
 // closeNodePeriods has the nodes hosting a renewed client drop the counters of the period that just ended,
@@ -123,10 +116,11 @@ func queueNodeResetsOn(tx *gorm.DB, emails []string, except int, kind model.Node
 	}
 	nodes := make(map[int]struct{})
 	for i := range rows {
-		rows[i].QueuedAt, rows[i].AfterRenewal, rows[i].OnSchedule = kind.QueuedAt, kind.AfterRenewal, kind.OnSchedule
+		rows[i].QueuedAt, rows[i].AfterRenewal = kind.QueuedAt, kind.AfterRenewal
+		rows[i].OnSchedule, rows[i].Missed = kind.OnSchedule, kind.Missed
 		nodes[rows[i].NodeId] = struct{}{}
 	}
-	updates := clause.AssignmentColumns([]string{"queued_at", "after_renewal", "on_schedule"})
+	updates := clause.AssignmentColumns([]string{"queued_at", "after_renewal", "on_schedule", "missed"})
 	// An earlier reset of the same outage has dropped the baseline: what it kept is still the last count.
 	for _, column := range []string{"node_up", "node_down", "node_reset_count", "node_counter_epoch", "node_seen"} {
 		kept := fmt.Sprintf("CASE WHEN excluded.node_seen THEN excluded.%[1]s ELSE node_pending_resets.%[1]s END", column)
@@ -218,7 +212,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingReset
 	fresh := time.Now().Add(-ScheduledResetWindow).UnixNano()
-	if err := db.Where("node_id = ? AND after_renewal = ? AND (on_schedule = ? OR node_seen = ? OR queued_at > ?)", nodeID, false, false, false, fresh).Order("queued_at, id").Find(&rows).Error; err != nil {
+	if err := db.Where("node_id = ? AND after_renewal = ? AND (on_schedule = ? OR node_seen = ? OR (missed = ? AND queued_at > ?))", nodeID, false, false, false, false, fresh).Order("queued_at, id").Find(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) > 0 {
@@ -228,7 +222,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		}
 	}
 	var inboundRows []model.NodePendingInboundReset
-	if err := db.Where("node_id = ? AND (on_schedule = ? OR queued_at > ?)", nodeID, false, fresh).Order("queued_at, inbound_id").Find(&inboundRows).Error; err != nil {
+	if err := db.Where("node_id = ? AND (on_schedule = ? OR (missed = ? AND queued_at > ?))", nodeID, false, false, fresh).Order("queued_at, inbound_id").Find(&inboundRows).Error; err != nil {
 		return err
 	}
 	if len(rows) == 0 && len(inboundRows) == 0 {

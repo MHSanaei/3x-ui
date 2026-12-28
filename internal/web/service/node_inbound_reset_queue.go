@@ -25,11 +25,11 @@ func queueNodeInboundResets(tx *gorm.DB, id int, reason ResetReason) ([]int, err
 	if err := query.Scan(&rows).Error; err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	now := reason.queuedAt(time.Now())
+	now := time.Now().UnixNano()
 	seen := make(map[int]struct{})
 	var nodeIDs []int
 	for i := range rows {
-		rows[i].QueuedAt, rows[i].OnSchedule = now, reason != ResetByHand
+		rows[i].QueuedAt, rows[i].OnSchedule, rows[i].Missed = now, reason != ResetByHand, reason == ResetMissed
 		if _, dup := seen[rows[i].NodeId]; !dup {
 			seen[rows[i].NodeId] = struct{}{}
 			nodeIDs = append(nodeIDs, rows[i].NodeId)
@@ -38,7 +38,7 @@ func queueNodeInboundResets(tx *gorm.DB, id int, reason ResetReason) ([]int, err
 	// A row that waits already keeps the node's counters: the panel's are its own since that reset.
 	return nodeIDs, tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "inbound_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"node_id", "queued_at", "on_schedule"}),
+		DoUpdates: clause.AssignmentColumns([]string{"node_id", "queued_at", "on_schedule", "missed"}),
 	}).CreateInBatches(rows, 200).Error
 }
 

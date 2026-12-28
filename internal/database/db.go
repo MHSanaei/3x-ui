@@ -182,7 +182,8 @@ func migrateNodeCounterColumns(tx *gorm.DB) error {
 		fields []string
 	}{
 		{&model.NodeClientTraffic{}, []string{"ResetCount", "CounterEpoch"}},
-		{&model.NodePendingReset{}, []string{"AfterRenewal", "OnSchedule", "NodeSeen", "NodeUp", "NodeDown", "NodeResetCount", "NodeCounterEpoch"}},
+		{&model.NodePendingReset{}, []string{"AfterRenewal", "OnSchedule", "Missed", "NodeSeen", "NodeUp", "NodeDown", "NodeResetCount", "NodeCounterEpoch"}},
+		{&model.NodePendingInboundReset{}, []string{"Missed"}},
 		{&xray.ClientTraffic{}, []string{"CounterEpoch"}},
 		{&model.Inbound{}, []string{"CounterEpoch", "NodeCounterUp", "NodeCounterDown", "NodeCounterEpoch"}},
 	} {
