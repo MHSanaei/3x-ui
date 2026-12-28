@@ -262,6 +262,7 @@ func InboundConfigPushFromProto(pb *nodepb.InboundConfigPushRequest, dst *model.
 	dst.DisableFlow = pb.DisableFlow
 	dst.RosterScoped = pb.RosterScoped
 	dst.RemovedClients = pb.RemovedClients
+	dst.RemovedStamps, dst.RemovedAgo = pb.RemovedStamps, pb.RemovedAgo
 	dst.NamesChanges = pb.NamesChanges
 	dst.ChangedFields = pb.ChangedFields
 	dst.ChangedClients = pb.ChangedClients

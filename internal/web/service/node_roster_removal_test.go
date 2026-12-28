@@ -197,7 +197,7 @@ func TestRemovalRecordedDuringAPushSurvivesItsAcknowledgement(t *testing.T) {
 	f, ib := setupRosterMaster(t)
 	detachGone(t, ib)
 	f.onUpdate = func() {
-		if err := database.RecordRosterRemovalsTx(database.GetDB(), ib.Id, []string{"gone@x", "late@x"}); err != nil {
+		if err := database.RecordRosterRemovalsTx(database.GetDB(), ib.Id, []database.RemovedClient{{Email: "gone@x"}, {Email: "late@x"}}); err != nil {
 			t.Errorf("record during push: %v", err)
 		}
 	}
@@ -289,7 +289,7 @@ func TestCleanAdoptionConfirmsOnlyRemovalsTheNodeShows(t *testing.T) {
 			_, ib := setupRosterMaster(t)
 			keep, gone := rosterRecord(t, "keep@x"), rosterRecord(t, "gone@x")
 			detachGone(t, ib)
-			if err := database.RecordRosterRemovalsTx(database.GetDB(), ib.Id, []string{"delivered@x"}); err != nil {
+			if err := database.RecordRosterRemovalsTx(database.GetDB(), ib.Id, []database.RemovedClient{{Email: "delivered@x"}}); err != nil {
 				t.Fatalf("record: %v", err)
 			}
 			tombstoneClientEmail("gone@x")

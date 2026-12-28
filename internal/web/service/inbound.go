@@ -2630,7 +2630,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	var pushSum [32]byte
 	if s.FromNodeSync {
 		raw, _ := json.Marshal([]any{
-			strings.TrimSpace(s.MasterGuid), inbound, inbound.RosterScoped, inbound.RemovedClients,
+			strings.TrimSpace(s.MasterGuid), inbound, inbound.RosterScoped, inbound.RemovedClients, inbound.RemovedStamps,
 			inbound.NamesChanges, inbound.ChangedFields, inbound.ChangedClients,
 		})
 		pushSum = sha256.Sum256(raw)

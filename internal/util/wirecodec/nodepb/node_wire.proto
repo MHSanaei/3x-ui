@@ -229,6 +229,9 @@ message InboundConfigPushRequest {
   repeated string changed_fields = 23;
   repeated string changed_clients = 24;
   string traffic_reset_zone = 25;
+  // One per removed_clients: the created_at its panel knew, and the milliseconds since the removal.
+  repeated int64 removed_stamps = 26;
+  repeated int64 removed_ago = 27;
 }
 
 message SubSortIndexRequest {

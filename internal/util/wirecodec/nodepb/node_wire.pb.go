@@ -1983,8 +1983,11 @@ type InboundConfigPushRequest struct {
 	ChangedFields    []string `protobuf:"bytes,23,rep,name=changed_fields,json=changedFields,proto3" json:"changed_fields,omitempty"`
 	ChangedClients   []string `protobuf:"bytes,24,rep,name=changed_clients,json=changedClients,proto3" json:"changed_clients,omitempty"`
 	TrafficResetZone string   `protobuf:"bytes,25,opt,name=traffic_reset_zone,json=trafficResetZone,proto3" json:"traffic_reset_zone,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// One per removed_clients: the created_at its panel knew, and the milliseconds since the removal.
+	RemovedStamps []int64 `protobuf:"varint,26,rep,packed,name=removed_stamps,json=removedStamps,proto3" json:"removed_stamps,omitempty"`
+	RemovedAgo    []int64 `protobuf:"varint,27,rep,packed,name=removed_ago,json=removedAgo,proto3" json:"removed_ago,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InboundConfigPushRequest) Reset() {
@@ -2190,6 +2193,20 @@ func (x *InboundConfigPushRequest) GetTrafficResetZone() string {
 		return x.TrafficResetZone
 	}
 	return ""
+}
+
+func (x *InboundConfigPushRequest) GetRemovedStamps() []int64 {
+	if x != nil {
+		return x.RemovedStamps
+	}
+	return nil
+}
+
+func (x *InboundConfigPushRequest) GetRemovedAgo() []int64 {
+	if x != nil {
+		return x.RemovedAgo
+	}
+	return nil
 }
 
 type SubSortIndexRequest struct {
@@ -6572,7 +6589,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x0e_online_emailsB\x0e\n" +
 	"\f_online_treeB\x16\n" +
 	"\x14_active_inbound_treeB\x12\n" +
-	"\x10_last_online_map\"\xcb\a\n" +
+	"\x10_last_online_map\"\x93\b\n" +
 	"\x18InboundConfigPushRequest\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12$\n" +
@@ -6601,7 +6618,10 @@ const file_node_wire_proto_rawDesc = "" +
 	"\rnames_changes\x18\x16 \x01(\bR\fnamesChanges\x12%\n" +
 	"\x0echanged_fields\x18\x17 \x03(\tR\rchangedFields\x12'\n" +
 	"\x0fchanged_clients\x18\x18 \x03(\tR\x0echangedClients\x12,\n" +
-	"\x12traffic_reset_zone\x18\x19 \x01(\tR\x10trafficResetZoneB\x10\n" +
+	"\x12traffic_reset_zone\x18\x19 \x01(\tR\x10trafficResetZone\x12%\n" +
+	"\x0eremoved_stamps\x18\x1a \x03(\x03R\rremovedStamps\x12\x1f\n" +
+	"\vremoved_ago\x18\x1b \x03(\x03R\n" +
+	"removedAgoB\x10\n" +
 	"\x0e_traffic_resetB\x14\n" +
 	"\x12_traffic_reset_dayB\x1a\n" +
 	"\x18_preserve_client_traffic\";\n" +

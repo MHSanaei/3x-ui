@@ -953,6 +953,22 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 	return r.updateInboundAt(ctx, id, oldIb.Tag, newIb)
 }
 
+func millisSince(times []int64, now time.Time) []int64 {
+	ago := make([]int64, len(times))
+	for i, at := range times {
+		ago[i] = max(now.UnixMilli()-at, 0)
+	}
+	return ago
+}
+
+func decimals(values []int64) []string {
+	out := make([]string, len(values))
+	for i, value := range values {
+		out[i] = strconv.FormatInt(value, 10)
+	}
+	return out
+}
+
 // updateInboundAt pushes newIb over the node's inbound id, which the panel had pushed as oldTag.
 func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, newIb *model.Inbound) error {
 	if err := r.checkInboundCapabilities(ctx, newIb); err != nil {
@@ -962,6 +978,7 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 	if r.nodeSupportsProtobuf() {
 		req := InboundConfigPushToProto(newIb, r.node.Id)
 		req.RosterScoped, req.RemovedClients = newIb.RosterScoped, newIb.RemovedClients
+		req.RemovedStamps, req.RemovedAgo = newIb.RemovedStamps, millisSince(newIb.RemovedAt, time.Now())
 		req.ChangedFields, req.ChangedClients, req.NamesChanges = InboundChanges(newIb, r.node.Id)
 		payload = req
 	} else {
@@ -970,6 +987,8 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 		if newIb.RosterScoped {
 			form.Set("rosterScoped", "true")
 			form["removedClients"] = newIb.RemovedClients
+			form["removedStamps"] = decimals(newIb.RemovedStamps)
+			form["removedAgo"] = decimals(millisSince(newIb.RemovedAt, time.Now()))
 		}
 		if fields, clients, named := InboundChanges(newIb, r.node.Id); named {
 			form.Set("namesChanges", "true")

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -106,6 +107,30 @@ func samePushedParts(a, b model.Inbound) (bool, error) {
 	return err == nil && maps.Equal(before.Fields, now.Fields), err
 }
 
+// removalSlack makes up for the time a push is under way and for clocks that are a little apart.
+const removalSlack = time.Minute
+
+// clientsMadeSinceRemoval names the stored clients that a push calls removed but does not mean: they were made
+// under the email of a removed client after that one was removed.
+func clientsMadeSinceRemoval(inbound *model.Inbound, stored []model.Client, now time.Time) map[string]struct{} {
+	if len(inbound.RemovedStamps) != len(inbound.RemovedClients) || len(inbound.RemovedAgo) != len(inbound.RemovedClients) {
+		return nil
+	}
+	madeAt := make(map[string]int64, len(stored))
+	for _, c := range stored {
+		madeAt[strings.TrimSpace(c.Email)] = c.CreatedAt
+	}
+	since := make(map[string]struct{})
+	for i, email := range inbound.RemovedClients {
+		removedAt := now.UnixMilli() - inbound.RemovedAgo[i]
+		known, made := inbound.RemovedStamps[i], madeAt[email]
+		if known != 0 && made != known && made > removedAt-removalSlack.Milliseconds() {
+			since[email] = struct{}{}
+		}
+	}
+	return since
+}
+
 // keepUnremovedClients adds back to a master's scoped push the stored clients it neither changed nor
 // removed, and names them as retained. A push that does not name its changes claims every client it lists.
 func (s *InboundService) keepUnremovedClients(tx *gorm.DB, inbound, stored *model.Inbound, fields map[string]any,
@@ -134,8 +159,11 @@ func (s *InboundService) keepUnremovedClients(tx *gorm.DB, inbound, stored *mode
 		listed[strings.TrimSpace(c.Email)] = struct{}{}
 		credentials[rosterCredential(inbound.Protocol, c)] = struct{}{}
 	}
+	madeSince := clientsMadeSinceRemoval(inbound, storedClients, time.Now())
 	for _, email := range inbound.RemovedClients {
-		listed[email] = struct{}{}
+		if _, another := madeSince[email]; !another {
+			listed[email] = struct{}{}
+		}
 	}
 	delete(credentials, "")
 	retained := make(map[string]struct{})
