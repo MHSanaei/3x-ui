@@ -283,18 +283,32 @@ func (s *NodeService) GetViewById(id int) (*NodeView, error) {
 	return toNodeView(n), nil
 }
 
-// NodeExists reports whether a node with the given id exists on this panel.
-// Used to drop stale, cross-panel node references on inbound import. A Count
-// query distinguishes "no such node" (count 0, no error) from a real DB error.
-func (s *NodeService) NodeExists(id int) (bool, error) {
-	if id <= 0 {
-		return false, nil
+// NodeForImport is the node an exported inbound is made on again, nil for this panel. Node ids differ between
+// panels, so the server it ran on decides; only an export that does not name it goes by the id.
+func (s *NodeService) NodeForImport(exported *model.Inbound) (*int, error) {
+	if exported.NodeID == nil || *exported.NodeID <= 0 {
+		return nil, nil
 	}
-	var count int64
-	if err := database.GetDB().Model(model.Node{}).Where("id = ?", id).Count(&count).Error; err != nil {
-		return false, err
+	id, server := *exported.NodeID, exported.OriginNodeGuid
+	var nodes []model.Node
+	if err := database.GetDB().Select("id", "guid").Where("id = ? OR guid = ?", id, server).Find(&nodes).Error; err != nil {
+		return nil, err
 	}
-	return count > 0, nil
+	named := server != "" && server != model.SyntheticNodeGuid(id)
+	var there []int
+	for _, n := range nodes {
+		if n.Id == id && (!named || n.Guid == server) {
+			return &id, nil
+		}
+		if named && n.Guid == server {
+			there = append(there, n.Id)
+		}
+	}
+	// Of several clones none can be told to be the one.
+	if len(there) != 1 {
+		return nil, nil
+	}
+	return &there[0], nil
 }
 
 func normalizeBasePath(p string) string {

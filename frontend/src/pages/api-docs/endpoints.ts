@@ -796,6 +796,8 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/import',
         summary:
           'Bulk-import an inbound from a JSON blob (e.g. one exported via the UI). The body uses form encoding with a single "data" field. VLESS fallback validation is identical to /add.',
+        description:
+          'An inbound of a node is made on the node here that has the same server (originNodeGuid), whatever its id is on the exporting panel, or on this panel when there is none.',
         params: [
           {
             name: 'data',
