@@ -28,15 +28,22 @@ type inboundReconcileRetry struct {
 }
 
 func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, existsOnNode bool, now func() time.Time) (bool, error) {
-	return r.reconcileInboundFrom(ctx, ib, existsOnNode, nil, now)
+	return r.reconcileInboundFrom(ctx, ib, ib, existsOnNode, nil, now)
 }
 
 // RenameInbound pushes ib over the node's inbound that still carries an older tag of it.
 func (r *Remote) RenameInbound(ctx context.Context, ib *model.Inbound, held RemoteInboundOption) (bool, error) {
-	return r.reconcileInboundFrom(ctx, ib, true, &held, time.Now)
+	return r.reconcileInboundFrom(ctx, ib, ib, true, &held, time.Now)
 }
 
-func (r *Remote) reconcileInboundFrom(ctx context.Context, ib *model.Inbound, existsOnNode bool, renamed *RemoteInboundOption, now func() time.Time) (bool, error) {
+// PlaceInbound pushes placed, ib with another tag or listener than its own, over the node's copy of ib. It
+// is one step on ib's way to its own place, so a refusal delays ib's next push like one of ib itself.
+func (r *Remote) PlaceInbound(ctx context.Context, ib, placed *model.Inbound, held RemoteInboundOption) error {
+	_, err := r.reconcileInboundFrom(ctx, ib, placed, true, &held, time.Now)
+	return err
+}
+
+func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbound, existsOnNode bool, renamed *RemoteInboundOption, now func() time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -45,13 +52,18 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib *model.Inbound, ex
 	r.mu.Lock()
 	r.resetInboundRetriesForGeneration(generation)
 	identity := r.snapshotEpochs.identity
-	previous, pushed := r.pushedFP[ib.Tag]
+	previous, pushed := r.pushedFP[sent.Tag]
 	retry := r.inboundRetries[ib.Tag]
 	r.mu.Unlock()
 	if retry.fingerprint != fp || retry.inboundID != ib.Id {
 		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
 	}
-	if renamed == nil && existsOnNode && pushed && previous.fingerprint == fp && previous.inboundID == ib.Id {
+	sentFp := fp
+	if sent != ib {
+		sentFp = wireFingerprint(wireInbound(sent, r.node.Id))
+	}
+	keepsTag := renamed == nil || stripNodeInboundTagPrefix(r.node.Id, renamed.Tag) == stripNodeInboundTagPrefix(r.node.Id, sent.Tag)
+	if keepsTag && existsOnNode && pushed && previous.fingerprint == sentFp && previous.inboundID == ib.Id {
 		return false, nil
 	}
 	if now().Before(retry.next) {
@@ -63,9 +75,9 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib *model.Inbound, ex
 	switch {
 	case renamed != nil:
 		r.cacheSet(renamed.Tag, renamed.Id)
-		err = r.UpdateInbound(requestCtx, &model.Inbound{Tag: renamed.Tag}, ib)
+		err = r.UpdateInbound(requestCtx, &model.Inbound{Tag: renamed.Tag}, sent)
 	case existsOnNode:
-		err = r.UpdateInbound(requestCtx, ib, ib)
+		err = r.UpdateInbound(requestCtx, sent, sent)
 	default:
 		r.forgetInbound(ib.Tag, false)
 		err = r.AddInbound(requestCtx, ib)

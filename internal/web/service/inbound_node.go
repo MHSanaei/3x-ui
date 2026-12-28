@@ -217,13 +217,49 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 	resumeID := 0
 	pushDB := db.WithContext(pushCtx)
 	delivered := make(map[int]struct{}, len(inbounds))
-	for _, ib := range orderNodeInbounds(slices.Concat(inbounds[start:], inbounds[:start]), matches) {
+	outcome := make(map[int]error, len(inbounds))
+	fail := func(ib *model.Inbound, doing string, err error) {
+		outcome[ib.Id] = err
+		errs = append(errs, fmt.Errorf("%s inbound %d: %w", doing, ib.Id, err))
+	}
+	expired := func(ib *model.Inbound) bool {
+		if pushCtx.Err() != nil && resumeID == 0 {
+			resumeID = ib.Id
+			errs = append(errs, runtime.ErrInboundReconcileCoolingDown)
+		}
+		return pushCtx.Err() != nil
+	}
+	for _, step := range planNodeInbounds(slices.Concat(inbounds[start:], inbounds[:start]), matches) {
+		ib := step.ib
 		if fences.protectsInbound(ib) {
 			continue
 		}
+		if expired(ib) {
+			continue
+		}
+		if step.ring != nil {
+			if err := recheck(); err != nil {
+				saveCursor(ib.Id)
+				return errors.Join(append(errs, err)...)
+			}
+			err := s.setAside(pushCtx, rt, view, step, matches, func(m nodeInboundMatch) error {
+				return m.refusal(owed, outcome, step.ring)
+			}, dbGen)
+			if outcome[ib.Id] = err; err != nil {
+				// None of them can move now, so their own steps have nothing to add.
+				for _, member := range step.ring {
+					outcome[member.Id] = err
+				}
+				errs = append(errs, fmt.Errorf("inbounds trading places on the node: %w", err))
+			}
+			continue
+		}
+		if outcome[ib.Id] != nil {
+			continue
+		}
 		match := matches[ib.Id]
-		if err := match.refusal(owed, delivered); err != nil {
-			errs = append(errs, fmt.Errorf("reconcile inbound %d: %w", ib.Id, err))
+		if err := match.refusal(owed, outcome, nil); err != nil {
+			fail(ib, "reconcile", err)
 			continue
 		}
 		var runtimeIb *model.Inbound
@@ -233,15 +269,11 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		}
 		// SQL observes pushCtx. JSON work on a single payload runs synchronously,
 		// so check the budget again before recording an alias or sending it.
-		if pushCtx.Err() != nil {
-			if resumeID == 0 {
-				resumeID = ib.Id
-				errs = append(errs, runtime.ErrInboundReconcileCoolingDown)
-			}
+		if expired(ib) {
 			continue
 		}
 		if prepErr != nil {
-			errs = append(errs, fmt.Errorf("prepare inbound %d: %w", ib.Id, prepErr))
+			fail(ib, "prepare", prepErr)
 			continue
 		}
 		if err := recheck(); err != nil {
@@ -261,21 +293,21 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			pushed, err = rt.ReconcileInbound(pushCtx, runtimeIb, true)
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("reconcile inbound %d: %w", ib.Id, err))
+			fail(ib, "reconcile", err)
 			continue
 		}
 		// Recorded before anything newer is honoured: the node has this config whatever was edited since,
 		// and an unrecorded copy would look like an inbound of the node's own.
 		if err := s.recordNodeDelivery(ctx, rt, view.links, runtimeIb, match.at, pushed, dbGen); err != nil {
 			rt.ForgetPushedInbound(runtimeIb.Tag)
-			errs = append(errs, fmt.Errorf("persist delivered baseline for inbound %d: %w", ib.Id, err))
+			fail(ib, "persist delivered baseline for", err)
 			if stale := recheck(); stale != nil {
 				saveCursor(ib.Id)
 				return errors.Join(append(errs, stale)...)
 			}
 			continue
 		}
-		delivered[ib.Id] = struct{}{}
+		delivered[ib.Id], outcome[ib.Id] = struct{}{}, nil
 		if pushed {
 			if stale := recheck(); stale != nil {
 				saveCursor(ib.Id)

@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
@@ -99,11 +98,10 @@ func (v *nodeInboundView) shares(ctx context.Context, ib *model.Inbound, held *r
 // nodeInboundMatch is where one inbound of the panel sits on the node.
 type nodeInboundMatch struct {
 	at *runtime.RemoteInboundOption
-	// blocked is another inbound of the node, on the tag or the listener this one needs.
+	// blocked is an inbound of the node's own, on the tag or the listener this one needs.
 	blocked *runtime.RemoteInboundOption
-	// after counts the inbounds that must leave a tag before this one can take it, behind the first of them.
-	after  int
-	behind *model.Inbound
+	// behind are the panel's inbounds whose copies must leave that tag or listener first.
+	behind []*model.Inbound
 	err    error
 }
 
@@ -168,7 +166,7 @@ func (v *nodeInboundView) match(ctx context.Context, desired []*model.Inbound) m
 			matches[ib.Id] = nodeInboundMatch{blocked: alike[0]}
 		}
 	}
-	v.freeTags(inbounds, matches, claimed)
+	v.findObstacles(ctx, inbounds, matches, claimed)
 	return matches
 }
 
@@ -176,60 +174,6 @@ func (v *nodeInboundView) match(ctx context.Context, desired []*model.Inbound) m
 var movingInbound = &model.Inbound{}
 
 var errAmbiguousNodeInbound = errors.New("ambiguous compatible remote inbounds")
-
-// freeTags settles who has a tag an inbound still has to take on the node.
-func (v *nodeInboundView) freeTags(inbounds []*model.Inbound, matches map[int]nodeInboundMatch, claimed map[int]*model.Inbound) {
-	wants := make(map[int]*runtime.RemoteInboundOption, len(inbounds))
-	for _, ib := range inbounds {
-		m := matches[ib.Id]
-		alias := m.at != nil && !v.links.renaming(ib) && ib.KnownToNode()
-		if m.err != nil || m.blocked != nil || alias || m.at != nil && v.links.sameTag(m.at.Tag, ib.Tag) {
-			continue
-		}
-		wants[ib.Id] = v.find(ib.Tag)
-	}
-	for _, ib := range inbounds {
-		held := wants[ib.Id]
-		if held == nil {
-			continue
-		}
-		// Follow who leaves the tag: a chain ends free and is walked in order, a ring is
-		// rewritten tag by tag because no member can move first.
-		m, steps, tag := matches[ib.Id], 1, held
-		owner := claimed[held.Id]
-		leaves := func(owner *model.Inbound, tag *runtime.RemoteInboundOption) bool {
-			return owner != nil && v.links.renaming(owner) && !v.links.sameTag(tag.Tag, owner.Tag)
-		}
-		for leaves(owner, tag) && owner != ib && wants[owner.Id] != nil && steps <= len(inbounds) {
-			tag = wants[owner.Id]
-			owner = claimed[tag.Id]
-			steps++
-		}
-		switch {
-		case owner == ib:
-			m.at = held
-		case claimed[held.Id] == movingInbound:
-			m.err = inboundmove.ErrReserved
-		case leaves(owner, tag):
-			m.after, m.behind = steps, claimed[held.Id]
-		case claimed[held.Id] != nil:
-			m.behind = claimed[held.Id]
-		default:
-			m.blocked = held
-		}
-		matches[ib.Id] = m
-	}
-}
-
-// orderNodeInbounds puts an inbound behind the ones that must free its tag first.
-func orderNodeInbounds(inbounds []*model.Inbound, matches map[int]nodeInboundMatch) []*model.Inbound {
-	if !slices.ContainsFunc(inbounds, func(ib *model.Inbound) bool { return matches[ib.Id].after > 0 }) {
-		return inbounds
-	}
-	ordered := slices.Clone(inbounds)
-	slices.SortStableFunc(ordered, func(a, b *model.Inbound) int { return matches[a.Id].after - matches[b.Id].after })
-	return ordered
-}
 
 // errNodeInboundNotOurs keeps an inbound pending instead of writing over one the node runs for itself.
 type errNodeInboundNotOurs struct{ tag string }
@@ -239,17 +183,12 @@ func (e *errNodeInboundNotOurs) Error() string {
 }
 
 // refusal is why an inbound cannot be pushed in this pass, nil when it can.
-func (m nodeInboundMatch) refusal(owed, delivered map[int]struct{}) error {
+func (m nodeInboundMatch) refusal(owed map[int]struct{}, outcome map[int]error, ring []*model.Inbound) error {
 	if m.err != nil {
 		return m.err
 	}
-	if m.behind != nil {
-		if _, done := delivered[m.behind.Id]; !done {
-			return fmt.Errorf("the node still uses its tag for inbound %d", m.behind.Id)
-		}
-	}
 	if m.blocked == nil {
-		return nil
+		return m.waits(outcome, ring)
 	}
 	if _, deleted := owed[m.blocked.Id]; deleted {
 		return fmt.Errorf("the node has not dropped %q yet", m.blocked.Tag)

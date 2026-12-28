@@ -154,6 +154,14 @@ func streamV6Only(streamSettings string) bool {
 	return stream.Sockopt.V6Only
 }
 
+// sharedTransports are the transports on which two inbounds would bind the same socket.
+func sharedTransports(a, b *model.Inbound) transportBits {
+	if a.Port != b.Port || !listenOverlaps(inboundBindAddr(a), inboundBindAddr(b)) {
+		return 0
+	}
+	return inboundTransports(a.Protocol, a.StreamSettings, a.Settings) & inboundTransports(b.Protocol, b.StreamSettings, b.Settings)
+}
+
 func listenOverlaps(a, b bindAddr) bool {
 	if a.listen == b.listen {
 		return true
@@ -413,11 +421,7 @@ func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*po
 		if !sameNode(c.NodeID, inbound.NodeID) {
 			continue
 		}
-		if !listenOverlaps(inboundBindAddr(c), inboundBindAddr(inbound)) {
-			continue
-		}
-		existingBits := inboundTransports(c.Protocol, c.StreamSettings, c.Settings)
-		shared := existingBits & newBits
+		shared := sharedTransports(c, inbound)
 		if shared == 0 {
 			continue
 		}

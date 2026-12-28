@@ -58,7 +58,8 @@ func (l nodeInboundLinks) sameTag(a, b string) bool {
 func (l nodeInboundLinks) vouches(ib *model.Inbound, remote nodeInboundRef) bool {
 	link, ok := l.byInbound[ib.Id]
 	return ok && link.RemoteId > 0 && link.RemoteId == remote.id &&
-		(l.sameTag(remote.tag, link.Tag) || l.sameTag(remote.tag, ib.Tag) || remote.nodeMoveListener == listenerOf(ib))
+		(l.sameTag(remote.tag, link.Tag) || l.sameTag(remote.tag, ib.Tag) || remote.tag == asideTag(remote.id) ||
+			remote.nodeMoveListener == listenerOf(ib))
 }
 
 // index finds the panel's inbounds by the tag the node has for them. An exact tag wins over the same

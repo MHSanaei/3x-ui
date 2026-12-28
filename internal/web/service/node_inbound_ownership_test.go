@@ -180,6 +180,18 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 	a := identityInbound("in-443-tcp", 443, "a", oursUUID, 700)
 	b := identityInbound("in-444-tcp", 444, "b", "22222222-2222-4222-8222-222222222222", 5)
 	own := identityInbound("in-444-tcp", 444, "private", privateUUID, 5)
+	c := identityInbound("in-445-tcp", 445, "c", heldUUID, 9)
+	alpha, beta := identityInbound("alpha", 443, "a", oursUUID, 700), identityInbound("beta", 444, "b", heldUUID, 5)
+	swapPorts := func(n *syncedNode) {
+		n.setStatus("offline")
+		for _, move := range []struct {
+			remark string
+			port   int
+		}{{"b", 555}, {"a", 444}, {"b", 443}} {
+			n.edit(move.remark, func(ib *model.Inbound) { ib.Port = move.port })
+		}
+		n.setStatus("online")
+	}
 	selected := []string{"in-443-tcp"}
 	const untouched = "1:in-443-tcp:443:a:700 2:in-444-tcp:444:private:5"
 	for _, tc := range []struct {
@@ -219,7 +231,7 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 					n.t.Fatal(err)
 				}
 			},
-			wantNode: "1:in-8443-tcp:8443:a:700", wantPanel: "8443:a:700",
+			wantNode: "1:in-8443-tcp:8443:a:700:off", wantPanel: "8443:a:700",
 		},
 		{
 			name: "deleted before the node took a port edit", rows: []model.Inbound{a, b},
@@ -350,6 +362,114 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.sequence = 25
 			},
 			wantNode: "1:in-443-tcp:443:a:700", wantPanel: "443:a:700",
+		},
+		{
+			name: "the node goes back to a backup from before two inbounds swapped tags", rows: []model.Inbound{alpha, beta},
+			steps: func(n *syncedNode) {
+				for _, name := range []struct{ remark, tag string }{{"b", "gamma"}, {"a", "beta"}, {"b", "alpha"}} {
+					n.edit(name.remark, func(ib *model.Inbound) { ib.Tag = name.tag })
+					n.sync()
+				}
+				n.sequence = 20
+				n.sync()
+				n.remote.restore(11, alpha, beta)
+				n.sequence = 11
+				n.sync()
+				n.sequence = 25
+			},
+			wantNode: "1:beta:443:a:700 2:alpha:444:b:5", wantPanel: "443:a:700 444:b:5",
+		},
+		{
+			name: "three inbounds take each other's ports", rows: []model.Inbound{a, b, c},
+			steps: func(n *syncedNode) {
+				n.setStatus("offline")
+				n.movePort("c", 555)
+				n.movePort("b", 445)
+				n.movePort("a", 444)
+				n.movePort("c", 443)
+				n.setStatus("online")
+			},
+			wantNode:  "1:in-444-tcp:444:a:700 2:in-445-tcp:445:b:5 3:in-443-tcp:443:c:9",
+			wantPanel: "444:a:700 445:b:5 443:c:9",
+		},
+		{
+			name: "the node refuses one of two inbounds that swap ports", rows: []model.Inbound{alpha, beta},
+			steps: func(n *syncedNode) {
+				n.remote.refuse = func(ib *model.Inbound) bool { return ib.Remark == "b" }
+				swapPorts(n)
+				n.edit("b", func(ib *model.Inbound) { ib.StreamSettings = `{"network":"grpc"}` })
+			},
+			wantNode: "1:alpha:443:a:700 2:beta:444:b:5", wantPanel: "444:a:700 443:b:5", wantDirty: true,
+		},
+		{
+			name: "the node fails half way through a swap of ports", rows: []model.Inbound{alpha, beta},
+			steps: func(n *syncedNode) {
+				aside := false
+				n.remote.refuse = func(ib *model.Inbound) bool {
+					failed := aside
+					aside = aside || !ib.Enable
+					return failed
+				}
+				swapPorts(n)
+				n.sync()
+				n.remote.refuse = nil
+			},
+			wantNode: "1:alpha:444:a:700 2:beta:443:b:5", wantPanel: "444:a:700 443:b:5",
+		},
+		{
+			name: "one of two inbounds that swap tags stays aside while the other one is used",
+			rows: []model.Inbound{alpha, beta, identityInbound("gamma", 445, "c", "22222222-2222-4222-8222-222222222222", 9)},
+			steps: func(n *syncedNode) {
+				aside := false
+				n.remote.refuse = func(ib *model.Inbound) bool {
+					aside = aside || !ib.Enable
+					return aside && ib.Enable && ib.Remark == "c"
+				}
+				n.setStatus("offline")
+				n.edit("c", func(ib *model.Inbound) { ib.Tag, ib.Port = "delta", 446 })
+				n.edit("b", func(ib *model.Inbound) { ib.Tag = "gamma" })
+				n.edit("c", func(ib *model.Inbound) { ib.Tag = "beta" })
+				// "a" asks for the port of "c" first, which sets the later one of the two aside.
+				n.edit("a", func(ib *model.Inbound) { ib.Port = 445 })
+				n.setStatus("online")
+				n.sync()
+				n.remote.change(2, func(ib *model.Inbound) { ib.Up = 105 })
+				n.sync()
+				n.remote.refuse = nil
+			},
+			wantNode: "1:alpha:445:a:700 2:gamma:444:b:105 3:beta:446:c:9", wantPanel: "445:a:700 444:b:105 446:c:9",
+		},
+		{
+			name: "the answer is lost while two inbounds swap ports and one is edited again", rows: []model.Inbound{
+				{Tag: "alpha", Port: 443, Remark: "a", Protocol: model.VLESS, Enable: true, Up: 700, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`}, beta,
+			}, selected: []string{"alpha", "beta"},
+			steps: func(n *syncedNode) {
+				n.remote.lose = func(ib *model.Inbound) bool { return !ib.Enable }
+				swapPorts(n)
+				n.sync()
+				n.remote.lose = nil
+				n.edit("a", func(ib *model.Inbound) { ib.StreamSettings = `{"network":"grpc"}` })
+			},
+			wantNode: "1:alpha:444:a:700 2:beta:443:b:5", wantPanel: "444:a:700 443:b:5",
+		},
+		{
+			name: "the node goes back to a backup from before two inbounds swapped ports", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				for _, move := range []struct {
+					remark string
+					port   int
+				}{{"b", 555}, {"a", 444}, {"b", 443}} {
+					n.movePort(move.remark, move.port)
+					n.sync()
+				}
+				n.sequence = 20
+				n.sync()
+				n.remote.restore(11, a, b)
+				n.sequence = 11
+				n.sync()
+				n.sequence = 25
+			},
+			wantNode: "1:in-444-tcp:444:a:700 2:in-443-tcp:443:b:5", wantPanel: "444:a:700 443:b:5",
 		},
 		{
 			name: "the node gives a deleted inbound's id to one of its own", rows: []model.Inbound{a, b}, selected: []string{"in-443-tcp", "in-444-tcp"},

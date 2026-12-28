@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -23,6 +24,7 @@ func (n *inboundNode) snapshot(stats map[string]xray.ClientTraffic) *runtime.Tra
 		}
 		snap.Inbounds = append(snap.Inbounds, &ib)
 	}
+	slices.SortFunc(snap.Inbounds, func(a, b *model.Inbound) int { return a.Id - b.Id })
 	return snap
 }
 

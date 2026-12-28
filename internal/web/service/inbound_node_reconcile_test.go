@@ -21,7 +21,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -454,6 +453,7 @@ func TestReconcileNode_IncompatiblePortOccupantRemainsLoud(t *testing.T) {
 		writeOK(w, []map[string]any{{"id": 42, "tag": "port-owner", "listen": "", "port": 9443, "protocol": "trojan"}})
 	})
 	mux.HandleFunc("/panel/api/inbounds/add", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("the inbound was sent to a port the node uses for its own one")
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "port already occupied", "obj": nil})
 	})
 	ts := httptest.NewServer(mux)
@@ -470,8 +470,8 @@ func TestReconcileNode_IncompatiblePortOccupantRemainsLoud(t *testing.T) {
 	}
 
 	err := (&InboundService{}).ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node)
-	if !errors.Is(err, wirecodec.InboundPortConflict) || !strings.Contains(err.Error(), "port already occupied") {
-		t.Fatalf("ReconcileNode error = %v, want loud incompatible-port error", err)
+	if err == nil || !strings.Contains(err.Error(), `the node already holds "port-owner"`) {
+		t.Fatalf("ReconcileNode error = %v, want one naming the inbound on that port", err)
 	}
 }
 

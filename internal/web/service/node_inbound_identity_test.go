@@ -23,6 +23,8 @@ type inboundNode struct {
 	rows   map[int]*model.Inbound
 	nextID int
 	log    []string
+	// refuse and lose fail a write: before the node stores it, or after, as when the answer is lost.
+	refuse, lose func(*model.Inbound) bool
 }
 
 func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httptest.Server) {
@@ -48,7 +50,10 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		port, _ := strconv.Atoi(r.Form.Get("port"))
 		next := &model.Inbound{
 			Id: id, Tag: r.Form.Get("tag"), Port: port, Protocol: model.Protocol(r.Form.Get("protocol")), Listen: r.Form.Get("listen"),
-			Remark: r.Form.Get("remark"), Settings: r.Form.Get("settings"), StreamSettings: r.Form.Get("streamSettings"), Enable: true,
+			Remark: r.Form.Get("remark"), Settings: r.Form.Get("settings"), StreamSettings: r.Form.Get("streamSettings"), Enable: r.Form.Get("enable") == "true",
+		}
+		if n.refuse != nil && n.refuse(next) {
+			return nil, fmt.Errorf("refused %s", next.Tag)
 		}
 		for _, other := range n.rows {
 			if other.Id != id && (other.Port == next.Port || other.Tag == next.Tag) {
@@ -59,6 +64,9 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			next.Up, next.Down = old.Up, old.Down
 		}
 		n.rows[id] = next
+		if n.lose != nil && n.lose(next) {
+			return nil, fmt.Errorf("lost the answer about %s", next.Tag)
+		}
 		return next, nil
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +108,7 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 	return n, srv
 }
 
-// state renders "id:tag:port:remark:up" per inbound, in id order.
+// state renders "id:tag:port:remark:up" per inbound, in id order, with ":off" behind a disabled one.
 func (n *inboundNode) state() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -112,7 +120,11 @@ func (n *inboundNode) state() string {
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
 		row := n.rows[id]
-		out = append(out, fmt.Sprintf("%d:%s:%d:%s:%d", id, row.Tag, row.Port, row.Remark, row.Up))
+		entry := fmt.Sprintf("%d:%s:%d:%s:%d", id, row.Tag, row.Port, row.Remark, row.Up)
+		if !row.Enable {
+			entry += ":off"
+		}
+		out = append(out, entry)
 	}
 	return strings.Join(out, " ")
 }
@@ -170,6 +182,17 @@ func TestReconcileNodeKeepsInboundIdentity(t *testing.T) {
 			wantError: `holds "in-444-tcp"`,
 		},
 		{
+			name: "a port edit under a custom tag onto the node's own inbound changes neither",
+			node: []model.Inbound{
+				identityInbound("alpha", 443, "a", oursUUID, 700),
+				identityInbound("custom", 444, "private", privateUUID, 5),
+			},
+			panel: []model.Inbound{identityInbound("alpha", 443, "a", oursUUID, 700)},
+			owned: true, edits: []edit{{"a", 444}},
+			wantNode:  "1:alpha:443:a:700 2:custom:444:private:5",
+			wantError: `holds "custom"`,
+		},
+		{
 			name:     "an add whose answer was lost is recognised by its clients",
 			node:     []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 3)},
 			panel:    []model.Inbound{identityInbound("in-443-tcp", 443, "a", oursUUID, 0)},
@@ -202,7 +225,7 @@ func TestReconcileNodeKeepsInboundIdentity(t *testing.T) {
 			wantNode: "1:in-444-tcp:444:a:1 2:in-555-tcp:555:b:2",
 		},
 		{
-			name: "two inbounds that swapped ports are written by tag",
+			name: "two inbounds that swapped ports keep their own copies",
 			node: []model.Inbound{
 				identityInbound("in-443-tcp", 443, "a", oursUUID, 1),
 				identityInbound("in-444-tcp", 444, "b", oursUUID, 2),
@@ -212,7 +235,20 @@ func TestReconcileNodeKeepsInboundIdentity(t *testing.T) {
 				identityInbound("in-444-tcp", 444, "b", oursUUID, 2),
 			},
 			owned: true, edits: []edit{{"b", 555}, {"a", 444}, {"b", 443}},
-			wantNode: "1:in-443-tcp:443:b:1 2:in-444-tcp:444:a:2",
+			wantNode: "1:in-444-tcp:444:a:1 2:in-443-tcp:443:b:2",
+		},
+		{
+			name: "two inbounds with tags of their own swapped ports",
+			node: []model.Inbound{
+				identityInbound("alpha", 443, "a", oursUUID, 1),
+				identityInbound("beta", 444, "b", oursUUID, 2),
+			},
+			panel: []model.Inbound{
+				identityInbound("alpha", 443, "a", oursUUID, 1),
+				identityInbound("beta", 444, "b", oursUUID, 2),
+			},
+			owned: true, edits: []edit{{"b", 555}, {"a", 444}, {"b", 443}},
+			wantNode: "1:alpha:444:a:1 2:beta:443:b:2",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

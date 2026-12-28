@@ -383,6 +383,33 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatal("the node kept a second inbound under the old tag")
 					}
 				}},
+				{"PlaceInbound sets the node's inbound aside until its own place is free", []string{"PlaceInbound"}, func() error {
+					row, ok := nodeRow(t, contractTag)
+					if !ok {
+						return fmt.Errorf("inbound %q is missing", contractTag)
+					}
+					ib := masterInbound("updated", false, "c0", "c1", "c2")
+					ib.Enable = true
+					aside := *ib
+					aside.Tag, aside.Port, aside.Enable = "moving-1", ib.Port+1, false
+					if err := master.PlaceInbound(ctx, ib, &aside, runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag}); err != nil {
+						return err
+					}
+					if moved, _ := nodeRow(t, aside.Tag); moved.Id != row.Id || moved.Port != aside.Port || moved.Enable {
+						return fmt.Errorf("the inbound set aside = %d on port %d, enabled %t", moved.Id, moved.Port, moved.Enable)
+					}
+					if _, err := master.RenameInbound(ctx, ib, runtime.RemoteInboundOption{Id: row.Id, Tag: aside.Tag}); err != nil {
+						return err
+					}
+					if back, _ := nodeRow(t, contractTag); back.Id != row.Id || back.Port != ib.Port || !back.Enable {
+						return fmt.Errorf("the inbound came back as %d on port %d, enabled %t", back.Id, back.Port, back.Enable)
+					}
+					return master.UpdateInbound(ctx, ib, masterInbound("updated", false, "c0", "c1", "c2"))
+				}, func(t *testing.T) {
+					if got := nodeEmails(t); strings.Join(got, ",") != "c0,c1,c2" {
+						t.Fatalf("node clients = %v, want c0,c1,c2", got)
+					}
+				}},
 				{"SetInboundSubSortIndex reaches the node", []string{"SetInboundSubSortIndex"}, func() error {
 					return master.SetInboundSubSortIndex(ctx, masterInbound("updated", false), 7)
 				}, func(t *testing.T) {
