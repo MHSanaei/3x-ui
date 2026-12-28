@@ -311,7 +311,7 @@
     },
     "inbounds": {
       "tsubasa": {
-        "warning": "实验性功能，仅支持一个本地入站。Tsubasa 需要 Linux、TUN 和受信任的可执行文件。启用后可能更改路由和 NAT。",
+        "warning": "服务端要求：Linux、TUN 接口及受信任的 Tsubasa 可执行文件。支持该协议的 Windows、macOS 等客户端均可连接。面板所在服务器支持一个入站，暂不支持远程节点。启用隧道可能更改服务器路由和 NAT。",
         "limits": "不支持流量统计、流量配额、IP 数量限制、定期重置和首次使用后开始计时。",
         "tunnelAddress": "隧道私有 IPv4（/16 至 /30）",
         "fixedAddress": "子网内唯一的客户端 IPv4",

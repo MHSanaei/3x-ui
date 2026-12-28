@@ -311,7 +311,7 @@
     },
     "inbounds": {
       "tsubasa": {
-        "warning": "Tính năng thử nghiệm. Chỉ hỗ trợ một kết nối đến cục bộ. Tsubasa yêu cầu Linux, TUN và tệp thực thi đáng tin cậy. Việc bật tính năng này có thể thay đổi định tuyến và NAT.",
+        "warning": "Yêu cầu máy chủ: Linux, giao diện TUN và tệp thực thi Tsubasa đáng tin cậy. Máy khách tương thích có thể kết nối từ Windows, macOS hoặc các hệ điều hành khác được hỗ trợ. Hỗ trợ một kết nối đến trên máy chủ của bảng điều khiển; không hỗ trợ nút từ xa. Bật đường hầm có thể thay đổi định tuyến và NAT của máy chủ.",
         "limits": "Không hỗ trợ thống kê lưu lượng, hạn mức, giới hạn IP, đặt lại định kỳ hoặc tính thời hạn từ lần dùng đầu tiên.",
         "tunnelAddress": "IPv4 riêng của đường hầm (/16 đến /30)",
         "fixedAddress": "IPv4 riêng cho từng máy khách trong mạng con này",

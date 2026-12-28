@@ -226,7 +226,9 @@ describe('Tsubasa inbound', () => {
       </ConfigProvider>,
     );
     await user.click(screen.getByRole('tab', { name: 'Protocol' }));
-    expect(screen.getByText(/Only one local inbound is supported/)).toBeVisible();
+    expect(screen.getByText(/Server requirements: Linux/)).toBeVisible();
+    expect(screen.getByText(/Compatible clients can connect from Windows, macOS/)).toBeVisible();
+    expect(screen.getByText(/remote nodes are not supported/)).toBeVisible();
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByDisplayValue('alice')).toBeVisible();
     const ip = within(dialog).getByDisplayValue('10.253.0.2/32');
