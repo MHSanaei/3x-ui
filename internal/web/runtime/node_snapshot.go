@@ -96,6 +96,8 @@ type NodeTrafficSnapshotV1 struct {
 	ActiveInboundTree map[string][]string    `json:"activeInboundTree"`
 	LastOnlineMap     map[string]int64       `json:"lastOnlineMap"`
 	ConfigSequence    int64                  `json:"configSequence,omitempty" example:"42"`
+	// ConfigRun is the rest of the node's model.ConfigMark.
+	ConfigRun string `json:"configRun,omitempty" example:"6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10/0b9a4a52-0c55-4f0a-8a0e-0f6c1c5c9d11/40"`
 }
 
 const (
@@ -812,7 +814,7 @@ func (w *NodeTrafficSnapshotV1) expand(ctx context.Context, structure *NodeSnaps
 	if structure.Inbounds == nil || structure.Attachments == nil {
 		return nil, fmt.Errorf("incomplete traffic snapshot structure")
 	}
-	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ConfigSequence: w.ConfigSequence}
+	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ConfigMark: model.ConfigMark{Sequence: w.ConfigSequence, Run: w.ConfigRun}}
 	byID := make(map[int]*model.Inbound, len(structure.Inbounds))
 	seen := make(map[int]map[string]bool, len(structure.Inbounds))
 	for _, ib := range structure.Inbounds {

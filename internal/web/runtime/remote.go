@@ -117,7 +117,7 @@ type envelope struct {
 	configLimit     int
 	decodedBytes    int
 	partToken       string
-	configSequence  int64
+	configMark      model.ConfigMark
 	hasInboundStats bool
 }
 
@@ -170,8 +170,8 @@ type Remote struct {
 	adoptedAliases map[string]string
 	catalogFlight  *inboundCatalogFlight
 	catalogVersion uint64
-	// catalogSequence is the node's config sequence when it last listed its inbounds.
-	catalogSequence atomic.Int64
+	// catalogMark is where the node's config stood when it last listed its inbounds.
+	catalogMark atomic.Pointer[model.ConfigMark]
 	// pushedFP holds the fingerprint of the last inbound wire payload successfully
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
@@ -813,7 +813,8 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	}
 	env.caps = strings.Split(resp.Header.Get(wirecodec.CapsHeader), ",")
 	env.configLimit = advertisedConfigLimit(resp.Header.Get(wirecodec.ConfigLimitHeader))
-	env.configSequence, _ = strconv.ParseInt(resp.Header.Get(wirecodec.ConfigSequenceHeader), 10, 64)
+	env.configMark.Sequence, _ = strconv.ParseInt(resp.Header.Get(wirecodec.ConfigSequenceHeader), 10, 64)
+	env.configMark.Run = resp.Header.Get(wirecodec.ConfigRunHeader)
 	if !env.Success {
 		if inboundPush {
 			return nil, inboundConfigAPIError(method, path, env.Code, env.Msg)
@@ -1785,8 +1786,8 @@ type TrafficSnapshot struct {
 	ActiveInboundTree     map[string][]string
 	LegacyInboundActivity bool
 	LastOnlineMap         map[string]int64
-	// ConfigSequence counts the node's config changes; 0 from a build that does not send it.
-	ConfigSequence int64
+	// ConfigMark is where the node's config stands; its count is 0 from a build that does not send it.
+	ConfigMark model.ConfigMark
 	// HostGroups carries the node's per-inbound host overrides (TLS/SNI/
 	// fingerprint), fetched only when the snapshot holds a not-yet-adopted tag.
 	HostGroups []*entity.HostGroup

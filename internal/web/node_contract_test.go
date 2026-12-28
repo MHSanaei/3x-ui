@@ -358,12 +358,12 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c0,c1,c2", got)
 					}
 				}},
-				{"a push that names its changes leaves the rest, and the catalog tells of it", []string{"UpdateInbound", "ListInboundOptions", "CatalogConfigSequence"}, func() error {
-					sequence := func() (int64, error) {
+				{"a push that names its changes leaves the rest, and the catalog tells of it", []string{"UpdateInbound", "ListInboundOptions", "CatalogConfigMark"}, func() error {
+					mark := func() (model.ConfigMark, error) {
 						_, err := master.ListInboundOptions(ctx)
-						return master.CatalogConfigSequence(), err
+						return master.CatalogConfigMark(), err
 					}
-					before, err := sequence()
+					before, err := mark()
 					if err != nil {
 						return err
 					}
@@ -376,8 +376,8 @@ func TestMasterNodeContract(t *testing.T) {
 					if err := master.UpdateInbound(ctx, ib, ib); err != nil {
 						return err
 					}
-					if after, err := sequence(); err != nil || before == 0 || after <= before {
-						return fmt.Errorf("config sequence went from %d to %d (%w)", before, after, err)
+					if after, err := mark(); err != nil || before.Sequence == 0 || after.Sequence <= before.Sequence || before.Run == "" || after.Run != before.Run {
+						return fmt.Errorf("config mark went from %+v to %+v (%w)", before, after, err)
 					}
 					return nil
 				}, func(t *testing.T) {

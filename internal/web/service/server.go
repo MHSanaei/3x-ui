@@ -2347,7 +2347,7 @@ func (s *ServerService) ImportDBContext(ctx context.Context, file multipart.File
 	if err := saveSettingOn(database.GetDB(), pgmaintenance.EnabledSettingKey, "false"); err != nil {
 		return common.NewErrorf("Imported DB but failed to disable automatic maintenance: %v", err)
 	}
-	if err := database.RestartConfigSequence(database.GetDB()); err != nil {
+	if err := database.RenameConfigData(database.GetDB()); err != nil {
 		return common.NewErrorf("Imported DB but failed to mark it as restored for the panel managing it: %v", err)
 	}
 
@@ -2719,7 +2719,7 @@ func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLea
 			if err := saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false"); err != nil {
 				return err
 			}
-			if err := database.RestartConfigSequence(db); err != nil {
+			if err := database.RenameConfigData(db); err != nil {
 				return err
 			}
 		}

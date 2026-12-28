@@ -6677,6 +6677,11 @@
             },
             "type": "array"
           },
+          "configRun": {
+            "description": "ConfigRun is the rest of the node's model.ConfigMark.",
+            "example": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10/0b9a4a52-0c55-4f0a-8a0e-0f6c1c5c9d11/40",
+            "type": "string"
+          },
           "configSequence": {
             "example": 42,
             "format": "int64",

@@ -1557,7 +1557,7 @@ func (s *NodeService) forgetNodeServerTx(tx *gorm.DB, id int, oldGuid string) er
 		}
 	}
 	if err := tx.Model(&model.Node{}).Where("id = ?", id).
-		UpdateColumns(map[string]any{"inbounds_adopted_at": 0, "config_sequence": 0}).Error; err != nil {
+		UpdateColumns(map[string]any{"inbounds_adopted_at": 0, "config_sequence": 0, "config_run": ""}).Error; err != nil {
 		return err
 	}
 	return s.MarkNodeDirtyTx(tx, id)

@@ -722,7 +722,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	diagnostic.Stage = "prepare_scope"
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
 	// Before the merge: a restored node costs this sample its authority over the panel's config.
-	if err := j.nodeService.NoteConfigSequence(pollCtx, n, snap.ConfigSequence); err != nil {
+	if err := j.nodeService.NoteConfigMark(pollCtx, n, snap.ConfigMark); err != nil {
 		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
 		fail("merge")
 		return

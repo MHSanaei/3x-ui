@@ -231,9 +231,11 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 		if err != nil {
 			return err
 		}
-		if result.ConfigSequence, err = database.ConfigSequence(tx); err != nil {
+		mark, err := database.ConfigMark(tx)
+		if err != nil {
 			return err
 		}
+		result.ConfigSequence, result.ConfigRun = mark.Sequence, mark.Run
 		owned := tx.Table("inbounds").Select("id").Where("user_id = ?", userID)
 		attached := tx.Table("clients c").Select("c.email").Where(
 			"c.email <> ? AND EXISTS (SELECT 1 FROM client_inbounds ci JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ? AND ci.client_id = c.id)",

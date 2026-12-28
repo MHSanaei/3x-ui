@@ -1830,6 +1830,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "up": 1048576
       }
     ],
+    "configRun": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10/0b9a4a52-0c55-4f0a-8a0e-0f6c1c5c9d11/40",
     "configSequence": 42,
     "inboundTraffic": [
       {

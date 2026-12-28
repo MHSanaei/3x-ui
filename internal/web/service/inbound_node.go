@@ -198,10 +198,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if view.remote, err = rt.ListInboundOptions(ctx); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	wentBack := func() bool {
-		sequence := rt.CatalogConfigSequence()
-		return sequence > 0 && sequence < n.ConfigSequence
-	}
+	wentBack := func() bool { return rt.CatalogConfigMark().WentBackSince(n.ConfigMark()) }
 	if wentBack() {
 		// The listing can be one another caller began before n was read, so a second one decides.
 		if view.remote, err = rt.ListInboundOptions(ctx); err != nil {
@@ -210,7 +207,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 	}
 	if wentBack() {
 		// Restored since its last report, so what this pass would leave as the node has it is owed again.
-		if err := (&NodeService{}).NoteConfigSequence(ctx, n, rt.CatalogConfigSequence()); err != nil {
+		if err := (&NodeService{}).NoteConfigMark(ctx, n, rt.CatalogConfigMark()); err != nil {
 			return errors.Join(append(errs, err)...)
 		}
 		return errors.Join(append(errs, ErrNodeReconcileSuperseded)...)
@@ -307,7 +304,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			saveCursor(ib.Id)
 			return errors.Join(append(errs, err)...)
 		}
-		if match.at == nil && rt.CatalogConfigSequence() > 0 && len(view.remote) > 0 &&
+		if match.at == nil && rt.CatalogConfigMark().Sequence > 0 && len(view.remote) > 0 &&
 			absenceMeansDeleted(selection, n, ib) && !runtime.InboundChangedSinceBase(runtimeIb, nodeID) {
 			logger.Infof("inbound %q was deleted on node %s; it is not made again", ib.Tag, n.Name)
 			delivered[ib.Id], outcome[ib.Id] = struct{}{}, nil
@@ -1263,7 +1260,7 @@ func loadNodeMergeScope(db *gorm.DB, nodeID int, sampledNode *model.Node) (model
 		row.Id = nodeID
 		return row, nil
 	}
-	err := db.Select("id", "name", "created_at", "inbounds_adopted_at", "enable", "status", "guid", "config_sequence", "uptime_secs", "scheme",
+	err := db.Select("id", "name", "created_at", "inbounds_adopted_at", "enable", "status", "guid", "config_sequence", "config_run", "uptime_secs", "scheme",
 		"address", "port", "base_path", "api_token", "allow_private_address",
 		"tls_verify_mode", "pinned_cert_sha256", "outbound_tag", "config_dirty", "config_dirty_at",
 		"inbound_sync_mode", "inbound_tags").Where("id = ?", nodeID).First(&row).Error

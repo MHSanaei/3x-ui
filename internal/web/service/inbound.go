@@ -442,9 +442,9 @@ type InboundOption struct {
 	TlsServerName string `json:"tlsServerName,omitempty"`
 }
 
-// ConfigSequence is this panel's count of its config changes, for the masters that manage it.
-func (s *InboundService) ConfigSequence() (int64, error) {
-	return database.ConfigSequence(database.GetDB())
+// ConfigMark is where this panel's configuration stands, for the masters that manage it.
+func (s *InboundService) ConfigMark() (model.ConfigMark, error) {
+	return database.ConfigMark(database.GetDB())
 }
 
 // GetInboundCatalog selects the fields needed for remote inbound lookup and reconciliation.

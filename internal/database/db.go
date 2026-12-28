@@ -4136,6 +4136,7 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 	if err := runInitHooks(db); err != nil {
 		return err
 	}
+	beginConfigRun(db)
 	if !initialize {
 		publishedDB.Store(db)
 		connectionGeneration.Add(1)
@@ -4165,6 +4166,9 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 			}
 		}
 		if err := runSeeders(isUsersEmpty); err != nil {
+			return err
+		}
+		if err := nameConfigData(conn); err != nil {
 			return err
 		}
 		if finish != nil {

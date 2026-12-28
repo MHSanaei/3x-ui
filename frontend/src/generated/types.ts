@@ -1531,6 +1531,7 @@ export interface NodeTelemetry {
 export interface NodeTrafficSnapshotV1 {
   activeInboundTree: Record<string, string[]>;
   clients: NodeClientTraffic[];
+  configRun?: string;
   configSequence?: number;
   inboundTraffic: NodeInboundTraffic[];
   lastOnlineMap: Record<string, number>;

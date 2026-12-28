@@ -1024,8 +1024,9 @@ type Node struct {
 	// save that grows the selection zeroes it so reconcile waits before sweeping.
 	InboundsAdoptedAt int64 `json:"-" gorm:"column:inbounds_adopted_at;default:0"`
 
-	// ConfigSequence is the node's last seen config counter; see database.ConfigSequence.
-	ConfigSequence int64 `json:"-" gorm:"column:config_sequence;not null;default:0"`
+	// ConfigSequence and ConfigRun are the node's last seen ConfigMark.
+	ConfigSequence int64  `json:"-" gorm:"column:config_sequence;not null;default:0"`
+	ConfigRun      string `json:"-" gorm:"column:config_run;not null;default:''"`
 
 	DownNotified bool `json:"-" gorm:"column:down_notified;default:false"`
 

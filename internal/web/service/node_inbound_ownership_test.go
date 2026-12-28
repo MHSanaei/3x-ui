@@ -32,6 +32,8 @@ type syncedNode struct {
 	svc      *InboundService
 	fence    *NodeConfigFence
 	sequence int64
+	// run is the rest of the node's mark; empty is a build that sends only the count.
+	run string
 	// afterWrite runs once, when the node has stored the next pushed inbound and before the panel hears of it.
 	afterWrite func()
 	// clientCalls are the per-client requests; the fake node only stores whole inbounds.
@@ -62,6 +64,7 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 		}
 		if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") {
 			w.Header().Set(wirecodec.ConfigSequenceHeader, strconv.FormatInt(n.sequence, 10))
+			w.Header().Set(wirecodec.ConfigRunHeader, n.run)
 		}
 		if strings.Contains(r.URL.Path, "/inbounds/update/") {
 			body, _ := io.ReadAll(r.Body)
@@ -117,7 +120,7 @@ func (n *syncedNode) sync() {
 		if err != nil {
 			n.t.Fatal(err)
 		}
-		if err := (&NodeService{}).NoteConfigSequence(n.t.Context(), row, n.sequence); err != nil {
+		if err := (&NodeService{}).NoteConfigMark(n.t.Context(), row, model.ConfigMark{Sequence: n.sequence, Run: n.run}); err != nil {
 			n.t.Fatal(err)
 		}
 		if err := ScopeNodeSnapshot(n.t.Context(), row, snap); err != nil {
@@ -423,6 +426,30 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.sequence = 25
 			},
 			wantNode: "1:beta:443:a:700 2:alpha:444:b:5", wantPanel: "443:a:700 444:b:5",
+		},
+		{
+			name: "the node goes back to a backup and has changed more since than the panel had seen", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				n.sequence, n.run = 11, "data/first/10"
+				n.sync()
+				n.remove("b")
+				n.add("later", 555, heldUUID)
+				n.sequence = 20
+				n.sync()
+				n.remote.restore(11, a, b)
+				n.sequence, n.run = 40, "data/second/11"
+			},
+			wantNode: "1:in-443-tcp:443:a:700 11:in-555-tcp:555:later:0", wantPanel: "443:a:700 555:later:0",
+		},
+		{
+			name: "the node is restarted", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				n.sequence, n.run = 11, "data/first/10"
+				n.sync()
+				n.remote.change(1, func(ib *model.Inbound) { ib.Remark = "renamed there" })
+				n.sequence, n.run = 13, "data/second/12"
+			},
+			wantNode: "1:in-443-tcp:443:renamed there:700 2:in-444-tcp:444:b:5", wantPanel: "443:renamed there:700 444:b:5",
 		},
 		{
 			name: "three inbounds take each other's ports", rows: []model.Inbound{a, b, c},

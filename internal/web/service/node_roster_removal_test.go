@@ -182,7 +182,7 @@ func TestRestoredNodeIsToldOfTheRemovalsItHadTaken(t *testing.T) {
 	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", *ib.NodeID).Update("config_sequence", 100).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := (&NodeService{}).NoteConfigSequence(t.Context(), reloadNode(t, *ib.NodeID), 50); err != nil {
+	if err := (&NodeService{}).NoteConfigMark(t.Context(), reloadNode(t, *ib.NodeID), model.ConfigMark{Sequence: 50}); err != nil {
 		t.Fatal(err)
 	}
 	wantRemovals(t, ib.Id, "gone@x")

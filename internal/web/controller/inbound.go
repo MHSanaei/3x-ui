@@ -305,7 +305,7 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 }
 
 func (a *InboundController) getInboundCatalog(c *gin.Context) {
-	sequence, err := a.inboundService.ConfigSequence()
+	mark, err := a.inboundService.ConfigMark()
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -315,7 +315,8 @@ func (a *InboundController) getInboundCatalog(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
-	c.Header(wirecodec.ConfigSequenceHeader, strconv.FormatInt(sequence, 10))
+	c.Header(wirecodec.ConfigSequenceHeader, strconv.FormatInt(mark.Sequence, 10))
+	c.Header(wirecodec.ConfigRunHeader, mark.Run)
 	writeNodeObj(c, options, nil, func() *nodepb.Envelope {
 		return &nodepb.Envelope{
 			Obj: &nodepb.Envelope_InboundCatalog{

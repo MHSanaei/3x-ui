@@ -1664,6 +1664,7 @@ export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 export const NodeTrafficSnapshotV1Schema = z.object({
   activeInboundTree: z.record(z.string(), z.array(z.string())),
   clients: z.array(z.lazy(() => NodeClientTrafficSchema)),
+  configRun: z.string().optional(),
   configSequence: z.number().int().optional(),
   inboundTraffic: z.array(z.lazy(() => NodeInboundTrafficSchema)),
   lastOnlineMap: z.record(z.string(), z.number().int()),

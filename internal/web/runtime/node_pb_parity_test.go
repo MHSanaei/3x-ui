@@ -172,6 +172,8 @@ func TestNodePBTrafficSnapshotParity(t *testing.T) {
 			},
 		},
 		OnlineEmails:      []string{"u1@example.com"},
+		ConfigSequence:    42,
+		ConfigRun:         "data/run/7",
 		OnlineTree:        map[string][]string{"guid-1": {"u1@example.com"}, "guid-2": {}},
 		ActiveInboundTree: map[string][]string{"guid-1": {"in-1"}},
 		LastOnlineMap:     map[string]int64{"u1@example.com": 1700000000000},
