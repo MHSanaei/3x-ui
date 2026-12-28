@@ -2,6 +2,7 @@ package tgbot
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,12 +83,16 @@ func (s *noticeStore) put(key noticeKey, st noticeState) {
 	s.notices[key] = st
 }
 
-// forget makes the next event of kind start a fresh card in every chat.
-func (s *noticeStore) forget(kind string) {
+// noticeSubjectSep stands between the names in the kind of a card that is about several nodes.
+const noticeSubjectSep = "\x00"
+
+// forgetAbout makes the next event of kind about any of the subjects start a fresh card in every chat.
+func (s *noticeStore) forgetAbout(kind string, subjects []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key := range s.notices {
-		if key.kind == kind {
+		about, ok := strings.CutPrefix(key.kind, kind+":")
+		if ok && slices.ContainsFunc(strings.Split(about, noticeSubjectSep), func(name string) bool { return slices.Contains(subjects, name) }) {
 			delete(s.notices, key)
 		}
 	}

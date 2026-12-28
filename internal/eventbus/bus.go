@@ -160,7 +160,11 @@ func (b *Bus) runWorker(s *subscriber) {
 		}
 		select {
 		case e := <-s.queue:
-			if s.pace == nil || s.pace.admit(e, time.Now()) {
+			tell := true
+			if s.pace != nil {
+				e, tell = s.pace.admit(e, time.Now())
+			}
+			if tell {
 				safeCall(s.handler, e)
 			}
 		case <-heldDue:

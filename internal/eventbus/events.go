@@ -38,6 +38,7 @@ const (
 type Event struct {
 	Type      EventType
 	Source    string    // outbound tag, node name, client email, IP, etc.
+	Sources   []string  // everything a joint event is about; Source is then the text that names it
 	Data      any       // event-specific payload, may be nil
 	Timestamp time.Time // when the event was detected
 }

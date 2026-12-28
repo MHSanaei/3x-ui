@@ -32,7 +32,7 @@ func getHostname() string {
 func (t *Tgbot) HandleEvent(e eventbus.Event) {
 	// Editing the card of the outage before would tell nobody of the next one, which has come after a return.
 	if before := eventbus.HealthOpposite(e.Type); before != "" {
-		notices.forget(t.eventNoticeKind(eventbus.Event{Type: before, Source: e.Source}))
+		notices.forgetAbout(string(before), e.Subjects())
 	}
 	if !t.isEventEnabled(e.Type) {
 		return
@@ -55,7 +55,7 @@ func (t *Tgbot) eventNoticeKind(e eventbus.Event) string {
 			return string(e.Type) + ":" + e.Source + ":" + data.Status
 		}
 	}
-	return string(e.Type) + ":" + e.Source
+	return string(e.Type) + ":" + strings.Join(e.Subjects(), noticeSubjectSep)
 }
 
 func (t *Tgbot) isEventEnabled(eventType eventbus.EventType) bool {

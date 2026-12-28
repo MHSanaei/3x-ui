@@ -3,11 +3,8 @@ package job
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
-	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -27,10 +24,6 @@ const (
 	nodeHeartbeatRequestTimeout         = 4 * time.Second
 	nodeHeartbeatPresenceTimeout        = 1500 * time.Millisecond
 	nodeHeartbeatPresencePublishTimeout = 4 * time.Second
-	// Past this many same-direction transitions in one tick, one summary event goes out:
-	// per-node events overflow the notifier queues and every chat's rate limit.
-	nodeTransitionBurst      = 5
-	nodeTransitionBurstNames = 10
 	// Defer new probes for a saturated node until its pending transitions can drain.
 	nodeHealthPendingLimit = 8
 )
@@ -525,31 +518,9 @@ func nodeHealthEvent(eventType eventbus.EventType, n *model.Node, patch service.
 	}
 }
 
-// publishNodeTransitions sends one tick's transitions, folding a same-direction burst
-// (a master-side blip flips every node at once) into one event naming the nodes.
+// publishNodeTransitions sends one tick's transitions: a master-side blip flips every node at once.
 func publishNodeTransitions(events []eventbus.Event) {
-	if EventBus == nil {
-		return
-	}
-	namesByType := make(map[eventbus.EventType][]string)
-	for _, e := range events {
-		namesByType[e.Type] = append(namesByType[e.Type], e.Source)
-	}
-	for _, e := range events {
-		if len(namesByType[e.Type]) <= nodeTransitionBurst {
-			EventBus.Publish(e)
-		}
-	}
-	for _, eventType := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp} {
-		names := namesByType[eventType]
-		if len(names) <= nodeTransitionBurst {
-			continue
-		}
-		sort.Strings(names)
-		source := strings.Join(names[:min(len(names), nodeTransitionBurstNames)], ", ")
-		if extra := len(names) - nodeTransitionBurstNames; extra > 0 {
-			source += fmt.Sprintf(" (+%d)", extra)
-		}
-		EventBus.Publish(eventbus.Event{Type: eventType, Source: source})
+	if EventBus != nil {
+		EventBus.PublishHealth(events)
 	}
 }

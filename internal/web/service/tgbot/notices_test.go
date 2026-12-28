@@ -210,3 +210,37 @@ func TestASecondOutagePostsItsOwnCard(t *testing.T) {
 		}
 	}
 }
+
+// Nodes told of together return one by one: the next joint outage must not edit the card of the last one.
+func TestASecondOutageOfManyNodesPostsItsOwnCard(t *testing.T) {
+	srv, calls := noticeServer(t)
+	swapTestBot(t, srv.URL)
+	defer srv.Close()
+	setTestAdmins(t, 1)
+	tb := initReportDB(t)
+	if err := tb.settingService.SetTgEnabledEvents("node.down,node.up"); err != nil {
+		t.Fatal(err)
+	}
+	notices.reset()
+	joint := eventbus.Event{Type: eventbus.EventNodeDown, Source: "n1, n2 (+4)", Sources: []string{"n1", "n2", "n3", "n4", "n5", "n6"}}
+	one := func(kind eventbus.EventType, name string) eventbus.Event {
+		return eventbus.Event{Type: kind, Source: name}
+	}
+	for i, step := range []struct {
+		event  eventbus.Event
+		method string
+	}{
+		{joint, "sendMessage"},
+		{joint, "editMessageText"},
+		{one(eventbus.EventNodeUp, "n6"), "sendMessage"},
+		{joint, "sendMessage"},
+		{one(eventbus.EventNodeUp, "elsewhere"), "sendMessage"},
+		{joint, "editMessageText"},
+	} {
+		before := len(calls())
+		tb.HandleEvent(step.event)
+		if got := calls()[before:]; countMethod(got, step.method) != 1 {
+			t.Errorf("step %d, %s %s: calls %v, want one %s", i, step.event.Type, step.event.Source, got, step.method)
+		}
+	}
+}

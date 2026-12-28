@@ -1,6 +1,7 @@
 package eventbus
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -65,6 +66,62 @@ func TestAlertsEndOnTheStateThatHolds(t *testing.T) {
 				synctest.Wait()
 				if !slices.Equal(got, tc.want) {
 					t.Fatalf("told %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// More than five nodes changing in one tick are told of in one message, but each of them recovers on its own.
+func TestAlertsOfManyNodesAtOnceEndOnTheStateThatHolds(t *testing.T) {
+	const down, up = EventNodeDown, EventNodeUp
+	all := []string{"n1", "n2", "n3", "n4", "n5", "n6"}
+	type tick struct {
+		at    time.Duration
+		kind  EventType
+		nodes []string
+	}
+	for _, tc := range []struct {
+		name  string
+		ticks []tick
+		want  []string
+	}{
+		{
+			"back in two ticks, then down for good",
+			[]tick{{0, down, all}, {15 * time.Second, up, all[:3]}, {20 * time.Second, up, all[3:]}, {40 * time.Second, down, all}},
+			[]string{"0s node.down n1, n2, n3, n4, n5, n6", "15s node.up n1", "15s node.up n2", "15s node.up n3", "20s node.up n4", "20s node.up n5", "20s node.up n6", "1m0s node.down n1, n2, n3, n4, n5, n6"},
+		},
+		{
+			"one of them down again for good",
+			[]tick{{0, down, all[:1]}, {5 * time.Second, down, all[1:]}, {20 * time.Second, up, all}, {40 * time.Second, down, all[:1]}},
+			[]string{"0s node.down n1", "5s node.down n2", "5s node.down n3", "5s node.down n4", "5s node.down n5", "5s node.down n6", "20s node.up n1, n2, n3, n4, n5, n6", "1m0s node.down n1"},
+		},
+		{
+			"one of them told of shortly before",
+			[]tick{{0, down, all[:1]}, {10 * time.Second, up, all[:1]}, {20 * time.Second, down, all}},
+			[]string{"0s node.down n1", "10s node.up n1", "20s node.down n2, n3, n4, n5, n6", "1m0s node.down n1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bus := New(0)
+				defer bus.Stop()
+				start := time.Now()
+				var got []string
+				bus.SubscribeAlerts("chat", func(e Event) { got = append(got, fmt.Sprint(time.Since(start), " ", e.Type, " ", e.Source)) })
+				for _, tick := range tc.ticks {
+					time.Sleep(tick.at - time.Since(start))
+					var events []Event
+					for _, node := range tick.nodes {
+						events = append(events, Event{Type: tick.kind, Source: node})
+					}
+					bus.PublishHealth(events)
+					synctest.Wait()
+				}
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("told %q\nwant %q", got, tc.want)
 				}
 			})
 		})
