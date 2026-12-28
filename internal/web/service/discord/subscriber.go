@@ -46,7 +46,7 @@ func (s *Subscriber) HandleEvent(e eventbus.Event) {
 	if !ok {
 		return
 	}
-	if e.Type != eventbus.EventLoginAttempt {
+	if e.Type != eventbus.EventLoginAttempt && !eventbus.IsHealth(e.Type) {
 		if !s.limiter.Allow(e.Type, e.Source) {
 			return
 		}

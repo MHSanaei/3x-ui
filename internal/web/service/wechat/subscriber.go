@@ -53,7 +53,7 @@ func (s *Subscriber) HandleEvent(event eventbus.Event) {
 			key += ":" + data.Status
 		}
 	}
-	if sent, found := s.lastSent[key]; found && now.Sub(sent) < time.Minute {
+	if sent, found := s.lastSent[key]; found && now.Sub(sent) < time.Minute && !eventbus.IsHealth(event.Type) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)

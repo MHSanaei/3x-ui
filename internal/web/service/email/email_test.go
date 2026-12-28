@@ -79,6 +79,38 @@ func TestBuildMessageFromWithoutName(t *testing.T) {
 	}
 }
 
+func serveFakeSMTP(conn net.Conn, record func(string)) {
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+	fmt.Fprint(conn, "220 fake ready\r\n")
+	inData := false
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		record(line)
+		if inData {
+			if line == "." {
+				inData = false
+				fmt.Fprint(conn, "250 ok\r\n")
+			}
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "DATA"):
+			inData = true
+			fmt.Fprint(conn, "354 send\r\n")
+		case strings.HasPrefix(line, "QUIT"):
+			fmt.Fprint(conn, "221 bye\r\n")
+			return
+		default:
+			fmt.Fprint(conn, "250 ok\r\n")
+		}
+	}
+}
+
 func startFakeSMTPServer(t *testing.T) (string, func() []string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -96,38 +128,12 @@ func startFakeSMTPServer(t *testing.T) (string, func() []string) {
 	}
 
 	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		reader := bufio.NewReader(conn)
-		fmt.Fprint(conn, "220 fake ready\r\n")
-		inData := false
 		for {
-			line, err := reader.ReadString('\n')
+			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			line = strings.TrimRight(line, "\r\n")
-			record(line)
-			if inData {
-				if line == "." {
-					inData = false
-					fmt.Fprint(conn, "250 ok\r\n")
-				}
-				continue
-			}
-			switch {
-			case strings.HasPrefix(line, "DATA"):
-				inData = true
-				fmt.Fprint(conn, "354 send\r\n")
-			case strings.HasPrefix(line, "QUIT"):
-				fmt.Fprint(conn, "221 bye\r\n")
-				return
-			default:
-				fmt.Fprint(conn, "250 ok\r\n")
-			}
+			serveFakeSMTP(conn, record)
 		}
 	}()
 
@@ -255,9 +261,9 @@ func TestClassifySMTPErrorReturnsUnprefixedKeys(t *testing.T) {
 	}
 }
 
-// A client email is operator text inside an HTML body, so it must stay text.
-// The mail is rendered with the en-US file the panel ships.
-func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
+// alertSubscriber mails the given events to the fake server, in the en-US text the panel ships.
+func alertSubscriber(t *testing.T, events string) (*Subscriber, func() []string) {
+	t.Helper()
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	bundle := goi18n.NewBundle(language.MustParse("en-US"))
 	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
@@ -279,7 +285,7 @@ func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
 	settingService := service.SettingService{}
 	for name, err := range map[string]error{
 		"enable":     settingService.SetSmtpEnable(true),
-		"events":     settingService.SetSmtpEnabledEvents("client.traffic.high"),
+		"events":     settingService.SetSmtpEnabledEvents(events),
 		"host":       settingService.SetSmtpHost(host),
 		"port":       settingService.SetSmtpPort(port),
 		"from":       settingService.SetSmtpFrom("panel@example.com"),
@@ -290,8 +296,14 @@ func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
 			t.Fatalf("set %s: %v", name, err)
 		}
 	}
+	return NewSubscriber(settingService, NewEmailService(settingService)), recordedLines
+}
 
-	NewSubscriber(settingService, NewEmailService(settingService)).HandleEvent(eventbus.Event{
+// A client email is operator text inside an HTML body, so it must stay text.
+// The mail is rendered with the en-US file the panel ships.
+func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
+	subscriber, recordedLines := alertSubscriber(t, "client.traffic.high")
+	subscriber.HandleEvent(eventbus.Event{
 		Type:   eventbus.EventClientTrafficHigh,
 		Source: "a<b>",
 		Data: &eventbus.ClientTrafficData{
@@ -304,9 +316,11 @@ func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
 	var subject string
 	for _, line := range lines {
 		if rest, found := strings.CutPrefix(line, "Subject: "); found {
-			if subject, err = new(mime.WordDecoder).DecodeHeader(rest); err != nil {
+			decoded, err := new(mime.WordDecoder).DecodeHeader(rest)
+			if err != nil {
 				t.Fatal(err)
 			}
+			subject = decoded
 		}
 	}
 	if want := " Client traffic over 5000 MB within 30 minutes"; !strings.HasSuffix(subject, want) {
@@ -316,5 +330,22 @@ func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
 		`<p><b>a&lt;b&gt;:</b> 7.00GB</p><p><b>bob:</b> 5.50GB</p><p>…and 3 more</p>`
 	if !slices.Contains(lines, body) {
 		t.Errorf("mail body has no line %q\ngot:\n%s", body, strings.Join(lines, "\n"))
+	}
+}
+
+// The bus paces these; dropped here as well, the outage that lasts would never be told.
+func TestASecondOutageIsNotDroppedAsARepeat(t *testing.T) {
+	subscriber, recordedLines := alertSubscriber(t, "node.down,node.up")
+	for _, kind := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp, eventbus.EventNodeDown} {
+		subscriber.HandleEvent(eventbus.Event{Type: kind, Source: "node-a"})
+	}
+	mails := 0
+	for _, line := range recordedLines() {
+		if strings.HasPrefix(line, "Subject: ") {
+			mails++
+		}
+	}
+	if mails != 3 {
+		t.Fatalf("%d mails for down, up and down, want 3", mails)
 	}
 }

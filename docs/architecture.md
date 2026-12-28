@@ -534,6 +534,8 @@ include the CPU/memory jobs, the client traffic and subscription sharing alert j
 heartbeat, and login handling; consumers include the
 Telegram bot, the Discord bot (`service/discord/`), and the email notifier (`service/email/`). Use it for cross-cutting
 notifications instead of importing notification services into producers.
+Notifiers register with `SubscribeAlerts`, which paces the down/up events of a flapping node or
+outbound (`health_pace.go`): one of each kind a minute, and the state that lasts is always told.
 
 ### 5.8 Tunnel health monitor
 

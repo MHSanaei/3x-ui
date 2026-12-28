@@ -180,3 +180,33 @@ func max(a, b int) int {
 }
 
 var _ = io.Discard
+
+// An edit notifies nobody: a node that went down again after a return changed the card of its first outage,
+// above the message that it was back.
+func TestASecondOutagePostsItsOwnCard(t *testing.T) {
+	srv, calls := noticeServer(t)
+	swapTestBot(t, srv.URL)
+	defer srv.Close()
+	setTestAdmins(t, 1)
+	tb := initReportDB(t)
+	for _, tc := range []struct {
+		events         string
+		posted, edited int
+	}{
+		{"node.down,node.up", 3, 1},
+		{"node.down", 2, 1},
+	} {
+		notices.reset()
+		if err := tb.settingService.SetTgEnabledEvents(tc.events); err != nil {
+			t.Fatal(err)
+		}
+		before := calls()
+		for _, kind := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp, eventbus.EventNodeDown, eventbus.EventNodeDown} {
+			tb.HandleEvent(eventbus.Event{Type: kind, Source: "nl"})
+		}
+		got := calls()[len(before):]
+		if posted, edited := countMethod(got, "sendMessage"), countMethod(got, "editMessageText"); posted != tc.posted || edited != tc.edited {
+			t.Errorf("%s: down, up, down and a repeat posted %d and edited %d, want %d and %d", tc.events, posted, edited, tc.posted, tc.edited)
+		}
+	}
+}

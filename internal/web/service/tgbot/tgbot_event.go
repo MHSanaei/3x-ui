@@ -30,6 +30,10 @@ func getHostname() string {
 // HandleEvent is the eventbus subscriber callback: one kind of event keeps ONE
 // live card per admin chat, so a repeat edits it instead of a wall of messages.
 func (t *Tgbot) HandleEvent(e eventbus.Event) {
+	// Editing the card of the outage before would tell nobody of the next one, which has come after a return.
+	if before := eventbus.HealthOpposite(e.Type); before != "" {
+		notices.forget(t.eventNoticeKind(eventbus.Event{Type: before, Source: e.Source}))
+	}
 	if !t.isEventEnabled(e.Type) {
 		return
 	}

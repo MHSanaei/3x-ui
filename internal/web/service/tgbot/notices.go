@@ -82,6 +82,17 @@ func (s *noticeStore) put(key noticeKey, st noticeState) {
 	s.notices[key] = st
 }
 
+// forget makes the next event of kind start a fresh card in every chat.
+func (s *noticeStore) forget(kind string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key := range s.notices {
+		if key.kind == kind {
+			delete(s.notices, key)
+		}
+	}
+}
+
 func (s *noticeStore) reset() {
 	s.mu.Lock()
 	s.notices = map[noticeKey]noticeState{}
