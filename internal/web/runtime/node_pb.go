@@ -86,6 +86,7 @@ func inboundToProto(ib *model.Inbound, includeStats bool) *nodepb.Inbound {
 		ExpiryTime:           ib.ExpiryTime,
 		TrafficReset:         ib.TrafficReset,
 		TrafficResetDay:      int32(ib.TrafficResetDay),
+		TrafficResetZone:     ib.TrafficResetZone,
 		LastTrafficResetTime: ib.LastTrafficResetTime,
 		Listen:               ib.Listen,
 		Port:                 int32(ib.Port),
@@ -139,6 +140,7 @@ func inboundFromProto(pb *nodepb.Inbound, includeStats bool) *model.Inbound {
 		ExpiryTime:           pb.ExpiryTime,
 		TrafficReset:         pb.TrafficReset,
 		TrafficResetDay:      int(pb.TrafficResetDay),
+		TrafficResetZone:     pb.TrafficResetZone,
 		LastTrafficResetTime: pb.LastTrafficResetTime,
 		Listen:               pb.Listen,
 		Port:                 int(pb.Port),
@@ -234,6 +236,9 @@ func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.Inbou
 		v := int32(ib.TrafficResetDay)
 		req.TrafficResetDay = &v
 	}
+	if ib.HasTrafficResetSchedule() {
+		req.TrafficResetZone = ib.TrafficResetZone
+	}
 	return req
 }
 
@@ -262,6 +267,7 @@ func InboundConfigPushFromProto(pb *nodepb.InboundConfigPushRequest, dst *model.
 	dst.NamesChanges = pb.NamesChanges
 	dst.ChangedFields = pb.ChangedFields
 	dst.ChangedClients = pb.ChangedClients
+	dst.TrafficResetZone = pb.TrafficResetZone
 	if pb.TrafficReset != nil {
 		dst.TrafficReset = *pb.TrafficReset
 	}

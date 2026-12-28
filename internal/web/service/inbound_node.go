@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1131,9 +1132,14 @@ func adoptedShareAddress(c, snapIb *model.Inbound) (strategy, addr string) {
 	return set.ShareAddrStrategy, set.ShareAddr
 }
 
+// missesResetZone reports a schedule the node would run by its own clock, as it got it before it knew of zones.
+func missesResetZone(c, snapIb *model.Inbound, snap *runtime.TrafficSnapshot) bool {
+	return snap.RunsResetZones && snapIb.HasTrafficResetSchedule() && snapIb.TrafficResetZone == "" && c.TrafficResetZone != ""
+}
+
 func adoptedWireConfigChanged(c, snapIb *model.Inbound) bool {
 	strategy, addr := adoptedShareAddress(c, snapIb)
-	return c.ShareAddrStrategy != strategy || c.ShareAddr != addr || c.Enable != snapIb.Enable ||
+	return cmp.Or(snapIb.TrafficResetZone, c.TrafficResetZone) != c.TrafficResetZone || c.ShareAddrStrategy != strategy || c.ShareAddr != addr || c.Enable != snapIb.Enable ||
 		c.Remark != snapIb.Remark ||
 		c.SubSortIndex != normalizeSubSortIndex(snapIb.SubSortIndex) ||
 		c.Listen != snapIb.Listen ||
@@ -1170,6 +1176,7 @@ func nodeInboundConfigUpdates(c, snapIb *model.Inbound) map[string]any {
 		"sniffing":                snapIb.Sniffing,
 		"traffic_reset":           snapIb.TrafficReset,
 		"traffic_reset_day":       normalizeTrafficResetDay(snapIb.TrafficResetDay),
+		"traffic_reset_zone":      cmp.Or(snapIb.TrafficResetZone, c.TrafficResetZone),
 		"last_traffic_reset_time": lastReset,
 	}
 	if snapIb.PreserveClientTraffic != nil && c.PreservesClientTraffic() != snapIb.PreservesClientTraffic() {
@@ -1198,6 +1205,8 @@ func adoptedWireInbound(c, snapIb *model.Inbound, adoptedSettings string) *model
 	a.Sniffing = snapIb.Sniffing
 	a.TrafficReset = snapIb.TrafficReset
 	a.TrafficResetDay = normalizeTrafficResetDay(snapIb.TrafficResetDay)
+	// Exactly what the node has: a zone it was not told yet has to stay a difference.
+	a.TrafficResetZone = snapIb.TrafficResetZone
 	if snapIb.PreserveClientTraffic != nil {
 		a.PreserveClientTraffic = snapIb.PreserveClientTraffic
 	}
@@ -1730,8 +1739,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	var renewedExpiries []model.ClientChangeLog
 	var cutOff map[string]struct{}
 	var cutOffHere, begunThere, pushedThere []string
-	// otherDeadline: the node renewed a client to its own deadline, and needs the panel's.
-	otherDeadline := false
+	// owesConfig: the node has a deadline or a time zone of its own where it needs the panel's.
+	owesConfig := false
 	coreChanges := newTrafficMutationBatch()
 	lifecycleLifted := false
 	var sweptTags []string
@@ -1905,6 +1914,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					Sniffing:              snapIb.Sniffing,
 					TrafficReset:          snapIb.TrafficReset,
 					TrafficResetDay:       normalizeTrafficResetDay(snapIb.TrafficResetDay),
+					TrafficResetZone:      snapIb.TrafficResetZone,
 					LastTrafficResetTime:  snapIb.LastTrafficResetTime,
 					Enable:                snapIb.Enable,
 					Remark:                snapIb.Remark,
@@ -1968,6 +1978,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				degradedInbounds[c.Id] = c.Tag
 			} else if !dirty && !protected {
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
+				owesConfig = owesConfig || missesResetZone(c, snapIb, snap)
 			}
 			// Physical-home attribution is independent of config-dirty state, so
 			// keep it current even while the node has pending offline edits. Writes
@@ -2217,7 +2228,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				case owedReset.AfterRenewal && nodeRenewedItself(master, cs, lastCount, known, counterDipped, now):
 					sameRenewal = true
 					fromZero = known && (dippedNow || countsOwnRenewals(cs, lastCount))
-					otherDeadline = otherDeadline || cs.ExpiryTime != master.ExpiryTime
+					owesConfig = owesConfig || cs.ExpiryTime != master.ExpiryTime
 				case owedReset.OnSchedule && dippedNow:
 					fromZero = true
 				case owedReset.OnSchedule || cs.ExpiryTime <= 0 || cs.ExpiryTime >= master.ExpiryTime:
@@ -2734,7 +2745,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 	// Only now: the check above takes a node marked in the meantime for one whose sample is out of date.
-	if otherDeadline {
+	if owesConfig {
 		if err := (&NodeService{}).MarkNodeDirtyTx(tx, nodeID); err != nil {
 			return false, err
 		}

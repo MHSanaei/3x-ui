@@ -423,7 +423,9 @@ inbound work. A direct acknowledgment can report downstream work pending alongsi
 Node traffic polls run independently within the shared worker limit. The publisher sums the latest
 valid speed sample from every eligible node. Display samples expire after two five-second windows
 and leave the cumulative counter baseline available for the next poll.
-Periodic resets: `job/periodic_traffic_reset_job.go` (keyed off `Inbound.TrafficReset`).
+Periodic resets: `job/periodic_traffic_reset_job.go` (keyed off `Inbound.TrafficReset`). A node runs the schedule of
+an inbound in the time zone of the panel that manages it (`Inbound.TrafficResetZone`, `service/traffic_reset_zone.go`),
+so both begin a period at the same moment and a cap is spent once in each.
 
 Cross-panel totals are stored per master GUID and hosted email, separately from local
 `client_traffics`. Directional counter changes, including lower values and resets, persist
@@ -478,6 +480,7 @@ All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` me
 | `@every 5m`         | `postgres_clients_bloat_job`                                                                     | Weekly (with startup jitter) read-only bloat diagnostics of the panel's `clients` table; SQLite no-op |
 | `@every 10m`        | `clear_logs_job` (`PruneXrayLogsJob`)                                                            | Truncate Xray access/error logs once either exceeds 64 MiB                                            |
 | `@every 10m`        | `reality_watch_job`                                                                              | Check the target of every watched REALITY inbound and replace a dead one                              |
+| `0 */15 * * * *`    | `periodic_traffic_reset_job` (`NewZonedTrafficResetJob`), (inline func in `startTask`)           | Resets by another panel's time zone; give the nodes this panel's zone                                 |
 | `@hourly`           | `warp_ip_job`, `periodic_traffic_reset_job("hourly")`                                            | WARP IP rotation; traffic resets                                                                      |
 | `@daily`            | `clear_logs_job`, `periodic_traffic_reset_job("daily")`, `periodic_traffic_reset_job("monthly")` | IP-limit and Xray access/error log cleanup; daily resets and due monthly resets                       |
 | `@weekly`           | `periodic_traffic_reset_job("weekly")`                                                           | Weekly traffic resets                                                                                 |

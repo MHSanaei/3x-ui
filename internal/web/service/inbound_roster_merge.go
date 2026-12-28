@@ -56,7 +56,7 @@ func keepUnclaimedParts(push, stored *model.Inbound) error {
 		},
 		runtime.InboundPartReset: func() error {
 			push.TrafficReset, push.TrafficResetDay = stored.TrafficReset, stored.TrafficResetDay
-			push.PreserveClientTraffic = stored.PreserveClientTraffic
+			push.TrafficResetZone, push.PreserveClientTraffic = stored.TrafficResetZone, stored.PreserveClientTraffic
 			return nil
 		},
 		runtime.InboundPartRemark:      func() error { push.Remark = stored.Remark; return nil },

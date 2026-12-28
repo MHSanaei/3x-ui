@@ -73,11 +73,13 @@ const (
 	CapScopedInboundRemark           = "scoped-inbound-remark-v1"
 	// CapMasterRouting: the node takes a master's routing rules at xray/masterRouting.
 	CapMasterRouting = "master-routing-v1"
+	// CapResetZone marks a node that runs a pushed reset schedule in the time zone pushed with it.
+	CapResetZone = "reset-zone-v1"
 	// InstanceHeader names the panel process that answered. A cloned server repeats its original's
 	// GUID, so only this tells a second address of one panel from a clone.
 	InstanceHeader = "X-Panel-Instance"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapTrafficSnapshotStructureParts + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapMasterRouting + "," + CapProtobuf
+	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapTrafficSnapshotStructureParts + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapMasterRouting + "," + CapResetZone + "," + CapProtobuf
 
 	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
 	MaxDeleteFenceEmails = 64

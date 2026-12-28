@@ -1,0 +1,111 @@
+package service
+
+import (
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+
+	"gorm.io/gorm"
+)
+
+const (
+	resetZoneSetting = "trafficResetZone"
+	zoneOffsetLayout = "-07:00"
+	systemZoneFile   = "/etc/localtime"
+)
+
+// ResetZoneName names loc so that another server can run a reset schedule by it: as an IANA zone, or by its
+// offset at now where the system does not tell its zone.
+func ResetZoneName(loc *time.Location, now time.Time) string {
+	return resetZoneName(loc, now, systemZoneFile)
+}
+
+func resetZoneName(loc *time.Location, now time.Time, zoneFile string) string {
+	name := loc.String()
+	if name == "Local" {
+		if target, err := filepath.EvalSymlinks(zoneFile); err == nil {
+			name = filepath.ToSlash(target)
+		}
+	}
+	if _, inZoneinfo, found := strings.Cut(name, "/zoneinfo"); found {
+		_, name, _ = strings.Cut(inZoneinfo, "/")
+		name = strings.TrimPrefix(name, "posix/")
+	}
+	if name != "Local" && name != "" {
+		if _, err := time.LoadLocation(name); err == nil {
+			return name
+		}
+	}
+	return now.In(loc).Format(zoneOffsetLayout)
+}
+
+// ResetZoneLocation reads a name made by ResetZoneName, on this server or on another.
+func ResetZoneLocation(name string) (*time.Location, error) {
+	if strings.HasPrefix(name, "+") || strings.HasPrefix(name, "-") {
+		at, err := time.Parse(zoneOffsetLayout, name)
+		if err != nil {
+			return nil, err
+		}
+		_, offset := at.Zone()
+		return time.FixedZone(name, offset), nil
+	}
+	return time.LoadLocation(name)
+}
+
+func ownResetZone() (string, error) {
+	loc, err := (&SettingService{}).GetTimeLocation()
+	if err != nil {
+		return "", err
+	}
+	return ResetZoneName(loc, time.Now()), nil
+}
+
+// setOwnResetZone has an inbound created on this panel follow its clock, wherever it runs.
+func setOwnResetZone(inbound *model.Inbound) (err error) {
+	inbound.TrafficResetZone = ""
+	if inbound.NodeID != nil {
+		inbound.TrafficResetZone, err = ownResetZone()
+	}
+	return err
+}
+
+// AlignResetZones has the inbounds this panel manages on its nodes reset by this panel's clock, and again
+// after its time zone changed. One that follows another panel's keeps doing so.
+func (s *InboundService) AlignResetZones() error {
+	own, err := ownResetZone()
+	if err != nil {
+		return err
+	}
+	var stored model.Setting
+	if err := database.GetDB().Where("key = ?", resetZoneSetting).Limit(1).Find(&stored).Error; err != nil {
+		return err
+	}
+	last := stored.Value
+	behind := func(tx *gorm.DB) *gorm.DB {
+		return tx.Model(&model.Inbound{}).
+			Where("node_id IS NOT NULL AND traffic_reset_zone IN ? AND traffic_reset_zone <> ?", []string{"", last}, own)
+	}
+	var count int64
+	if err := behind(database.GetDB()).Count(&count).Error; err != nil || count == 0 && last == own {
+		return err
+	}
+	return runSerializedTx(func(tx *gorm.DB) error {
+		var nodeIDs []int
+		if err := behind(tx).Where("traffic_reset NOT IN ?", []string{"", "never"}).
+			Distinct().Order("node_id").Pluck("node_id", &nodeIDs).Error; err != nil {
+			return err
+		}
+		if err := behind(tx).Update("traffic_reset_zone", own).Error; err != nil {
+			return err
+		}
+		for _, id := range nodeIDs {
+			if err := (&NodeService{}).MarkNodeDirtyTx(tx, id); err != nil {
+				return err
+			}
+		}
+		return saveSettingOn(tx, resetZoneSetting, own)
+	})
+}

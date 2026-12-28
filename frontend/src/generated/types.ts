@@ -1080,6 +1080,7 @@ export interface Inbound {
   total: number;
   trafficReset: string;
   trafficResetDay: number;
+  trafficResetZone: string;
   up: number;
 }
 

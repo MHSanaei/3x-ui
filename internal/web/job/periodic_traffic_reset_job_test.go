@@ -75,3 +75,65 @@ func TestPeriodicTrafficResetReenablesQuotaDisabledInbound(t *testing.T) {
 		})
 	}
 }
+
+// Both servers of an inbound have to begin its period at the same moment, whatever their clocks show.
+func TestResetScheduleFollowsThePanelsZone(t *testing.T) {
+	at := func(value string) time.Time {
+		t.Helper()
+		moment, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return moment.Add(40 * time.Millisecond)
+	}
+	// The node runs on UTC. own and zoned are what its two jobs of the period reset at that moment.
+	for _, tc := range []struct {
+		name       string
+		period     Period
+		zone       string
+		day        int
+		now        string
+		own, zoned bool
+	}{
+		{"no zone, node midnight", "daily", "", 1, "2026-07-01T00:00:00Z", true, false},
+		{"the node's own zone", "daily", "UTC", 1, "2026-07-01T00:00:00Z", true, false},
+		{"node midnight", "daily", "Asia/Tehran", 1, "2026-07-01T00:00:00Z", false, false},
+		{"panel midnight", "daily", "Asia/Tehran", 1, "2026-06-30T20:30:00Z", false, true},
+		{"a step after panel midnight", "daily", "Asia/Tehran", 1, "2026-06-30T20:45:00Z", false, false},
+		{"panel midnight by offset", "daily", "-09:30", 1, "2026-07-01T09:30:00Z", false, true},
+		{"half past for the panel's hour", "hourly", "Asia/Kolkata", 1, "2026-07-01T04:30:00Z", false, true},
+		{"the hour of a panel an hour away", "hourly", "Europe/Berlin", 1, "2026-07-01T04:00:00Z", false, true},
+		{"panel Sunday", "weekly", "Asia/Tehran", 1, "2026-07-04T20:30:00Z", false, true},
+		{"panel Monday", "weekly", "Asia/Tehran", 1, "2026-07-05T20:30:00Z", false, false},
+		{"panel's day of the month", "monthly", "Asia/Tehran", 15, "2026-07-14T20:30:00Z", false, true},
+		{"node's day of the month", "monthly", "Asia/Tehran", 15, "2026-07-15T20:30:00Z", false, false},
+		{"a zone this server does not know", "daily", "Mars/Olympus", 1, "2026-07-01T00:00:00Z", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initResetJobDB(t)
+			db := database.GetDB()
+			ib := model.Inbound{
+				UserId: 1, Enable: true, Port: 41201, Protocol: model.VLESS, Tag: "scheduled", Settings: `{"clients":[]}`,
+				TrafficReset: string(tc.period), TrafficResetDay: tc.day, TrafficResetZone: tc.zone,
+			}
+			if err := db.Create(&ib).Error; err != nil {
+				t.Fatal(err)
+			}
+			resets := func(j *PeriodicTrafficResetJob) bool {
+				if err := db.Model(&ib).Update("up", 600).Error; err != nil {
+					t.Fatal(err)
+				}
+				j.runAt(at(tc.now))
+				var got model.Inbound
+				if err := db.First(&got, ib.Id).Error; err != nil {
+					t.Fatal(err)
+				}
+				return got.Up == 0
+			}
+			own, zoned := resets(NewPeriodicTrafficResetJob(tc.period, time.UTC)), resets(NewZonedTrafficResetJob(tc.period, time.UTC))
+			if own != tc.own || zoned != tc.zoned {
+				t.Fatalf("reset by the node's clock = %v, by the panel's = %v; want %v, %v", own, zoned, tc.own, tc.zoned)
+			}
+		})
+	}
+}

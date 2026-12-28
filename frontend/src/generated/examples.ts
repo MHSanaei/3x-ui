@@ -1298,6 +1298,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 0,
     "trafficReset": "never",
     "trafficResetDay": 1,
+    "trafficResetZone": "Europe/Berlin",
     "up": 0
   },
   "InboundBadgeClient": {

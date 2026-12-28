@@ -359,7 +359,15 @@ const (
 	// stacks overlapping samplers; subscribers rate-limit alerts to 1/min anyway.
 	cadenceCPUAlarm    = "@every 1m"
 	cadenceMemoryAlarm = "@every 1m"
+	// On the quarter of the hour, as job.ZonedResetStep asks.
+	cadenceZonedResets = "0 */15 * * * *"
 )
+
+func (s *Server) alignResetZones() {
+	if err := (&service.InboundService{}).AlignResetZones(); err != nil {
+		logger.Warning("give the nodes' reset schedules this panel's time zone:", err)
+	}
+}
 
 // startTask schedules background jobs (Xray checks, traffic jobs, cron
 // jobs) which the panel relies on for periodic maintenance and monitoring.
@@ -370,6 +378,8 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 			logger.Warning("start xray failed:", err)
 		}
 	}
+	s.alignResetZones()
+
 	// Check whether xray is running every second
 	_, _ = s.cron.AddJob(cadenceXrayRunning, job.NewCheckXrayRunningJob())
 
@@ -444,6 +454,11 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob("@weekly", job.NewPeriodicTrafficResetJob("weekly", loc))
 	// Check monthly reset days at midnight
 	_, _ = s.cron.AddJob("@daily", job.NewPeriodicTrafficResetJob("monthly", loc))
+	// Inbounds that a panel in another time zone manages
+	for _, period := range []job.Period{"hourly", "daily", "weekly", "monthly"} {
+		_, _ = s.cron.AddJob(cadenceZonedResets, job.NewZonedTrafficResetJob(period, loc))
+	}
+	_, _ = s.cron.AddFunc(cadenceZonedResets, s.alignResetZones)
 
 	// LDAP sync scheduling
 	if ldapEnabled, _ := s.settingService.GetLdapEnable(); ldapEnabled {

@@ -372,7 +372,7 @@ func TestMasterNodeContract(t *testing.T) {
 					if ib.NodeBase, err = runtime.NewInboundBase(ib, 0, nil); err != nil {
 						return err
 					}
-					ib.ExpiryTime = 1893456000000
+					ib.ExpiryTime, ib.TrafficReset, ib.TrafficResetZone = 1893456000000, "daily", "Asia/Tehran"
 					if err := master.UpdateInbound(ctx, ib, ib); err != nil {
 						return err
 					}
@@ -384,6 +384,9 @@ func TestMasterNodeContract(t *testing.T) {
 					ib, _ := nodeRow(t, contractTag)
 					if ib.Remark != "updated" || ib.Total != 0 || ib.ExpiryTime != 1893456000000 {
 						t.Fatalf("node remark=%q total=%d expiry=%d, want only the expiry changed", ib.Remark, ib.Total, ib.ExpiryTime)
+					}
+					if ib.TrafficReset != "daily" || ib.TrafficResetZone != "Asia/Tehran" {
+						t.Fatalf("node resets it %q in the zone %q", ib.TrafficReset, ib.TrafficResetZone)
 					}
 					if got := nodeEmails(t); strings.Join(got, ",") != "c0,c1,c2" {
 						t.Fatalf("node clients = %v, want c0,c1,c2", got)
@@ -580,6 +583,9 @@ func TestMasterNodeContract(t *testing.T) {
 						}
 						if i > 0 && snapshot.StructuralRevision == "" {
 							return fmt.Errorf("node did not negotiate compact snapshots")
+						}
+						if !snapshot.RunsResetZones {
+							return fmt.Errorf("node does not say that it runs reset schedules by the zone it is given")
 						}
 					}
 					return nil

@@ -973,6 +973,7 @@ type Inbound struct {
 	DisableFlow       bool                `protobuf:"varint,26,opt,name=disable_flow,json=disableFlow,proto3" json:"disable_flow,omitempty"`
 	OriginNodeGuid    string              `protobuf:"bytes,27,opt,name=origin_node_guid,json=originNodeGuid,proto3" json:"origin_node_guid,omitempty"`
 	FallbackParent    *FallbackParentInfo `protobuf:"bytes,28,opt,name=fallback_parent,json=fallbackParent,proto3,oneof" json:"fallback_parent,omitempty"`
+	TrafficResetZone  string              `protobuf:"bytes,29,opt,name=traffic_reset_zone,json=trafficResetZone,proto3" json:"traffic_reset_zone,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1201,6 +1202,13 @@ func (x *Inbound) GetFallbackParent() *FallbackParentInfo {
 		return x.FallbackParent
 	}
 	return nil
+}
+
+func (x *Inbound) GetTrafficResetZone() string {
+	if x != nil {
+		return x.TrafficResetZone
+	}
+	return ""
 }
 
 type InboundList struct {
@@ -1962,11 +1970,12 @@ type InboundConfigPushRequest struct {
 	RosterScoped          bool     `protobuf:"varint,20,opt,name=roster_scoped,json=rosterScoped,proto3" json:"roster_scoped,omitempty"`
 	RemovedClients        []string `protobuf:"bytes,21,rep,name=removed_clients,json=removedClients,proto3" json:"removed_clients,omitempty"`
 	// With names_changes, whatever these two leave out is as the node has it.
-	NamesChanges   bool     `protobuf:"varint,22,opt,name=names_changes,json=namesChanges,proto3" json:"names_changes,omitempty"`
-	ChangedFields  []string `protobuf:"bytes,23,rep,name=changed_fields,json=changedFields,proto3" json:"changed_fields,omitempty"`
-	ChangedClients []string `protobuf:"bytes,24,rep,name=changed_clients,json=changedClients,proto3" json:"changed_clients,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	NamesChanges     bool     `protobuf:"varint,22,opt,name=names_changes,json=namesChanges,proto3" json:"names_changes,omitempty"`
+	ChangedFields    []string `protobuf:"bytes,23,rep,name=changed_fields,json=changedFields,proto3" json:"changed_fields,omitempty"`
+	ChangedClients   []string `protobuf:"bytes,24,rep,name=changed_clients,json=changedClients,proto3" json:"changed_clients,omitempty"`
+	TrafficResetZone string   `protobuf:"bytes,25,opt,name=traffic_reset_zone,json=trafficResetZone,proto3" json:"traffic_reset_zone,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *InboundConfigPushRequest) Reset() {
@@ -2165,6 +2174,13 @@ func (x *InboundConfigPushRequest) GetChangedClients() []string {
 		return x.ChangedClients
 	}
 	return nil
+}
+
+func (x *InboundConfigPushRequest) GetTrafficResetZone() string {
+	if x != nil {
+		return x.TrafficResetZone
+	}
+	return ""
 }
 
 type SubSortIndexRequest struct {
@@ -6426,7 +6442,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"resetCount\x12\x1f\n" +
 	"\vlast_online\x18\x10 \x01(\x03R\n" +
 	"lastOnline\x12$\n" +
-	"\x0elast_sub_fetch\x18\x11 \x01(\x03R\flastSubFetch\"\xba\b\n" +
+	"\x0elast_sub_fetch\x18\x11 \x01(\x03R\flastSubFetch\"\xe8\b\n" +
 	"\aInbound\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x0e\n" +
 	"\x02up\x18\x02 \x01(\x03R\x02up\x12\x12\n" +
@@ -6458,7 +6474,8 @@ const file_node_wire_proto_rawDesc = "" +
 	"share_addr\x18\x19 \x01(\tR\tshareAddr\x12!\n" +
 	"\fdisable_flow\x18\x1a \x01(\bR\vdisableFlow\x12(\n" +
 	"\x10origin_node_guid\x18\x1b \x01(\tR\x0eoriginNodeGuid\x12U\n" +
-	"\x0ffallback_parent\x18\x1c \x01(\v2'.wirecodec.nodepb.v1.FallbackParentInfoH\x02R\x0efallbackParent\x88\x01\x01B\x1a\n" +
+	"\x0ffallback_parent\x18\x1c \x01(\v2'.wirecodec.nodepb.v1.FallbackParentInfoH\x02R\x0efallbackParent\x88\x01\x01\x12,\n" +
+	"\x12traffic_reset_zone\x18\x1d \x01(\tR\x10trafficResetZoneB\x1a\n" +
 	"\x18_preserve_client_trafficB\n" +
 	"\n" +
 	"\b_node_idB\x12\n" +
@@ -6536,7 +6553,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x0e_online_emailsB\x0e\n" +
 	"\f_online_treeB\x16\n" +
 	"\x14_active_inbound_treeB\x12\n" +
-	"\x10_last_online_map\"\x9d\a\n" +
+	"\x10_last_online_map\"\xcb\a\n" +
 	"\x18InboundConfigPushRequest\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12$\n" +
@@ -6564,7 +6581,8 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x0fremoved_clients\x18\x15 \x03(\tR\x0eremovedClients\x12#\n" +
 	"\rnames_changes\x18\x16 \x01(\bR\fnamesChanges\x12%\n" +
 	"\x0echanged_fields\x18\x17 \x03(\tR\rchangedFields\x12'\n" +
-	"\x0fchanged_clients\x18\x18 \x03(\tR\x0echangedClientsB\x10\n" +
+	"\x0fchanged_clients\x18\x18 \x03(\tR\x0echangedClients\x12,\n" +
+	"\x12traffic_reset_zone\x18\x19 \x01(\tR\x10trafficResetZoneB\x10\n" +
 	"\x0e_traffic_resetB\x14\n" +
 	"\x12_traffic_reset_dayB\x1a\n" +
 	"\x18_preserve_client_traffic\";\n" +

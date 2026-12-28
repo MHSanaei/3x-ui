@@ -4675,6 +4675,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "minimum": 1,
         "type": "integer"
       },
+      "trafficResetZone": {
+        "description": "TrafficResetZone is the time zone of the panel that manages this inbound; empty is this panel's own.",
+        "example": "Europe/Berlin",
+        "maxLength": 64,
+        "type": "string"
+      },
       "up": {
         "description": "Upload traffic in bytes",
         "format": "int64",
@@ -4704,6 +4710,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "total",
       "trafficReset",
       "trafficResetDay",
+      "trafficResetZone",
       "up"
     ],
     "type": "object"

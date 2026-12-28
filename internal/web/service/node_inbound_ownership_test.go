@@ -103,6 +103,7 @@ func (n *syncedNode) sync() {
 			stats[ib.Remark] = xray.ClientTraffic{Enable: true, Up: ib.Up, Down: ib.Down}
 		}
 		snap := n.remote.snapshot(stats)
+		snap.RunsResetZones = !n.remote.oldSchedules
 		for _, ib := range snap.Inbounds {
 			ib.OriginNodeGuid = row.ScopedKey(ib.OriginNodeGuid)
 		}

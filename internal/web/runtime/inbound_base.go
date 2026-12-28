@@ -36,7 +36,8 @@ var inboundPartOf = map[string]string{
 	"sniffing": InboundPartProtocol,
 	"listen":   InboundPartAddress, "port": InboundPartAddress, "tag": InboundPartAddress,
 	"shareAddrStrategy": InboundPartShare, "shareAddr": InboundPartShare,
-	"trafficReset": InboundPartReset, "trafficResetDay": InboundPartReset, "preserveClientTraffic": InboundPartReset,
+	"trafficReset": InboundPartReset, "trafficResetDay": InboundPartReset, "trafficResetZone": InboundPartReset,
+	"preserveClientTraffic": InboundPartReset,
 }
 
 // NewInboundBase digests what ib, as it is pushed, puts on its node. clients is ib's own list unless given.

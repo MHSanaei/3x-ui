@@ -4701,6 +4701,12 @@
             "minimum": 1,
             "type": "integer"
           },
+          "trafficResetZone": {
+            "description": "TrafficResetZone is the time zone of the panel that manages this inbound; empty is this panel's own.",
+            "example": "Europe/Berlin",
+            "maxLength": 64,
+            "type": "string"
+          },
           "up": {
             "description": "Upload traffic in bytes",
             "format": "int64",
@@ -4730,6 +4736,7 @@
           "total",
           "trafficReset",
           "trafficResetDay",
+          "trafficResetZone",
           "up"
         ],
         "type": "object"
@@ -8607,6 +8614,12 @@
             "minimum": 1,
             "type": "integer"
           },
+          "trafficResetZone": {
+            "description": "TrafficResetZone is the time zone of the panel that manages this inbound; empty is this panel's own.",
+            "example": "Europe/Berlin",
+            "maxLength": 64,
+            "type": "string"
+          },
           "up": {
             "description": "Upload traffic in bytes",
             "format": "int64",
@@ -8636,6 +8649,7 @@
           "total",
           "trafficReset",
           "trafficResetDay",
+          "trafficResetZone",
           "up"
         ],
         "type": "object"
@@ -9070,6 +9084,7 @@
                       "total": 0,
                       "trafficReset": "never",
                       "trafficResetDay": 1,
+                      "trafficResetZone": "Europe/Berlin",
                       "up": 0
                     }
                   ]
@@ -25805,6 +25820,7 @@
                   "total": 0,
                   "trafficReset": "never",
                   "trafficResetDay": 1,
+                  "trafficResetZone": "Europe/Berlin",
                   "up": 0
                 }
               ],

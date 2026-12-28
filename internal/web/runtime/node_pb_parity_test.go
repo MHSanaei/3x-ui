@@ -59,6 +59,7 @@ func TestNodePBInboundAndConfigPushParity(t *testing.T) {
 			ExpiryTime:            1893456000000,
 			TrafficReset:          "monthly",
 			TrafficResetDay:       15,
+			TrafficResetZone:      "Asia/Tehran",
 			LastTrafficResetTime:  1700000000000,
 			PreserveClientTraffic: &preserveTrue,
 			Listen:                "0.0.0.0",
@@ -134,6 +135,7 @@ func TestNodePBInboundAndConfigPushParity(t *testing.T) {
 	if pushInbound.Tag != wantForm.Get("tag") || pushInbound.Settings != wantForm.Get("settings") ||
 		pushInbound.StreamSettings != wantForm.Get("streamSettings") || pushInbound.Sniffing != wantForm.Get("sniffing") ||
 		pushInbound.TrafficReset != wantForm.Get("trafficReset") ||
+		pushInbound.TrafficResetZone != "Asia/Tehran" || wantForm.Get("trafficResetZone") != "Asia/Tehran" ||
 		pushInbound.PreserveClientTraffic == nil || !*pushInbound.PreserveClientTraffic ||
 		wantForm.Get("preserveClientTraffic") != "true" ||
 		pushInbound.SubSortIndex != inbounds[0].SubSortIndex ||

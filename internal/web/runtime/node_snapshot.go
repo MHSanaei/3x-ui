@@ -255,6 +255,16 @@ func (r *Remote) learnCaps(ctx context.Context) error {
 }
 
 func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
+	snap, err := r.fetchTrafficSnapshot(ctx)
+	if snap != nil {
+		r.mu.RLock()
+		snap.RunsResetZones = slices.Contains(r.nodeCaps, wirecodec.CapResetZone)
+		r.mu.RUnlock()
+	}
+	return snap, err
+}
+
+func (r *Remote) fetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > maxSnapshotFetchTimeout {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, maxSnapshotFetchTimeout)

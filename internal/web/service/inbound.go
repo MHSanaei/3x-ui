@@ -1729,6 +1729,8 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		if err := validatePushedInbound(inbound, nil); err != nil {
 			return inbound, false, err
 		}
+	} else if err := setOwnResetZone(inbound); err != nil {
+		return inbound, false, err
 	}
 	if err := validateEnabledInboundTLS(inbound); err != nil {
 		return inbound, false, err
@@ -2951,6 +2953,10 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			oldInbound.PreserveClientTraffic = inbound.PreserveClientTraffic
 		}
 		inbound.PreserveClientTraffic = oldInbound.PreserveClientTraffic
+		if s.FromNodeSync && inbound.TrafficResetZone != "" {
+			oldInbound.TrafficResetZone = inbound.TrafficResetZone
+		}
+		inbound.TrafficResetZone = oldInbound.TrafficResetZone
 		oldInbound.Listen = inbound.Listen
 		oldInbound.Port = inbound.Port
 		oldInbound.Protocol = inbound.Protocol

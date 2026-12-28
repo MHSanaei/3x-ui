@@ -116,6 +116,7 @@ message Inbound {
   bool disable_flow = 26;
   string origin_node_guid = 27;
   optional FallbackParentInfo fallback_parent = 28;
+  string traffic_reset_zone = 29;
 }
 
 message InboundList {
@@ -225,6 +226,7 @@ message InboundConfigPushRequest {
   bool names_changes = 22;
   repeated string changed_fields = 23;
   repeated string changed_clients = 24;
+  string traffic_reset_zone = 25;
 }
 
 message SubSortIndexRequest {

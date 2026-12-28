@@ -1771,6 +1771,8 @@ type TrafficSnapshot struct {
 	ManagedAliases     []string
 	// HeldBackOrigin names the server some inbounds were left out of, so what the panel has of it stays.
 	HeldBackOrigin string
+	// RunsResetZones is a node that would report the time zone of a reset schedule it was given.
+	RunsResetZones bool
 	// OnlineTree is the node's GUID-keyed online subtree (its own clients under
 	// its panelGuid plus every descendant under theirs). Preferred over the flat
 	// OnlineEmails so the master can attribute deeply nested clients to the real
@@ -2018,6 +2020,9 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	}
 	if ib.TrafficResetDay > 0 {
 		v.Set("trafficResetDay", strconv.Itoa(ib.TrafficResetDay))
+	}
+	if ib.HasTrafficResetSchedule() && ib.TrafficResetZone != "" {
+		v.Set("trafficResetZone", ib.TrafficResetZone)
 	}
 	v.Set("preserveClientTraffic", strconv.FormatBool(ib.PreservesClientTraffic()))
 	return v
