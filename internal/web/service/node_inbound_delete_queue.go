@@ -27,7 +27,7 @@ func recordNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound) error {
 	}
 	listener := listenerOf(ib)
 	row := model.NodePendingInboundDelete{
-		NodeId: *ib.NodeID, RemoteId: link.RemoteId, Tag: ib.Tag,
+		NodeId: *ib.NodeID, RemoteId: link.RemoteId, RemoteTag: link.RemoteTag, Tag: ib.Tag,
 		Port: listener.port, Protocol: listener.protocol, Listen: listener.listen,
 		Identity: inboundIdentity(ib), Origin: ib.OriginNodeGuid,
 	}
@@ -36,7 +36,7 @@ func recordNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound) error {
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "remote_id"}, {Name: "tag"}},
-		DoUpdates: clause.AssignmentColumns([]string{"port", "protocol", "listen", "identity", "origin", "settled_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"remote_tag", "port", "protocol", "listen", "identity", "origin", "settled_at"}),
 	}).Create(&row).Error
 }
 
@@ -93,8 +93,14 @@ func carryNodeInboundDeletesTx(tx *gorm.DB, nodeID int, oldGuid string) error {
 // isDeletedCopy reports that ref, an inbound of the node, is the one row deletes. The node's id says so
 // with the tag or the listener; with only one of the two its config has to, which held reads.
 func (l nodeInboundLinks) isDeletedCopy(row *model.NodePendingInboundDelete, ref nodeInboundRef, held func() (*model.Inbound, error)) (bool, error) {
+	if _, inUse := l.byRemote[ref.id]; inUse || row.Tag == "" {
+		return false, nil
+	}
+	if names(model.NodeInboundLink{RemoteId: row.RemoteId, RemoteTag: row.RemoteTag}, ref.id, ref.tag) {
+		return true, nil
+	}
 	deleted := &model.Inbound{OriginNodeGuid: row.Origin}
-	if _, inUse := l.byRemote[ref.id]; inUse || row.Tag == "" || l.elsewhere(deleted, ref.origin) {
+	if l.elsewhere(deleted, ref.origin) {
 		return false, nil
 	}
 	named := row.RemoteId > 0 && row.RemoteId == ref.id
@@ -204,7 +210,7 @@ func (s *InboundService) recordUnrecordedDeletes(ctx context.Context, n *model.N
 		if served {
 			ref := refOfOption(held)
 			found = append(found, model.NodePendingInboundDelete{
-				NodeId: n.Id, RemoteId: held.Id, Tag: held.Tag, Port: ref.port, Protocol: ref.protocol, Listen: ref.listen,
+				NodeId: n.Id, RemoteId: held.Id, RemoteTag: held.Tag, Tag: held.Tag, Port: ref.port, Protocol: ref.protocol, Listen: ref.listen,
 				Identity: inboundIdentity(copied),
 			})
 		}

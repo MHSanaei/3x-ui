@@ -6,6 +6,8 @@ type NodePendingInboundDelete struct {
 	NodeId int   `gorm:"not null;uniqueIndex:idx_node_pending_inbound_delete,priority:1"`
 	// RemoteId is the node's id of the copy, 0 when the node never told it.
 	RemoteId int `gorm:"not null;default:0;uniqueIndex:idx_node_pending_inbound_delete,priority:2"`
+	// RemoteTag is what the node itself last called the copy.
+	RemoteTag string `gorm:"not null;default:''"`
 	// Tag is empty on the one row that stands for deletions made before they were recorded.
 	Tag      string   `gorm:"not null;default:'';uniqueIndex:idx_node_pending_inbound_delete,priority:3"`
 	Port     int      `gorm:"not null;default:0"`

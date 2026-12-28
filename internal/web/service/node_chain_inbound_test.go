@@ -380,3 +380,57 @@ func TestPairFindsInboundsUnderTagsOfOlderBuilds(t *testing.T) {
 		})
 	}
 }
+
+// A node learns late, or anew, which server runs an inbound; it can also move one to another server itself.
+func TestPanelKeepsAnInboundWhoseServerChanges(t *testing.T) {
+	firstNode := 1
+	runsOn := func(guid string) func(*syncedNode) {
+		return func(n *syncedNode) {
+			n.remote.change(2, func(ib *model.Inbound) { ib.NodeID, ib.OriginNodeGuid = &firstNode, guid })
+		}
+	}
+	away := func(steps ...func(*syncedNode)) []func(*syncedNode) {
+		steps = append([]func(*syncedNode){func(n *syncedNode) { n.setStatus("offline") }}, steps...)
+		return append(steps, func(n *syncedNode) { n.setStatus("online") })
+	}
+	edit := func(n *syncedNode) { n.edit("lone", func(ib *model.Inbound) { ib.Remark = "lone2" }) }
+	for _, tc := range []struct {
+		name, from string
+		do         []func(*syncedNode)
+		want       string
+	}{
+		{"it is told later", "", []func(*syncedNode){runsOn("below-guid")}, "lone"},
+		{"it gets a new GUID", "below-guid", []func(*syncedNode){runsOn(""), (*syncedNode).sync, runsOn("below-new")}, "lone"},
+		{"the node moves it there", "owner-guid", []func(*syncedNode){runsOn("below-guid")}, "lone"},
+		{"an edit waits meanwhile", "", away(edit, runsOn("below-guid")), "lone2"},
+		{"it is deleted meanwhile", "", away(func(n *syncedNode) { n.remove("lone") }, runsOn("below-guid")), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lone := identityInbound("in-8443-tcp", 8443, "lone", heldUUID, 50)
+			lone.NodeID, lone.OriginNodeGuid = &firstNode, tc.from
+			n := newSyncedNode(t, "all", nil, identityInbound("in-443-tcp", 443, "own", oursUUID, 700), lone)
+			was := n.row("lone").Id
+			for _, do := range tc.do {
+				do(n)
+			}
+			n.sync()
+			n.sync()
+			wantNode, wantPanel := "1:in-443-tcp:443:own:700", "443:own:700"
+			if tc.want != "" {
+				wantNode, wantPanel = wantNode+" 2:in-8443-tcp:8443:"+tc.want+":50", wantPanel+" 8443:"+tc.want+":50"
+				if now := n.row(tc.want).Id; now != was {
+					t.Errorf("the panel's inbound %d was replaced by %d, and its hosts are gone", was, now)
+				}
+			}
+			if got := n.remote.state(); got != wantNode {
+				t.Errorf("node holds  %q\nwant        %q", got, wantNode)
+			}
+			if got := n.panel(); got != wantPanel {
+				t.Errorf("panel holds %q\nwant        %q", got, wantPanel)
+			}
+			if reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the node still waits for config")
+			}
+		})
+	}
+}
