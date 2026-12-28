@@ -6,6 +6,11 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  transition: opacity 0.2s;
+}
+
+.qr-panel[inert] {
+  opacity: 0.5;
 }
 
 .qr-panel-header {
@@ -30,6 +35,12 @@
   background: #fff;
   border-radius: 8px;
   line-height: 0;
+}
+
+.qr-panel-canvas .qr-code-pending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .qr-panel-canvas .qr-code svg {

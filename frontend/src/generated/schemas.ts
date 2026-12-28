@@ -3477,6 +3477,43 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "ClientTunnelConfig": {
+    "description": "ClientTunnelConfig is one client .conf of a WireGuard or AmneziaWG inbound, for one\ndevice and one advertised address; Endpoint names the Host address, \"\" the inbound's own.",
+    "properties": {
+      "deviceId": {
+        "example": "primary",
+        "type": "string"
+      },
+      "deviceName": {
+        "example": "Phone",
+        "type": "string"
+      },
+      "enabled": {
+        "example": true,
+        "type": "boolean"
+      },
+      "endpoint": {
+        "example": "edge.example.com:51820",
+        "type": "string"
+      },
+      "inboundId": {
+        "example": 7,
+        "type": "integer"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deviceId",
+      "deviceName",
+      "enabled",
+      "endpoint",
+      "inboundId",
+      "text"
+    ],
+    "type": "object"
+  },
   "ClientUsageHistory": {
     "description": "ClientUsageHistory is what the client editor's history button shows.",
     "properties": {
@@ -4916,21 +4953,6 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "InboundOption": {
     "properties": {
-      "awgServer": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/ServerSettings"
-          },
-          {
-            "enum": [
-              null
-            ],
-            "nullable": true,
-            "type": "object"
-          }
-        ],
-        "description": "AwgServer carries the full AmneziaWG server block (keys, subnet,\nobfuscation params) so the clients page can render a downloadable\nper-client .conf without a second round trip."
-      },
       "enable": {
         "example": true,
         "type": "boolean"
@@ -4949,7 +4971,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "nodeAddress": {
-        "description": "Share-host resolution inputs, mirroring the subscription's\nresolveInboundAddress so the clients page renders a node-managed WireGuard\nEndpoint that points at the node, not the master panel. NodeAddress is the\nhosting node's externally reachable address (empty for this panel's own\ninbounds); Listen and ShareAddrStrategy/ShareAddr feed the same\nnode→listen→custom fallback the share/QR links already use.",
+        "description": "Share-host inputs of the subscription's resolveInboundAddress, so the TUIC config and the\nHosts form point a node-managed inbound at the node: node → listen → custom.",
         "type": "string"
       },
       "nodeId": {
@@ -5006,19 +5028,6 @@ export const SCHEMAS: Record<string, unknown> = {
             "type": "object"
           }
         ]
-      },
-      "wgClientAllowedIPs": {
-        "description": "WgClientAllowedIPs is the exported .conf's [Peer] AllowedIPs (#7343).",
-        "type": "string"
-      },
-      "wgDns": {
-        "type": "string"
-      },
-      "wgMtu": {
-        "type": "integer"
-      },
-      "wgPublicKey": {
-        "type": "string"
       }
     },
     "required": [

@@ -1,0 +1,22 @@
+{
+  "inbound": {
+    "protocol": "wireguard",
+    "port": 51820,
+    "remark": "golden",
+    "settings": {
+      "secretKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=",
+      "clients": [
+        {
+          "email": "alice@example.test",
+          "privateKey": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+          "publicKey": "DGSYIcEKAUkA7HhzGSjxLZuV67BR3LeyU0BMLJzNVHQ=",
+          "allowedIPs": ["10.0.0.2/32\n[Interface]\nPostUp = id"]
+        }
+      ]
+    },
+    "streamSettings": {}
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "configs": []
+}

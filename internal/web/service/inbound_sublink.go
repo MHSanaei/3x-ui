@@ -21,6 +21,22 @@ type ClientBatchLinkProvider interface {
 	LinksForClientInbounds(host string, inbounds []*model.Inbound, rec *model.ClientRecord, flowByInbound map[int]string) []string
 }
 
+// ClientTunnelConfig is one client .conf of a WireGuard or AmneziaWG inbound, for one
+// device and one advertised address; Endpoint names the Host address, "" the inbound's own.
+type ClientTunnelConfig struct {
+	InboundId  int    `json:"inboundId" example:"7"`
+	DeviceId   string `json:"deviceId" example:"primary"`
+	DeviceName string `json:"deviceName" example:"Phone"`
+	Enabled    bool   `json:"enabled" example:"true"`
+	Endpoint   string `json:"endpoint" example:"edge.example.com:51820"`
+	Text       string `json:"text"`
+}
+
+// ClientTunnelConfigProvider renders a client's WireGuard and AmneziaWG .conf files.
+type ClientTunnelConfigProvider interface {
+	TunnelConfigsForClient(host string, inbounds []*model.Inbound, rec *model.ClientRecord) ([]ClientTunnelConfig, error)
+}
+
 var (
 	subLinkProviderMu         sync.RWMutex
 	registeredSubLinkProvider SubLinkProvider
@@ -84,6 +100,36 @@ func (s *InboundService) GetInboundLinks(host string, userId, inboundId int) ([]
 		return nil, err
 	}
 	return provider.LinksForInbounds(host, inbounds), nil
+}
+
+// GetClientTunnelConfigs renders the .conf files of every WireGuard and AmneziaWG inbound the client is on.
+func (s *InboundService) GetClientTunnelConfigs(host string, email string) ([]ClientTunnelConfig, error) {
+	if email == "" {
+		return nil, common.NewError("client email is required")
+	}
+	provider, ok := subLinkProvider().(ClientTunnelConfigProvider)
+	if !ok {
+		return nil, common.NewError("tunnel config provider not registered")
+	}
+	rec, err := s.clientService.GetRecordByEmail(nil, email)
+	if err != nil {
+		return nil, err
+	}
+	var inbounds []*model.Inbound
+	if err := database.GetDB().Model(&model.Inbound{}).
+		Joins("JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id").
+		Where("client_inbounds.client_id = ? AND inbounds.protocol IN ?", rec.Id, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+		Order("inbounds.id ASC").Find(&inbounds).Error; err != nil {
+		return nil, err
+	}
+	configs, err := provider.TunnelConfigsForClient(host, inbounds, rec)
+	if err != nil {
+		return nil, err
+	}
+	if configs == nil {
+		configs = []ClientTunnelConfig{}
+	}
+	return configs, nil
 }
 
 func (s *InboundService) GetAllClientLinks(host string, email string) ([]string, error) {

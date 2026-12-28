@@ -1,5 +1,16 @@
 import { useState } from 'react';
-import { Alert, Button, Divider, Dropdown, Modal, Popover, Tag, Tooltip, message } from 'antd';
+import {
+  Alert,
+  Button,
+  Divider,
+  Dropdown,
+  Modal,
+  Popover,
+  Spin,
+  Tag,
+  Tooltip,
+  message,
+} from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
@@ -14,20 +25,68 @@ import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
 import { QrPanel } from '@/pages/inbounds/qr';
 import PromptModal from '@/components/feedback/PromptModal';
 import type { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
-import type { buildWireguardDeviceConfigs } from './wireguardConfig';
+import type { TunnelConfig } from '@/hooks/useClientTunnelConfigs';
+import type { InboundOption } from '@/hooks/useClients';
 
 type DevicesState = ReturnType<typeof useClientWireguardDevices>;
+
+interface DeviceRow {
+  key: string;
+  inbound: InboundOption | undefined;
+  deviceId: string;
+  deviceName: string;
+  enabled: boolean;
+  config?: TunnelConfig;
+}
+
+// A device without a current config (closed Host binding, failed or pending read) keeps a
+// row without exports, so it can still be disabled or deleted.
+function deviceRows(
+  state: DevicesState,
+  configs: TunnelConfig[],
+  inboundsById: Record<number, InboundOption>,
+): DeviceRow[] {
+  const rows: DeviceRow[] = configs.map((config, i) => ({
+    // By position: a CIDR Host has another endpoint after every read.
+    key: `${config.inbound.id}-${config.deviceId}-${i}`,
+    inbound: config.inbound,
+    deviceId: config.deviceId,
+    deviceName: config.deviceName,
+    enabled: config.enabled,
+    config,
+  }));
+  const configured = new Set(configs.map((config) => `${config.inbound.id}-${config.deviceId}`));
+  for (const { inboundId, devices } of state.data?.inbounds ?? []) {
+    for (const device of devices) {
+      if (configured.has(`${inboundId}-${device.id}`)) continue;
+      rows.push({
+        key: `${inboundId}-${device.id}`,
+        inbound: inboundsById[inboundId],
+        deviceId: device.id,
+        deviceName: device.name,
+        enabled: device.enable,
+      });
+    }
+  }
+  return rows;
+}
 
 export default function ClientWireguardDevices({
   state,
   subLink,
   clientEmail,
   configs,
+  configsLoading,
+  configsRefetching,
+  inboundsById,
 }: {
   state: DevicesState;
   subLink: string;
   clientEmail: string;
-  configs: ReturnType<typeof buildWireguardDeviceConfigs>;
+  configs: TunnelConfig[];
+  configsLoading: boolean;
+  configsRefetching: boolean;
+  inboundsById: Record<number, InboundOption>;
 }) {
   const { t } = useTranslation();
   const [modal, modalContext] = Modal.useModal();
@@ -50,14 +109,23 @@ export default function ClientWireguardDevices({
       {modalContext}
       {messageContext}
       <Divider>{t('pages.clients.wgDevices.title')}</Divider>
-      {configs.map((config) => {
-        const { inbound, deviceId, deviceName, text, enabled } = config;
+      {/* Rows stay usable while the configs load: a device can be disabled without its export. */}
+      {configsLoading && (
+        <div style={{ textAlign: 'center' }}>
+          <Spin aria-live="off" size="small" />
+        </div>
+      )}
+      {deviceRows(state, configs, inboundsById).map((row) => {
+        const { inbound, deviceId, deviceName, enabled, config } = row;
+        const exportable = enabled && !configsRefetching;
         const name = deviceName || t('pages.clients.wgDevices.primary');
-        const meta = formatTunnelConfigMeta(inbound, clientEmail, configs.length, config.endpoint);
+        const meta = config
+          ? formatTunnelConfigMeta(config.inbound, clientEmail, configs.length, config.endpoint)
+          : undefined;
         const label =
-          meta.label || [inbound.remark || inbound.tag, name].filter(Boolean).join(' · ');
+          meta?.label || [inbound?.remark || inbound?.tag, name].filter(Boolean).join(' · ');
         const device = state.data?.inbounds
-          .find((entry) => entry.inboundId === inbound.id)
+          .find((entry) => entry.inboundId === inbound?.id)
           ?.devices.find((entry) => entry.id === deviceId);
         const items = [
           ...(deviceId !== 'primary'
@@ -78,7 +146,7 @@ export default function ClientWireguardDevices({
             : []),
         ];
         return (
-          <div className="link-row" key={`${inbound.id}-${deviceId}-${config.endpoint}`}>
+          <div className="link-row" key={row.key}>
             <Tooltip title={enabled ? 'WireGuard' : t('disabled')}>
               <Tag color={enabled ? 'cyan' : 'default'} className="link-row-tag">
                 WG
@@ -91,46 +159,59 @@ export default function ClientWireguardDevices({
               {label}
             </span>
             <div className="link-row-actions">
-              <Tooltip title={t('copy')}>
-                <Button
-                  size="small"
-                  aria-label={`${name} ${t('copy')}`}
-                  icon={<CopyOutlined aria-hidden />}
-                  disabled={!enabled}
-                  onClick={() => void copy(text)}
-                />
-              </Tooltip>
-              <Tooltip title={t('download')}>
-                <Button
-                  size="small"
-                  aria-label={`${name} ${t('download')}`}
-                  icon={<DownloadOutlined aria-hidden />}
-                  disabled={!enabled}
-                  onClick={() =>
-                    FileManager.downloadTextFile(
-                      text,
-                      deviceId === 'primary'
-                        ? meta.fileName
-                        : meta.fileName.replace(/\.conf$/, `-${deviceId}.conf`),
-                    )
-                  }
-                />
-              </Tooltip>
-              <Popover
-                trigger="click"
-                placement="left"
-                destroyOnHidden
-                content={<QrPanel value={text} remark={meta.qrRemark || label} size={220} />}
-              >
-                <Tooltip title={t('pages.clients.qrCode')}>
-                  <Button
-                    size="small"
-                    aria-label={`${name} ${t('pages.clients.qrCode')}`}
-                    icon={<QrcodeOutlined aria-hidden />}
-                    disabled={!enabled}
-                  />
-                </Tooltip>
-              </Popover>
+              {config && meta && (
+                <>
+                  <Tooltip title={t('copy')}>
+                    <Button
+                      size="small"
+                      aria-label={`${name} ${t('copy')}`}
+                      icon={<CopyOutlined aria-hidden />}
+                      disabled={!exportable}
+                      onClick={() => void copy(config.text)}
+                    />
+                  </Tooltip>
+                  <Tooltip title={t('download')}>
+                    <Button
+                      size="small"
+                      aria-label={`${name} ${t('download')}`}
+                      icon={<DownloadOutlined aria-hidden />}
+                      disabled={!exportable}
+                      onClick={() =>
+                        FileManager.downloadTextFile(
+                          config.text,
+                          deviceId === 'primary'
+                            ? meta.fileName
+                            : meta.fileName.replace(/\.conf$/, `-${deviceId}.conf`),
+                        )
+                      }
+                    />
+                  </Tooltip>
+                  <Popover
+                    trigger="click"
+                    placement="left"
+                    destroyOnHidden
+                    // A disabled device exports nothing, so a popover left open closes.
+                    open={enabled ? undefined : false}
+                    content={
+                      <QrPanel
+                        value={config.text}
+                        remark={meta.qrRemark || label}
+                        size={220}
+                        disabled={!exportable}
+                      />
+                    }
+                  >
+                    <Tooltip title={t('pages.clients.qrCode')}>
+                      <Button
+                        size="small"
+                        aria-label={`${name} ${t('pages.clients.qrCode')}`}
+                        icon={<QrcodeOutlined aria-hidden />}
+                        disabled={!exportable}
+                      />
+                    </Tooltip>
+                  </Popover>
+                </>
+              )}
               {items.length > 0 && (
                 <Dropdown
                   trigger={['click']}

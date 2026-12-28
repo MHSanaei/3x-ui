@@ -72,6 +72,8 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.GET("/subscription/download/:subId", a.downloadSubscription)
 	g.POST("/subLinks/lookup", a.lookupSubLinkIdentities)
 	g.GET("/links/:email", a.getClientLinks)
+	g.GET("/tunnelConfigs", a.getClientTunnelConfigs)
+	g.GET("/tunnelConfigs/:email", a.getClientTunnelConfigs)
 	g.POST("/happLink/:id", a.generateHappLink)
 
 	g.POST("/add", a.create)
@@ -1176,6 +1178,21 @@ func (a *ClientController) getClientLinks(c *gin.Context) {
 		return
 	}
 	jsonObj(c, links, nil)
+}
+
+func (a *ClientController) getClientTunnelConfigs(c *gin.Context) {
+	// The configs carry every device's private key.
+	c.Header("Cache-Control", "no-store")
+	email, ok := clientEmailParam(c)
+	if !ok {
+		return
+	}
+	configs, err := a.inboundService.GetClientTunnelConfigs(resolveHost(c), email)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, configs, nil)
 }
 
 func (a *ClientController) generateHappLink(c *gin.Context) {

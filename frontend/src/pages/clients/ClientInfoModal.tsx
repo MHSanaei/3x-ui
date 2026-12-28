@@ -2,7 +2,7 @@ import ClientWireguardDevices from './ClientWireguardDevices';
 import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Divider, Modal, Popover, Tag, Tooltip, message } from 'antd';
+import { Alert, Button, Divider, Modal, Popover, Spin, Tag, Tooltip, message } from 'antd';
 import {
   CopyOutlined,
   DownloadOutlined,
@@ -23,18 +23,7 @@ import { LinkTags, linkMetaText, parseLinkParts } from '@/lib/xray/link-label';
 import { QrPanel } from '@/pages/inbounds/qr';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
 import ConfigBlock from '@/components/clients/ConfigBlock';
-import {
-  buildWireguardDeviceConfigs,
-  findWireguardInbounds,
-  isWireguardClient,
-} from './wireguardConfig';
-import {
-  buildAmneziaWGClientConfig,
-  findAmneziaWGInbounds,
-  isAmneziaWGClient,
-} from './amneziawgConfig';
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
-import type { HostRecord } from '@/schemas/api/host';
+import { tunnelInbounds, useClientTunnelConfigs } from '@/hooks/useClientTunnelConfigs';
 import './ClientInfoModal.css';
 
 const INBOUND_PROTOCOL_COLORS: Record<string, string> = {
@@ -61,21 +50,16 @@ interface SubSettings {
   subJsonEnable: boolean;
   subClashURI: string;
   subClashEnable: boolean;
-  publicHost?: string;
 }
 
 interface ClientInfoModalProps {
   open: boolean;
   client: ClientRecord | null;
   inboundsById: Record<number, InboundOption>;
-  tunnelAllowedIPs?: Record<number, string>;
   isOnline: boolean;
   subSettings?: SubSettings;
-  hosts?: HostRecord[];
   onOpenChange: (open: boolean) => void;
 }
-
-const NO_HOSTS: HostRecord[] = [];
 
 interface ApiMsg<T = unknown> {
   success?: boolean;
@@ -89,7 +73,6 @@ const DEFAULT_SUB: SubSettings = {
   subJsonEnable: false,
   subClashURI: '',
   subClashEnable: false,
-  publicHost: '',
 };
 
 const SUBSCRIPTION_DOWNLOAD_NAMES = {
@@ -102,10 +85,8 @@ export default function ClientInfoModal({
   open,
   client,
   inboundsById,
-  tunnelAllowedIPs,
   isOnline,
   subSettings = DEFAULT_SUB,
-  hosts = NO_HOSTS,
   onOpenChange,
 }: ClientInfoModalProps) {
   const { datepicker } = useDatepicker();
@@ -218,44 +199,19 @@ export default function ClientInfoModal({
       ['auth', t('pages.clients.auth'), client?.auth],
     ] as const
   ).filter(([key, , value]) => key === 'subId' || !!value);
-  const wgInbounds = useMemo(
-    () => findWireguardInbounds(client, inboundsById),
-    [client, inboundsById],
-  );
-  const wireguardDevices = useClientWireguardDevices(client?.email, open && wgInbounds.length > 0);
-  const wgConfigs = useMemo(() => {
-    if (!client || !isWireguardClient(client)) return [];
-    return buildWireguardDeviceConfigs(
-      client,
-      wgInbounds,
-      wireguardDevices.data,
-      tunnelAllowedIPs,
-      hosts,
-      window.location.hostname,
-      subSettings.publicHost ?? '',
-      true,
-    );
-  }, [client, wgInbounds, wireguardDevices.data, tunnelAllowedIPs, subSettings.publicHost, hosts]);
-
-  const awgInbounds = useMemo(
-    () => findAmneziaWGInbounds(client, inboundsById),
-    [client, inboundsById],
-  );
-  const awgConfigs = useMemo(() => {
-    if (!client || !isAmneziaWGClient(client)) return [];
-    const host = window.location.hostname;
-    const publicHost = subSettings.publicHost ?? '';
-    return awgInbounds
-      .flatMap((ib) => {
-        const address = tunnelAllowedIPs?.[ib.id] ?? '';
-        return tunnelConfigEndpoints(ib, hosts, host, publicHost).map((ep) => ({
-          inbound: ib,
-          endpoint: tunnelEndpointLabel(ep),
-          text: buildAmneziaWGClientConfig(client, ib, host, publicHost, address, ep),
-        }));
-      })
-      .filter((c) => !!c.text);
-  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  const hasWireguard = tunnelInbounds(client, inboundsById, ['wireguard']).length > 0;
+  const hasAmneziaWG = tunnelInbounds(client, inboundsById, ['amneziawg']).length > 0;
+  const wireguardDevices = useClientWireguardDevices(client?.email, open && hasWireguard);
+  const {
+    wireguard: wgConfigs,
+    amneziawg: awgConfigs,
+    isLoading: tunnelConfigsLoading,
+    isRefetching: tunnelConfigsRefetching,
+    error: tunnelConfigsError,
+    retry: retryTunnelConfigs,
+  } = useClientTunnelConfigs(client, inboundsById, open);
+  const showAwgConfigs =
+    awgConfigs.length > 0 || (hasAmneziaWG && (tunnelConfigsLoading || !!tunnelConfigsError));
 
   async function copyValue(text: string) {
     if (!text) return;
@@ -798,19 +754,31 @@ export default function ClientInfoModal({
               </>
             )}
 
-            {wgInbounds.length > 0 && client && (
+            {tunnelConfigsError && (
+              <Alert
+                showIcon
+                type="error"
+                title={tunnelConfigsError.message || t('somethingWentWrong')}
+                action={<Button onClick={retryTunnelConfigs}>{t('refresh')}</Button>}
+              />
+            )}
+
+            {client && hasWireguard && (
               <ClientWireguardDevices
                 state={wireguardDevices}
                 subLink={subLink}
                 clientEmail={client.email}
                 configs={wgConfigs}
+                configsLoading={tunnelConfigsLoading}
+                configsRefetching={tunnelConfigsRefetching}
+                inboundsById={inboundsById}
               />
             )}
 
-            {awgConfigs.length > 0 && client && (
-              <>
+            {client && showAwgConfigs && (
+              <Spin aria-live="off" spinning={tunnelConfigsLoading}>
                 <Divider>{t('pages.clients.amneziaWgConfig')}</Divider>
-                {awgConfigs.map(({ inbound, endpoint, text }) => {
+                {awgConfigs.map(({ inbound, endpoint, text }, i) => {
                   const meta = formatTunnelConfigMeta(
                     inbound,
                     client.email,
@@ -819,16 +787,17 @@ export default function ClientInfoModal({
                   );
                   return (
                     <ConfigBlock
-                      key={`awg-${inbound.id}-${endpoint}`}
+                      key={`awg-${inbound.id}-${i}`}
                       label={meta.label || t('pages.clients.config')}
                       text={text}
                       fileName={meta.fileName}
                       qrRemark={meta.qrRemark}
                       tagColor="purple"
+                      disabled={tunnelConfigsRefetching}
                     />
                   );
                 })}
-              </>
+              </Spin>
             )}
           </>
         )}

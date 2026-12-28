@@ -1,0 +1,41 @@
+{
+  "inbound": {
+    "protocol": "wireguard",
+    "port": 51820,
+    "remark": "golden",
+    "settings": {
+      "secretKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=",
+      "mtu": 1280,
+      "dns": "9.9.9.9, 149.112.112.112",
+      "clientAllowedIPs": "10.0.0.0/24, fd00::/64",
+      "clients": [
+        {
+          "email": "alice@example.test",
+          "privateKey": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+          "publicKey": "DGSYIcEKAUkA7HhzGSjxLZuV67BR3LeyU0BMLJzNVHQ=",
+          "allowedIPs": ["10.0.0.2/32", "fd00::2/128"],
+          "preSharedKey": "FpCyhws9cxwWoV4xELtfJvjJN+zQVRPISllRWgeopVE=",
+          "keepAlive": 25
+        }
+      ]
+    },
+    "streamSettings": {}
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "configs": [
+    [
+      "[Interface]",
+      "PrivateKey = QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+      "Address = 10.0.0.2/32, fd00::2/128",
+      "DNS = 9.9.9.9, 149.112.112.112",
+      "MTU = 1280",
+      "[Peer]",
+      "PublicKey = Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+      "PresharedKey = FpCyhws9cxwWoV4xELtfJvjJN+zQVRPISllRWgeopVE=",
+      "AllowedIPs = 10.0.0.0/24, fd00::/64",
+      "Endpoint = example.test:51820",
+      "PersistentKeepalive = 25"
+    ]
+  ]
+}

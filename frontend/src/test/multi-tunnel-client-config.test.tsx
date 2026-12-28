@@ -1,234 +1,198 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import ClientInfoModal from '@/pages/clients/ClientInfoModal';
 import ClientQrModal from '@/pages/clients/ClientQrModal';
+import type { ClientTunnelConfig } from '@/generated/zod';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import type { HostRecord } from '@/schemas/api/host';
+import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
-const deAwgInbound: InboundOption = {
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const deAwgInbound = {
   id: 101,
   tag: 'awg-de',
   remark: 'DE · Kelsterbach',
   port: 52716,
   protocol: 'amneziawg',
-  nodeAddress: 'de.vpn.example.com',
-  awgServer: {
-    publicKey: 'deServerPublicKey==',
-    primaryDns: '1.1.1.1',
-    secondaryDns: '1.0.0.1',
-    mtu: 1420,
-    jc: 4,
-    jmin: 40,
-    jmax: 100,
-    s1: 30,
-    s2: 90,
-    s3: 0,
-    s4: 0,
-    h1: '123',
-    h2: '456',
-    h3: '789',
-    h4: '101112',
-  },
-};
-
-const fiAwgInbound: InboundOption = {
+} as InboundOption;
+const fiAwgInbound = {
   id: 102,
   tag: 'awg-fi',
   remark: 'FI · Helsinki',
   port: 26641,
   protocol: 'amneziawg',
-  nodeAddress: 'fi.vpn.example.com',
-  awgServer: {
-    publicKey: 'fiServerPublicKey==',
-    primaryDns: '8.8.8.8',
-    secondaryDns: '8.8.4.4',
-    mtu: 1380,
-    jc: 10,
-    jmin: 20,
-    jmax: 80,
-    s1: 25,
-    s2: 50,
-    s3: 0,
-    s4: 0,
-    h1: '999',
-    h2: '888',
-    h3: '777',
-    h4: '666',
-  },
-};
-
-const usWgInbound: InboundOption = {
+} as InboundOption;
+const usWgInbound = {
   id: 201,
   tag: 'wg-us',
   remark: 'US · New York',
   port: 51820,
   protocol: 'wireguard',
-  nodeAddress: 'us.vpn.example.com',
-  wgPublicKey: 'usWgServerPublicKey==',
-  wgDns: '1.1.1.1',
-  wgMtu: 1420,
-};
-
-const euWgInbound: InboundOption = {
+} as InboundOption;
+const euWgInbound = {
   id: 202,
   tag: 'wg-eu',
   remark: 'EU · Frankfurt',
   port: 51821,
   protocol: 'wireguard',
-  nodeAddress: 'eu.vpn.example.com',
-  wgPublicKey: 'euWgServerPublicKey==',
-  wgDns: '9.9.9.9',
-  wgMtu: 1400,
-};
+} as InboundOption;
 
-const multiAwgClient: ClientRecord = {
-  id: 'c1',
-  email: 'NSK-RT-01',
-  privateKey: 'clientPrivateKey==',
-  publicKey: 'clientPublicKey==',
-  preSharedKey: 'clientPsk==',
-  allowedIPs: '10.8.0.2/32',
-  keepAlive: 25,
-  inboundIds: [101, 102],
-  enable: true,
-} as unknown as ClientRecord;
+function client(email: string, inboundIds: number[]): ClientRecord {
+  return { id: email, email, inboundIds, enable: true } as unknown as ClientRecord;
+}
 
-const multiWgClient: ClientRecord = {
-  id: 'c2',
-  email: 'WG-CLIENT',
-  privateKey: 'wgClientPrivateKey==',
-  publicKey: 'wgClientPublicKey==',
-  preSharedKey: 'wgClientPsk==',
-  allowedIPs: '10.0.0.2/32',
-  keepAlive: 25,
-  inboundIds: [201, 202],
-  enable: true,
-} as unknown as ClientRecord;
+function conf(inboundId: number, endpoint = ''): ClientTunnelConfig {
+  return {
+    inboundId,
+    deviceId: 'primary',
+    deviceName: '',
+    enabled: true,
+    endpoint,
+    text: `[Interface]\nPrivateKey = key-${inboundId}\n[Peer]\nEndpoint = ${endpoint || 'vpn.example.test:1'}`,
+  };
+}
 
-const singleAwgClient: ClientRecord = {
-  id: 'c3',
-  email: 'SINGLE-CLIENT',
-  privateKey: 'clientPrivateKey==',
-  publicKey: 'clientPublicKey==',
-  allowedIPs: '10.8.0.2/32',
-  inboundIds: [101],
-  enable: true,
-} as unknown as ClientRecord;
+// The panel renders the .conf files; the windows only label and present them.
+function serveTunnelConfigs(configs: ClientTunnelConfig[]) {
+  const get = HttpUtil.get.bind(HttpUtil);
+  vi.spyOn(HttpUtil, 'get').mockImplementation((url, ...rest) =>
+    url.startsWith('/panel/api/clients/tunnelConfigs/')
+      ? Promise.resolve(new Msg(true, '', configs))
+      : get(url, ...rest),
+  );
+}
 
 describe('Multi-tunnel Client Modals', () => {
-  it('renders distinct labeled ConfigBlocks in ClientInfoModal for multiple AmneziaWG inbounds', () => {
+  it('renders distinct labeled ConfigBlocks in ClientInfoModal for multiple AmneziaWG inbounds', async () => {
+    serveTunnelConfigs([conf(101), conf(102)]);
     renderWithProviders(
       <ClientInfoModal
         open
-        client={multiAwgClient}
+        client={client('NSK-RT-01', [101, 102])}
         inboundsById={{ 101: deAwgInbound, 102: fiAwgInbound }}
         isOnline={false}
-        tunnelAllowedIPs={{ 101: '10.8.1.5/32', 102: '10.8.2.10/32' }}
         onOpenChange={() => {}}
       />,
     );
 
+    expect(await screen.findByText('FI · Helsinki')).toBeTruthy();
     expect(screen.getAllByText('DE · Kelsterbach')).toHaveLength(2);
-    expect(screen.getByText('FI · Helsinki')).toBeTruthy();
     expect(document.querySelectorAll('.config-block')).toHaveLength(2);
   });
 
-  it('renders distinct labeled connection rows in ClientInfoModal for multiple WireGuard inbounds', () => {
+  it('renders distinct labeled connection rows in ClientInfoModal for multiple WireGuard inbounds', async () => {
+    serveTunnelConfigs([conf(201), conf(202)]);
     renderWithProviders(
       <ClientInfoModal
         open
-        client={multiWgClient}
+        client={client('WG-CLIENT', [201, 202])}
         inboundsById={{ 201: usWgInbound, 202: euWgInbound }}
         isOnline={false}
-        tunnelAllowedIPs={{ 201: '10.0.1.2/32', 202: '10.0.2.2/32' }}
         onOpenChange={() => {}}
       />,
     );
 
+    expect(await screen.findByText('EU · Frankfurt')).toBeTruthy();
     expect(screen.getAllByText('US · New York')).toHaveLength(2);
-    expect(screen.getByText('EU · Frankfurt')).toBeTruthy();
     expect(document.querySelectorAll('.link-row')).toHaveLength(2);
   });
 
-  it('renders single default-labeled ConfigBlock in ClientInfoModal for single inbound', () => {
+  it('shows the tunnel sections loading in ClientInfoModal until the panel answers', async () => {
+    const get = HttpUtil.get.bind(HttpUtil);
+    vi.spyOn(HttpUtil, 'get').mockImplementation((url, ...rest) =>
+      url.startsWith('/panel/api/clients/tunnelConfigs/')
+        ? new Promise(() => {})
+        : get(url, ...rest),
+    );
     renderWithProviders(
       <ClientInfoModal
         open
-        client={singleAwgClient}
+        client={client('PENDING', [101])}
         inboundsById={{ 101: deAwgInbound }}
         isOnline={false}
         onOpenChange={() => {}}
       />,
     );
 
-    expect(document.querySelectorAll('.config-block')).toHaveLength(1);
-    expect(screen.getByText('Config')).toBeTruthy();
+    expect(await screen.findByText('AmneziaWG config')).toBeTruthy();
+    expect(document.querySelector('.ant-spin-spinning')).not.toBeNull();
+    expect(document.querySelectorAll('.config-block')).toHaveLength(0);
   });
 
-  it('renders separate collapse panels in ClientQrModal for multiple AmneziaWG inbounds', () => {
+  it('renders single default-labeled ConfigBlock in ClientInfoModal for single inbound', async () => {
+    serveTunnelConfigs([conf(101)]);
+    renderWithProviders(
+      <ClientInfoModal
+        open
+        client={client('SINGLE-CLIENT', [101])}
+        inboundsById={{ 101: deAwgInbound }}
+        isOnline={false}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    expect(await screen.findByText('Config')).toBeTruthy();
+    expect(document.querySelectorAll('.config-block')).toHaveLength(1);
+  });
+
+  it('renders separate collapse panels in ClientQrModal for multiple AmneziaWG inbounds', async () => {
+    serveTunnelConfigs([conf(101), conf(102)]);
     renderWithProviders(
       <MemoryRouter initialEntries={['/clients']}>
         <ClientQrModal
           open
-          client={multiAwgClient}
+          client={client('NSK-RT-01', [101, 102])}
           inboundsById={{ 101: deAwgInbound, 102: fiAwgInbound }}
-          tunnelAllowedIPs={{ 101: '10.8.1.5/32', 102: '10.8.2.10/32' }}
           onOpenChange={() => {}}
         />
       </MemoryRouter>,
     );
 
-    expect(screen.getByText('DE · Kelsterbach')).toBeTruthy();
+    expect(await screen.findByText('DE · Kelsterbach')).toBeTruthy();
     expect(screen.getByText('FI · Helsinki')).toBeTruthy();
   });
 
-  // The subscription beside these configs advertises the inbound's Hosts, so
-  // the panel-built configs must too — one per Host address.
-  const edgeHosts: HostRecord[] = [
-    {
-      groupId: 'cdn',
-      inboundIds: [201],
-      hosts: ['edge.example.com:443', 'edge2.example.com'],
-      remark: 'CDN',
-    },
-  ];
-  const edgeClient = { ...multiWgClient, inboundIds: [201] } as ClientRecord;
+  // The panel renders one config per Host address the subscription advertises.
+  const edgeConfigs = [conf(201, 'edge.example.com:443'), conf(201, 'edge2.example.com:51820')];
   const edgeLabels = [
     'US · New York - edge.example.com:443',
     'US · New York - edge2.example.com:51820',
   ];
 
-  it('renders one ConfigBlock per Host in ClientInfoModal', () => {
+  it('renders one ConfigBlock per Host in ClientInfoModal', async () => {
+    serveTunnelConfigs(edgeConfigs);
     renderWithProviders(
       <ClientInfoModal
         open
-        client={edgeClient}
+        client={client('WG-CLIENT', [201])}
         inboundsById={{ 201: usWgInbound }}
         isOnline={false}
-        hosts={edgeHosts}
         onOpenChange={() => {}}
       />,
     );
 
-    for (const label of edgeLabels) expect(screen.getByText(label)).toBeTruthy();
+    for (const label of edgeLabels) expect(await screen.findByText(label)).toBeTruthy();
   });
 
-  it('renders one collapse panel per Host in ClientQrModal', () => {
+  it('renders one collapse panel per Host in ClientQrModal', async () => {
+    serveTunnelConfigs(edgeConfigs);
     renderWithProviders(
       <MemoryRouter initialEntries={['/clients']}>
         <ClientQrModal
           open
-          client={edgeClient}
+          client={client('WG-CLIENT', [201])}
           inboundsById={{ 201: usWgInbound }}
-          hosts={edgeHosts}
           onOpenChange={() => {}}
         />
       </MemoryRouter>,
     );
 
-    for (const label of edgeLabels) expect(screen.getByText(label)).toBeTruthy();
+    for (const label of edgeLabels) expect(await screen.findByText(label)).toBeTruthy();
   });
 
   it('builds the TUIC Clash config only from Hosts the Clash subscription serves', () => {

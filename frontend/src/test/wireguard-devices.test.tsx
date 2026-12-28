@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import ClientWireguardDevices from '@/pages/clients/ClientWireguardDevices';
-import { buildWireguardDeviceConfigs } from '@/pages/clients/wireguardConfig';
+import type { TunnelConfig } from '@/hooks/useClientTunnelConfigs';
 import type { InboundOption } from '@/hooks/useClients';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -48,18 +48,25 @@ function deviceState() {
 }
 
 function showDevices(state = deviceState()) {
-  const configs = buildWireguardDeviceConfigs(
-    { email: 'alexander' },
-    [{ id: 90, protocol: 'wireguard', port: 51820, tag: 'WG' } as InboundOption],
-    state.data,
-    undefined,
-    [],
-    'localhost',
-    '',
-    true,
-  );
+  const inbound = { id: 90, protocol: 'wireguard', port: 51820, tag: 'WG' } as InboundOption;
+  const configs: TunnelConfig[] = state.data.inbounds[0].devices.map((device) => ({
+    inbound,
+    deviceId: device.id,
+    deviceName: device.name,
+    enabled: device.enable,
+    endpoint: device.name,
+    text: `[Interface]\nPrivateKey = ${device.privateKey}`,
+  }));
   render(
-    <ClientWireguardDevices state={state} subLink="" clientEmail="alexander" configs={configs} />,
+    <ClientWireguardDevices
+      state={state}
+      subLink=""
+      clientEmail="alexander"
+      configs={configs}
+      configsLoading={false}
+      configsRefetching={false}
+      inboundsById={{ [inbound.id]: inbound }}
+    />,
   );
 }
 
