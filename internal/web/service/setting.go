@@ -2534,6 +2534,7 @@ func (s *SettingService) GetDefaultSettings(host string) (any, error) {
 		return "", err
 	}
 	result["tsubasaAvailable"] = TsubasaAvailable()
+	result["tsubasaMeshAdmitted"] = TsubasaMeshAdmitted()
 	result["subEnable"] = links.Enable
 	result["subJsonEnable"] = links.JSONEnable
 	result["subURI"] = links.URI

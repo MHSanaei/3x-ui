@@ -719,6 +719,12 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	// Only a full process startup may admit the administrator-provisioned mesh.
+	if restartXray {
+		if meshErr := service.StartTsubasaMeshRuntime(s.ctx); meshErr != nil {
+			logger.Warning("Isolated mesh startup refused; panel remains available")
+		}
+	}
 	go network.ServeHTTP(s.httpServer, listener, "Web server")
 
 	// Create event bus before startTask so jobs can use it
@@ -870,13 +876,17 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 	s.cancel()
 	var err1 error
 	var err2 error
+	if err := service.PauseTsubasaMeshRuntime(ctx); err != nil {
+		logger.Warning("Isolated mesh shutdown could not be confirmed")
+		err2 = common.Combine(err2, err)
+	}
 	if s.httpServer != nil {
 		err1 = runPanelStopPhase("http drain", func() error {
 			return s.httpServer.Shutdown(ctx)
 		})
 		service.ClearServerContext(s.ctx)
 		if err1 != nil && !stopXray {
-			return fmt.Errorf("drain old panel HTTP requests: %w", err1)
+			return common.Combine(fmt.Errorf("drain old panel HTTP requests: %w", err1), err2)
 		}
 	} else {
 		service.ClearServerContext(s.ctx)

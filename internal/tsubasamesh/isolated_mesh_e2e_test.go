@@ -4,6 +4,7 @@ package tsubasamesh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -125,6 +127,19 @@ func TestIsolatedManagedMeshE2E(t *testing.T) {
 	if e := os.Remove(filepath.Join(a, "fixture-peers.toml")); e != nil {
 		t.Fatal("bootstrap peers cleanup failed")
 	}
+	// Exercise the same trusted administrator file loader used by the panel
+	// startup path, with the actual pinned genesis ID and fixture-only paths.
+	profilePath := filepath.Join(root, "configured-profile.json")
+	profileJSON, e := json.Marshal(p)
+	if e != nil || os.WriteFile(profilePath, profileJSON, 0o600) != nil {
+		t.Fatal("cannot stage trusted mesh profile")
+	}
+	t.Setenv(configuredProfileEnv, profilePath)
+	loaded, configured, e := LoadConfiguredProfile()
+	if e != nil || !configured || !reflect.DeepEqual(p, loaded) {
+		t.Fatal("trusted configured mesh profile changed or was rejected")
+	}
+	p = loaded
 	var manager Manager
 	t.Cleanup(func() {
 		if e := manager.Stop(context.Background()); e != nil {

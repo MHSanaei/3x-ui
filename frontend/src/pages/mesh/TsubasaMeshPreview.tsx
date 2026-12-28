@@ -5,7 +5,6 @@ import { getMeshStatus, mutateMesh, type MeshInvitation, type MeshStatus } from 
 
 type Action = Parameters<typeof mutateMesh>[0];
 
-// Preview only. Intentionally not added to navigation or mounted by app routes.
 // The owner lifecycle must explicitly admit this surface before it is mounted.
 export default function TsubasaMeshPreview({ admitted }: { admitted: boolean }) {
   return admitted ? <MeshPanel /> : null;
@@ -16,6 +15,7 @@ function MeshPanel() {
   const [status, setStatus] = useState<MeshStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
   const [invitation, setInvitation] = useState<MeshInvitation | null>(null);
   const [port, setPort] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<Action | null>(null);
@@ -29,11 +29,15 @@ function MeshPanel() {
     active.current = controller;
     setBusy(true);
     setError(false);
+    setConfirmed(false);
     setStatus(null);
     try {
       if (action) {
         const result = await mutateMesh(action, controller.signal);
-        if (!controller.signal.aborted) setInvitation(result);
+        if (!controller.signal.aborted) {
+          setInvitation(result);
+          setConfirmed(true);
+        }
       } else {
         const result = await getMeshStatus(controller.signal);
         if (!controller.signal.aborted) setStatus(result);
@@ -52,12 +56,13 @@ function MeshPanel() {
   return (
     <Card title={t('pages.mesh.title')}>
       <Space orientation="vertical" style={{ display: 'flex' }}>
-        <Alert type="info" message={t('pages.mesh.help')} />
+        <Alert type="info" title={t('pages.mesh.help')} />
         <Button loading={busy} disabled={!!invitation} onClick={() => void run()}>
           {t('refresh')}
         </Button>
-        {error && <Alert type="error" message={t('pages.mesh.uncertain')} />}
-        {!busy && !error && !map && <Tag>{t('pages.mesh.unavailable')}</Tag>}
+        {error && <Alert type="error" title={t('pages.mesh.uncertain')} />}
+        {confirmed && !invitation && <Alert type="success" title={t('done')} />}
+        {!busy && !confirmed && !error && !map && <Tag>{t('pages.mesh.unavailable')}</Tag>}
         {map && (
           <>
             <Tag color="blue">{t('pages.mesh.localMap')}</Tag>
@@ -150,10 +155,10 @@ function MeshPanel() {
           title={t('pages.mesh.secret')}
           footer={<Button onClick={() => setInvitation(null)}>{t('close')}</Button>}
           closable={false}
-          maskClosable={false}
+          mask={{ closable: false }}
           keyboard={false}
         >
-          <Alert type="warning" message={t('pages.mesh.secretHelp')} />
+          <Alert type="warning" title={t('pages.mesh.secretHelp')} />
           <Input.TextArea
             readOnly
             value={invitation.line}

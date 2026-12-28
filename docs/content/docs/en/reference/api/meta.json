@@ -9,6 +9,7 @@
     "clients",
     "server",
     "settings",
+    "isolated-tsubasa-mesh",
     "xray-settings",
     "subscription-server",
     "subscription-balancers",

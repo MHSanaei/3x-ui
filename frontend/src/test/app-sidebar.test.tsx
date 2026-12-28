@@ -3,7 +3,8 @@ import { MemoryRouter, useNavigate } from 'react-router';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import AppSidebar from '@/layouts/AppSidebar';
-import { renderWithProviders } from './test-utils';
+import { makeTestQueryClient, renderWithProviders } from './test-utils';
+import { keys } from '@/api/queryKeys';
 
 vi.mock('@/api/queries/useAllSettings', () => ({
   useAllSettings: () => ({ allSetting: {} }),
@@ -14,7 +15,9 @@ afterEach(() => {
 });
 
 // rc-menu registers its items in a microtask after render; settle it inside act().
-async function renderSidebar(initialEntries: string[] = ['/']) {
+async function renderSidebar(initialEntries: string[] = ['/'], meshAdmitted = false) {
+  const queryClient = makeTestQueryClient();
+  queryClient.setQueryData(keys.settings.defaults(), { tsubasaMeshAdmitted: meshAdmitted });
   let navFn: ReturnType<typeof useNavigate> | undefined;
   function NavProbe() {
     navFn = useNavigate();
@@ -25,6 +28,7 @@ async function renderSidebar(initialEntries: string[] = ['/']) {
       <NavProbe />
       <AppSidebar />
     </MemoryRouter>,
+    { queryClient },
   );
   await act(async () => {});
   return { ...view, navigateTo: (to: string) => navFn!(to) };
@@ -120,21 +124,37 @@ test('allows collapsing the active settings submenu and keeps it collapsed acros
 test('preserves the active submenu open state across unpinned rail hover collapse and re-expand', async () => {
   const view = await renderSidebar(['/settings#general']);
   const sidebarRoot = view.container.querySelector('.ant-sidebar')!;
+  const sidebar = view.container.querySelector('.ant-layout-sider')!;
 
-  fireEvent.mouseEnter(sidebarRoot);
-  await act(async () => {});
-  expect(submenuTitle(view.container, '/settings')?.getAttribute('aria-expanded')).toBe('true');
+  // JSDOM dispatches synthetic mouse events without updating CSS :hover. Mirror
+  // the actual pointer state for AppSidebar's delayed mount reconciliation.
+  let hovered = false;
+  const matches = sidebarRoot.matches.bind(sidebarRoot);
+  const spy = vi
+    .spyOn(sidebarRoot, 'matches')
+    .mockImplementation((selector) => (selector === ':hover' ? hovered : matches(selector)));
+  try {
+    hovered = true;
+    fireEvent.mouseEnter(sidebarRoot);
+    await act(async () => {});
+    expect(submenuTitle(view.container, '/settings')?.getAttribute('aria-expanded')).toBe('true');
 
-  // Collapsing to the icon rail makes rc-menu emit onOpenChange([]); ignore it while collapsed.
-  fireEvent.mouseLeave(sidebarRoot);
-  await act(async () => {});
-  fireEvent.mouseEnter(sidebarRoot);
-  await act(async () => {});
-  expect(submenuTitle(view.container, '/settings')?.getAttribute('aria-expanded')).toBe('true');
-
-  // Reset module-level hoveredAcrossRemounts so later tests start unhovered.
-  fireEvent.mouseLeave(sidebarRoot);
-  await act(async () => {});
+    // Collapsing to the icon rail makes rc-menu emit onOpenChange([]); ignore it while collapsed.
+    hovered = false;
+    fireEvent.mouseLeave(sidebarRoot);
+    await act(async () => {});
+    expect(sidebar.classList.contains('ant-layout-sider-collapsed')).toBe(true);
+    hovered = true;
+    fireEvent.mouseEnter(sidebarRoot);
+    await act(async () => {});
+    expect(submenuTitle(view.container, '/settings')?.getAttribute('aria-expanded')).toBe('true');
+  } finally {
+    // Reset module-level hoveredAcrossRemounts so later tests start unhovered.
+    hovered = false;
+    fireEvent.mouseLeave(sidebarRoot);
+    await act(async () => {});
+    spy.mockRestore();
+  }
 });
 
 test('collapses the xray submenu when navigating to sibling XrayPage routes', async () => {
@@ -165,4 +185,13 @@ test('collapses a manually expanded submenu when navigating between non-submenu 
   });
   await act(async () => {});
   expect(xrayTitle.getAttribute('aria-expanded')).toBe('false');
+});
+
+test('shows Mesh navigation only after server admission', async () => {
+  localStorage.setItem('sidebar-pinned', 'true');
+  const absent = await renderSidebar();
+  expect(absent.container.querySelector('.sider-nav [data-menu-id$="-/mesh"]')).toBeNull();
+  absent.unmount();
+  const admitted = await renderSidebar(['/'], true);
+  expect(admitted.container.querySelector('.sider-nav [data-menu-id$="-/mesh"]')).not.toBeNull();
 });

@@ -75,6 +75,7 @@ func TestPanelSPAFallbackServesAuthenticatedClientRoutes(t *testing.T) {
 	for _, target := range []string{
 		"/admin-random/panel/hosts",
 		"/admin-random/panel/some/future/route",
+		"/admin-random/panel/mesh",
 	} {
 		t.Run(target, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, target, nil)

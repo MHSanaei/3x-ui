@@ -5,13 +5,17 @@ import { MemoryRouter } from 'react-router';
 import CommandPalette from '@/components/command-palette/CommandPalette';
 import { commandPaletteStore } from '@/components/command-palette/useCommandPalette';
 import { HttpUtil, Msg } from '@/utils';
-import { renderWithProviders } from './test-utils';
+import { makeTestQueryClient, renderWithProviders } from './test-utils';
+import { keys } from '@/api/queryKeys';
 
-function renderPalette() {
+function renderPalette(meshAdmitted = false) {
+  const queryClient = makeTestQueryClient();
+  queryClient.setQueryData(keys.settings.defaults(), { tsubasaMeshAdmitted: meshAdmitted });
   return renderWithProviders(
     <MemoryRouter>
       <CommandPalette />
     </MemoryRouter>,
+    { queryClient },
   );
 }
 
@@ -331,5 +335,25 @@ describe('CommandPalette component', () => {
 
     const themeItems = screen.getAllByText(/Theme/i);
     expect(themeItems.length).toBe(1);
+  });
+});
+
+it('includes Mesh in the palette only after server admission', () => {
+  const hidden = renderPalette();
+  act(() => {
+    commandPaletteStore.open();
+  });
+  expect(screen.queryByText('Isolated Tsubasa Mesh')).toBeNull();
+  hidden.unmount();
+  act(() => {
+    commandPaletteStore.close();
+  });
+  renderPalette(true);
+  act(() => {
+    commandPaletteStore.open();
+  });
+  expect(screen.getByText('Isolated Tsubasa Mesh')).toBeTruthy();
+  act(() => {
+    commandPaletteStore.close();
   });
 });

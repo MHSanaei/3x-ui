@@ -8,6 +8,7 @@ import { useTheme } from '@/hooks/useTheme';
 import AppSidebar from '@/layouts/AppSidebar';
 import { EXAMPLES } from '@/generated/examples';
 import { buildWebSocketEvents } from './websocket-events';
+import { guardMeshSwaggerRequest } from './meshSwaggerGuard';
 import './ApiDocsPage.css';
 
 const basePath = window.X_UI_BASE_PATH || '';
@@ -99,6 +100,9 @@ export default function ApiDocsPage() {
                         docExpansion="list"
                         deepLinking={false}
                         plugins={[sectionTabsPlugin]}
+                        requestInterceptor={(request) =>
+                          guardMeshSwaggerRequest(request, window.location.href)
+                        }
                         tryItOutEnabled
                         persistAuthorization
                       />

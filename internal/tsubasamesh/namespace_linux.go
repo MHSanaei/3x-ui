@@ -147,31 +147,8 @@ func verifyNamespaceNetwork(p Profile) error {
 	if !connected {
 		return bad
 	}
-	for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
-		rules, err := h.RuleList(family)
-		if err != nil {
-			return bad
-		}
-		seen := map[int]bool{}
-		for _, r := range rules {
-			if seen[r.Priority] || r.Src != nil || r.Dst != nil || r.IifName != "" || r.OifName != "" ||
-				r.Mark != 0 || r.Mask != nil || r.Invert || r.Tos != 0 || r.TunID != 0 || r.Goto >= 0 ||
-				r.Flow >= 0 || r.SuppressIfgroup >= 0 || r.SuppressPrefixlen >= 0 || r.Dport != nil || r.Sport != nil ||
-				r.IPProto != 0 || r.UIDRange != nil || r.Type != unix.FR_ACT_TO_TBL {
-				return bad
-			}
-			switch {
-			case r.Priority == 0 && r.Table == unix.RT_TABLE_LOCAL:
-			case r.Priority == 32766 && r.Table == unix.RT_TABLE_MAIN:
-			case r.Priority == 32767 && r.Table == unix.RT_TABLE_DEFAULT:
-			default:
-				return bad
-			}
-			seen[r.Priority] = true
-		}
-		if !seen[0] || !seen[32766] {
-			return bad
-		}
+	if err := verifyDefaultPolicyRules(); err != nil {
+		return bad
 	}
 	for _, path := range []string{"/proc/sys/net/ipv4/ip_forward", "/proc/sys/net/ipv6/conf/all/forwarding"} {
 		data, err := os.ReadFile(path)

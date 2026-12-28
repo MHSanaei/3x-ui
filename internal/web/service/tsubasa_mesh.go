@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/tsubasamesh"
@@ -34,8 +35,10 @@ type TsubasaMeshStatus struct {
 type TsubasaMeshService struct {
 	owner TsubasaMeshOwner
 	// One context-aware operation slot serializes requests and shutdown/restore.
-	gate   chan struct{}
-	paused bool
+	gate             chan struct{}
+	paused           atomic.Bool
+	admitted         atomic.Bool
+	startupAttempted bool
 }
 
 func NewTsubasaMeshService(owner TsubasaMeshOwner) *TsubasaMeshService {
@@ -45,6 +48,12 @@ func NewTsubasaMeshService(owner TsubasaMeshOwner) *TsubasaMeshService {
 func (s *TsubasaMeshService) acquire(ctx context.Context) (func(), error) {
 	if s == nil || s.gate == nil {
 		return nil, ErrTsubasaMeshUnavailable
+	}
+	// An immediately available slot also lets shutdown prove there is no owner with an expired context.
+	select {
+	case s.gate <- struct{}{}:
+		return func() { <-s.gate }, nil
+	default:
 	}
 	select {
 	case s.gate <- struct{}{}:
@@ -69,7 +78,7 @@ func (s *TsubasaMeshService) withOwner(request context.Context, call func(contex
 		return err
 	}
 	defer release()
-	if request.Err() != nil || ctx.Err() != nil || s.owner == nil || s.paused {
+	if request.Err() != nil || ctx.Err() != nil || s.owner == nil || s.paused.Load() {
 		return ErrTsubasaMeshUnavailable
 	}
 	if err := call(ctx, s.owner); err != nil {
@@ -133,16 +142,89 @@ func (s *TsubasaMeshService) Revoke(ctx context.Context, id string) error {
 // Pause stops the owned process after admission is drained, and remains fail-closed even on failure.
 // Resume requires a newly provisioned owner; no restored DB value may restart mesh.
 func (s *TsubasaMeshService) Pause(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.paused.Store(true)
+	s.admitted.Store(false)
 	release, err := s.acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
-	s.paused = true
 	if s.owner != nil {
 		if err := s.owner.Stop(ctx); err != nil {
 			return ErrTsubasaMeshOperation
 		}
 	}
+	return nil
+}
+
+type meshStartupOwner interface {
+	TsubasaMeshOwner
+	Start(context.Context, tsubasamesh.Profile) error
+}
+
+var tsubasaMeshRuntime = NewTsubasaMeshService(nil)
+
+func TsubasaMeshRuntime() *TsubasaMeshService { return tsubasaMeshRuntime }
+
+func TsubasaMeshAdmitted() bool {
+	return !tsubasaMeshRuntime.paused.Load() && tsubasaMeshRuntime.admitted.Load()
+}
+
+func StartTsubasaMeshRuntime(ctx context.Context) error {
+	return tsubasaMeshRuntime.startConfigured(ctx, tsubasamesh.LoadConfiguredProfile, func() meshStartupOwner {
+		return &tsubasamesh.Manager{}
+	})
+}
+
+func PauseTsubasaMeshRuntime(ctx context.Context) error { return tsubasaMeshRuntime.Pause(ctx) }
+
+// startConfigured can attempt startup only once per panel process, never after pause.
+// Retain the exact owner before Start, so uncertain cleanup can still be addressed on shutdown.
+func (s *TsubasaMeshService) startConfigured(request context.Context, load func() (tsubasamesh.Profile, bool, error), makeOwner func() meshStartupOwner) error {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return ErrTsubasaMeshUnavailable
+	}
+	defer end()
+	ctx, cancel := databaseWorkContext(30 * time.Second)
+	defer cancel()
+	stop := context.AfterFunc(request, cancel)
+	defer stop()
+	release, err := s.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if s.startupAttempted || s.paused.Load() {
+		return nil
+	}
+	s.startupAttempted = true
+	if request.Err() != nil || ctx.Err() != nil {
+		return ErrTsubasaMeshUnavailable
+	}
+	profile, configured, err := load()
+	if err != nil {
+		return ErrTsubasaMeshUnavailable
+	}
+	if !configured {
+		return nil
+	}
+	owner := makeOwner()
+	if owner == nil {
+		return ErrTsubasaMeshUnavailable
+	}
+	s.owner = owner
+	if err := owner.Start(ctx, profile); err != nil || s.paused.Load() || request.Err() != nil || ctx.Err() != nil {
+		// Retain exact ownership on uncertain cleanup; expose no upstream output.
+		s.paused.Store(true)
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = owner.Stop(cleanup)
+		return ErrTsubasaMeshOperation
+	}
+	s.admitted.Store(true)
 	return nil
 }

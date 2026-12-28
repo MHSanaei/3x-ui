@@ -38,7 +38,8 @@ import { activateOnKey } from '@/utils/a11y';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
 import { useAllSettings } from '@/api/queries/useAllSettings';
 import { themeModeKey, useTheme } from '@/hooks/useTheme';
-import { PANEL_ROUTES } from '@/routes/panelRoutes';
+import { visiblePanelRoutes } from '@/routes/panelRoutes';
+import { useMeshAdmission } from '@/api/queries/useMeshAdmission';
 import type { ClientRecord, InboundOption } from '@/schemas/client';
 import { commandPaletteStore, useCommandPalette } from './useCommandPalette';
 import './CommandPalette.css';
@@ -78,6 +79,7 @@ export const PALETTE_KEYWORDS: Record<string, string[]> = {
   '/clients': ['clients', 'users', 'sub', 'traffic', 'quota'],
   '/groups': ['groups', 'tags', 'batch'],
   '/nodes': ['nodes', 'servers', 'cluster', 'remote nodes'],
+  '/mesh': ['tsubasa', 'mesh', 'isolated', 'relay', 'share'],
   '/hosts': ['hosts', 'sni', 'domains'],
   '/outbound': ['outbounds', 'freedom', 'blackhole', 'socks', 'http', 'warp', 'nord', 'pia'],
   '/routing': ['routing', 'rules', 'geoip', 'geosite', 'direct', 'block'],
@@ -94,6 +96,7 @@ export default function CommandPalette() {
   const { mode, isDark, isUltra, cycleTheme: advanceTheme, antdThemeConfig } = useTheme();
   const { isOpen, close } = useCommandPalette();
   const { allSetting } = useAllSettings();
+  const { admitted: meshAdmitted } = useMeshAdmission();
   const { data: inbounds = [] } = useInboundOptions();
 
   const [query, setQuery] = useState('');
@@ -360,7 +363,7 @@ export default function CommandPalette() {
       });
     });
 
-    const pages = PANEL_ROUTES.map((route) => ({
+    const pages = visiblePanelRoutes(meshAdmitted).map((route) => ({
       path: route.path,
       title: t(route.titleKey),
       keywords: PALETTE_KEYWORDS[route.path] ?? [],
@@ -593,6 +596,7 @@ export default function CommandPalette() {
     isDark,
     isUltra,
     allSetting.subURI,
+    meshAdmitted,
     t,
     close,
     navigate,

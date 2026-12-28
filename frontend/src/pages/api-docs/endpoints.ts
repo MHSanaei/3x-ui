@@ -3246,6 +3246,62 @@ export const sections: readonly Section[] = [
   },
 
   {
+    id: 'tsubasa-mesh',
+    title: 'Isolated Tsubasa Mesh',
+    description:
+      'Local administrator only. Requires an operator-provisioned isolated profile admitted at panel startup; these routes cannot start or configure the Mesh. Use the dedicated Mesh page for all mutations; Swagger execution is blocked to keep invitation secrets out of the response inspector. Local map state is not proof of remote connectivity or revocation convergence. Never automatically retry a mutation.',
+    endpoints: [
+      {
+        method: 'GET',
+        path: '/panel/api/tsubasaMesh/status',
+        security: [{ cookieAuth: [] }],
+        summary: 'Read the admitted isolated Mesh local map without performing a mutation.',
+        description:
+          'The envelope object contains an available Boolean and, only when available, map with selfId, digest, nodes, and pending invitations. The map contains no invitation secrets. Unavailable is not a remote reachability result.',
+        response: '{"success":true,"obj":{"available":false}}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/tsubasaMesh/inviteRelay',
+        security: [{ cookieAuth: [] }],
+        summary: 'Create one pending single-use relay invitation.',
+        description:
+          'Send exactly an empty JSON object. On success, obj includes the invitation id, role, expiresAt and secret line. No automatic retry; an uncertain result requires inspection of status. The secret is omitted from examples and displayed once by the dedicated Mesh page.',
+        requestSchema: { type: 'object', properties: {}, additionalProperties: false },
+        body: '{}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/tsubasaMesh/shareTCP',
+        security: [{ cookieAuth: [] }],
+        summary: 'Create one pending single-use invitation to an approved isolated TCP service.',
+        description:
+          'The only accepted field is port. The administrator-provisioned allowlist and runtime isolation guard must approve the port. The response gives id, role, expiresAt, sharedTcpPort and secret line; the secret is not in examples. This does not expose host services or modify arbitrary routes.',
+        requestSchema: {
+          type: 'object',
+          properties: { port: { type: 'integer', minimum: 1, maximum: 65535 } },
+          required: ['port'],
+          additionalProperties: false,
+        },
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/tsubasaMesh/revoke',
+        security: [{ cookieAuth: [] }],
+        summary: 'Revoke one active non-local node and verify its local map tombstone.',
+        description:
+          'Send exactly the stable lowercase 16-character hexadecimal node id. A successful result confirms the local map only, not remote convergence. Never retry an unclear result automatically.',
+        requestSchema: {
+          type: 'object',
+          properties: { nodeId: { type: 'string', pattern: '^[a-f0-9]{16}$' } },
+          required: ['nodeId'],
+          additionalProperties: false,
+        },
+      },
+    ],
+  },
+
+  {
     id: 'settings',
     title: 'Settings',
     description:
@@ -3263,7 +3319,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/setting/defaultSettings',
         summary:
-          'Return the computed default settings based on the request host. Useful to preview what a fresh install would use.',
+          'Return the computed default settings based on the request host. Includes the non-secret tsubasaMeshAdmitted Boolean when the isolated Mesh startup is admitted; this is not live connectivity.',
       },
       {
         method: 'POST',

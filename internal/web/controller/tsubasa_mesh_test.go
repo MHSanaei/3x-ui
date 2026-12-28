@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/tsubasamesh"
@@ -19,6 +21,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
 
 type meshControllerOwner struct {
@@ -151,5 +154,54 @@ func TestTsubasaMeshControllerBoundary(t *testing.T) {
 	must(call("POST", "inviteRelay", "{}", model.ApiScopeAdmin, nil, false), false)
 	if owner.calls != count {
 		t.Fatal("paused operation reached owner")
+	}
+}
+
+func TestTsubasaMeshSessionCSRFAndDisabledRoutes(t *testing.T) {
+	engine, auth := newAPIAuthBareTestEngine(t)
+	engine.GET("/test-login", func(c *gin.Context) {
+		u, err := auth.userService.GetFirstUser()
+		if err != nil || session.SetLoginUser(c, u) != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		token, err := session.EnsureCSRFToken(c)
+		if err != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		c.String(http.StatusOK, token)
+	})
+	registerTsubasaMeshRoutes(engine.Group("/panel/api/tsubasaMesh", auth.checkAPIAuth, auth.enforceTokenScope, middleware.CSRFMiddleware(getRemoteIp)), service.NewTsubasaMeshService(nil))
+	login := httptest.NewRecorder()
+	engine.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/test-login", nil))
+	if login.Code != http.StatusOK || len(login.Result().Cookies()) == 0 {
+		t.Fatal("login fixture failed")
+	}
+	call := func(method, path string, csrf bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/panel/api/tsubasaMesh/"+path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		cookies := login.Result().Cookies()
+		req.AddCookie(cookies[len(cookies)-1])
+		if csrf {
+			req.Header.Set(session.CSRFHeaderName, login.Body.String())
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w
+	}
+	if w := call("GET", "status", false); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "\"available\":false") {
+		t.Fatal("disabled status not redacted")
+	}
+	if w := call("POST", "inviteRelay", false); w.Code != http.StatusForbidden {
+		t.Fatalf("session mutation without CSRF: %d", w.Code)
+	}
+	if w := call("POST", "inviteRelay", true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "\"success\":false") {
+		t.Fatalf("disabled owner accepted invite: %d", w.Code)
+	}
+	for _, path := range []string{"start", "enable", "execute", "profile"} {
+		if w := call("POST", path, true); w.Code != http.StatusNotFound {
+			t.Fatal("unsafe mesh route exists")
+		}
 	}
 }

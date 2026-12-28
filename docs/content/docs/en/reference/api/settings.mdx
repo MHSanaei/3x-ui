@@ -12,9 +12,10 @@ _openapi:
         security, LDAP. The full JSON blob that the Settings page edits.'
       url: '#return-every-panel-setting-web-server-telegram-bot-subscription-security-ldap-the-full-json-blob-that-the-settings-page-edits'
     - depth: 2
-      title: Return the computed default settings based on the request host. Useful to
-        preview what a fresh install would use.
-      url: '#return-the-computed-default-settings-based-on-the-request-host-useful-to-preview-what-a-fresh-install-would-use'
+      title: Return the computed default settings based on the request host. Includes
+        the non-secret tsubasaMeshAdmitted Boolean when the isolated Mesh
+        startup is admitted; this is not live connectivity.
+      url: '#return-the-computed-default-settings-based-on-the-request-host-includes-the-non-secret-tsubasameshadmitted-boolean-when-the-isolated-mesh-startup-is-admitted-this-is-not-live-connectivity'
     - depth: 2
       title: Return the shipped (factory) default value per browser-safe setting key,
         so clients can tell a stored value apart from the default it would fall
@@ -70,9 +71,10 @@ _openapi:
       - content: 'Return every panel setting: web server, Telegram bot, subscription,
           security, LDAP. The full JSON blob that the Settings page edits.'
         id: return-every-panel-setting-web-server-telegram-bot-subscription-security-ldap-the-full-json-blob-that-the-settings-page-edits
-      - content: Return the computed default settings based on the request host. Useful
-          to preview what a fresh install would use.
-        id: return-the-computed-default-settings-based-on-the-request-host-useful-to-preview-what-a-fresh-install-would-use
+      - content: Return the computed default settings based on the request host.
+          Includes the non-secret tsubasaMeshAdmitted Boolean when the isolated
+          Mesh startup is admitted; this is not live connectivity.
+        id: return-the-computed-default-settings-based-on-the-request-host-includes-the-non-secret-tsubasameshadmitted-boolean-when-the-isolated-mesh-startup-is-admitted-this-is-not-live-connectivity
       - content: Return the shipped (factory) default value per browser-safe setting
           key, so clients can tell a stored value apart from the default it
           would fall back to. Per-install material (secret, panelGuid, mTLS

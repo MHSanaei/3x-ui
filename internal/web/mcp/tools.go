@@ -92,8 +92,12 @@ func cleanAPIPath(p string) (string, error) {
 	if err != nil || !strings.HasPrefix(decoded, "/") || strings.Contains(decoded, "..") || strings.ContainsAny(decoded, "?#%") {
 		return "", errBadAPIPath
 	}
-	if cleaned := path.Clean(decoded); cleaned == Path || strings.HasPrefix(cleaned, Path+"/") {
+	cleanedDecoded := path.Clean(decoded)
+	if cleanedDecoded == Path || strings.HasPrefix(cleanedDecoded, Path+"/") {
 		return "", errBadAPIPath
+	}
+	if cleanedDecoded == "/tsubasaMesh" || strings.HasPrefix(cleanedDecoded, "/tsubasaMesh/") {
+		return "", errors.New("isolated mesh APIs are not available through MCP")
 	}
 	cleaned := path.Clean(p)
 	// Gin answers a dropped trailing slash (POST /xray/) with a bodiless 307 redirect.

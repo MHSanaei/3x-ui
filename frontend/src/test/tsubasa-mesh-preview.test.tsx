@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ConfigProvider } from 'antd';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import TsubasaMeshPreview from '@/pages/mesh/TsubasaMeshPreview';
@@ -53,12 +54,16 @@ describe('isolated Tsubasa Mesh preview', () => {
     request
       .mockResolvedValueOnce(reply({ available: true, map }))
       .mockResolvedValueOnce(reply({ id: peer, role: 'relay', expiresAt: expiry, line }));
-    renderWithProviders(<TsubasaMeshPreview admitted />);
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <TsubasaMeshPreview admitted />
+      </ConfigProvider>,
+    );
     await user.click(screen.getByRole('button', { name: 'Refresh' }));
     await user.click(await screen.findByRole('button', { name: 'Invite relay' }));
     expect(request).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: 'Confirm' }));
-    expect(await screen.findByDisplayValue(line)).toBeVisible();
+    await waitFor(() => expect(screen.getByDisplayValue(line)).toBeVisible());
     expect(request).toHaveBeenLastCalledWith(
       'POST',
       '/panel/api/tsubasaMesh/inviteRelay',

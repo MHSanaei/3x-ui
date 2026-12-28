@@ -19,7 +19,7 @@ type TsubasaMeshController struct {
 }
 
 // registerTsubasaMeshRoutes mounts only typed operations on an injected owning service.
-// Keep unmounted until the operator-provisioned lifecycle and network isolation are verified.
+// The owner is admitted only through administrator-provisioned startup.
 func registerTsubasaMeshRoutes(g *gin.RouterGroup, mesh *service.TsubasaMeshService) {
 	a := &TsubasaMeshController{mesh: mesh}
 	g.Use(requireLocalMeshAdmin)

@@ -280,6 +280,7 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 
 	// REALITY watch — spare targets and automatic replacement per REALITY inbound
 	NewRealityWatchController(api.Group("/realityWatch"))
+	registerTsubasaMeshRoutes(api.Group("/tsubasaMesh"), service.TsubasaMeshRuntime())
 
 	// Extra routes
 	api.POST("/backuptotgbot", a.BackuptoTgbot)
