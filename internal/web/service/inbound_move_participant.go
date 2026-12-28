@@ -189,7 +189,7 @@ func moveParticipantDatabaseStep(tx *gorm.DB, receipt *model.InboundMoveParticip
 			return inboundmove.ErrInvalidPhase
 		}
 		if step == inboundmove.ValidateDestination {
-			return checkMoveStageDestination(tx, &row, nil)
+			return checkMoveStageDestination(tx, &row)
 		}
 		return nil
 	default:
@@ -216,7 +216,10 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	}
 	row := payload.Inbound
 	row.Id = 0
-	if err := checkMoveStageDestination(tx, &row, payload.Clients); err != nil {
+	if err := checkMoveStageDestination(tx, &row); err != nil {
+		return err
+	}
+	if err := guardMoveClientIdentities(tx, receipt.CoordinatorGUID, payload.Clients); err != nil {
 		return err
 	}
 	row.Id, row.Up, row.Down = 0, 0, 0
@@ -257,7 +260,7 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	return tx.Model(receipt).Update("local_inbound_id", row.Id).Error
 }
 
-func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.Client) error {
+func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound) error {
 	conflict, err := checkPortConflictTx(tx, row, row.Id)
 	if err != nil {
 		return err
@@ -271,10 +274,7 @@ func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.
 			return err
 		}
 	}
-	if err := validateInboundBuildInput(row); err != nil {
-		return err
-	}
-	return guardMoveClientIdentities(tx, clients)
+	return validateInboundBuildInput(row)
 }
 
 func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantRequest, payload *MoveStagePayload, sourceDigest string) error {
@@ -314,7 +314,10 @@ func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantR
 		if found != 0 {
 			return ErrMoveDestinationConflict
 		}
-		if err := checkMoveStageDestination(db, &payload.Inbound, payload.Clients); err != nil {
+		if err := checkMoveStageDestination(db, &payload.Inbound); err != nil {
+			return err
+		}
+		if err := guardMoveClientIdentities(db, p.CoordinatorGUID, payload.Clients); err != nil {
 			return err
 		}
 		return checkMoveSourceListener(ctx, tag, false)
@@ -323,7 +326,9 @@ func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantR
 	}
 }
 
-func guardMoveClientIdentities(tx *gorm.DB, clients []model.Client) error {
+// guardMoveClientIdentities refuses clients that are others here. The coordinator may change what it put here
+// itself; of the rest a client keeps its subscription, and the credentials it is served with.
+func guardMoveClientIdentities(tx *gorm.DB, coordinator string, clients []model.Client) error {
 	byEmail := make(map[string]model.Client, len(clients))
 	emails := make([]string, 0, len(clients))
 	for _, client := range clients {
@@ -336,24 +341,60 @@ func guardMoveClientIdentities(tx *gorm.DB, clients []model.Client) error {
 		byEmail[client.Email] = client
 		emails = append(emails, client.Email)
 	}
+	identities, err := loadExistingClientIdentities(tx, clients)
+	if err != nil {
+		return err
+	}
+	for _, held := range identities {
+		if _, same := byEmail[held.Email]; !same || held.Ambiguous {
+			return ErrMoveDestinationConflict
+		}
+	}
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var records []model.ClientRecord
 		if err := tx.Where("email IN ?", batch).Find(&records).Error; err != nil {
 			return err
 		}
-		for _, record := range records {
-			client := byEmail[record.Email]
-			incoming := client.ToRecord()
-			incoming.Id, incoming.CreatedAt, incoming.UpdatedAt = record.Id, record.CreatedAt, record.UpdatedAt
-			incoming.Flow, incoming.Comment = record.Flow, record.Comment
-			incoming.ReplicaOwnerGuid, incoming.ReplicaProvenance = record.ReplicaOwnerGuid, record.ReplicaProvenance
-			record.SnapshotRevision = ""
-			if !reflect.DeepEqual(*incoming, record) {
+		var clashing []int
+		for i := range records {
+			record, incoming := &records[i], byEmail[records[i].Email]
+			if coordinator != "" && record.ReplicaOwnerGuid == coordinator {
+				continue
+			}
+			if record.SubID != incoming.SubID {
 				return ErrMoveDestinationConflict
 			}
+			if credentialsClash(record, incoming.ToRecord()) {
+				clashing = append(clashing, record.Id)
+			}
+		}
+		var served int64
+		if err := tx.Model(&model.ClientInbound{}).Where("client_id IN ?", clashing).Count(&served).Error; err != nil {
+			return err
+		}
+		if served > 0 {
+			return ErrMoveDestinationConflict
 		}
 	}
 	return nil
+}
+
+// credentialsClash reports that both records name a credential, and not the same one.
+func credentialsClash(a, b *model.ClientRecord) bool {
+	for _, pair := range [][2]string{
+		{a.UUID, b.UUID},
+		{a.Password, b.Password},
+		{a.Auth, b.Auth},
+		{a.Secret, b.Secret},
+		{a.PublicKey, b.PublicKey},
+		{a.PreSharedKey, b.PreSharedKey},
+		{a.AllowedIPs, b.AllowedIPs},
+	} {
+		if pair[0] != "" && pair[1] != "" && pair[0] != pair[1] {
+			return true
+		}
+	}
+	return len(a.WireguardDevices) > 0 && len(b.WireguardDevices) > 0 && !reflect.DeepEqual(a.WireguardDevices, b.WireguardDevices)
 }
 
 func createMoveClientStats(tx *gorm.DB, inboundID int, clients []model.Client) error {
@@ -368,6 +409,5 @@ func createMoveClientStats(tx *gorm.DB, inboundID int, clients []model.Client) e
 	if len(stats) == 0 {
 		return nil
 	}
-	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "email"}}, DoNothing: true}).
-		CreateInBatches(&stats, 100).Error
+	return tx.Clauses(clientStatLimits).CreateInBatches(&stats, 100).Error
 }

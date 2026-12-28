@@ -758,6 +758,12 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	return needRestart, int64(len(renewedEmails)), nil
 }
 
+// clientStatLimits puts the limits of a client that is added on the usage it has here already.
+var clientStatLimits = clause.OnConflict{
+	Columns:   []clause.Column{{Name: "email"}},
+	DoUpdates: clause.AssignmentColumns([]string{"inbound_id", "total", "expiry_time", "enable", "reset", "reset_day", "reset_weekday", "reset_max"}),
+}
+
 // AddClientStat inserts a per-client accounting row, or refreshes the
 // config-derived columns on an email conflict. Xray reports traffic per
 // email, so the surviving row also acts as the shared accumulator for
@@ -795,10 +801,7 @@ func (s *InboundService) AddClientStat(tx *gorm.DB, inboundId int, client *model
 		ResetWeekday: client.ResetWeekday,
 		ResetMax:     client.ResetMax,
 	}
-	return tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"inbound_id", "total", "expiry_time", "enable", "reset", "reset_day", "reset_weekday", "reset_max"}),
-	}).Create(&clientTraffic).Error
+	return tx.Clauses(clientStatLimits).Create(&clientTraffic).Error
 }
 
 func (s *InboundService) UpdateClientStat(tx *gorm.DB, email string, client *model.Client) error {

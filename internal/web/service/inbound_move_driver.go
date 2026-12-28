@@ -390,7 +390,7 @@ func (d disabledInboundMoveDriver) checkLocal(ctx context.Context, job model.Inb
 			return inboundmove.ErrIdentityMismatch
 		}
 		dest.NodeID, dest.Enable = nil, false
-		if err := checkMoveStageDestination(d.db.WithContext(ctx), &dest, nil); err != nil {
+		if err := checkMoveStageDestination(d.db.WithContext(ctx), &dest); err != nil {
 			return err
 		}
 		return checkMoveSourceListener(ctx, job.InboundTag, false)
