@@ -109,13 +109,6 @@ func (s *InboundService) nodePushPlan(ib *model.Inbound) (runtime.Runtime, bool,
 	return rt, true, false, nil
 }
 
-func (s *InboundService) NodeIsPending(nodeID *int) bool {
-	if nodeID == nil {
-		return false
-	}
-	return (&NodeService{}).IsNodePending(*nodeID)
-}
-
 // ReconcileNode pushes every inbound and sweeps undesired remote tags even when
 // individual operations fail, returning the failures joined: one inbound the
 // node rejects (e.g. a legacy protocol failing validation, #5685) must not

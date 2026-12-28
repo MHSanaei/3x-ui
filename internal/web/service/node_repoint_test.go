@@ -20,6 +20,29 @@ func nodeRequestFrom(n *model.Node) *NodeMutationRequest {
 	}
 }
 
+// saveNode saves n over node id as the node form does; a blank token keeps the stored one.
+func saveNode(id int, n *model.Node) error {
+	return (&NodeService{}).UpdateFromRequest(id, &NodeMutationRequest{
+		Name: n.Name, Remark: n.Remark, Scheme: n.Scheme, Address: n.Address, Port: n.Port, BasePath: n.BasePath,
+		ApiToken: new(n.ApiToken), Enable: new(n.Enable), AllowPrivateAddress: n.AllowPrivateAddress,
+		TlsVerifyMode: n.TlsVerifyMode, PinnedCertSha256: n.PinnedCertSha256,
+		InboundSyncMode: n.InboundSyncMode, InboundTags: n.InboundTags, OutboundTag: n.OutboundTag,
+	})
+}
+
+// beat stores a heartbeat of the enabled node id as the heartbeat job does.
+func beat(id int, p HeartbeatPatch) error {
+	sampled, err := (&NodeService{}).GetById(id)
+	if err != nil {
+		return err
+	}
+	stored, err := (&NodeService{}).UpdateHeartbeatForEnrollment(context.Background(), sampled, p)
+	if err == nil && !stored {
+		err = errors.New("the heartbeat was not stored")
+	}
+	return err
+}
+
 func reloadNode(t *testing.T, id int) *model.Node {
 	t.Helper()
 	n, err := (&NodeService{}).GetById(id)

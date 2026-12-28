@@ -492,7 +492,7 @@ func TestEnsureInboundTagAllowed(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 
-	if err := svc.EnsureInboundTagAllowed(selected.Id, "b"); err != nil {
+	if err := svc.EnsureInboundTagAllowedTx(database.GetDB(), selected.Id, "b"); err != nil {
 		t.Fatalf("EnsureInboundTagAllowed add: %v", err)
 	}
 	var got model.Node
@@ -503,7 +503,7 @@ func TestEnsureInboundTagAllowed(t *testing.T) {
 		t.Fatalf("InboundTags = %#v, want [a b]", got.InboundTags)
 	}
 
-	if err := svc.EnsureInboundTagAllowed(selected.Id, "a"); err != nil {
+	if err := svc.EnsureInboundTagAllowedTx(database.GetDB(), selected.Id, "a"); err != nil {
 		t.Fatalf("EnsureInboundTagAllowed existing: %v", err)
 	}
 	if err := db.First(&got, selected.Id).Error; err != nil {
@@ -520,7 +520,7 @@ func TestEnsureInboundTagAllowed(t *testing.T) {
 	if err := db.Create(all).Error; err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if err := svc.EnsureInboundTagAllowed(all.Id, "x"); err != nil {
+	if err := svc.EnsureInboundTagAllowedTx(database.GetDB(), all.Id, "x"); err != nil {
 		t.Fatalf("EnsureInboundTagAllowed all-mode: %v", err)
 	}
 	var gotAll model.Node

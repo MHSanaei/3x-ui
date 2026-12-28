@@ -91,10 +91,6 @@ func TestHeartbeatPrunesDisabledHealthWithoutWebSockets(t *testing.T) {
 				Enable: new(enable), AllowPrivateAddress: n.AllowPrivateAddress, TlsVerifyMode: n.TlsVerifyMode,
 			})
 		}},
-		{"service update between ticks", false, func(n model.Node, enable bool) error {
-			n.Enable, n.ApiToken = enable, ""
-			return svc.Update(n.Id, &n)
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { testHeartbeatHealthAfterToggle(t, tc.disabledTick, tc.mutate) })
 	}

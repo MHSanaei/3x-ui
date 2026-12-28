@@ -157,7 +157,7 @@ func TestMergeClientIpsByGuid_RemapsClonedNodeSubtree(t *testing.T) {
 		t.Fatalf("link client: %v", err)
 	}
 
-	if err := svc.MergeClientIpsByGuid(n1, map[string]map[string][]model.ClientIpEntry{
+	if err := svc.MergePolledClientIpsByGuid(t.Context(), n1, map[string]map[string][]model.ClientIpEntry{
 		"dup": {"u@x": {{IP: "1.1.1.1", Timestamp: now}}},
 	}); err != nil {
 		t.Fatalf("merge n1: %v", err)

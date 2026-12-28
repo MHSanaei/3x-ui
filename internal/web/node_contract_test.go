@@ -477,14 +477,7 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node subSortIndex = %d, want 7", ib.SubSortIndex)
 					}
 				}},
-				{"Guarded remark preserves clients and enable", []string{"SupportsScopedInboundRemark", "ReconcileInboundRemark"}, func() error {
-					supported, err := master.SupportsScopedInboundRemark(ctx)
-					if err != nil {
-						return fmt.Errorf("check scoped remark capability: %w", err)
-					}
-					if !supported {
-						return fmt.Errorf("receiver did not advertise scoped remarks")
-					}
+				{"Guarded remark preserves clients and enable", []string{"ReconcileInboundRemark"}, func() error {
 					ib, ok := nodeRow(t, contractTag)
 					if !ok {
 						return fmt.Errorf("inbound %q is missing", contractTag)
@@ -641,7 +634,7 @@ func TestMasterNodeContract(t *testing.T) {
 					_, err = master.FetchClientIpsByGuid(ctx)
 					return err
 				}, nil},
-				{"host groups, descendants and web cert files are readable", []string{"FetchHostGroups", "GetDescendants", "GetWebCertFiles", "ListInboundOptions", "ListRemoteTags"}, func() error {
+				{"host groups, descendants and web cert files are readable", []string{"FetchHostGroups", "GetDescendants", "GetWebCertFiles", "ListInboundOptions"}, func() error {
 					if _, err := master.FetchHostGroups(ctx); err != nil {
 						return err
 					}
@@ -651,10 +644,7 @@ func TestMasterNodeContract(t *testing.T) {
 					if _, err := master.GetWebCertFiles(ctx); err != nil {
 						return err
 					}
-					if _, err := master.ListInboundOptions(ctx); err != nil {
-						return err
-					}
-					_, err := master.ListRemoteTags(ctx)
+					_, err := master.ListInboundOptions(ctx)
 					return err
 				}, nil},
 				{"inbound move requires enrollment and stores a disabled copy", []string{

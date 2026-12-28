@@ -900,19 +900,6 @@ func stripNodeInboundTagPrefix(nodeID int, tag string) string {
 	return tag
 }
 
-func (r *Remote) ListRemoteTags(ctx context.Context) ([]string, error) {
-	if _, err := r.loadInboundCatalog(ctx, nil); err != nil {
-		return nil, err
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	tags := make([]string, 0, len(r.heldByTag))
-	for tag := range r.heldByTag {
-		tags = append(tags, tag)
-	}
-	return tags, nil
-}
-
 func (r *Remote) ListInboundOptions(ctx context.Context) ([]RemoteInboundOption, error) {
 	list, err := r.loadInboundCatalog(ctx, nil)
 	return slices.Clone(list), err
@@ -1031,10 +1018,6 @@ func (r *Remote) SetInboundSubSortIndex(ctx context.Context, ib *model.Inbound, 
 	}
 	_, err = r.do(ctx, http.MethodPost, "panel/api/inbounds/"+strconv.Itoa(id)+"/subSortIndex", payload)
 	return err
-}
-
-func (r *Remote) SupportsScopedInboundRemark(ctx context.Context) (bool, error) {
-	return r.nodeSupports(ctx, wirecodec.CapScopedInboundRemark)
 }
 
 // A distinct route prevents a downgraded peer from ignoring the fence and
@@ -1652,16 +1635,6 @@ func (r *Remote) TryLegacyDepletionCutoff(ctx context.Context) (mayHaveDispatche
 func (r *Remote) RestartPanel(ctx context.Context) error {
 	_, err := r.do(ctx, http.MethodPost, "panel/api/setting/restartPanel", nil)
 	return err
-}
-
-// UpdatePanel asks the node to run its own official self-updater (update.sh)
-// and restart onto the latest release. When dev is true it sends an explicit
-// dev override; when false it preserves legacy omission (node uses its setting).
-func (r *Remote) UpdatePanel(ctx context.Context, dev bool) error {
-	if dev {
-		return r.UpdatePanelWithChannel(ctx, ptrBool(true))
-	}
-	return r.UpdatePanelWithChannel(ctx, nil)
 }
 
 // UpdatePanelWithChannel triggers the node's self-updater with an optional explicit dev flag.

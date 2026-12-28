@@ -386,7 +386,7 @@ func TestRenewalAfterAResetInOneOutage(t *testing.T) {
 	if err := db.Where("node_id = ?", nodeID).Take(&ib).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&ClientService{}).ResetAllClientTraffics(svc, ib.Id); err != nil {
+	if _, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, ib.Id, ResetByHand); err != nil {
 		t.Fatal(err)
 	}
 	setDeadline(ended)
@@ -552,7 +552,7 @@ func TestNodeTellsWhenItsCountersBegin(t *testing.T) {
 			return err
 		}, 1, 0},
 		"clients of an inbound": {running, func(_ *testing.T, svc *InboundService, id int) error {
-			_, err := (&ClientService{}).ResetAllClientTraffics(svc, id)
+			_, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, id, ResetByHand)
 			return err
 		}, 1, 0},
 		"all clients": {running, func(*testing.T, *InboundService, int) error {

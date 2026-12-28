@@ -251,7 +251,7 @@ func TestARefusedReleaseDoesNotKeepTheNodePending(t *testing.T) {
 			}
 			n.releaseAnswer.Store(0)
 			patch := HeartbeatPatch{Status: "online", ProbedAt: time.Now().Unix(), Guid: row.Guid, PanelVersion: "v9.9.9"}
-			if applied, err := (&NodeService{}).updateHeartbeat(ctx, row.Id, row, true, patch); err != nil || !applied {
+			if applied, err := (&NodeService{}).UpdateHeartbeatForEnrollment(ctx, row, patch); err != nil || !applied {
 				t.Fatalf("heartbeat applied = %v, %v", applied, err)
 			}
 			n.sync()

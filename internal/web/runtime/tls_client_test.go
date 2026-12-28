@@ -206,30 +206,6 @@ func TestHTTPClientForNodeKeepsOneClientPerNode(t *testing.T) {
 	}
 }
 
-func TestReloadMasterClientConnectionsValidatesProviderBeforeInvalidation(t *testing.T) {
-	before := masterCertEpoch.Load()
-	SetMasterClientCertProvider(func() (tls.Certificate, error) {
-		return tls.Certificate{}, context.Canceled
-	})
-	if err := ReloadMasterClientConnections(); err == nil {
-		t.Fatal("reload with an invalid provider unexpectedly succeeded")
-	}
-	if got := masterCertEpoch.Load(); got != before {
-		t.Fatalf("failed reload changed generation from %d to %d", before, got)
-	}
-
-	SetMasterClientCertProvider(func() (tls.Certificate, error) {
-		return masterCertForTest(t), nil
-	})
-	t.Cleanup(func() { SetMasterClientCertProvider(nil) })
-	if err := ReloadMasterClientConnections(); err != nil {
-		t.Fatalf("ReloadMasterClientConnections: %v", err)
-	}
-	if got := masterCertEpoch.Load(); got != before+1 {
-		t.Fatalf("successful reload generation = %d, want %d", got, before+1)
-	}
-}
-
 func TestCredentialRotatingTransportRejectsBuildAcrossInvalidation(t *testing.T) {
 	oldTransport := &generationProbeTransport{id: "old"}
 	newTransport := &generationProbeTransport{id: "new"}

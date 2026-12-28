@@ -1215,7 +1215,7 @@ func TestRemoteReconcileHealsLegacyVlessTestseedEndToEnd(t *testing.T) {
 			rem := panelruntime.NewRemote(node, nil)
 			if useProto {
 				// Negotiate node capabilities via list endpoint before pushing the inbound.
-				if _, err := rem.ListRemoteTags(context.Background()); err != nil {
+				if _, err := rem.ListInboundOptions(context.Background()); err != nil {
 					t.Fatalf("negotiate caps via ListRemoteTags: %v", err)
 				}
 			}

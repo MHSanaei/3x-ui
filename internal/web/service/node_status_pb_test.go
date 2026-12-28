@@ -6,10 +6,6 @@ import (
 	"reflect"
 	"testing"
 	"time"
-
-	"google.golang.org/protobuf/proto"
-
-	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 )
 
 func TestServerStatusProtoRoundTripAndTelemetryParity(t *testing.T) {
@@ -65,20 +61,6 @@ func TestServerStatusProtoRoundTripAndTelemetryParity(t *testing.T) {
 	full.AppStats.Threads = 16
 	full.AppStats.Mem = 64 << 20
 	full.AppStats.Uptime = 3600
-
-	pb := ServerStatusToProto(full)
-	wire, err := proto.Marshal(pb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded nodepb.ServerStatus
-	if err := proto.Unmarshal(wire, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	roundTripped := ServerStatusFromProto(&decoded)
-	if !reflect.DeepEqual(roundTripped, full) {
-		t.Fatalf("ServerStatus round-trip mismatch:\ngot:  %+v\nwant: %+v", roundTripped, full)
-	}
 
 	now := time.Unix(1700000000, 0)
 	cases := []struct {

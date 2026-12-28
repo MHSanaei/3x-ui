@@ -49,7 +49,7 @@ func TestNodeHeartbeatPublishesTelemetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		patch.Status = "online"
-		if err := svc.UpdateHeartbeat(node.Id, patch); err != nil {
+		if err := beat(node.Id, patch); err != nil {
 			t.Fatal(err)
 		}
 		nodes, err := svc.GetNodeTreeView()
@@ -82,7 +82,7 @@ func TestNodeHeartbeatPublishesTelemetry(t *testing.T) {
 	if partial["logicalCores"] != float64(2) || partial["load15"] != float64(0) {
 		t.Fatalf("lost valid partial metrics: %v", partial)
 	}
-	if err := svc.UpdateHeartbeat(node.Id, HeartbeatPatch{Status: "offline", ProbedAt: time.Now().Unix()}); err != nil {
+	if err := beat(node.Id, HeartbeatPatch{Status: "offline", ProbedAt: time.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
 	view, err := svc.GetViewById(node.Id)
@@ -403,7 +403,7 @@ func BenchmarkNodeOverviewFleetScale(b *testing.B) {
 				b.Fatal(err)
 			}
 			patch.Status = "online"
-			if err := svc.UpdateHeartbeat(nodes[i].Id, patch); err != nil {
+			if err := beat(nodes[i].Id, patch); err != nil {
 				b.Fatal(err)
 			}
 		}

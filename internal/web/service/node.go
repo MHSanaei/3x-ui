@@ -455,49 +455,27 @@ func onlyAddsSelectedTags(current, next *model.Node) bool {
 	})
 }
 
-func (s *NodeService) Update(id int, in *model.Node) error {
-	return s.update(id, func(stored *model.Node) (*model.Node, string, error) {
-		// Blank means keep the hidden stored token.
-		if in.ApiToken == "" {
-			return in, stored.ApiToken, nil
-		}
-		token, err := nodetoken.Encrypt(id, in.ApiToken)
-		return in, token, err
-	})
-}
-
 func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error {
 	if err := req.validateCredentials(false); err != nil {
 		return err
 	}
-	return s.update(id, func(stored *model.Node) (*model.Node, string, error) {
-		in, token := req.toNode(stored), stored.ApiToken
-		switch {
-		case req.ClearApiToken:
-			token = ""
-		case req.ApiToken != nil:
-			var err error
-			if token, err = nodetoken.Encrypt(id, *req.ApiToken); err != nil {
-				return nil, "", err
-			}
-		}
-		if token == "" && in.Enable && in.TlsVerifyMode != "mtls" {
-			return nil, "", common.NewError("apiToken is required unless mtls is enabled")
-		}
-		return in, token, nil
-	})
-}
-
-// update saves over node id what next makes of the stored row: the node and its token column.
-func (s *NodeService) update(id int, next func(stored *model.Node) (*model.Node, string, error)) error {
 	db := database.GetDB()
 	existing := &model.Node{}
 	if err := db.Where("id = ?", id).First(existing).Error; err != nil {
 		return err
 	}
-	in, apiToken, err := next(existing)
-	if err != nil {
-		return err
+	in, apiToken := req.toNode(existing), existing.ApiToken
+	switch {
+	case req.ClearApiToken:
+		apiToken = ""
+	case req.ApiToken != nil:
+		var err error
+		if apiToken, err = nodetoken.Encrypt(id, *req.ApiToken); err != nil {
+			return err
+		}
+	}
+	if apiToken == "" && in.Enable && in.TlsVerifyMode != "mtls" {
+		return common.NewError("apiToken is required unless mtls is enabled")
 	}
 	if err := s.normalize(in); err != nil {
 		return err
@@ -700,17 +678,8 @@ func (r staticEgressResolver) NodeEgressProxyURL(int, string) (string, error) {
 	return string(r), nil
 }
 
-// EnsureInboundTagAllowed adds a panel-managed inbound's tag to the node's
-// selection when the node syncs in "selected" mode. Without it, the next
-// traffic sync would filter the tag out of the snapshot and the orphan sweep
-// would silently delete the central row the panel just created or renamed.
-// Tags are only ever added (never removed): on a rename the node may keep
-// reporting the old tag until the remote update lands, and a leftover entry
-// that matches nothing is harmless.
-func (s *NodeService) EnsureInboundTagAllowed(nodeID int, tag string) error {
-	return s.EnsureInboundTagAllowedTx(database.GetDB(), nodeID, tag)
-}
-
+// EnsureInboundTagAllowedTx adds the tag of an inbound made here to a "selected" node; the next sync
+// would delete the inbound otherwise. Tags are never taken away: the node may report the former one longer.
 func (s *NodeService) EnsureInboundTagAllowedTx(tx *gorm.DB, nodeID int, tag string) error {
 	tag = strings.TrimSpace(tag)
 	if nodeID <= 0 || tag == "" {
@@ -1094,16 +1063,6 @@ type channelReleaseMemo struct {
 	err  error
 }
 
-// UpdatePanels triggers the official self-updater on each given node. Only
-// enabled, online nodes are eligible — an offline node can't be reached, so it
-// is reported as skipped rather than silently dropped.
-func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, error) {
-	if dev {
-		return s.UpdatePanelsWithOptions(ids, PanelUpdateOptions{Mode: PanelUpdateExplicitChannel, Dev: true})
-	}
-	return s.UpdatePanelsWithOptions(ids, PanelUpdateOptions{Mode: PanelUpdateLegacy})
-}
-
 // beforeVerifiedPanelUpdateRemoteHook is an optional test seam invoked between final read and Remote acquisition.
 var beforeVerifiedPanelUpdateRemoteHook func()
 
@@ -1327,17 +1286,12 @@ const (
 	heartbeatClockSlack     = time.Minute
 )
 
-func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
-	_, err := s.updateHeartbeat(context.Background(), id, nil, false, p)
-	return err
-}
-
 // UpdateHeartbeatForEnrollment persists scheduled telemetry while sampled stays enabled and bound.
 func (s *NodeService) UpdateHeartbeatForEnrollment(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
 	if sampled == nil {
 		return false, errors.New("sampled node is required")
 	}
-	return s.updateHeartbeat(ctx, sampled.Id, sampled, true, p)
+	return s.updateHeartbeat(ctx, sampled, true, p)
 }
 
 // UpdateHeartbeatForManualProbe persists manual test telemetry while sampled keeps its binding.
@@ -1345,10 +1299,10 @@ func (s *NodeService) UpdateHeartbeatForManualProbe(ctx context.Context, sampled
 	if sampled == nil {
 		return false, errors.New("sampled node is required")
 	}
-	return s.updateHeartbeat(ctx, sampled.Id, sampled, false, p)
+	return s.updateHeartbeat(ctx, sampled, false, p)
 }
 
-func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
+func (s *NodeService) updateHeartbeat(ctx context.Context, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
 	// Map updates bypass GORM field serializers. Encode availability explicitly.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
 	if err != nil {
@@ -1384,102 +1338,83 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 	}
 	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
 	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	id := sampled.Id
 	var old model.Node
-	if sampled != nil {
-		updated := false
-		for range maxHeartbeatCASAttempts {
-			old = model.Node{}
-			if err := db.Take(&old, sampled.Id).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return false, nil
-				}
-				return false, err
-			}
-			storedToken := old.ApiToken
-			decryptToken(&old)
-			matches := runtime.SameNodeBinding(sampled, &old)
-			if requireEnabled {
-				matches = runtime.SameNodeEnrollment(sampled, &old)
-			}
-			// No probe lasts this long: a stamp further ahead means the clock was set back, not that a newer one won.
-			clockSetBack := old.LastProbeAt > time.Now().Add(heartbeatClockSlack).Unix()
-			outdated := p.ProbedAt > 0 && p.ProbedAt < old.LastProbeAt && !clockSetBack
-			if !matches || outdated {
+	updated := false
+	for range maxHeartbeatCASAttempts {
+		old = model.Node{}
+		if err := db.Take(&old, sampled.Id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return false, nil
 			}
-			// CAS the preceding transition fields so side effects compare against the exact predecessor.
-			peerSwapped := old.Guid != "" && p.Guid != "" && old.Guid != p.Guid
-			if peerSwapped {
-				var rows int64
-				err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
-					q := nodeBindingWhere(tx, old, storedToken).Where(
-						"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
-						old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
-					)
-					if requireEnabled {
-						q = q.Where("enable = ?", true)
-					}
-					res := q.Updates(updates)
-					if res.Error != nil {
-						return res.Error
-					}
-					rows = res.RowsAffected
-					if rows == 0 {
-						return nil
-					}
-					return s.forgetNodeServerTx(tx, id, old.Guid)
-				}, nil)
-				if err != nil {
-					return false, err
+			return false, err
+		}
+		storedToken := old.ApiToken
+		decryptToken(&old)
+		matches := runtime.SameNodeBinding(sampled, &old)
+		if requireEnabled {
+			matches = runtime.SameNodeEnrollment(sampled, &old)
+		}
+		// No probe lasts this long: a stamp further ahead means the clock was set back, not that a newer one won.
+		clockSetBack := old.LastProbeAt > time.Now().Add(heartbeatClockSlack).Unix()
+		outdated := p.ProbedAt > 0 && p.ProbedAt < old.LastProbeAt && !clockSetBack
+		if !matches || outdated {
+			return false, nil
+		}
+		// CAS the preceding transition fields so side effects compare against the exact predecessor.
+		peerSwapped := old.Guid != "" && p.Guid != "" && old.Guid != p.Guid
+		if peerSwapped {
+			var rows int64
+			err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+				q := nodeBindingWhere(tx, old, storedToken).Where(
+					"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
+					old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
+				)
+				if requireEnabled {
+					q = q.Where("enable = ?", true)
 				}
-				if rows != 0 {
-					updated = true
-					break
+				res := q.Updates(updates)
+				if res.Error != nil {
+					return res.Error
 				}
-				continue
+				rows = res.RowsAffected
+				if rows == 0 {
+					return nil
+				}
+				return s.forgetNodeServerTx(tx, id, old.Guid)
+			}, nil)
+			if err != nil {
+				return false, err
 			}
-			q := nodeBindingWhere(db, old, storedToken).Where(
-				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
-				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
-			)
-			if requireEnabled {
-				q = q.Where("enable = ?", true)
-			}
-			res := q.Updates(updates)
-			if res.Error != nil {
-				return false, res.Error
-			}
-			if res.RowsAffected != 0 {
+			if rows != 0 {
 				updated = true
 				break
 			}
+			continue
 		}
-		if !updated {
-			return false, nil
+		q := nodeBindingWhere(db, old, storedToken).Where(
+			"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
+			old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
+		)
+		if requireEnabled {
+			q = q.Where("enable = ?", true)
 		}
-	} else {
-		if p.Guid != "" || p.Status == "online" {
-			if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_probe_at").First(&old, id).Error; err != nil {
-				return false, err
-			}
+		res := q.Updates(updates)
+		if res.Error != nil {
+			return false, res.Error
 		}
-		if old.Guid != "" && p.Guid != "" && old.Guid != p.Guid {
-			if err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
-				if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-					return err
-				}
-				return s.forgetNodeServerTx(tx, id, old.Guid)
-			}, nil); err != nil {
-				return false, err
-			}
-		} else if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return false, err
+		if res.RowsAffected != 0 {
+			updated = true
+			break
 		}
+	}
+	if !updated {
+		return false, nil
 	}
 	if p.Guid != "" {
 		s.warnOnDuplicateGuid(id, p.Guid)
 	}
-	if p.Status == "online" && (sampled == nil || sampled.Enable) {
+	if p.Status == "online" && sampled.Enable {
 		nodeInstances.record(id, p.instance, time.Now())
 	}
 	peerChanged := p.Guid != "" && (old.Guid != p.Guid || (p.UptimeSecs > 0 && p.UptimeSecs < old.UptimeSecs))
@@ -1493,7 +1428,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		}
 		// Manual probes also persist telemetry for disabled nodes. Only an
 		// accepted enabled enrollment can publish capability observations.
-		if sampled != nil && old.Enable {
+		if old.Enable {
 			if !peerRestarted && p.Status == "online" && p.capsObserved {
 				accepted := old
 				if p.Guid != "" {

@@ -56,7 +56,7 @@ func TestUpdateHeartbeatStoresNetMetrics(t *testing.T) {
 	}
 
 	patch := HeartbeatPatch{Status: "online", ProbedAt: time.Now().Unix(), NetUp: 111, NetDown: 222}
-	if err := s.UpdateHeartbeat(n.Id, patch); err != nil {
+	if err := beat(n.Id, patch); err != nil {
 		t.Fatalf("UpdateHeartbeat: %v", err)
 	}
 
@@ -143,7 +143,7 @@ func TestNodeHeartbeatSkipsUnavailableNetworkHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		patch.Status = "online"
-		if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+		if err := beat(n.Id, patch); err != nil {
 			t.Fatal(err)
 		}
 		for _, metric := range []string{"netUp", "netDown"} {
@@ -165,7 +165,7 @@ func TestUpdateHeartbeatKeepsUnavailableCPUOutOfHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch.Status = "online"
-	if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+	if err := beat(n.Id, patch); err != nil {
 		t.Fatal(err)
 	}
 	if points := nodeMetrics.aggregate(nodeMetricKey(n.Id, "cpu"), 2, 60); len(points) != 0 {
@@ -187,7 +187,7 @@ func TestUpdateHeartbeatKeepsUnavailableCPUOutOfHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch.Status = "online"
-	if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+	if err := beat(n.Id, patch); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.GetDB().First(&stored, n.Id).Error; err != nil {
@@ -255,7 +255,7 @@ func TestProbeDistinguishesMissingNetworkMetricsFromZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch.Status = "online"
-	if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+	if err := beat(n.Id, patch); err != nil {
 		t.Fatalf("the heartbeat was lost with one speed: %v", err)
 	}
 	if stored := reloadNode(t, n.Id); stored.NetUp != 0 || stored.NetDown != 250 || !slices.Equal(stored.UnavailableMetrics, []string{"netUp"}) {
@@ -273,7 +273,7 @@ func TestMemoryHistoryKeepsOnlyReadings(t *testing.T) {
 			t.Fatal(err)
 		}
 		patch.Status = "online"
-		if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+		if err := beat(n.Id, patch); err != nil {
 			t.Fatal(err)
 		}
 		return len(svc.AggregateNodeMetric(n.Id, "mem", 2, 60))
@@ -412,7 +412,7 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 
 	rotated := *node
 	rotated.ApiToken = "rotated-token"
-	change = func() error { return svc.Update(node.Id, &rotated) }
+	change = func() error { return saveNode(node.Id, &rotated) }
 	commit(node, probe(now+5, false), true)
 	check(false)
 	commit(node, probe(now+6, false), false)

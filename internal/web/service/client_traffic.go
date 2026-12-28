@@ -144,10 +144,6 @@ func (s *ClientService) BulkResetTrafficFor(inboundSvc *InboundService, emails [
 	return int(affected), needRestart, nil
 }
 
-func (s *ClientService) ResetAllClientTraffics(inboundSvc *InboundService, id int) (bool, error) {
-	return s.ResetAllClientTrafficsFor(inboundSvc, id, ResetByHand)
-}
-
 func (s *ClientService) ResetAllClientTrafficsFor(inboundSvc *InboundService, id int, reason ResetReason) (bool, error) {
 	var resetNodes []int
 	var resetEmails, restore []string

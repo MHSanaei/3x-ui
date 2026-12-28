@@ -57,18 +57,6 @@ func InvalidateMasterClientConnections() {
 	masterCertEpoch.Add(1)
 }
 
-// ReloadMasterClientConnections validates that the currently configured
-// provider can load the master credential, then invalidates every cached mTLS
-// transport. Operators that rotate the credential outside the process (for
-// example by restoring settings) can call this without restarting the panel.
-func ReloadMasterClientConnections() error {
-	if _, err := getMasterClientCert(); err != nil {
-		return err
-	}
-	InvalidateMasterClientConnections()
-	return nil
-}
-
 type idleClosingRoundTripper interface {
 	http.RoundTripper
 	CloseIdleConnections()

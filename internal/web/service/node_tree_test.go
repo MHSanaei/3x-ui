@@ -207,7 +207,7 @@ func TestLateHeartbeatKeepsTheNewAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&NodeService{}).Update(node.Id, node); err != nil {
+	if err := saveNode(node.Id, node); err != nil {
 		t.Fatal(err)
 	}
 	(&NodeService{}).RefreshDescendants(t.Context(), sampled)

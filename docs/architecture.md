@@ -337,7 +337,7 @@ code_ works whether the target is the local Xray or a remote node.
 
 - **Interface:** `internal/web/runtime/runtime.go` — `Name`, `AddInbound`, `DelInbound`,
   `UpdateInbound`, `AddUser`, `RemoveUser`, `UpdateUser`, `DeleteUser`, `AddClient`,
-  `RestartXray`, `ResetClientTraffic`, `ResetInboundTraffic`, `ResetAllTraffics`.
+  `RestartXray`, `ResetClientTraffic`, `ResetInboundTraffic`.
 - **`Local`** (`local.go`): calls this box's Xray gRPC API directly.
 - **`Remote`** (`remote.go`): serializes the operation and sends it over HTTPS to the child
   node's API.

@@ -53,10 +53,6 @@ type nodeSnapshotOptions struct {
 	structureMode          string
 }
 
-func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int, knownRevision, knownStructureRevision string, omitLastOnline bool) (*runtime.NodeTrafficSnapshotV1, error) {
-	return s.GetNodeTrafficSnapshotWithMode(ctx, userID, knownRevision, knownStructureRevision, omitLastOnline, "")
-}
-
 func (s *InboundService) GetNodeTrafficSnapshotWithMode(ctx context.Context, userID int, knownRevision, knownStructureRevision string, omitLastOnline bool, structureMode string) (*runtime.NodeTrafficSnapshotV1, error) {
 	if structureMode != "" && structureMode != runtime.SnapshotStructureModePartsV1 {
 		return nil, ErrSnapshotInvalidRequest

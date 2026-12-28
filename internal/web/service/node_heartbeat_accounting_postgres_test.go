@@ -260,7 +260,7 @@ func TestNodeAccountingHeartbeatConflictPostgres(t *testing.T) {
 					hbWorkers.Add(1)
 					go func(step uint64, up uint64) {
 						defer hbWorkers.Done()
-						err := (&NodeService{}).UpdateHeartbeat(sampled.Id, HeartbeatPatch{
+						err := beat(sampled.Id, HeartbeatPatch{
 							Status:     "online",
 							Guid:       sampled.Guid,
 							ProbedAt:   time.Now().Unix() + int64(step),
@@ -447,7 +447,7 @@ func TestNodeAccountingEarlyWindowConflictAndAuthorityPostgres(t *testing.T) {
 					}
 					_, locking := tx.Statement.Clauses["FOR"]
 					if tx.Statement.Table == "nodes" && locking && injected.CompareAndSwap(false, true) {
-						if hbErr := (&NodeService{}).UpdateHeartbeat(sampled.Id, HeartbeatPatch{
+						if hbErr := beat(sampled.Id, HeartbeatPatch{
 							Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(),
 							LatencyMs: 9, UptimeSecs: sampled.UptimeSecs + 5,
 						}); hbErr != nil {
@@ -1159,7 +1159,7 @@ func TestNodeAccountingLockOrderAndMaintenancePostgres(t *testing.T) {
 				wg.Go(func() {
 					edited := *sampled
 					edited.Remark = "edited-during-merge"
-					editErrCh <- (&NodeService{}).Update(sampled.Id, &edited)
+					editErrCh <- saveNode(sampled.Id, &edited)
 				})
 				wg.Go(func() {
 					attrErrCh <- svc.MergePolledClientIpsByGuid(ctx, sampled, map[string]map[string][]model.ClientIpEntry{

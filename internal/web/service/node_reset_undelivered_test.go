@@ -56,7 +56,7 @@ func TestNodeResetNotDeliveredDoesNotRedisableClient(t *testing.T) {
 			return err
 		}},
 		{"inbound", func(svc *InboundService, ib *model.Inbound) error {
-			_, err := (&ClientService{}).ResetAllClientTraffics(svc, ib.Id)
+			_, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, ib.Id, ResetByHand)
 			return err
 		}},
 		{"all", func(*InboundService, *model.Inbound) error {
@@ -146,7 +146,7 @@ func TestNodeResetDeliveredRightAway(t *testing.T) {
 			return err
 		}},
 		{"inbound", func(svc *InboundService, ib *model.Inbound) error {
-			_, err := (&ClientService{}).ResetAllClientTraffics(svc, ib.Id)
+			_, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, ib.Id, ResetByHand)
 			return err
 		}},
 		{"all", func(*InboundService, *model.Inbound) error {
