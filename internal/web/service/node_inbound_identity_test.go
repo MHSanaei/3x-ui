@@ -303,3 +303,57 @@ func TestReconcileNodeKeepsInboundIdentity(t *testing.T) {
 		})
 	}
 }
+
+// The node took an add whose answer was lost. Without a client to go by, its copy has to be known by the config,
+// also where a protocol has no stream settings or the node fills in a value of its own.
+func TestPanelKnowsAnInboundWithoutClientsAgain(t *testing.T) {
+	setupConflictDB(t)
+	useTestRuntimeManager(t)
+	db := database.GetDB()
+	node := &model.Node{Name: "n", Scheme: "http", Address: "127.0.0.1", Port: 1, BasePath: "/", ApiToken: "t", Enable: true, Status: "offline", PanelVersion: "v3.13.0"}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		name             string
+		protocol         model.Protocol
+		settings, stream string
+		other            string
+	}{
+		{"vless", model.VLESS, `{"clients":[],"decryption":"none","fallbacks":[]}`, `{"network":"tcp","security":"none"}`, `{"network":"ws","security":"none"}`},
+		{"mtproto", model.MTProto, `{"fakeTlsDomain":"www.cloudflare.com","clients":[]}`, "", ""},
+		{"mtproto through Xray", model.MTProto, `{"fakeTlsDomain":"www.cloudflare.com","routeThroughXray":true,"clients":[]}`, "", ""},
+		{"amneziawg", model.AmneziaWG, `{}`, "", ""},
+		{"tuic", model.TUIC, `{"clients":[],"congestion_control":"bbr","certificate":"/a","private_key":"/b"}`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ours := &model.Inbound{UserId: 1, NodeID: &node.Id, Port: 20000 + i, Enable: true, Protocol: tc.protocol, Settings: tc.settings, StreamSettings: tc.stream}
+			if _, _, err := (&InboundService{}).AddInbound(ours); err != nil {
+				t.Fatal(err)
+			}
+			pushed, err := (&InboundService{}).buildInboundForNodePush(db, ours)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := *pushed
+			held.Id, held.NodeID, held.Tag = 0, nil, "copy"
+			if _, _, err := (&InboundService{FromNodeSync: true, MasterGuid: "master"}).AddInbound(&held); err != nil {
+				t.Fatal(err)
+			}
+			if !sharesInboundIdentity(ours, &held) {
+				t.Errorf("not known again\npanel %s %q\nnode  %s %q", ours.Settings, ours.StreamSettings, held.Settings, held.StreamSettings)
+			}
+			if tc.other != "" {
+				held.StreamSettings = tc.other
+			} else {
+				held.Settings = strings.NewReplacer("cloudflare", "example", `"bbr"`, `"cubic"`, `"privateKey": "`, `"privateKey": "x`).Replace(held.Settings)
+			}
+			if sharesInboundIdentity(ours, &held) {
+				t.Errorf("another config is taken for ours: %s %q", held.Settings, held.StreamSettings)
+			}
+			if err := db.Delete(&model.Inbound{}, held.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

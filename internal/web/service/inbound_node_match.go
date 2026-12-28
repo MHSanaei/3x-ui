@@ -212,8 +212,8 @@ func sharesInboundIdentity(ours, held *model.Inbound) bool {
 		return false
 	}
 	if len(theirs) == 0 {
-		return jsonEqual([]byte(ours.StreamSettings), []byte(held.StreamSettings)) &&
-			reflect.DeepEqual(settingsWithoutClients(ours.Settings), settingsWithoutClients(held.Settings))
+		mine, theirs := configWithoutClients(ours), configWithoutClients(held)
+		return mine != nil && reflect.DeepEqual(mine, theirs)
 	}
 	credentials := make(map[string]struct{}, len(mine))
 	for _, c := range mine {
@@ -226,11 +226,18 @@ func sharesInboundIdentity(ours, held *model.Inbound) bool {
 	})
 }
 
-func settingsWithoutClients(settings string) map[string]any {
-	parsed := make(map[string]any)
-	if json.Unmarshal([]byte(settings), &parsed) != nil {
-		return nil
+// configWithoutClients is the config a panel and its node share, nil when unreadable. A protocol may have no
+// stream settings, and whoever runs an MTProto inbound picks the port it is routed through.
+func configWithoutClients(ib *model.Inbound) []map[string]any {
+	config := make([]map[string]any, 0, 2)
+	for _, raw := range []string{ib.Settings, ib.StreamSettings} {
+		parsed := make(map[string]any)
+		if strings.TrimSpace(raw) != "" && json.Unmarshal([]byte(raw), &parsed) != nil {
+			return nil
+		}
+		config = append(config, parsed)
 	}
-	delete(parsed, "clients")
-	return parsed
+	delete(config[0], "clients")
+	delete(config[0], "routeXrayPort")
+	return config
 }
