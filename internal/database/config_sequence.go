@@ -20,6 +20,15 @@ func ConfigSequence(tx *gorm.DB) (int64, error) {
 	return value, err
 }
 
+// RestartConfigSequence takes the count back after a restore: the data can come from a file that holds
+// no count of its own, or one from another panel that is ahead of what a master saw here.
+func RestartConfigSequence(tx *gorm.DB) error {
+	if tx.Name() == DialectPostgres {
+		return tx.Exec("SELECT setval('" + configSequenceName + "', 1)").Error
+	}
+	return tx.Exec("UPDATE " + configSequenceName + " SET value = 1").Error
+}
+
 // On PostgreSQL a sequence keeps concurrent config writes from queueing on one row.
 func migrateConfigSequence(tx *gorm.DB) error {
 	if tx.Name() == DialectPostgres {
