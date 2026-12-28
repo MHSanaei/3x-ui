@@ -2144,7 +2144,7 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		var stored model.Inbound
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "node_id", "tag", "port", "protocol", "listen", "settings", "stream_settings").
+			Select("id", "node_id", "origin_node_guid", "tag", "port", "protocol", "listen", "settings", "stream_settings").
 			Where("id = ?", id).Find(&stored).Error; err != nil {
 			return err
 		}

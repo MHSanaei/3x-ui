@@ -265,6 +265,11 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "443:own:700",
 		},
 		{
+			name: "one that was deleted while the node was away goes there too", mode: "all", rows: []model.Inbound{own, lone},
+			do:       []func(*syncedNode){away(func(n *syncedNode) { n.remove("lone") })},
+			wantNode: "1:in-443-tcp:443:own:700", wantPanel: "443:own:700",
+		},
+		{
 			name: "one with the same client is not taken for a deleted one", mode: "selected", rows: []model.Inbound{own, below},
 			do:       []func(*syncedNode){gone(1), away(func(n *syncedNode) { n.remove("own") })},
 			wantNode: "2:below-custom:443:below:50", wantPanel: "",
