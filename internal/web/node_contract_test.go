@@ -28,6 +28,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
@@ -618,7 +619,7 @@ func TestMasterNodeContract(t *testing.T) {
 				}, nil},
 				{"inbound move requires enrollment and stores a disabled copy", []string{
 					"IdentifyInboundMovePeer", "CheckInboundMovePeer", "EnrollInboundMovePeer", "ReserveInboundMovePeer",
-					"ApplyInboundMovePeer", "LookupInboundMovePeer", "ReadInboundMoveRecovery", "ResolveInboundMoveSource",
+					"ApplyInboundMovePeer", "LookupInboundMovePeer", "ReadInboundMoveRecovery", "ResolveInboundMoveSource", "ReleaseInboundMovePeer",
 				}, func() error {
 					srv := httptest.NewTLSServer(node.srv.Config.Handler)
 					defer srv.Close()
@@ -699,7 +700,16 @@ func TestMasterNodeContract(t *testing.T) {
 					if state.Evidence.HighWaterEpoch != req.Epoch {
 						return errors.New("recovery evidence lost the move epoch")
 					}
-					return nil
+					fenced := func() error { return inboundmove.CheckInboundFence(ctx, database.GetDB(), got.LocalInboundID) }
+					if err := fenced(); !errors.Is(err, inboundmove.ErrReserved) {
+						return fmt.Errorf("the staged copy is not reserved: %w", err)
+					}
+					// Another generation of the master gives the move up.
+					req.Step, req.CoordinatorIncarnation = string(inboundmove.AbandonMove), strings.Repeat("c", 64)
+					if err := remote.ReleaseInboundMovePeer(ctx, req); err != nil {
+						return err
+					}
+					return fenced()
 				}, nil},
 				{"Depletion cutoff uses the advertised capability and validates receiver identity", []string{"SupportsDepletionCutoff", "ConfirmDepletionCutoff"}, func() error {
 					if supported, err := master.SupportsDepletionCutoff(ctx, false); err != nil || !supported {

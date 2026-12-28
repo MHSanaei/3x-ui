@@ -160,6 +160,20 @@ func (r *Remote) ApplyInboundMovePeer(ctx context.Context, req InboundMovePeerRe
 	return r.inboundMovePeerStatus(ctx, "/apply", req)
 }
 
+// ReleaseInboundMovePeer has the participant let go of a move that was given up. A node from before the step
+// existed refuses it as an invalid request.
+func (r *Remote) ReleaseInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) error {
+	status, err := r.inboundMovePeerStatus(ctx, "/apply", req)
+	var refused *remoteHTTPError
+	if errors.As(err, &refused) && refused.code == http.StatusBadRequest {
+		return ErrInboundMovePeerUnsupported
+	}
+	if err == nil && (status.Active || status.EvidenceDigest != req.RequestDigest) {
+		return ErrInboundMovePeerConflict
+	}
+	return err
+}
+
 func (r *Remote) CheckInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) error {
 	_, err := r.inboundMovePeerStatus(ctx, "/preflight", req)
 	return err

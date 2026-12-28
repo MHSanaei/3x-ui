@@ -505,7 +505,11 @@ func ChangeDisabledInboundMove(ctx context.Context, userID int, operationID, act
 	db := database.GetDB().WithContext(ctx)
 	owned := db.Model(&model.Inbound{}).Select("id").Where("user_id = ?", userID)
 	var job model.InboundMoveJob
-	if err := db.Where("operation_id = ? AND inbound_id IN (?) AND keep_disabled = ?", operationID, owned, true).Take(&job).Error; err != nil {
+	err := db.Where("operation_id = ? AND inbound_id IN (?) AND keep_disabled = ?", operationID, owned, true).Take(&job).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && action == "abandon" {
+		return releaseInboundHeldElsewhere(ctx, db, userID, operationID)
+	}
+	if err != nil {
 		return err
 	}
 	switch action {
@@ -528,6 +532,8 @@ func ChangeDisabledInboundMove(ctx context.Context, userID int, operationID, act
 			return inboundmove.ErrInvalidPhase
 		}
 		return executeDisabledInboundMove(ctx, operationID, true)
+	case "abandon":
+		return abandonInboundMove(ctx, db, operationID, job.Epoch)
 	default:
 		return inboundmove.ErrInvalidPlan
 	}

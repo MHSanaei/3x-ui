@@ -313,6 +313,11 @@
       "move": {
         "reservationExpired": "Taşıma rezerve edildikten sonra panel yeniden başlatıldı. Başlamadan önce rezervasyonu iptal edip yeni bir önizleme oluşturun.",
         "safeAbort": "Taşımayı güvenle iptal et",
+        "abandon": "Bu taşımadan vazgeç",
+        "abandonConfirm": "Giriş {name} üzerinde kalır; taşıma onu zaten durdurduysa kapalı kalır. Bunu yalnızca diğer sunucu artık yoksa veya ulaşılamıyorsa yapın. Geri gelirse, bulunmaması gereken kopyayı silmesi istenir.",
+        "held": "Başka bir panel {time} tarihinden beri {name} girişini taşıyor, bu yüzden burada değiştirilemez.",
+        "release": "Serbest bırak",
+        "releaseConfirm": "Yalnızca diğer panel artık yoksa veya taşımadan vazgeçtiyse serbest bırakın. Giriş burada şu anki haliyle kalır.",
         "aborting": "İptal bekliyor. Rezervasyonları serbest bırakmak için güvenli iptali yeniden deneyin; geçici kopyayı elle silmeyin.",
         "title": "Başka bir düğüme taşı",
         "destination": "Hedef",

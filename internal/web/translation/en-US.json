@@ -313,6 +313,11 @@
       "move": {
         "reservationExpired": "The panel restarted after this move was reserved. Cancel it and create a new preview before starting.",
         "safeAbort": "Safely cancel move",
+        "abandon": "Give up on this move",
+        "abandonConfirm": "The inbound stays on {name}, and it stays off if the move had already stopped it. Do this only when the other server is gone or out of reach. If it comes back, it is told to drop the copy it should not have.",
+        "held": "Another panel has been moving {name} since {time}, so it cannot be changed here.",
+        "release": "Release",
+        "releaseConfirm": "Release it only if the other panel is gone or gave up on the move. The inbound stays here as it is now.",
         "aborting": "Cancellation is pending. Retry safe cancellation to release the reservations; do not manually remove the staged copy.",
         "title": "Move to another node",
         "destination": "Destination",

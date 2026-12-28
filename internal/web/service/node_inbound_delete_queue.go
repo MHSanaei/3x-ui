@@ -51,6 +51,13 @@ func storeNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound, settledAt int64) e
 	}).Create(&row).Error
 }
 
+// reopenMovedInboundDeleteTx asks for what recordNodeInboundMovedTx noted, when the move that was to do it ended.
+func reopenMovedInboundDeleteTx(tx *gorm.DB, nodeID, remoteID int, tag string) error {
+	return tx.Model(&model.NodePendingInboundDelete{}).
+		Where("node_id = ? AND settled_at > 0 AND (tag = ? OR remote_id = ? AND remote_id > 0)", nodeID, tag, remoteID).
+		Update("settled_at", 0).Error
+}
+
 func loadNodeInboundDeletes(db *gorm.DB, nodeID int) ([]model.NodePendingInboundDelete, error) {
 	var rows []model.NodePendingInboundDelete
 	err := db.Where("node_id = ? AND settled_at = 0", nodeID).Order("id").Find(&rows).Error

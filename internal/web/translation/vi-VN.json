@@ -313,6 +313,11 @@
       "move": {
         "reservationExpired": "Bảng điều khiển đã khởi động lại sau khi đặt trước việc di chuyển. Hãy hủy đặt trước và tạo bản xem trước mới trước khi bắt đầu.",
         "safeAbort": "Hủy di chuyển an toàn",
+        "abandon": "Bỏ lần chuyển này",
+        "abandonConfirm": "Inbound vẫn ở {name}, và vẫn tắt nếu lần chuyển đã dừng nó. Chỉ làm vậy khi máy chủ kia đã mất hoặc không thể kết nối. Nếu nó quay lại, nó sẽ được yêu cầu xóa bản sao không nên có.",
+        "held": "Một bảng điều khiển khác đang chuyển {name} từ {time}, nên không thể thay đổi ở đây.",
+        "release": "Giải phóng",
+        "releaseConfirm": "Chỉ giải phóng khi bảng điều khiển kia đã mất hoặc đã bỏ lần chuyển. Inbound vẫn ở đây như hiện tại.",
         "aborting": "Đang chờ hủy. Thử hủy an toàn lại để giải phóng các đặt chỗ; không xóa bản sao tạm thời thủ công.",
         "title": "Chuyển sang nút khác",
         "destination": "Đích",

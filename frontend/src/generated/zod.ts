@@ -1034,6 +1034,16 @@ export const HappLinkResultSchema = z.object({
 });
 export type HappLinkResult = z.infer<typeof HappLinkResultSchema>;
 
+export const HeldInboundSchema = z.object({
+  inboundId: z.number().int(),
+  operationId: z.string(),
+  remark: z.string(),
+  role: z.string(),
+  since: z.number().int(),
+  tag: z.string(),
+});
+export type HeldInbound = z.infer<typeof HeldInboundSchema>;
+
 export const HistoryOfSeedersSchema = z.object({
   id: z.number().int(),
   seederName: z.string(),

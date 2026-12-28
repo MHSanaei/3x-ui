@@ -322,6 +322,14 @@ export const sections: readonly Section[] = [
         responseSchema: 'InboundMoveStatus',
       },
       {
+        method: 'GET',
+        path: '/panel/api/inbounds/move/held',
+        summary:
+          'List the inbounds of this panel that a move of another panel has kept from being changed for more than two minutes. inboundId is 0 while the move has not sent the inbound yet.',
+        responseSchema: 'HeldInbound',
+        responseSchemaArray: true,
+      },
+      {
         method: 'POST',
         path: '/panel/api/inbounds/move/operation/:operation/start',
         summary: 'Queue a reserved move. The resulting inbound remains disabled.',
@@ -336,6 +344,12 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/move/operation/:operation/recover',
         summary:
           'Check the bound participant evidence and resume a move when the uncertain step is verified.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/abandon',
+        summary:
+          'Give up on a paused move without asking its nodes, for one that is gone. The inbound stays on the host this panel has for it and a node that comes back drops the copy it should not have. For a move of another panel, listed by /move/held, it frees the inbound of this panel as it is.',
       },
       {
         method: 'POST',

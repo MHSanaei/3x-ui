@@ -38,6 +38,7 @@ export const keys = {
     badge: (id: number, category: string, page: number, revision: string) =>
       ['inbounds', 'badge', id, category, page, revision] as const,
     options: () => ['inbounds', 'options'] as const,
+    held: () => ['inbounds', 'held'] as const,
     amneziawgKernelReadiness: () => ['inbounds', 'amneziawgKernelReadiness'] as const,
   },
   // Outside the inbounds root and keyed by the inbound's own fields: an edit of the inbound

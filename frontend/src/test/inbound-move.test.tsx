@@ -7,6 +7,7 @@ import { MemoryRouter } from 'react-router';
 import InboundList from '@/pages/inbounds/list/InboundList';
 
 import { setupHttp } from '@/api/http-init';
+import HeldInboundsNotice from '@/pages/inbounds/HeldInboundsNotice';
 import MoveInboundModal from '@/pages/inbounds/MoveInboundModal';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { DBInbound } from '@/models/dbinbound';
@@ -266,6 +267,91 @@ it.each([
     expect.anything(),
   );
   await waitFor(() => expect(screen.getByRole('button', { name: 'New move' })).toBeVisible());
+});
+
+it.each([
+  { step: 'quiesce_source', host: 'Edge', phase: 'cancelled' },
+  { step: 'release_destination', host: 'Far', phase: 'completed' },
+])('gives up on a move stuck at $step and keeps it on $host', async ({ step, host, phase }) => {
+  const status = {
+    operationId: 'stuck-operation',
+    inboundId: 11,
+    sourceNodeId: 2,
+    targetNodeId: 3,
+    phase: 'recovery_required',
+    step,
+  };
+  let ended = false;
+  vi.spyOn(HttpUtil, 'get').mockImplementation(
+    async () => new Msg(true, '', ended ? { ...status, phase, step: '' } : status),
+  );
+  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async () => {
+    ended = true;
+    return new Msg(true);
+  });
+  const onMoved = vi.fn(async () => {});
+  renderWithProviders(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <MoveInboundModal
+        record={new DBInbound({ id: 11, nodeId: 2, protocol: 'vless', port: 443 })}
+        nodes={[
+          { id: 2, name: 'Edge', enable: true } as NodeRecord,
+          { id: 3, name: 'Far', enable: true } as NodeRecord,
+        ]}
+        onClose={() => {}}
+        onMoved={onMoved}
+      />
+    </ConfigProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Give up on this move' }));
+  await screen.findByText(new RegExp(`The inbound stays on ${host},`));
+  expect(post).not.toHaveBeenCalled();
+  await user.click(screen.getAllByRole('button', { name: 'Give up on this move' }).at(-1)!);
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/inbounds/move/operation/stuck-operation/abandon',
+      undefined,
+      expect.anything(),
+    ),
+  );
+  await waitFor(() => expect(screen.getByRole('button', { name: 'New move' })).toBeVisible());
+  expect(onMoved).toHaveBeenCalled();
+});
+
+it('releases an inbound another panel was moving only after a confirmation', async () => {
+  let held = [
+    {
+      operationId: 'lost-master',
+      inboundId: 5,
+      tag: 'in-443-tcp',
+      remark: '',
+      role: 'source',
+      since: 1767225600000,
+    },
+  ];
+  vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) =>
+    url === '/panel/api/inbounds/move/held' ? new Msg(true, '', held) : new Msg(true, '', null),
+  );
+  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async () => {
+    held = [];
+    return new Msg(true);
+  });
+  renderWithProviders(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <HeldInboundsNotice />
+    </ConfigProvider>,
+  );
+  const user = userEvent.setup();
+  expect(await screen.findByText(/Another panel has been moving in-443-tcp since/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Release' }));
+  await screen.findByText(/Release it only if the other panel is gone/);
+  expect(post).not.toHaveBeenCalled();
+  await user.click(screen.getAllByRole('button', { name: 'Release' }).at(-1)!);
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/panel/api/inbounds/move/operation/lost-master/abandon'),
+  );
+  await waitFor(() => expect(screen.queryByText(/Another panel has been/)).not.toBeInTheDocument());
 });
 
 it.each(['success', 'preview rejected', 'reserve rejected', 'reserve response lost'] as const)(

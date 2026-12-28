@@ -313,6 +313,11 @@
       "move": {
         "reservationExpired": "El panel se reinició después de reservar el traslado. Cancela la reserva y crea una vista previa nueva antes de empezar.",
         "safeAbort": "Cancelar traslado de forma segura",
+        "abandon": "Abandonar este traslado",
+        "abandonConfirm": "La entrada se queda en {name}, y sigue desactivada si el traslado ya la había detenido. Hazlo solo si el otro servidor ya no existe o no se puede alcanzar. Si vuelve, se le pide que elimine la copia que no debe tener.",
+        "held": "Otro panel está trasladando {name} desde {time}, por eso no se puede cambiar aquí.",
+        "release": "Liberar",
+        "releaseConfirm": "Libérala solo si el otro panel ya no existe o abandonó el traslado. La entrada se queda aquí tal como está ahora.",
         "aborting": "Cancelación pendiente. Reintenta la cancelación segura para liberar las reservas; no elimines manualmente la copia provisional.",
         "title": "Mover a otro nodo",
         "destination": "Destino",

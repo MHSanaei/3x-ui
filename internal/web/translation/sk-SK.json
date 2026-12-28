@@ -313,6 +313,11 @@
       "move": {
         "reservationExpired": "Panel sa reštartoval po rezervácii presunu. Pred spustením zrušte rezerváciu a vytvorte nový náhľad.",
         "safeAbort": "Bezpečne zrušiť presun",
+        "abandon": "Vzdať sa tohto presunu",
+        "abandonConfirm": "Vstup zostane na {name} a zostane vypnutý, ak ho presun už zastavil. Urobte to len vtedy, keď druhý server už neexistuje alebo je nedostupný. Ak sa vráti, dostane pokyn odstrániť kópiu, ktorú nemá mať.",
+        "held": "Iný panel presúva {name} od {time}, preto sa tu nedá zmeniť.",
+        "release": "Uvoľniť",
+        "releaseConfirm": "Uvoľnite ho len vtedy, ak druhý panel už neexistuje alebo sa presunu vzdal. Vstup tu zostane tak, ako je teraz.",
         "aborting": "Zrušenie čaká na dokončenie. Zopakujte bezpečné zrušenie na uvoľnenie rezervácií; dočasnú kópiu neodstraňujte ručne.",
         "title": "Presunúť na iný uzol",
         "destination": "Cieľ",

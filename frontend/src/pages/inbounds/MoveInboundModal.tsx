@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Descriptions, Form, Modal, Progress, Space } from 'antd';
+import { Alert, Button, Descriptions, Form, Modal, Popconfirm, Progress, Space } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
@@ -54,6 +54,13 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
         'stage_destination',
         'validate_destination',
       ].includes(status.step));
+
+  // A cancelled reservation asks both servers first when the panel restarted since.
+  const stuck =
+    status?.phase === 'recovery_required' ||
+    status?.phase === 'aborting' ||
+    (status?.phase === 'reserved' && !!error);
+  const changedHosts = !!status && steps.indexOf(status.step) > steps.indexOf('finalize_ownership');
 
   useEffect(() => {
     // Do not let a status response issued before a mutation overwrite its
@@ -136,7 +143,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
     }
   }
 
-  async function change(action: 'start' | 'cancel' | 'recover') {
+  async function change(action: 'start' | 'cancel' | 'recover' | 'abandon') {
     if (!status || busy) return;
     setBusy(true);
     setError('');
@@ -149,6 +156,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
       if (!result.success) setError(result.msg);
       else if (action === 'start') setStatus({ ...status, phase: 'executing' });
       else if (action === 'cancel') setStatus({ ...status, phase: 'cancelled', step: '' });
+      else if (action === 'abandon') await onMoved();
     } finally {
       setBusy(false);
     }
@@ -215,6 +223,22 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
             <Button danger disabled={busy} onClick={() => void change('cancel')}>
               {t('pages.inbounds.move.safeAbort')}
             </Button>
+          )}
+          {stuck && (
+            <Popconfirm
+              title={t('pages.inbounds.move.abandon')}
+              description={t('pages.inbounds.move.abandonConfirm', {
+                name: nodeName(changedHosts ? status.targetNodeId : status.sourceNodeId),
+              })}
+              styles={{ root: { maxWidth: 360 } }}
+              okText={t('pages.inbounds.move.abandon')}
+              cancelText={t('cancel')}
+              onConfirm={() => void change('abandon')}
+            >
+              <Button danger disabled={busy}>
+                {t('pages.inbounds.move.abandon')}
+              </Button>
+            </Popconfirm>
           )}
           {status?.phase === 'recovery_required' && (
             <Button loading={busy} onClick={() => void change('recover')}>

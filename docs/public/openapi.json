@@ -4069,6 +4069,46 @@
         ],
         "type": "object"
       },
+      "HeldInbound": {
+        "description": "HeldInbound is an inbound of this panel that another panel's move keeps from being changed.",
+        "properties": {
+          "inboundId": {
+            "description": "InboundID is 0 while this panel only keeps the tag free for the inbound to come.",
+            "example": 42,
+            "type": "integer"
+          },
+          "operationId": {
+            "example": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10",
+            "type": "string"
+          },
+          "remark": {
+            "example": "Edge",
+            "type": "string"
+          },
+          "role": {
+            "example": "source",
+            "type": "string"
+          },
+          "since": {
+            "example": 1767225600000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "tag": {
+            "example": "in-443-tcp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inboundId",
+          "operationId",
+          "remark",
+          "role",
+          "since",
+          "tag"
+        ],
+        "type": "object"
+      },
       "HistoryOfSeeders": {
         "description": "HistoryOfSeeders tracks which database seeders have been executed to prevent re-running.",
         "properties": {
@@ -9249,6 +9289,54 @@
         }
       }
     },
+    "/panel/api/inbounds/move/held": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "List the inbounds of this panel that a move of another panel has kept from being changed for more than two minutes. inboundId is 0 while the move has not sent the inbound yet.",
+        "operationId": "get_panel_api_inbounds_move_held",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/HeldInbound"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "inboundId": 42,
+                      "operationId": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10",
+                      "remark": "Edge",
+                      "role": "source",
+                      "since": 1767225600000,
+                      "tag": "in-443-tcp"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/inbounds/move/operation/{operation}/start": {
       "post": {
         "tags": [
@@ -9338,6 +9426,47 @@
         ],
         "summary": "Check the bound participant evidence and resume a move when the uncertain step is verified.",
         "operationId": "post_panel_api_inbounds_move_operation_operation_recover",
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/operation/{operation}/abandon": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Give up on a paused move without asking its nodes, for one that is gone. The inbound stays on the host this panel has for it and a node that comes back drops the copy it should not have. For a move of another panel, listed by /move/held, it frees the inbound of this panel as it is.",
+        "operationId": "post_panel_api_inbounds_move_operation_operation_abandon",
         "parameters": [
           {
             "name": "operation",

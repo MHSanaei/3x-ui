@@ -313,6 +313,11 @@
       "move": {
         "reservationExpired": "Panel dimulai ulang setelah pemindahan dicadangkan. Batalkan reservasi dan buat pratinjau baru sebelum memulai.",
         "safeAbort": "Batalkan pemindahan dengan aman",
+        "abandon": "Tinggalkan pemindahan ini",
+        "abandonConfirm": "Inbound tetap di {name}, dan tetap mati jika pemindahan sudah menghentikannya. Lakukan ini hanya bila server lain sudah tidak ada atau tidak terjangkau. Jika kembali, server itu diminta menghapus salinan yang tidak seharusnya ada.",
+        "held": "Panel lain sedang memindahkan {name} sejak {time}, jadi tidak dapat diubah di sini.",
+        "release": "Lepaskan",
+        "releaseConfirm": "Lepaskan hanya jika panel lain sudah tidak ada atau meninggalkan pemindahan. Inbound tetap di sini seperti sekarang.",
         "aborting": "Pembatalan tertunda. Ulangi pembatalan aman untuk melepas reservasi; jangan hapus salinan sementara secara manual.",
         "title": "Pindahkan ke node lain",
         "destination": "Tujuan",

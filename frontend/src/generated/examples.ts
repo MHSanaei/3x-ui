@@ -1127,6 +1127,14 @@ export const EXAMPLES: Record<string, unknown> = {
   "HappLinkResult": {
     "encryptedLink": "happ://crypt5/example"
   },
+  "HeldInbound": {
+    "inboundId": 42,
+    "operationId": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10",
+    "remark": "Edge",
+    "role": "source",
+    "since": 1767225600000,
+    "tag": "in-443-tcp"
+  },
   "HistoryOfSeeders": {
     "id": 0,
     "seederName": ""

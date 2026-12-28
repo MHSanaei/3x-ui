@@ -392,7 +392,9 @@ it('reports a failed inbound during bulk subscription export and can retry the w
   });
   await startExport();
   await waitFor(() =>
-    expect(get.mock.calls.map(([url]) => url)).toEqual([
+    expect(
+      get.mock.calls.map(([url]) => url).filter((url) => url.includes('/inbounds/get/')),
+    ).toEqual([
       '/panel/api/inbounds/get/1',
       '/panel/api/inbounds/get/2',
       '/panel/api/inbounds/get/1',

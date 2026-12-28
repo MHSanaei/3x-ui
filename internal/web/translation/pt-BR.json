@@ -313,6 +313,11 @@
       "move": {
         "reservationExpired": "O painel foi reiniciado após a reserva da migração. Cancele a reserva e gere uma nova prévia antes de iniciar.",
         "safeAbort": "Cancelar transferência com segurança",
+        "abandon": "Desistir desta transferência",
+        "abandonConfirm": "A entrada fica em {name} e continua desativada se a transferência já a tiver parado. Faça isso somente se o outro servidor não existir mais ou estiver inacessível. Se ele voltar, será instruído a remover a cópia que não deveria ter.",
+        "held": "Outro painel está transferindo {name} desde {time}, por isso não é possível alterá-la aqui.",
+        "release": "Liberar",
+        "releaseConfirm": "Libere somente se o outro painel não existir mais ou tiver desistido da transferência. A entrada fica aqui como está agora.",
         "aborting": "Cancelamento pendente. Tente novamente para liberar as reservas; não exclua manualmente a cópia temporária.",
         "title": "Mover para outro nó",
         "destination": "Destino",

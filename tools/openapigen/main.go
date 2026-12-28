@@ -134,6 +134,7 @@ func run(root, outDir string) error {
 				"InboundTagChangeCheck",
 				"InboundMovePreview",
 				"InboundMoveStatus",
+				"HeldInbound",
 				"InboundInfoPage",
 				"MixedProxyLinks",
 				"MixedProxyAccount",

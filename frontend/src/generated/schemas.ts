@@ -4043,6 +4043,46 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "HeldInbound": {
+    "description": "HeldInbound is an inbound of this panel that another panel's move keeps from being changed.",
+    "properties": {
+      "inboundId": {
+        "description": "InboundID is 0 while this panel only keeps the tag free for the inbound to come.",
+        "example": 42,
+        "type": "integer"
+      },
+      "operationId": {
+        "example": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10",
+        "type": "string"
+      },
+      "remark": {
+        "example": "Edge",
+        "type": "string"
+      },
+      "role": {
+        "example": "source",
+        "type": "string"
+      },
+      "since": {
+        "example": 1767225600000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "tag": {
+        "example": "in-443-tcp",
+        "type": "string"
+      }
+    },
+    "required": [
+      "inboundId",
+      "operationId",
+      "remark",
+      "role",
+      "since",
+      "tag"
+    ],
+    "type": "object"
+  },
   "HistoryOfSeeders": {
     "description": "HistoryOfSeeders tracks which database seeders have been executed to prevent re-running.",
     "properties": {

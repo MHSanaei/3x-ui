@@ -158,6 +158,9 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if err := recheck(); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	if err := releaseAbandonedMoves(ctx, rt, n); err != nil {
+		errs = append(errs, err)
+	}
 	if err := deliverNodeClientDeletes(ctx, nodeID, rt, fences); err != nil {
 		// The pushes still run: the master's rows decide who an inbound serves, and
 		// stopping here left a deleted client connected and the node unsynced for good.

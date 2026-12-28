@@ -952,6 +952,15 @@ export interface HappLinkResult {
   encryptedLink: string;
 }
 
+export interface HeldInbound {
+  inboundId: number;
+  operationId: string;
+  remark: string;
+  role: string;
+  since: number;
+  tag: string;
+}
+
 export interface HistoryOfSeeders {
   id: number;
   seederName: string;
