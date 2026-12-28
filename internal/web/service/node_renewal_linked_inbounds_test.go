@@ -613,6 +613,7 @@ func TestNodeThatRenewedItselfKeepsItsUsage(t *testing.T) {
 func TestOperatorResetDoesNotWaitForNodeRenewal(t *testing.T) {
 	f := newRenewalFixture(t, initTrafficTestDB(t))
 	away := f.onSibling(t)
+	away.report(t, xray.ClientTraffic{Up: 5, ExpiryTime: f.ended})
 	f.renewOnNode(t)
 	if _, err := (&ClientService{}).ResetTrafficByEmail(f.svc, f.email); err != nil {
 		t.Fatal(err)

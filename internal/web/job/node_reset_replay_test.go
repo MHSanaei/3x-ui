@@ -122,7 +122,7 @@ func hostOwedClient(t *testing.T, nodeID int, email string) {
 	t.Helper()
 	db := database.GetDB()
 	host := &model.Inbound{
-		NodeID: &nodeID, Enable: true, Port: 14567, Protocol: model.VLESS, Tag: "hosts-owed",
+		NodeID: &nodeID, OriginNodeGuid: "reported-by-node", Enable: true, Port: 14567, Protocol: model.VLESS, Tag: "hosts-owed",
 		Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp"}`,
 	}
 	record := &model.ClientRecord{Email: email, SubID: "sub-" + email, Enable: true}

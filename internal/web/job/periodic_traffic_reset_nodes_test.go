@@ -104,7 +104,7 @@ func TestPeriodicResetReachesClientNodesConcurrently(t *testing.T) {
 		client := model.Client{Email: email, ID: fmt.Sprintf("00000000-0000-4000-8000-00000000000%d", i), Enable: true, TrafficReset: "daily"}
 		settings, _ := json.Marshal(map[string]any{"clients": []model.Client{client}})
 		ib := model.Inbound{
-			UserId: 1, Enable: true, Port: 47000 + i, Protocol: model.VLESS, NodeID: &nodeID,
+			UserId: 1, Enable: true, Port: 47000 + i, Protocol: model.VLESS, NodeID: &nodeID, OriginNodeGuid: "reported-by-node",
 			Tag: "reset-client-" + strconv.Itoa(i), TrafficReset: "never", Settings: string(settings),
 		}
 		if err := db.Create(&ib).Error; err != nil {

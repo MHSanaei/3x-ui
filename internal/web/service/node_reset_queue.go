@@ -214,9 +214,9 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		for i := range batch {
 			if err := rt.ResetClientTraffic(ctx, nil, batch[i].Email); err != nil {
 				failed = err
-				// To the back of the queue, so it cannot spend the next attempt's budget first. The stamp of
-				// a scheduled one says when its window ends.
-				db.Model(&model.NodePendingReset{}).Where("id = ? AND queued_at = ? AND on_schedule = ?", batch[i].Id, batch[i].QueuedAt, false).
+				// To the back of the queue, so it cannot spend the next attempt's budget first. A scheduled one
+				// the node may have made by itself keeps the stamp, which says when its window ends.
+				db.Model(&model.NodePendingReset{}).Where("id = ? AND queued_at = ? AND (on_schedule = ? OR node_seen = ?)", batch[i].Id, batch[i].QueuedAt, false, false).
 					Update("queued_at", time.Now().UnixNano())
 				if ctx.Err() != nil {
 					return failed
@@ -231,30 +231,34 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	return failed
 }
 
-// dropUnhostedNodeResets forgets resets of clients the node no longer hosts, deleted or moved since:
-// it would refuse them on every sync.
+// dropUnhostedNodeResets forgets resets of clients the node does not host: deleted or moved since, or on an
+// inbound it never took. It has nothing to reset for them and would refuse them on every sync.
 func dropUnhostedNodeResets(db *gorm.DB, nodeID int, rows []model.NodePendingReset) ([]model.NodePendingReset, error) {
-	hosted := make(map[string]struct{}, len(rows))
+	// Whether the node took one of the client's inbounds there, by client.
+	taken := make(map[string]bool, len(rows))
 	emails := make([]string, len(rows))
 	for i := range rows {
 		emails[i] = rows[i].Email
 	}
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		var found []string
+		var found []struct {
+			Email string
+			Taken bool
+		}
 		if err := db.Table("client_inbounds ci").
+			Select("DISTINCT c.email, (i.origin_node_guid <> '' OR i.node_delivered_fp <> '') AS taken").
 			Joins("JOIN clients c ON c.id = ci.client_id").
 			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
-			Where("i.node_id = ? AND c.email IN ?", nodeID, batch).
-			Distinct().Pluck("c.email", &found).Error; err != nil {
+			Where("i.node_id = ? AND c.email IN ?", nodeID, batch).Scan(&found).Error; err != nil {
 			return nil, err
 		}
-		for _, email := range found {
-			hosted[email] = struct{}{}
+		for _, client := range found {
+			taken[client.Email] = taken[client.Email] || client.Taken
 		}
 	}
 	var owed, gone []model.NodePendingReset
 	for _, row := range rows {
-		if _, ok := hosted[row.Email]; ok {
+		if there, attached := taken[row.Email]; attached && (there || row.NodeSeen) {
 			owed = append(owed, row)
 		} else {
 			gone = append(gone, row)

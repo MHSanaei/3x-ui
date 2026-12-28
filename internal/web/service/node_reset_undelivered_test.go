@@ -243,6 +243,82 @@ func TestNodeResetBatchSettlementPreservesRequeuedRows(t *testing.T) {
 	}
 }
 
+// slowNode answers one reset per round, and refuses that of a client it does not know.
+type slowNode struct {
+	fakeNodeRuntime
+	knows string
+	down  bool
+	left  int
+	taken []string
+}
+
+func (n *slowNode) ResetClientTraffic(ctx context.Context, _ *model.Inbound, email string) error {
+	if n.down {
+		return errors.New("node unreachable")
+	}
+	if n.left--; n.left < 0 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if email != n.knows {
+		return errors.New("record not found")
+	}
+	n.taken = append(n.taken, email)
+	return nil
+}
+
+// A node never gets an inbound that was created switched off. The scheduled resets of its clients stood at
+// the head of the queue for good, and used up every round's time before those of clients the node serves.
+func TestScheduledResetsOfClientsTheNodeNeverHad(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// shared is whether the clients are on an inbound the node has taken, but not on it yet.
+		shared bool
+	}{{"on an inbound it never took", false}, {"on an inbound it has", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			db := database.GetDB()
+			node := &model.Node{Name: "n", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true, Status: "online"}
+			if err := db.Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+			rt := &slowNode{knows: "served", down: true}
+			useTestRuntimeManager(t).SetRuntimeOverride(node.Id, rt)
+			absent := []model.Client{
+				{Email: "absent-1", ID: "33333333-3333-3333-3333-333333333331", SubID: "a1", Enable: true},
+				{Email: "absent-2", ID: "33333333-3333-3333-3333-333333333332", SubID: "a2", Enable: true},
+			}
+			off := nodeInbound(t, node.Id, 41911, absent)
+			if !tc.shared {
+				if err := db.Model(off).UpdateColumn("origin_node_guid", "").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			on := nodeInbound(t, node.Id, 41912, []model.Client{{Email: "served", ID: oursUUID, SubID: "s", Enable: true}})
+			svc := &InboundService{}
+			if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(svc, off.Id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.ResetClientTraffic(on.Id, "served"); err != nil {
+				t.Fatal(err)
+			}
+			rt.down = false
+			for range 3 {
+				rt.left = 1
+				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				_ = svc.DeliverNodeResets(ctx, node.Id, rt)
+				cancel()
+			}
+			if !slices.Contains(rt.taken, "served") {
+				t.Fatalf("the served client was never reset; still owed: %v", pendingResetEmails(t, node.Id))
+			}
+			if owed := pendingResetEmails(t, node.Id); tc.shared != (len(owed) == len(absent)) {
+				t.Fatalf("resets still owed = %v", owed)
+			}
+		})
+	}
+}
+
 // An unreachable node keeps the reset queued until a later delivery lands.
 func TestNodeResetReplayedAfterFailure(t *testing.T) {
 	nodeID, rec, ib := setupRecordingNode(t, true)
