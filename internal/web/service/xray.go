@@ -3226,6 +3226,9 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		}
 		return hotFailed, nil
 	}
+	if ordinary.ChangesEgress() {
+		webruntime.ReconnectBridgedNodes()
+	}
 	balancerOverrides.reapply(process, &hotAPI, effective)
 	process.SetConfig(effective)
 	panelOpenVPN.Apply(effective.OpenVPN)
