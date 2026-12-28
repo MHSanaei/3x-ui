@@ -31,6 +31,10 @@ func (m ConfigMark) parts() (data, opened string, start int64, ok bool) {
 	return parts[0], parts[1], start, err == nil
 }
 
+// VouchesForAnEmptyList reports that no inbounds means none. An older build can list none after a failed read,
+// or after its data was replaced, and that must not delete here what it still has or should have.
+func (m ConfigMark) VouchesForAnEmptyList() bool { return m.Run != "" }
+
 // WentBackSince reports a server whose data was replaced by older data after it stood at seen. The count alone
 // does not tell: it goes on from the older one, and passes seen as soon as enough has changed.
 func (m ConfigMark) WentBackSince(seen ConfigMark) bool {

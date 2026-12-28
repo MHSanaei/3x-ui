@@ -304,7 +304,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			saveCursor(ib.Id)
 			return errors.Join(append(errs, err)...)
 		}
-		if match.at == nil && rt.CatalogConfigMark().Sequence > 0 && len(view.remote) > 0 &&
+		if match.at == nil && rt.CatalogConfigMark().Sequence > 0 && (len(view.remote) > 0 || rt.CatalogConfigMark().VouchesForAnEmptyList()) &&
 			absenceMeansDeleted(selection, n, ib) && !runtime.InboundChangedSinceBase(runtimeIb, nodeID) {
 			logger.Infof("inbound %q was deleted on node %s; it is not made again", ib.Tag, n.Name)
 			delivered[ib.Id], outcome[ib.Id] = struct{}{}, nil
@@ -2032,13 +2032,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if dirty || fences.protectsInbound(&c) {
 				continue
 			}
-			if len(snapTags) == 0 {
-				// A node mid-restart or with a transient DB error can return an empty
-				// inbound list with success=true. Treat "zero inbounds reported" as
-				// "nothing to say", not "delete all my inbounds" — otherwise a blip
-				// wipes the node's central inbounds and every client on them (and
-				// resets traffic history on re-create). A real per-inbound deletion
-				// still sweeps, because the node keeps reporting its other inbounds.
+			if len(snapTags) == 0 && !snap.ConfigMark.VouchesForAnEmptyList() {
 				continue
 			}
 			if _, kept := paired[c.Id]; kept {

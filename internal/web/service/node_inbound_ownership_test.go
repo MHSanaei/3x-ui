@@ -108,6 +108,7 @@ func (n *syncedNode) sync() {
 			stats[ib.Remark] = xray.ClientTraffic{Enable: true, Up: ib.Up, Down: ib.Down}
 		}
 		snap := n.remote.snapshot(stats)
+		snap.ConfigMark = model.ConfigMark{Sequence: n.sequence, Run: n.run}
 		snap.RunsResetZones = !n.remote.oldSchedules
 		for _, ib := range snap.Inbounds {
 			ib.OriginNodeGuid = row.ScopedKey(ib.OriginNodeGuid)
@@ -120,7 +121,7 @@ func (n *syncedNode) sync() {
 		if err != nil {
 			n.t.Fatal(err)
 		}
-		if err := (&NodeService{}).NoteConfigMark(n.t.Context(), row, model.ConfigMark{Sequence: n.sequence, Run: n.run}); err != nil {
+		if err := (&NodeService{}).NoteConfigMark(n.t.Context(), row, snap.ConfigMark); err != nil {
 			n.t.Fatal(err)
 		}
 		if err := ScopeNodeSnapshot(n.t.Context(), row, snap); err != nil {
