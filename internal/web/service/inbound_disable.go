@@ -121,6 +121,9 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 	if err != nil {
 		return false, 0, nil, err
 	}
+	if depletedRows, err = withoutClientsOfMoves(tx, depletedRows, func(row xray.ClientTraffic) string { return row.Email }); err != nil {
+		return false, 0, nil, err
+	}
 	if len(depletedRows) == 0 {
 		return false, 0, nil, nil
 	}

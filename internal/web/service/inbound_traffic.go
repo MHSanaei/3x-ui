@@ -351,8 +351,11 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 		return nil
 	}
 
+	candidateEmails, err := withoutClientsOfMoves(tx, slices.Sorted(maps.Keys(candidateExpiryByEmail)), func(email string) string { return email })
+	if err != nil {
+		return err
+	}
 	// Resolve linked inbounds first so detached clients never start their period early.
-	candidateEmails := slices.Sorted(maps.Keys(candidateExpiryByEmail))
 	inboundsByEmail, inboundIDs, err := linkedInboundsByEmail(tx, candidateEmails)
 	if err != nil {
 		return err
@@ -580,7 +583,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	if err != nil {
 		return false, 0, err
 	}
-	// return if there is no client to renew
+	if traffics, err = withoutClientsOfMoves(tx, traffics, func(row *xray.ClientTraffic) string { return row.Email }); err != nil {
+		return false, 0, err
+	}
 	if len(traffics) == 0 {
 		return false, 0, nil
 	}

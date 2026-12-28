@@ -822,13 +822,18 @@ func liftActivatedInboundExpiries(tx *gorm.DB, ids []int) (bool, error) {
 		}
 		inbounds = append(inbounds, missing...)
 	}
+	if len(inbounds) == 0 {
+		return false, nil
+	}
+	moving, err := reservedByMoves(tx)
+	if err != nil {
+		return false, err
+	}
 	lifted := false
 	for _, ib := range inbounds {
-		// A move digests the settings it reserved; the repair job lifts them once it ends.
-		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
+		// The repair job lifts it once the move is over.
+		if _, waits := moving[ib.Id]; waits {
 			continue
-		} else if err != nil {
-			return false, err
 		}
 		if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", ib.Settings).Error; err != nil {
 			return false, err
@@ -886,12 +891,6 @@ func carryNodeRenewals(tx *gorm.DB, renewals map[string]nodeRenewal, batch *traf
 			// A client that is back needs the core even when its entry already reads so.
 			if !changed && len(restored) == 0 {
 				continue
-			}
-			// A move digests the settings it reserved; the next save of the inbound catches up.
-			if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
-				continue
-			} else if err != nil {
-				return false, err
 			}
 			if changed {
 				if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", settings).Error; err != nil {
@@ -1422,6 +1421,19 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err != nil {
 		return false, err
 	}
+	// These clients can also be on an inbound that is moving between other servers.
+	movingEmails, err := clientsOfMoves(readDB)
+	if err != nil {
+		return false, err
+	}
+	if len(movingEmails) > 0 {
+		fencedEmails = maps.Clone(fencedEmails)
+		if fencedEmails == nil {
+			fencedEmails = make(map[string]struct{}, len(movingEmails))
+		}
+		maps.Copy(fencedEmails, movingEmails)
+	}
+	unfenced := len(fences.inbounds)+len(fencedEmails) == 0
 	masterRevision, versions, trustedMembership, err := masterSnapshotRevision(readDB, nodeID, snap, &nodeRow, selfKey)
 	if err != nil {
 		return false, err
@@ -1432,7 +1444,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		return false, ErrStaleNodeAccountingSnapshot
 	}
 	cached := s.snapshotMerges[nodeID]
-	skipStructure := len(fences.inbounds) == 0 && trustedMembership && !dirty && !justPushed && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
+	skipStructure := unfenced && trustedMembership && !dirty && !justPushed && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
 	var central []model.Inbound
 	var cachedAliases map[string]*model.Inbound
 	if skipStructure {
@@ -2514,6 +2526,16 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			return false, err
 		}
 		detached := make(map[int]struct{})
+		// What the node has of a client that waits for a move is judged later; pushing the old state over it
+		// would take that away.
+		judged := statByEmail
+		if len(movingEmails) > 0 {
+			judged = maps.Clone(statByEmail)
+			maps.DeleteFunc(judged, func(email string, _ *xray.ClientTraffic) bool {
+				_, waits := movingEmails[strings.ToLower(email)]
+				return waits
+			})
+		}
 		for _, snapIb := range snap.Inbounds {
 			if snapIb == nil {
 				continue
@@ -2548,6 +2570,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					csPtr = &csCopy
 				}
 				applyMasterClientLifecycle(&clients[i], existing, csPtr)
+				if _, waits := movingEmails[strings.ToLower(clients[i].Email)]; waits && existing != nil {
+					clients[i].ExpiryTime = existing.ExpiryTime
+				}
 				filtered = append(filtered, clients[i])
 				if _, back := claims.rejoined[clients[i].Email]; back {
 					rejoins = true
@@ -2570,7 +2595,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			liftChanged := false
 			if adopt && !isNew {
 				// Use the staged traffic values before flushing their SQL updates (#6228).
-				if lifted, changed := liftClientLifecycleInSettingsCached(p.wireSettings, statByEmail, &settingsCache); changed {
+				if lifted, changed := liftClientLifecycleInSettingsCached(p.wireSettings, judged, &settingsCache); changed {
 					adoptedSettings, liftChanged = lifted, true
 				}
 			}
@@ -2673,7 +2698,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		structuralChange = structuralChange || marked
 	}
 	cacheableClaims := len(claims.refused) == 0 && len(claims.storedSubID) == 0
-	keepPostAttached := !skipStructure && len(fences.inbounds) == 0 && cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0
+	keepPostAttached := !skipStructure && unfenced && cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0
 	settingsCache.compactForPostCommit(keepPostAttached)
 
 	if err := upsertNodeBaselines(tx, baselineChanges); err != nil {
@@ -2796,7 +2821,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	delete(s.snapshotMerges, nodeID)
 	// Refused usage-only claims need revalidation on every tick; shared ownership
 	// is already part of masterSnapshotRevision and is rechecked before structural writes.
-	if len(fences.inbounds) == 0 && cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
+	if unfenced && cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
 		var next *nodeMergeCache
 		validationErr := readNodeSnapshot(db, func(read *gorm.DB) error {
 			after, _, afterTrusted, err := masterSnapshotRevision(read, nodeID, snap, &nodeRow, selfKey)
