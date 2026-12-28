@@ -1968,7 +1968,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 			return patch, perr
 		}
 		if !pbEnv.Success {
-			patch.LastError = "remote returned success=false: " + pbEnv.Msg
+			patch.LastError = "remote returned success=false: " + common.TruncateStatusText(pbEnv.Msg)
 			return patch, errors.New(patch.LastError)
 		}
 		pbResp := pbEnv.GetServerStatus()
@@ -2017,7 +2017,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 			return patch, err
 		}
 		if !envelope.Success {
-			patch.LastError = "remote returned success=false: " + envelope.Msg
+			patch.LastError = "remote returned success=false: " + common.TruncateStatusText(envelope.Msg)
 			return patch, errors.New(patch.LastError)
 		}
 		// A panel that has not sampled its status yet answers success with a null
@@ -2066,7 +2066,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	}
 	patch.XrayVersion = xrayVersion
 	patch.XrayState = xrayState
-	patch.XrayError = xrayError
+	patch.XrayError = common.TruncateStatusText(xrayError)
 	patch.PanelVersion = panelVersion
 	if len(panelGuid) > maxPanelGuidLen {
 		patch.LastError = fmt.Sprintf("remote panel reported a %d-byte panelGuid", len(panelGuid))
