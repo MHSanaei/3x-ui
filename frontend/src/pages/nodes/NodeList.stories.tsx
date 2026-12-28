@@ -18,12 +18,16 @@ const counts = {
 };
 const noop = () => {};
 
-function chooseStatusFilter(doc: Document, label: string) {
+// Waits the list out: antd leaves its listbox unnamed, so a scan during the closing animation fails.
+async function chooseStatusFilter(doc: Document, label: string) {
   const option = Array.from(doc.querySelectorAll('.ant-select-item-option')).find(
     (item) => !item.closest('.ant-select-dropdown-hidden') && item.textContent?.trim() === label,
   );
   if (!option) throw new Error(`status filter option not found: ${label}`);
   fireEvent.click(option);
+  await waitFor(() =>
+    expect(doc.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden)')).toBeNull(),
+  );
 }
 
 function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
@@ -189,7 +193,7 @@ export const Desktop: Story = {
     narrow.style.width = '';
     const filter = canvas.getByRole('combobox', { name: 'Status' });
     fireEvent.mouseDown(filter);
-    chooseStatusFilter(canvasElement.ownerDocument, 'Disabled');
+    await chooseStatusFilter(canvasElement.ownerDocument, 'Disabled');
     await expect(canvas.getByRole('rowheader', { name: 'Standby' })).toBeVisible();
     await expect(canvas.queryByText('Finland edge')).toBeNull();
     await expect(
@@ -199,7 +203,7 @@ export const Desktop: Story = {
       }),
     ).toBeVisible();
     fireEvent.mouseDown(filter);
-    chooseStatusFilter(canvasElement.ownerDocument, 'All statuses');
+    await chooseStatusFilter(canvasElement.ownerDocument, 'All statuses');
     await userEvent.type(input, 'Frankfurt');
     await expect(canvas.queryByText('Finland edge')).toBeNull();
     await expect(canvas.getByRole('rowheader', { name: 'Frankfurt' })).toBeVisible();

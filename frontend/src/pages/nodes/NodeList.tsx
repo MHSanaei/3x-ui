@@ -681,7 +681,8 @@ export default function NodeList({
     const visible = all.filter(
       ({ node }) =>
         (filter === 'all' ||
-          (node.enable === false ? 'disabled' : (node.status ?? 'unknown')) === filter) &&
+          (filter === 'disabled' && node.enable === false) ||
+          (effectiveStatus(node) ?? 'unknown') === filter) &&
         (!word ||
           [node.name, node.remark, ...(showAddress ? [node.address] : [])].some((value) =>
             value?.toLocaleLowerCase().includes(word),

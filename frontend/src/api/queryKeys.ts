@@ -10,6 +10,7 @@ export const keys = {
     list: () => ['nodes', 'list'] as const,
     overview: () => ['nodes', 'overview'] as const,
     routing: () => ['nodes', 'routing'] as const,
+    trustCa: () => ['nodes', 'mtls', 'trustCA'] as const,
   },
   hosts: {
     root: () => ['hosts'] as const,

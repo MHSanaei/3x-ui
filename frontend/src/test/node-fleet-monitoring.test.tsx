@@ -247,3 +247,22 @@ it('excludes missing, unknown, and ambiguous 3.4.0 versions from selection, badg
     expect(btn.disabled).toBe(true);
   }
 });
+
+it('finds a disabled node under the status its row shows and under Disabled', async () => {
+  const nodes: NodeRecord[] = [
+    { id: 1, name: 'up', enable: true, status: 'online' },
+    { id: 2, name: 'off-and-down', enable: false, status: 'offline' },
+  ];
+  renderWithProviders(
+    <NodeList {...actions} nodes={nodes} selectedIds={[]} onSelectionChange={noop} />,
+  );
+  expect(
+    within(screen.getByRole('row', { name: /off-and-down/ })).getByText('Offline'),
+  ).toBeTruthy();
+  for (const status of ['Offline', 'Disabled']) {
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Status' }));
+    fireEvent.click(await screen.findByTitle(status));
+    expect(screen.queryByRole('row', { name: /off-and-down/ })).toBeTruthy();
+    expect(screen.queryByRole('row', { name: /^up/ })).toBeNull();
+  }
+});

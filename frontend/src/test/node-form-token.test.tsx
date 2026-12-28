@@ -105,7 +105,7 @@ it('keeps the stored token on first open even if a password input receives an un
 });
 
 it('ignores autofill in replacement mode, probes explicit edits, and clears them across opens', async () => {
-  const { probe, save, fingerprint, inbounds } = setup();
+  const { probe, fingerprint, inbounds } = setup();
   const dialog = openForm('Edit primary');
   fireEvent.click(dialog.getByRole('checkbox', { name: 'Replace API Token' }));
   const input = dialog.getByLabelText<HTMLInputElement>('API Token', apiTokenLabel);
@@ -123,10 +123,9 @@ it('ignores autofill in replacement mode, probes explicit edits, and clears them
     target: { value: 'incorrect-fixture' },
     inputType: 'insertFromPaste',
   });
-  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Test Connection' }));
   await dialog.findByText('Credential rejected');
   expect(probe.mock.calls[1]?.[0]).toMatchObject({ id: 11, apiToken: 'incorrect-fixture' });
-  expect(save).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
 
   const reopened = openForm('Edit primary');
@@ -169,7 +168,7 @@ it('updates the probe credential when undoing and redoing a replacement', async 
 });
 
 it('requires an entered token for ordinary additions and allows mTLS additions without one', async () => {
-  const { probe, save } = setup();
+  const { save } = setup();
   const editing = openForm('Edit primary');
   fireEvent.click(editing.getByRole('checkbox', { name: 'Replace API Token' }));
   fireEvent.input(editing.getByLabelText('API Token', apiTokenLabel), {
@@ -188,7 +187,7 @@ it('requires an entered token for ordinary additions and allows mTLS additions w
   fireEvent.change(token, { target: { value: unexpectedValue } });
   fireEvent.click(adding.getByRole('button', { name: 'Save' }));
   await screen.findByText('Name, address, port and API token are required');
-  expect(probe).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledTimes(1);
   chooseSelectOption(
     adding.getByLabelText('TLS verification').id,
     'Mutual TLS (client certificate)',
@@ -197,4 +196,20 @@ it('requires an entered token for ordinary additions and allows mTLS additions w
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   expect(save.mock.calls[1]?.[0]).toMatchObject({ id: 0, tlsVerifyMode: 'mtls' });
   expect(save.mock.calls[1]?.[0]).not.toHaveProperty('apiToken');
+});
+
+it('leaves it to the panel whether a node that does not answer is saved', async () => {
+  const { probe, save } = setup();
+  probe.mockResolvedValue(new Msg<ProbeResult>(true, '', { status: 'offline', error: 'timeout' }));
+  save.mockResolvedValueOnce(new Msg(false, 'refused by the panel'));
+  const dialog = openForm('Edit primary');
+  fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'Renamed' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  // Refused: the form stays with what was typed, and saving again works once the button is free.
+  await waitFor(() => {
+    fireEvent.click(dialog.getByRole('button', { name: /Save/ }));
+    expect(save.mock.calls.length).toBeGreaterThan(1);
+  });
+  expect(save.mock.calls[1]?.[0]).toMatchObject({ id: 11, name: 'Renamed' });
 });

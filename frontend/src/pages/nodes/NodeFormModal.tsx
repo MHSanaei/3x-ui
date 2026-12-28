@@ -260,18 +260,8 @@ function NodeFormSession({
     }
     setSubmitting(true);
     try {
-      const payload = buildPayload(result.data);
-      const test = await testConnection(payload);
-      if (!active.current) return;
-      const probe = test?.success ? test.obj : null;
-      if (!probe || probe.status !== 'online') {
-        setTestResult(
-          probe ?? { status: 'offline', error: test?.msg || t('pages.nodes.connectionFailed') },
-        );
-        return;
-      }
-      setTestResult(probe);
-      const msg = await save(payload);
+      // The server checks a new connection itself; a rename or a disabled node needs no answer.
+      const msg = await save(buildPayload(result.data));
       if (msg?.success && active.current) {
         onOpenChange(false);
       }
