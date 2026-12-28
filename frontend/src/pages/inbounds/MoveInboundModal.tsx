@@ -41,6 +41,8 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Kept apart: a status that could not be read says nothing about the move.
+  const [statusError, setStatusError] = useState('');
   const [ignoredOperation, setIgnoredOperation] = useState<string>();
   const terminal = status?.phase === 'completed' || status?.phase === 'cancelled';
   const running = status?.phase === 'executing' || status?.phase === 'cleanup_pending';
@@ -77,10 +79,11 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
       if (disposed) return;
       setLoading(false);
       if (!reply.success) {
-        setError(reply.msg);
+        setStatusError(reply.msg);
         timer = setTimeout(() => void readStatus(), 2000);
         return;
       }
+      setStatusError('');
       const phase = reply.obj?.phase;
       if (ignoredOperation && reply.obj?.operationId === ignoredOperation) {
         timer = setTimeout(() => void readStatus(), 2000);
@@ -250,7 +253,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
     >
       <Space vertical size="middle" style={{ width: '100%' }}>
         <Alert type="info" title={t('pages.inbounds.move.policy')} />
-        {error && <Alert showIcon type="error" title={error} />}
+        {(error || statusError) && <Alert showIcon type="error" title={error || statusError} />}
         {!status && (
           <Form layout="vertical">
             <Form.Item label={t('pages.inbounds.move.destination')} htmlFor="inbound-move-target">

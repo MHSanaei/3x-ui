@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
 import NodeFormModal from '@/pages/nodes/NodeFormModal';
@@ -212,4 +212,23 @@ it('leaves it to the panel whether a node that does not answer is saved', async 
     expect(save.mock.calls.length).toBeGreaterThan(1);
   });
   expect(save.mock.calls[1]?.[0]).toMatchObject({ id: 11, name: 'Renamed' });
+});
+
+it('drops a certificate read from another address than the one in the form', async () => {
+  const { fingerprint } = setup();
+  let answer = (_: Msg<string>) => {};
+  fingerprint.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  const dialog = openForm('Edit secondary');
+  const address = dialog.getByLabelText('Address');
+  for (const [typed, pin] of [
+    ['elsewhere.example.test', ''],
+    ['', 'fixture-pin'],
+  ]) {
+    fireEvent.click(dialog.getByRole('button', { name: /Fetch/ }));
+    await waitFor(() => expect(fingerprint).toHaveBeenCalled());
+    if (typed) fireEvent.change(address, { target: { value: typed } });
+    await act(async () => answer(new Msg(true, '', 'fixture-pin')));
+    expect(dialog.getByPlaceholderText<HTMLInputElement>('base64 or hex SHA-256').value).toBe(pin);
+    fingerprint.mockClear();
+  }
 });

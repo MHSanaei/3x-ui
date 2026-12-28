@@ -202,6 +202,14 @@ function NodeFormSession({
     return payload;
   }
 
+  // A reply is about the server it was asked of, and the form may name another one by then.
+  function stillNames(asked: Partial<NodeRecord>) {
+    const now = buildPayload(methods.getValues());
+    return (['scheme', 'address', 'port', 'basePath', 'outboundTag'] as const).every(
+      (field) => now[field] === asked[field],
+    );
+  }
+
   async function onTest() {
     if (!(await methods.trigger(['name', 'address', 'port']))) return;
     setTesting(true);
@@ -209,6 +217,7 @@ function NodeFormSession({
     try {
       const payload = buildPayload(methods.getValues());
       const msg = await testConnection(payload);
+      if (!stillNames(payload)) return;
       if (msg?.success && msg.obj) {
         setTestResult(msg.obj);
       } else {
@@ -225,6 +234,7 @@ function NodeFormSession({
     try {
       const payload = buildPayload(methods.getValues());
       const msg = await fetchFingerprint(payload);
+      if (!stillNames(payload)) return;
       if (msg?.success && msg.obj) {
         methods.setValue('pinnedCertSha256', msg.obj);
         messageApi.success(t('pages.nodes.pinFetched'));
@@ -240,7 +250,9 @@ function NodeFormSession({
     if (!(await methods.trigger(['name', 'address', 'port', 'apiToken']))) return;
     setFetchingInbounds(true);
     try {
-      const msg = await fetchInbounds(buildPayload(methods.getValues()));
+      const payload = buildPayload(methods.getValues());
+      const msg = await fetchInbounds(payload);
+      if (!stillNames(payload)) return;
       if (msg?.success && Array.isArray(msg.obj)) {
         setInboundOptions(msg.obj);
         messageApi.success(t('pages.nodes.inboundsLoaded', { count: msg.obj.length }));
