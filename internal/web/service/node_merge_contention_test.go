@@ -1198,3 +1198,31 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 		t.Fatalf("expected fresh presence observation after merge release, got %+v", obs)
 	}
 }
+
+// PostgreSQL gives up a transaction at its first failed statement. One inbound it cannot store then took the
+// usage of the whole node with it, on every sync.
+func TestAnInboundThatCannotBeStoredDoesNotStopTheNode(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	if db.Name() != database.DialectPostgres {
+		t.Skip("SQLite stores a zero byte and goes on after a failed statement")
+	}
+	node := &model.Node{Name: "edge", Address: "192.0.2.1", Port: 2053, Enable: true, ApiToken: "t"}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	snap := &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{
+		{Id: 1, Tag: "refused", Remark: "zero\x00byte", Protocol: model.VLESS, Port: 4431, Enable: true, Settings: `{"clients":[]}`},
+		{Id: 2, Tag: "sound", Protocol: model.VLESS, Port: 4432, Enable: true, Settings: `{"clients":[]}`, Up: 7},
+	}}
+	if _, err := (&InboundService{}).SetRemoteTraffic(node.Id, snap, false, false); err != nil {
+		t.Fatalf("the merge was lost: %v", err)
+	}
+	var stored []model.Inbound
+	if err := db.Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 1 || stored[0].Tag != "sound" || stored[0].Up != 7 {
+		t.Fatalf("stored inbounds = %+v, want only sound with its usage", stored)
+	}
+}

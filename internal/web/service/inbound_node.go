@@ -1923,11 +1923,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 				chosenTag, err := pickFreeTag()
 				if err != nil {
-					if isNodeSerializationFailure(err) {
-						return false, err
-					}
-					logger.Warningf("setRemoteTraffic: check tag %q failed: %v", snapIb.Tag, err)
-					continue
+					return false, err
 				}
 				if chosenTag == "" {
 					conflictingTags = append(conflictingTags, snapIb.Tag)
@@ -1964,24 +1960,31 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					PreserveClientTraffic: snapIb.PreserveClientTraffic,
 				}
 				newIb.ShareAddrStrategy, newIb.ShareAddr = adoptedShareAddress(&model.Inbound{ShareAddrStrategy: "node"}, snapIb)
-				if err := tx.Create(&newIb).Error; err != nil {
-					if isNodeSerializationFailure(err) {
-						return false, err
+				rejected, err := withMergeSavepoint(tx, func() error { return tx.Create(&newIb).Error })
+				if err != nil {
+					return false, err
+				}
+				if rejected != nil {
+					if isNodeSerializationFailure(rejected) {
+						return false, rejected
 					}
-					logger.Warningf("setRemoteTraffic: create central inbound for tag %q failed: %v", snapIb.Tag, err)
+					logger.Warningf("setRemoteTraffic: create central inbound for tag %q failed: %v", snapIb.Tag, rejected)
 					continue
 				}
 				tagToCentral[snapIb.Tag] = &newIb
 				rows, skipped := adoptedHostRows(hostGroups, snapIb.Id, newIb.Id, hostRowBudget)
 				hostGroupsSkipped += skipped
 				if len(rows) > 0 {
-					if err := tx.Create(&rows).Error; err != nil {
-						if isNodeSerializationFailure(err) {
-							return false, err
-						}
-						logger.Warningf("setRemoteTraffic: adopt host rows for tag %q failed: %v", newIb.Tag, err)
-					} else {
+					rejected, err := withMergeSavepoint(tx, func() error { return tx.Create(&rows).Error })
+					if err != nil {
+						return false, err
+					}
+					if rejected == nil {
 						hostRowBudget -= len(rows)
+					} else if isNodeSerializationFailure(rejected) {
+						return false, rejected
+					} else {
+						logger.Warningf("setRemoteTraffic: adopt host rows for tag %q failed: %v", newIb.Tag, rejected)
 					}
 				}
 				newInboundIDs[newIb.Id] = struct{}{}
@@ -2636,7 +2639,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			wireChanged := liftChanged || c.Settings != p.wireSettings || adoptedWireConfigChanged(c, snapIb)
 			var seededFP string
 			var wireForMemory *model.Inbound
-			rejected, err := withClientSyncSavepoint(tx, func() error {
+			rejected, err := withMergeSavepoint(tx, func() error {
 				if len(updates) > 0 {
 					if err := tx.Model(model.Inbound{}).Where("id = ?", c.Id).Updates(updates).Error; err != nil {
 						return err
