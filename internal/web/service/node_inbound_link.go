@@ -232,8 +232,9 @@ func unselectUntakenTagTx(tx *gorm.DB, ib *model.Inbound) error {
 	if ib.NodeID == nil {
 		return nil
 	}
+	// Older builds deleted a node and left its inbounds; one that is gone has nothing selected.
 	var node model.Node
-	if err := tx.Select("id", "guid", "inbound_sync_mode", "inbound_tags").Take(&node, *ib.NodeID).Error; err != nil {
+	if err := tx.Select("id", "guid", "inbound_sync_mode", "inbound_tags").Limit(1).Find(&node, *ib.NodeID).Error; err != nil {
 		return err
 	}
 	tag := node.TagThere(ib.Tag)
