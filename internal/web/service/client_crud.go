@@ -1557,6 +1557,16 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if tcErr != nil {
 		return false, tcErr
 	}
+	if updated.ForwardedPorts != nil && updated.ForwardedPortsSpec() == existing.ForwardedPorts {
+		amneziaCount, err := inboundCountOf(inboundIds, model.AmneziaWG)
+		if err != nil {
+			return false, err
+		}
+		// Each of several inbounds has its own forwards, which only a changed spec replaces.
+		if amneziaCount > 1 {
+			updated.ForwardedPorts = nil
+		}
+	}
 
 	if tunnelCount == 0 && len(inboundIds) > 0 && existing.Email != "" && updated.Email == existing.Email {
 		if nr, handled, bErr := s.updateBatchedNonTunnel(inboundSvc, id, existing, updated, limitHwid, keepInboundFlows, inboundFlows, inboundIds, attachedIds, noteSwitch); handled {
@@ -2337,12 +2347,16 @@ func (s *ClientService) hasTunnelAttachment(_ *InboundService, inboundIds []int)
 // tunnelInboundCount reports how many of inboundIds are WireGuard/AmneziaWG,
 // i.e. how many independent peers one shared field set would be written to.
 func tunnelInboundCount(inboundIds []int) (int64, error) {
+	return inboundCountOf(inboundIds, model.WireGuard, model.AmneziaWG)
+}
+
+func inboundCountOf(inboundIds []int, protocols ...model.Protocol) (int64, error) {
 	if len(inboundIds) == 0 {
 		return 0, nil
 	}
 	var n int64
 	err := database.GetDB().Model(&model.Inbound{}).
-		Where("id IN ? AND protocol IN ?", inboundIds, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+		Where("id IN ? AND protocol IN ?", inboundIds, protocols).
 		Count(&n).Error
 	return n, err
 }

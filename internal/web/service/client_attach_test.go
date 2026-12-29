@@ -271,6 +271,7 @@ func TestAttachDoesNotCarryForwardedPorts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			setupConflictDB(t)
 			node := 1
+			seedNodeRow(t, database.GetDB(), &model.Node{Id: node, Name: "node", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true, Status: "offline"})
 			seedInboundConflict(t, "own", "0.0.0.0", 51830, model.AmneziaWG, ``, awgRelayWindowSettings(t, "own"))
 			seedInboundConflictNode(t, "node", "0.0.0.0", 44301, model.AmneziaWG, ``, `{"clients":[`+
 				`{"email":"forwarder","subId":"s-fwd","enable":true,"publicKey":"QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=","allowedIPs":["10.9.1.2/32"],"forwardedPorts":"8022"}]}`, &node)
@@ -305,6 +306,25 @@ func TestAttachDoesNotCarryForwardedPorts(t *testing.T) {
 			for _, c := range clients {
 				if c.Email == "forwarder" && c.ForwardedPortsSpec() != "" {
 					t.Fatalf("attach carried forwardedPorts %q onto the master's inbound", c.ForwardedPortsSpec())
+				}
+			}
+
+			// The form sends back the spec it was opened with, whatever was edited.
+			for _, step := range []struct{ sent, wantNode, wantOwn string }{{"8022", "8022", ""}, {"8033", "8033", "8033"}, {"", "", ""}} {
+				rec := lookupClientRecord(t, "forwarder")
+				edited := *rec.ToClient()
+				edited.Comment, edited.ForwardedPorts = "edited to "+step.sent, model.ForwardedPortsPtr(step.sent)
+				if _, err := s.UpdateByEmail(inboundSvc, "forwarder", edited, 0); err != nil {
+					t.Fatalf("edit with forwards %q: %v", step.sent, err)
+				}
+				var onNode model.Inbound
+				if err := database.GetDB().Where("tag = ?", "node").First(&onNode).Error; err != nil {
+					t.Fatal(err)
+				}
+				there, here := inboundClientByEmail(t, onNode.Id, "forwarder"), inboundClientByEmail(t, own.Id, "forwarder")
+				if there.ForwardedPortsSpec() != step.wantNode || here.ForwardedPortsSpec() != step.wantOwn {
+					t.Fatalf("after an edit with forwards %q the node has %q and the master %q, want %q and %q",
+						step.sent, there.ForwardedPortsSpec(), here.ForwardedPortsSpec(), step.wantNode, step.wantOwn)
 				}
 			}
 		})
