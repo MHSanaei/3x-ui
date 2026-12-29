@@ -296,6 +296,17 @@ setup_fail2ban() {
     return 0
 }
 
+# The hourly IP certificate job runs its own copy of the helpers in /usr/bin/x-ui.
+refresh_ip_ssl_job() {
+    [[ -f /root/cert/ip/.xui-ip-ssl/renew-v1 ]] || return 0
+    grep -Fq 'ip_ssl_refresh_runner()' /usr/bin/x-ui || return 0
+    echo -e "${green}Refreshing IP certificate renewal job...${plain}"
+    if ! /usr/bin/x-ui refresh-ip-ssl-job; then
+        echo -e "${yellow}The IP certificate renewal job could not be refreshed. Issue the certificate again from the SSL menu.${plain}"
+    fi
+    return 0
+}
+
 # The hardened unit makes /usr, /boot, /efi and /etc read-only. The panel's own
 # updater is expected to escape that sandbox by running this script through a
 # transient systemd-run unit; when systemd-run is unavailable it starts this
@@ -770,6 +781,7 @@ update_x-ui() {
         _fail "ERROR: Database migration failed; x-ui was not started. Fix the migration error and rerun the update."
     fi
     setup_fail2ban
+    refresh_ip_ssl_job
 
     if [[ $release == "alpine" ]]; then
         echo -e "${green}Installing startup unit x-ui.rc...${plain}"
