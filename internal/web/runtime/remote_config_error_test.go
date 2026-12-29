@@ -100,13 +100,16 @@ func TestARefusedFallbackHasADelayOfItsOwn(t *testing.T) {
 		cooled bool
 	}{
 		{push: full, answer: fallback, want: wirecodec.InboundFallbackInvalid},
+		{push: without, answer: accepted},
+		{push: full, want: wirecodec.InboundFallbackInvalid, cooled: true},
+		{push: full, later: 20 * time.Second, answer: fallback, want: wirecodec.InboundFallbackInvalid},
 		{push: without, answer: conflict, want: wirecodec.InboundPortConflict},
 		{push: full, want: wirecodec.InboundFallbackInvalid, cooled: true},
 		{push: without, want: ErrInboundReconcileCoolingDown, cooled: true},
 		{push: without, later: 20 * time.Second, answer: accepted},
-		{push: full, answer: conflict, want: wirecodec.InboundPortConflict},
+		{push: full, later: 20 * time.Second, answer: conflict, want: wirecodec.InboundPortConflict},
 		{push: full, want: ErrInboundReconcileCoolingDown, cooled: true},
-		{push: full, later: 40 * time.Second, answer: accepted},
+		{push: full, later: 70 * time.Second, answer: accepted},
 	} {
 		ts = ts.Add(step.later)
 		if step.answer != "" {
@@ -134,6 +137,7 @@ func TestInboundConfigRPCClassifiesFailuresWithoutEchoingResponse(t *testing.T) 
 	}{
 		{"port conflict", `{"success":false,"code":"INBOUND_PORT_CONFLICT","msg":"private-marker"}`, "port already occupied", 200, wirecodec.InboundPortConflict},
 		{"legacy port conflict", `{"success":false,"msg":"Failed (port 443 (tcpudp) already used by inbound private-marker on *)"}`, "port already occupied", 200, wirecodec.InboundPortConflict},
+		{"fallback of v3.12.0", `{"success":false,"msg":"Something went wrong (a pushed inbound may not set fallback dest to \"private-marker\" on this node)"}`, "VLESS fallback settings", 200, wirecodec.InboundFallbackInvalid},
 		{"typed fallback", `{"success":false,"code":"INBOUND_FALLBACK_INVALID","msg":"private-marker","obj":["private-marker"]}`, "VLESS fallback settings", 200, wirecodec.InboundFallbackInvalid},
 		{"typed TLS", `{"success":false,"code":"INBOUND_TLS_INVALID","msg":"private-marker"}`, "TLS settings", 200, wirecodec.InboundTLSInvalid},
 		{"unknown code", `{"success":false,"code":"private-marker","msg":"port already occupied"}`, "could not apply", 200, wirecodec.InboundApplyFailed},

@@ -198,8 +198,8 @@ func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[s
 	return all, err
 }
 
-// buildFallbacks also gives the rules without those that take their target from a child that is off.
-func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int) (all, serving []map[string]any, err error) {
+// buildFallbacks also gives the dests that the rules take from a child that is off.
+func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int) (all []map[string]any, idle []string, err error) {
 	if tx == nil {
 		tx = database.GetDB()
 	}
@@ -226,9 +226,8 @@ func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int) (all, servin
 		byId[children[i].Id] = &children[i]
 	}
 
-	all, serving = make([]map[string]any, 0, len(rows)), make([]map[string]any, 0, len(rows))
+	all = make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
-		serves := true
 		dest := strings.TrimSpace(r.Dest)
 		xver := r.Xver
 		if dest == "" {
@@ -236,7 +235,9 @@ func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int) (all, servin
 			if !ok {
 				continue
 			}
-			dest, serves = fallbackDest(child), child.Enable
+			if dest = fallbackDest(child); !child.Enable {
+				idle = append(idle, dest)
+			}
 			// A child that accepts PROXY protocol rejects a fallback without the header (#6835);
 			// deriving it here keeps the row right through either order of toggling.
 			if xver == 0 && acceptsProxyProtocol(child.StreamSettings) {
@@ -259,11 +260,8 @@ func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int) (all, servin
 			entry["xver"] = xver
 		}
 		all = append(all, entry)
-		if serves {
-			serving = append(serving, entry)
-		}
 	}
-	return all, serving, nil
+	return all, idle, nil
 }
 
 // forgetInboundTx drops the rules of an inbound that is deleted. It returns where inbounds fell back to it and

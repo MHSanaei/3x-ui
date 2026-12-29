@@ -176,9 +176,9 @@ type Remote struct {
 	// pushedFP holds the fingerprint of the last inbound wire payload successfully
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
-	pushedFP               map[string]pushedInboundState
-	inboundRetries         map[string]inboundReconcileRetry
-	fallbackRetries        map[string]inboundReconcileRetry
+	pushedFP map[string]pushedInboundState
+	// inboundRetries are the last two payloads refused under a tag: with a fallback that is refused, and without it.
+	inboundRetries         map[string][]inboundReconcileRetry
 	inboundRetryGeneration uint64
 	nextInboundReconcileID int
 	// supportsZstd and supportsProtobuf follow the latest validated capability response.
@@ -1019,7 +1019,6 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 		r.mu.Lock()
 		delete(r.pushedFP, oldTag)
 		delete(r.inboundRetries, oldTag)
-		delete(r.fallbackRetries, oldTag)
 		r.mu.Unlock()
 	}
 	r.noteHeld(newIb.Tag, id)
@@ -1075,7 +1074,10 @@ func (r *Remote) recordPushedInbound(ib *model.Inbound) {
 	state := stampPushedInbound(ib, r.node.Id)
 	r.mu.Lock()
 	r.pushedFP[ib.Tag] = state
-	delete(r.inboundRetries, ib.Tag)
+	// A refused fallback keeps its delay when the inbound arrives without it.
+	r.dropInboundRetries(func(tag string, retry inboundReconcileRetry) bool {
+		return tag == ib.Tag && (retry.overFallback == nil || retry.fingerprint == state.fingerprint)
+	})
 	r.mu.Unlock()
 }
 
@@ -1119,7 +1121,6 @@ func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
 			delete(r.pushedFP, form)
 			if forgetRetry {
 				delete(r.inboundRetries, form)
-				delete(r.fallbackRetries, form)
 			}
 		}
 	}

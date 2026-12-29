@@ -168,10 +168,17 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 	view := &nodeInboundView{
 		node:   n,
 		fences: fences,
-		prepare: func(ib *model.Inbound) (*model.Inbound, error) {
-			return s.buildInboundForNodePush(db.WithContext(ctx), ib)
-		},
-		fetch: rt.FetchInbounds,
+		fetch:  rt.FetchInbounds,
+	}
+	view.prepare = func(ctx context.Context, ib *model.Inbound, at *runtime.RemoteInboundOption) (*model.Inbound, error) {
+		built, unsure, err := s.prepareInboundForNode(db.WithContext(ctx), ib)
+		if err != nil || len(unsure) == 0 {
+			return built, err
+		}
+		if unsure, err = view.notThere(ctx, unsure, at); err != nil {
+			return nil, err
+		}
+		return withFallbacksWhere(built, func(rule map[string]any) bool { return !slices.Contains(unsure, ruleDest(rule)) })
 	}
 	joins := &nodeClientJoins{nodeID: nodeID, inbounds: func() ([]*model.Inbound, error) { return inbounds, nil }}
 	// One snapshot: a removal landing between the reads would be neither pushed nor kept.
@@ -299,7 +306,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		var runtimeIb *model.Inbound
 		var prepErr error
 		if pushCtx.Err() == nil {
-			runtimeIb, prepErr = s.buildInboundForNodePush(pushDB, ib)
+			runtimeIb, prepErr = view.prepare(pushCtx, ib, match.at)
 		}
 		// SQL observes pushCtx. JSON work on a single payload runs synchronously,
 		// so check the budget again before recording an alias or sending it.

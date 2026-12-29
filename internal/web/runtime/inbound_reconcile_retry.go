@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -41,6 +42,20 @@ type inboundReconcileRetry struct {
 	next        time.Time
 	// overFallback is the refusal of a fallback rule: the inbound is worth a push without it meanwhile.
 	overFallback error
+}
+
+func (r inboundReconcileRetry) samePayload(other inboundReconcileRetry) bool {
+	return r.fingerprint == other.fingerprint && r.inboundID == other.inboundID
+}
+
+// dropInboundRetries runs with mu held.
+func (r *Remote) dropInboundRetries(drop func(tag string, retry inboundReconcileRetry) bool) {
+	for tag, retries := range r.inboundRetries {
+		kept := slices.DeleteFunc(retries, func(retry inboundReconcileRetry) bool { return drop(tag, retry) })
+		if r.inboundRetries[tag] = kept; len(kept) == 0 {
+			delete(r.inboundRetries, tag)
+		}
+	}
 }
 
 func (r inboundReconcileRetry) coolingDown() error {
@@ -79,14 +94,11 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 	r.resetInboundRetriesForGeneration(generation)
 	identity := r.snapshotEpochs.identity
 	previous, pushed := r.pushedFP[sent.Tag]
-	retry, fallback := r.inboundRetries[ib.Tag], r.fallbackRetries[ib.Tag]
+	retry := inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
+	if i := slices.IndexFunc(r.inboundRetries[ib.Tag], retry.samePayload); i >= 0 {
+		retry = r.inboundRetries[ib.Tag][i]
+	}
 	r.mu.Unlock()
-	if fallback.fingerprint == fp && fallback.inboundID == ib.Id {
-		retry = fallback
-	}
-	if retry.fingerprint != fp || retry.inboundID != ib.Id {
-		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
-	}
 	sentFp := fp
 	if sent != ib {
 		sentFp = wireFingerprint(wireInbound(sent, r.node.Id))
@@ -126,6 +138,10 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 		return false, context.Canceled
 	}
 
+	if errors.Is(err, wirecodec.InboundValidationFailed) && strings.Contains(sent.Settings, `"fallbacks"`) {
+		// v3.13.0 refuses a fallback like any other setting.
+		err = fmt.Errorf("%w: %w", wirecodec.InboundFallbackInvalid, err)
+	}
 	base := 5 * time.Second
 	var statusErr *remoteHTTPError
 	var rejection wirecodec.InboundConfigRejection
@@ -148,18 +164,14 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 		r.mu.Unlock()
 		return false, context.Canceled
 	}
-	// The push without the rule has a delay of its own, and its success does not end this one.
-	retries := &r.inboundRetries
 	if retry.overFallback = nil; errors.Is(err, wirecodec.InboundFallbackInvalid) {
-		retry.overFallback, retries = err, &r.fallbackRetries
+		retry.overFallback = err
 	}
-	if fallback.fingerprint == fp {
-		delete(r.fallbackRetries, ib.Tag)
+	if r.inboundRetries == nil {
+		r.inboundRetries = make(map[string][]inboundReconcileRetry)
 	}
-	if *retries == nil {
-		*retries = make(map[string]inboundReconcileRetry)
-	}
-	(*retries)[ib.Tag] = retry
+	refused := append(slices.DeleteFunc(r.inboundRetries[ib.Tag], retry.samePayload), retry)
+	r.inboundRetries[ib.Tag] = refused[max(0, len(refused)-2):]
 	r.mu.Unlock()
 	return false, fmt.Errorf("revision %.12s attempt %d, next retry %s: %w", fp, retry.attempt, retry.next.UTC().Format(time.RFC3339), err)
 }
@@ -175,12 +187,10 @@ func (r *Remote) BeginInboundReconcile(inbounds []*model.Inbound) (int, func(int
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.resetInboundRetriesForGeneration(database.ConnectionGeneration())
-	for _, retries := range []map[string]inboundReconcileRetry{r.inboundRetries, r.fallbackRetries} {
-		maps.DeleteFunc(retries, func(tag string, retry inboundReconcileRetry) bool {
-			id, exists := live[tag]
-			return !exists || id != retry.inboundID
-		})
-	}
+	r.dropInboundRetries(func(tag string, retry inboundReconcileRetry) bool {
+		id, exists := live[tag]
+		return !exists || id != retry.inboundID
+	})
 	index := sort.Search(len(inbounds), func(i int) bool { return inbounds[i].Id >= r.nextInboundReconcileID })
 	if index == len(inbounds) {
 		index = 0
@@ -199,7 +209,6 @@ func (r *Remote) resetInboundRetriesForGeneration(generation uint64) {
 	if r.inboundRetryGeneration != generation {
 		r.inboundRetryGeneration = generation
 		clear(r.inboundRetries)
-		clear(r.fallbackRetries)
 		clear(r.pushedFP)
 		r.nextInboundReconcileID = 0
 	}

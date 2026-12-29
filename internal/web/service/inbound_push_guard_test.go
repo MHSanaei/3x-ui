@@ -175,6 +175,11 @@ func TestHostGetsItsFallbackWhenTheInboundIsOn(t *testing.T) {
 	if reloadNode(t, n.node.Id).ConfigDirty {
 		t.Error("the node still waits for its config")
 	}
+	n.switchOn("host", false)
+	if n.remote.inbounds()[0].Enable {
+		t.Error("the host is still on right after it was switched off")
+	}
+	n.switchOn("host", true)
 	n.remote.idle = ""
 	n.switchOn("site", true)
 	n.sync()
@@ -184,8 +189,14 @@ func TestHostGetsItsFallbackWhenTheInboundIsOn(t *testing.T) {
 	n.switchOn("site", false)
 	n.remote.idle = "445"
 	n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
+	n.remote.writes(true)
 	n.sync()
 	n.expectDests("off again", "127.0.0.1:445")
+	n.remote.mu.Lock()
+	if slices.Contains(n.remote.log, "list") {
+		t.Errorf("read every inbound of the node whole to change a total: %q", n.remote.log)
+	}
+	n.remote.mu.Unlock()
 	if got := n.remote.inbounds()[0].Total; got != 12345 {
 		t.Errorf("the host has a total of %d, want 12345", got)
 	}
@@ -260,17 +271,17 @@ func TestARefusedFallbackHoldsBackNothingElse(t *testing.T) {
 // Nobody listens on 8080 of the node. The rule beside that one is a working one that gets edited, or a new one.
 func TestARefusedFallbackHoldsBackNoOtherRule(t *testing.T) {
 	for name, tc := range map[string]struct {
-		namesNone, there bool
-		want             []string
+		asV3130, there bool
+		want           []string
 	}{
-		"an edited rule": {there: true, want: []string{"127.0.0.1:445"}},
-		"a new rule":     {want: []string{"127.0.0.1:445"}},
-		"an edited rule on a node that does not tell which": {namesNone: true, there: true, want: []string{"127.0.0.1:445"}},
-		"a new rule on a node that does not tell which":     {namesNone: true},
+		"an edited rule":            {there: true, want: []string{"127.0.0.1:445"}},
+		"a new rule":                {want: []string{"127.0.0.1:445"}},
+		"an edited rule on v3.13.0": {asV3130: true, there: true, want: []string{"127.0.0.1:445"}},
+		"a new rule on v3.13.0":     {asV3130: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := fallbackHost(t, "8080", true, "")
-			n.remote.namesNone = tc.namesNone
+			n.remote.asV3130 = tc.asV3130
 			if !tc.there {
 				if err := (&FallbackService{}).SetByMaster(n.row("host").Id, nil); err != nil {
 					t.Fatal(err)
@@ -317,35 +328,77 @@ func TestANodeSetUpAnewGetsTheHostLast(t *testing.T) {
 
 // A new host is made on the node without the rule that nothing serves yet.
 func TestANewHostDoesNotWaitForItsFallback(t *testing.T) {
-	for _, namesNone := range []bool{false, true} {
+	for _, asV3130 := range []bool{false, true} {
 		n := fallbackHost(t, "445", true, "")
-		n.remote.namesNone = namesNone
+		n.remote.asV3130 = asV3130
 		n.remote.mu.Lock()
 		delete(n.remote.rows, 1)
 		n.remote.mu.Unlock()
 		n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
 		n.sync()
 		if got := n.remote.state(); !strings.Contains(got, "in-443-tcp:443:host") {
-			t.Errorf("a node that does not tell the rule: %t: it has %s, want the host there too", namesNone, got)
+			t.Errorf("a node of v3.13.0: %t: it has %s, want the host there too", asV3130, got)
 		}
 	}
 }
 
 // A host the node refuses for a reason of its own keeps its delay, whatever its rules.
 func TestARefusedHostWithAFallbackIsNotPushedEveryPass(t *testing.T) {
-	n := fallbackHost(t, "445", true, "")
-	n.remote.refuse = func(ib *model.Inbound) bool {
-		return ib.Remark == "host" && !strings.Contains(ib.Settings, "127.0.0.1:445")
+	for _, asV3130 := range []bool{false, true} {
+		n := fallbackHost(t, "445", true, "")
+		n.remote.asV3130 = asV3130
+		n.remote.refuse = func(ib *model.Inbound) bool {
+			return ib.Remark == "host" && !strings.Contains(ib.Settings, "127.0.0.1:445")
+		}
+		n.setStatus("offline")
+		n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
+		n.setStatus("online")
+		n.remote.writes(true)
+		for range 4 {
+			n.tick()
+		}
+		if got := n.remote.writes(false); len(got) != 2 {
+			t.Errorf("a node of v3.13.0: %t: pushed %d times in four passes, want once with the rule and once without: %q", asV3130, len(got), got)
+		}
 	}
-	n.setStatus("offline")
-	n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
-	n.setStatus("online")
-	n.remote.writes(true)
-	for range 4 {
-		n.tick()
-	}
-	if got := n.remote.writes(false); len(got) != 2 {
-		t.Errorf("pushed %d times in four passes, want once with the rule and once without: %q", len(got), got)
+}
+
+// Each time a rule leaves or comes back the node sets the host up anew, which drops everyone on it.
+func TestAWorkingFallbackStaysWhileItsInboundIsOff(t *testing.T) {
+	const refusedBeside = "beside a refused one"
+	for name, change := range map[string]func(*syncedNode){
+		refusedBeside: func(n *syncedNode) {
+			if err := (&FallbackService{}).SetByMaster(n.row("host").Id, []FallbackInput{{ChildId: n.row("site").Id}, {Dest: "127.0.0.1:8080"}}); err != nil {
+				n.t.Fatal(err)
+			}
+		},
+		"beside a new one to another that is off": func(n *syncedNode) {
+			if err := (&FallbackService{}).SetByMaster(n.row("host").Id, []FallbackInput{{ChildId: n.row("site").Id}, {ChildId: n.row("later").Id, Path: "/later"}}); err != nil {
+				n.t.Fatal(err)
+			}
+		},
+		"with the host edited": func(n *syncedNode) {
+			n.edit("host", func(ib *model.Inbound) { ib.Sniffing = `{"enabled":true,"destOverride":["http"]}` })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host, site := identityInbound("in-443-tcp", 443, "host", oursUUID, 700), identityInbound("in-445-tcp", 445, "site", heldUUID, 5)
+			later := identityInbound("in-446-tcp", 446, "later", privateUUID, 5)
+			host.StreamSettings, later.Enable = fallbackHostStream, false
+			n := newSyncedNode(t, "all", nil, host, site, later)
+			n.remote.idle, n.remote.knowsServing = "8080", true
+			n.fallBack("host", "site", "")
+			n.sync()
+			n.switchOn("site", false)
+			change(n)
+			n.expectDests("right after the change", "127.0.0.1:445")
+			n.sync()
+			n.sync()
+			n.expectDests("while its inbound is off", "127.0.0.1:445")
+			if owed := reloadNode(t, n.node.Id).ConfigDirty; owed != (name == refusedBeside) {
+				t.Errorf("the node still waits for its config: %t", owed)
+			}
+		})
 	}
 }
 

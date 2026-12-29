@@ -138,7 +138,7 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 		if err := refusal(m); err != nil {
 			return fmt.Errorf("reconcile inbound %d: %w", member.Id, err)
 		}
-		built, err := view.prepare(member)
+		built, err := view.prepare(ctx, member, m.at)
 		if err != nil {
 			return fmt.Errorf("prepare inbound %d: %w", member.Id, err)
 		}
@@ -222,27 +222,36 @@ func (v *nodeInboundView) pushFallbacks(ctx context.Context, built *model.Inboun
 	if !errors.Is(refused, wirecodec.InboundFallbackInvalid) {
 		return built, nil, refused
 	}
-	takes := func(string) bool { return false }
-	if dests, named := errors.AsType[wirecodec.RefusedFallbacks](refused); named {
-		takes = func(dest string) bool { return !slices.Contains(dests, dest) }
-	} else if at != nil {
+	dests, named := errors.AsType[wirecodec.RefusedFallbacks](refused)
+	if !named {
 		// A build that does not tell takes any rule to where the inbound has one already.
-		copied, err := v.content(ctx, at.Id)
-		if err != nil {
+		for _, rule := range settingsFallbacks(built.Settings) {
+			dests = append(dests, ruleDest(rule))
+		}
+		if dests, err = v.notThere(ctx, dests, at); err != nil {
 			return built, nil, errors.Join(refused, err)
 		}
-		if copied != nil {
-			there := settingsFallbacks(copied.Settings)
-			takes = func(dest string) bool {
-				return slices.ContainsFunc(there, func(rule map[string]any) bool { return ruleDest(rule) == dest })
-			}
-		}
 	}
-	reduced, err := withFallbacksWhere(built, func(rule map[string]any) bool { return takes(ruleDest(rule)) })
+	reduced, err := withFallbacksWhere(built, func(rule map[string]any) bool { return !slices.Contains(dests, ruleDest(rule)) })
 	if err != nil || reduced == built {
 		return built, nil, errors.Join(refused, err)
 	}
 	return reduced, refused, send(reduced)
+}
+
+// notThere picks the dests that the node's copy has no fallback to.
+func (v *nodeInboundView) notThere(ctx context.Context, dests []string, at *runtime.RemoteInboundOption) ([]string, error) {
+	if len(dests) == 0 || at == nil {
+		return dests, nil
+	}
+	copied, err := v.content(ctx, at.Id)
+	if err != nil || copied == nil {
+		return dests, err
+	}
+	there := settingsFallbacks(copied.Settings)
+	return slices.DeleteFunc(slices.Clone(dests), func(dest string) bool {
+		return slices.ContainsFunc(there, func(rule map[string]any) bool { return ruleDest(rule) == dest })
+	}), nil
 }
 
 func (v *nodeInboundView) freePort() int {

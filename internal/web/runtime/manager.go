@@ -287,7 +287,6 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	r.snapshotEpochs.identity++
 	r.supportsProtobuf = false
 	clear(r.inboundRetries)
-	clear(r.fallbackRetries)
 	r.nextInboundReconcileID = 0
 	r.forgetSnapshotBudget()
 }
