@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,9 +53,15 @@ func TestPushedFallbackLeadsToAnInboundThatServes(t *testing.T) {
 	setupConflictDB(t)
 	useTestRuntimeManager(t).SetLocalRuntimeOverride(&fakeNodeRuntime{})
 	serveInbounds(t, map[*model.Inbound]bool{
-		{Tag: "site", Enable: true, Port: 44400}:                                                                                                      true,
-		{Tag: "one-address", Enable: true, Port: 44401, Listen: "10.0.0.7"}:                                                                           true,
-		{Tag: "socket", Enable: true, Port: 44402, Listen: "/run/site.sock,0666"}:                                                                     true,
+		{Tag: "site", Enable: true, Port: 44400}:                                  true,
+		{Tag: "loopback", Enable: true, Port: 44408, Listen: "127.0.0.1"}:         true,
+		{Tag: "other-loopback", Enable: true, Port: 44409, Listen: "127.0.0.2"}:   true,
+		{Tag: "one-address", Enable: true, Port: 44401, Listen: "10.0.0.7"}:       true,
+		{Tag: "socket", Enable: true, Port: 44402, Listen: "/run/site.sock,0666"}: true,
+		{Tag: "abstract", Enable: true, Port: 44411, Listen: "@@site"}:            true,
+		// The core binds these two elsewhere than at /run/docker.sock.
+		{Tag: "links", Enable: true, Port: 44412, Listen: "/run/shm/../docker.sock"}:                                                                  true,
+		{Tag: "commas", Enable: true, Port: 44413, Listen: "/run/docker.sock,a,b"}:                                                                    true,
 		{Tag: "datagrams", Enable: true, Port: 44403, Protocol: model.Hysteria, Settings: `{"clients":[]}`, StreamSettings: `{"network":"hysteria"}`}: true,
 		{Tag: "off", Port: 44404}:                                 false,
 		{Tag: "not-started", Enable: true, Port: 44405}:           false,
@@ -64,25 +71,34 @@ func TestPushedFallbackLeadsToAnInboundThatServes(t *testing.T) {
 	})
 	push := &InboundService{FromNodeSync: true}
 	for dest, accepted := range map[string]bool{
-		`44400`:                 true,
-		`"44400"`:               true,
-		`"127.0.0.1:44400"`:     true,
-		`"localhost:44400"`:     true,
-		`"[::1]:44400"`:         true,
-		`"10.0.0.7:44401"`:      true,
-		`"/run/site.sock"`:      true,
-		`"www.example.com:443"`: true,
-		`"10.0.0.5:44400"`:      false,
-		`"0.0.0.0:44400"`:       true,
-		`44401`:                 false,
-		`"10.0.0.7:44400"`:      false,
-		`"/run/other.sock"`:     false,
-		`44403`:                 false,
-		`44404`:                 false,
-		`44405`:                 false,
-		`"/run/off.sock"`:       false,
-		`44407`:                 false,
-		`62789`:                 false,
+		`44400`:             true,
+		`"44400"`:           true,
+		`"127.0.0.1:44400"`: true,
+		`"localhost:44400"`: true,
+		`"[::1]:44400"`:     true,
+		`"10.0.0.7:44401"`:  true,
+		`44408`:             true,
+		`"localhost:44409"`: false,
+		`"127.0.0.2:44409"`: true,
+		`"/run/site.sock"`:  true,
+		// The core dials the name as it is given, and the system follows links in it before "..".
+		`"/run/lock/../site.sock"`: false,
+		`"/run/site.sock,other"`:   false,
+		`"/run/docker.sock"`:       false,
+		`"@@site"`:                 true,
+		`"@site"`:                  false,
+		`"www.example.com:443"`:    true,
+		`"10.0.0.5:44400"`:         false,
+		`"0.0.0.0:44400"`:          true,
+		`44401`:                    false,
+		`"10.0.0.7:44400"`:         false,
+		`"/run/other.sock"`:        false,
+		`44403`:                    false,
+		`44404`:                    false,
+		`44405`:                    false,
+		`"/run/off.sock"`:          false,
+		`44407`:                    false,
+		`62789`:                    false,
 	} {
 		_, _, err := push.AddInbound(&model.Inbound{
 			Tag: "host", Enable: true, Port: 44410, Protocol: model.VLESS, StreamSettings: `{"network":"tcp","security":"none"}`,
@@ -116,85 +132,224 @@ func TestPushedFieldsAreReadAsTheCoreReadsThem(t *testing.T) {
 	}
 }
 
-// A node takes a fallback only to what serves there. A rule to an inbound that is off must not hold up its host.
-func TestHostReachesTheNodeWithoutTheFallbackToAnInboundThatIsOff(t *testing.T) {
-	host, off := identityInbound("in-443-tcp", 443, "host", oursUUID, 700), identityInbound("in-445-tcp", 445, "off", heldUUID, 5)
-	host.StreamSettings, off.Enable = fallbackHostStream, false
-	n := newSyncedNode(t, "all", nil, host, identityInbound("in-444-tcp", 444, "site", privateUUID, 5), off)
-	n.remote.idle = "445"
-	if err := (&FallbackService{}).SetByMaster(n.row("host").Id, []FallbackInput{{ChildId: n.row("site").Id}, {ChildId: n.row("off").Id, Path: "/off"}}); err != nil {
-		t.Fatal(err)
+// fallbackHost is a node with a host and an inbound "site" that the host falls back to; nothing serves on idle.
+func fallbackHost(t *testing.T, idle string, siteOn bool, dest string) *syncedNode {
+	t.Helper()
+	host, site := identityInbound("in-443-tcp", 443, "host", oursUUID, 700), identityInbound("in-445-tcp", 445, "site", heldUUID, 5)
+	host.StreamSettings, site.Enable = fallbackHostStream, siteOn
+	n := newSyncedNode(t, "all", nil, host, site)
+	n.remote.idle = idle
+	n.fallBack("host", "site", dest)
+	return n
+}
+
+func (n *syncedNode) fallBack(host, child, dest string) {
+	n.t.Helper()
+	if err := (&FallbackService{}).SetByMaster(n.row(host).Id, []FallbackInput{{ChildId: n.row(child).Id, Dest: dest}}); err != nil {
+		n.t.Fatal(err)
 	}
+}
+
+func (n *syncedNode) switchOn(remark string, on bool) {
+	n.t.Helper()
+	if _, err := n.svc.SetInboundEnable(n.row(remark).Id, on); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+func (n *syncedNode) expectDests(when string, want ...string) {
+	n.t.Helper()
+	there := n.remote.inbounds()
+	host := slices.IndexFunc(there, func(ib model.Inbound) bool { return ib.Remark == "host" })
+	if host < 0 {
+		n.t.Fatalf("%s: the node has no host", when)
+	}
+	assertFallbackDests(n.t, when, there[host].Settings, want...)
+}
+
+// A rule to an inbound that is off leads nowhere, so its host gets it once that is on.
+func TestHostGetsItsFallbackWhenTheInboundIsOn(t *testing.T) {
+	n := fallbackHost(t, "445", false, "")
 	n.sync()
-	assertFallbackDests(t, "the node", n.remote.inbounds()[0].Settings, "127.0.0.1:444")
+	n.expectDests("while it is off")
 	if reloadNode(t, n.node.Id).ConfigDirty {
 		t.Error("the node still waits for its config")
 	}
-	pushes := len(n.claims)
-	if err := (&NodeService{}).MarkNodeDirty(n.node.Id); err != nil {
-		t.Fatal(err)
-	}
-	n.sync()
-	if again := n.claims[pushes:]; len(again) > 0 {
-		t.Errorf("the refused rule was pushed again: %q", again)
-	}
-
 	n.remote.idle = ""
-	if _, err := n.svc.SetInboundEnable(n.row("off").Id, true); err != nil {
-		t.Fatal(err)
-	}
+	n.switchOn("site", true)
 	n.sync()
-	assertFallbackDests(t, "the node once both are on", n.remote.inbounds()[0].Settings, "127.0.0.1:444", "127.0.0.1:445")
+	n.expectDests("once it is on", "127.0.0.1:445")
 
 	// Off again, the rule stays: without it the host would be set up anew and drop its connections.
-	if _, err := n.svc.SetInboundEnable(n.row("off").Id, false); err != nil {
-		t.Fatal(err)
-	}
+	n.switchOn("site", false)
+	n.remote.idle = "445"
+	n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
 	n.sync()
-	assertFallbackDests(t, "the node with one off again", n.remote.inbounds()[0].Settings, "127.0.0.1:444", "127.0.0.1:445")
+	n.expectDests("off again", "127.0.0.1:445")
+	if got := n.remote.inbounds()[0].Total; got != 12345 {
+		t.Errorf("the host has a total of %d, want 12345", got)
+	}
+	n.remote.mu.Lock()
+	n.remote.rows[1].Total = 777
+	n.remote.mu.Unlock()
+	n.tick()
+	n.edit("host", func(ib *model.Inbound) { ib.ExpiryTime = 4102444800000 })
+	n.sync()
+	n.expectDests("edited on both sides", "127.0.0.1:445")
 }
 
-// The node's admin can switch the inbound on as well; the rule its host lacks is owed from then on.
+// The node's admin can switch the inbound on as well, and edit the host in the same moment.
 func TestFallbackFollowsWhenTheNodeSwitchesItsInboundOn(t *testing.T) {
-	host, off := identityInbound("in-443-tcp", 443, "host", oursUUID, 700), identityInbound("in-445-tcp", 445, "off", heldUUID, 5)
-	host.StreamSettings, off.Enable = fallbackHostStream, false
-	n := newSyncedNode(t, "all", nil, host, off)
+	site, host := identityInbound("in-445-tcp", 445, "site", heldUUID, 5), identityInbound("in-443-tcp", 443, "host", oursUUID, 700)
+	host.StreamSettings, site.Enable = fallbackHostStream, false
+	n := newSyncedNode(t, "all", nil, site, host)
 	n.remote.idle = "445"
-	if err := (&FallbackService{}).SetByMaster(n.row("host").Id, []FallbackInput{{ChildId: n.row("off").Id}}); err != nil {
-		t.Fatal(err)
-	}
+	n.fallBack("host", "site", "")
 	n.sync()
-	assertFallbackDests(t, "the node", n.remote.inbounds()[0].Settings)
 
 	n.remote.idle = ""
 	n.remote.mu.Lock()
-	n.remote.rows[2].Enable = true
+	n.remote.rows[1].Enable, n.remote.rows[2].Total = true, 777
 	n.remote.mu.Unlock()
-	n.sync()
-	n.sync()
-	assertFallbackDests(t, "the node", n.remote.inbounds()[0].Settings, "127.0.0.1:445")
+	n.tick()
+	n.tick()
+	n.expectDests("once it is on", "127.0.0.1:445")
 }
 
-// Two hosts that swap ports are tried where they are first, and wait there while a push is refused.
-func TestHostsWithAnIdleFallbackSwapPorts(t *testing.T) {
-	first, second := identityInbound("in-443-tcp", 443, "first", oursUUID, 700), identityInbound("in-444-tcp", 444, "second", privateUUID, 5)
-	off := identityInbound("in-445-tcp", 445, "off", heldUUID, 5)
-	first.StreamSettings, second.StreamSettings, off.Enable = fallbackHostStream, fallbackHostStream, false
-	n := newSyncedNode(t, "all", nil, first, second, off)
-	n.remote.idle = "445"
-	for _, remark := range []string{"first", "second"} {
-		if err := (&FallbackService{}).SetByMaster(n.row(remark).Id, []FallbackInput{{ChildId: n.row("off").Id}}); err != nil {
-			t.Fatal(err)
-		}
+// Only the node knows that nothing serves there: its core is down, or another program has the port. Everything
+// else about the host still arrives, and the rule is tried again after its delay.
+func TestARefusedFallbackHoldsBackNothingElse(t *testing.T) {
+	for name, tc := range map[string]struct {
+		siteOn bool
+		dest   string
+	}{
+		"an inbound that did not start": {siteOn: true},
+		"a typed address nobody has":    {dest: "127.0.0.1:445"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := fallbackHost(t, "445", tc.siteOn, tc.dest)
+			n.sync()
+			n.switchOn("host", false)
+			n.tick()
+			if got, want := n.remote.state(), "1:in-443-tcp:443:host:700:off"; !strings.HasPrefix(got, want) {
+				t.Errorf("the node has %s, want %s", got, want)
+			}
+			if !reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the missing rule is not owed any more")
+			}
+			n.remote.writes(true)
+			n.tick()
+			if again := n.remote.writes(false); len(again) > 0 {
+				t.Errorf("pushed again before the delay has passed: %q", again)
+			}
+			n.remote.writes(true)
+			n.sync()
+			if again := n.remote.writes(false); len(again) != 1 {
+				t.Errorf("a new try pushed %q, want the rule tried and the rest left alone", again)
+			}
+			n.remote.idle = ""
+			n.sync()
+			n.expectDests("once something serves there", "127.0.0.1:445")
+			if reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the node still waits for its config")
+			}
+		})
 	}
+}
+
+// The host is the older one; what it falls back to has to be there first.
+func TestANodeSetUpAnewGetsTheHostLast(t *testing.T) {
+	n := fallbackHost(t, "", true, "")
 	n.sync()
+	n.remote.knowsServing = true
+	n.remote.restore(1)
+	if err := database.GetDB().Where("1 = 1").Delete(&model.NodeInboundBase{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&NodeService{}).MarkNodeDirty(n.node.Id); err != nil {
+		t.Fatal(err)
+	}
+	n.remote.writes(true)
+	n.sync()
+	if got := n.remote.writes(false); len(got) != 2 {
+		t.Errorf("made both with %q, want one request each", got)
+	}
+	n.expectDests("set up anew", "127.0.0.1:445")
+}
+
+// A new host is made on the node without the rule that nothing serves yet.
+func TestANewHostDoesNotWaitForItsFallback(t *testing.T) {
+	n := fallbackHost(t, "445", true, "")
+	n.remote.mu.Lock()
+	delete(n.remote.rows, 1)
+	n.remote.mu.Unlock()
+	n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
+	n.sync()
+	if got := n.remote.state(); !strings.Contains(got, "in-443-tcp:443:host") {
+		t.Errorf("the node has %s, want the host there too", got)
+	}
+}
+
+// A host the node refuses for a reason of its own keeps its delay, whatever its rules.
+func TestARefusedHostWithAFallbackIsNotPushedEveryPass(t *testing.T) {
+	n := fallbackHost(t, "445", true, "")
+	n.remote.refuse = func(ib *model.Inbound) bool {
+		return ib.Remark == "host" && !strings.Contains(ib.Settings, "127.0.0.1:445")
+	}
 	n.setStatus("offline")
-	n.movePort("first", 555)
-	n.movePort("second", 443)
-	n.movePort("first", 444)
+	n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
+	n.setStatus("online")
+	n.remote.writes(true)
+	for range 4 {
+		n.tick()
+	}
+	if got := n.remote.writes(false); len(got) != 2 {
+		t.Errorf("pushed %d times in four passes, want once with the rule and once without: %q", len(got), got)
+	}
+}
+
+// Its new port is another inbound's on the node, so the host stays in its old place for now.
+func TestAHostInItsOldPlaceGetsTheRestWithoutItsFallback(t *testing.T) {
+	n := fallbackHost(t, "445", true, "")
+	n.sync()
+	own := identityInbound("own", 446, "own", privateUUID, 0)
+	own.Id = 9
+	n.remote.mu.Lock()
+	n.remote.rows[9] = &own
+	n.remote.mu.Unlock()
+	n.setStatus("offline")
+	n.edit("host", func(ib *model.Inbound) { ib.Port, ib.Tag, ib.Total = 446, "in-446-tcp", 12345 })
 	n.setStatus("online")
 	n.sync()
-	if got, want := n.remote.state(), "1:in-444-tcp:444:first:700 2:in-443-tcp:443:second:5 3:in-445-tcp:445:off:5:off"; got != want {
-		t.Fatalf("the node has %s, want %s", got, want)
+	if got := n.remote.inbounds()[0]; got.Port != 443 || got.Total != 12345 {
+		t.Errorf("the host has port %d and a total of %d, want 443 and 12345", got.Port, got.Total)
+	}
+}
+
+// Two hosts that swap ports are tried where they are first, and none may stay set aside for a rule.
+func TestHostsWithARefusedFallbackSwapPorts(t *testing.T) {
+	for name, tags := range map[string][2]string{"tags of the panel": {"in-443-tcp", "in-444-tcp"}, "tags of their own": {"alpha", "beta"}} {
+		for _, siteOn := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, inbound on: %t", name, siteOn), func(t *testing.T) {
+				first, second := identityInbound(tags[0], 443, "first", oursUUID, 700), identityInbound(tags[1], 444, "second", privateUUID, 5)
+				site := identityInbound("in-445-tcp", 445, "site", heldUUID, 5)
+				first.StreamSettings, second.StreamSettings, site.Enable = fallbackHostStream, fallbackHostStream, siteOn
+				n := newSyncedNode(t, "all", nil, first, second, site)
+				n.remote.idle = "445"
+				n.fallBack("first", "site", "")
+				n.fallBack("second", "site", "")
+				n.sync()
+				n.setStatus("offline")
+				n.movePort("first", 555)
+				n.movePort("second", 443)
+				n.movePort("first", 444)
+				n.setStatus("online")
+				n.sync()
+				there := n.remote.inbounds()
+				if there[0].Port != 444 || there[1].Port != 443 || !there[0].Enable || !there[1].Enable {
+					t.Fatalf("the node has %s, want the ports swapped and both on", n.remote.state())
+				}
+			})
+		}
 	}
 }

@@ -242,7 +242,21 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		}
 		return pushCtx.Err() != nil
 	}
-	for _, step := range planNodeInbounds(slices.Concat(inbounds[start:], inbounds[:start]), matches) {
+	// Past the deadline every step below is put off anyway.
+	hosts, err := s.fallbackService.hostsOnNode(pushDB, nodeID)
+	if err != nil && pushCtx.Err() == nil {
+		return errors.Join(append(errs, err)...)
+	}
+	order := slices.Concat(inbounds[start:], inbounds[:start])
+	// The node takes a fallback only to what serves there already.
+	late := func(ib *model.Inbound) int {
+		if _, host := hosts[ib.Id]; host {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(order, func(a, b *model.Inbound) int { return late(a) - late(b) })
+	for _, step := range planNodeInbounds(order, matches) {
 		ib := step.ib
 		if fences.protectsInbound(ib) {
 			continue
@@ -302,17 +316,6 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		}
 		changed := runtime.InboundChangedSinceBase(runtimeIb, nodeID)
 		if changed {
-			// Rules the node was left without stay away until something serves there.
-			withoutIdle, err := s.withoutIdleFallbacks(pushDB, runtimeIb)
-			if err != nil {
-				fail(ib, "prepare", err)
-				continue
-			}
-			if withoutIdle != nil && !runtime.InboundChangedSinceBase(withoutIdle, nodeID) {
-				runtimeIb, changed = withoutIdle, false
-			}
-		}
-		if changed {
 			if err := joins.name(runtimeIb, match.at == nil); err != nil {
 				fail(ib, "prepare", err)
 				continue
@@ -338,7 +341,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		push := func(sent *model.Inbound) (err error) {
 			switch {
 			case match.at != nil && view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at) &&
-				len(ib.RemovedClients) == 0 && !changed:
+				len(ib.RemovedClients) == 0 && (!changed || sent != runtimeIb && !runtime.InboundChangedSinceBase(sent, nodeID)):
 			case match.at == nil || view.links.renaming(ib) || !ib.KnownToNode() || view.links.sameTag(match.at.Tag, ib.Tag):
 				pushed, err = rt.ReconcileInbound(pushCtx, sent, match.at)
 			default:
@@ -347,7 +350,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			}
 			return err
 		}
-		runtimeIb, err := s.pushServedFallbacks(pushDB, runtimeIb, push)
+		runtimeIb, withheld, err := view.pushFallbacks(pushCtx, runtimeIb, match.at, push)
 		if err != nil {
 			if err := loosenInboundBase(ctx, runtimeIb, nodeID); err != nil {
 				fail(ib, "record the attempt to push", err)
@@ -371,7 +374,11 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			}
 			continue
 		}
-		delivered[ib.Id], outcome[ib.Id] = struct{}{}, nil
+		if outcome[ib.Id] = nil; withheld != nil {
+			errs = append(errs, fmt.Errorf("reconcile the fallbacks of inbound %d: %w", ib.Id, withheld))
+		} else {
+			delivered[ib.Id] = struct{}{}
+		}
 		if pushed {
 			if stale := recheck(); stale != nil {
 				saveCursor(ib.Id)

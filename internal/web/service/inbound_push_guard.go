@@ -217,11 +217,11 @@ func isPublicRelayTarget(target string) bool {
 	return !namesInternalHost(host)
 }
 
-// reachedAt reports whether the core, which reads a bare port as one of localhost, dials l for a fallback dest.
+// reachedAt reports whether the core dials l for a fallback dest. It dials a path as it is written, which may lead
+// elsewhere than its cleaned form, and a bare port at localhost.
 func (l xrayExpectedListener) reachedAt(dest string) bool {
-	dest = strings.TrimSpace(dest)
 	if path, padded, isSocket := normalizeExpectedUnixListen(dest); isSocket || l.unixPath != "" {
-		return isSocket && path == l.unixPath && padded == l.unixPadded
+		return isSocket && (padded || path == dest) && path == l.unixPath && padded == l.unixPadded
 	}
 	host, port, err := net.SplitHostPort(dest)
 	if err != nil {
@@ -235,10 +235,17 @@ func (l xrayExpectedListener) reachedAt(dest string) bool {
 		return false
 	}
 	if host == "" || strings.EqualFold(host, "localhost") {
-		return at.IsUnspecified() || at.IsLoopback()
+		return at.IsUnspecified() || at == netip.AddrFrom4([4]byte{127, 0, 0, 1}) || at == netip.IPv6Loopback()
 	}
 	ip, err := netip.ParseAddr(host)
 	return err == nil && (ip.Unmap() == at || at.IsUnspecified() && ip.Unmap().IsLoopback())
+}
+
+// bindsSocket reports whether the core, which binds a path as it is written and splits off one file mode, is at
+// l's socket with listen.
+func (l xrayExpectedListener) bindsSocket(listen string) bool {
+	name, mode, _ := strings.Cut(listen, ",")
+	return l.unixPath != "" && (l.unixPadded || name == l.unixPath && !strings.Contains(mode, ","))
 }
 
 // neighborListeners lists where the other inbounds on the server of inbound take connections, the only local
@@ -282,7 +289,7 @@ func neighborListeners(db *gorm.DB, inbound *model.Inbound) ([]xrayExpectedListe
 			continue
 		}
 		for _, l := range expectedXrayListeners(&xray.Config{InboundConfigs: []xray.InboundConfig{*config}}) {
-			if l.unixPath != "" || l.tcp && !reserved[strconv.Itoa(int(l.port))] {
+			if l.bindsSocket(configListen(config.Listen)) || l.tcp && !reserved[strconv.Itoa(int(l.port))] {
 				listeners = append(listeners, l)
 			}
 		}

@@ -68,6 +68,18 @@ also present an explicit `node-admin` bearer token. Update older nodes before
 using `node-admin` for panel restart. The master-side node actions retain the
 normal Nodes API permissions.
 
+### Fallbacks on a node
+
+A node takes a fallback from the master only if it leads to an inbound that runs on that node, or to a public
+address. The rest of the inbound does not wait for the rule:
+
+- A rule to an inbound that is switched off is sent once you switch that inbound on.
+- A rule to anything else on the node, such as a web server on `127.0.0.1:8080`, has to be set in the node's
+  own panel first. Until then the master shows the configuration of the node as pending.
+
+Update the master before its nodes. A master of v3.13.0 or older holds back every change of an inbound with a new
+rule that the node does not take.
+
 ### Switch a client off on a node
 
 A client you switch off in the node's own panel stays off there:

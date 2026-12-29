@@ -7,9 +7,9 @@ import (
 	"math/rand/v2"
 	"slices"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -142,7 +142,7 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 		if err != nil {
 			return fmt.Errorf("prepare inbound %d: %w", member.Id, err)
 		}
-		built, err = s.pushServedFallbacks(database.GetDB().WithContext(ctx), built, func(sent *model.Inbound) error {
+		built, _, err = view.pushFallbacks(ctx, built, m.at, func(sent *model.Inbound) error {
 			here := view.where(sent, *m.at)
 			if err := loosenInboundBase(ctx, here, view.node.Id); err != nil {
 				return fmt.Errorf("record the push: %w", err)
@@ -202,7 +202,7 @@ func (s *InboundService) pushWhereItIs(ctx context.Context, rt *runtime.Remote, 
 	if len(here.RemovedClients) == 0 && !runtime.InboundChangedSinceBase(here, view.node.Id) {
 		return nil
 	}
-	built, err := s.pushServedFallbacks(database.GetDB().WithContext(ctx), built, func(sent *model.Inbound) error {
+	built, _, err := view.pushFallbacks(ctx, built, &at, func(sent *model.Inbound) error {
 		here = view.where(sent, at)
 		return rt.PlaceInbound(ctx, sent, here, at)
 	})
@@ -211,6 +211,32 @@ func (s *InboundService) pushWhereItIs(ctx context.Context, rt *runtime.Remote, 
 	}
 	guard := deliveredFingerprintGuard{inboundID: built.Id, nodeID: view.node.Id, generation: dbGen, remote: rt, rosterMark: built.RosterRemovalMark}
 	return persistInboundDeliveredFingerprint(ctx, guard, here)
+}
+
+// pushFallbacks sends built. A node that takes no fallback to what does not serve there gets it again with only the
+// rules it has, as they must not keep the rest back; withheld is then why the others are still owed.
+func (v *nodeInboundView) pushFallbacks(ctx context.Context, built *model.Inbound, at *runtime.RemoteInboundOption,
+	send func(*model.Inbound) error,
+) (sent *model.Inbound, withheld, err error) {
+	refused := send(built)
+	if !errors.Is(refused, wirecodec.InboundFallbackInvalid) {
+		return built, nil, refused
+	}
+	there := ""
+	if at != nil {
+		copied, err := v.content(ctx, at.Id)
+		if err != nil {
+			return built, nil, errors.Join(refused, err)
+		}
+		if copied != nil {
+			there = copied.Settings
+		}
+	}
+	reduced, err := withFallbacksOf(built, there)
+	if err != nil || reduced == built {
+		return built, nil, errors.Join(refused, err)
+	}
+	return reduced, refused, send(reduced)
 }
 
 func (v *nodeInboundView) freePort() int {

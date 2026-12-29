@@ -29,8 +29,10 @@ type inboundNode struct {
 	log    []string
 	// refuse and lose fail a write: before the node stores it, or after, as when the answer is lost.
 	refuse, lose func(*model.Inbound) bool
-	// idle is a port nothing serves on: a fallback to it is refused.
-	idle string
+	// idle is a port nothing serves on: a fallback there is refused, unless the inbound has it already. With
+	// knowsServing so is one to a port that no inbound which is on has.
+	idle         string
+	knowsServing bool
 	// guid is what the node calls itself in the inbounds it runs.
 	guid string
 	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
@@ -89,8 +91,15 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		if n.refuse != nil && n.refuse(next) {
 			return nil, fmt.Errorf("refused %s", next.Tag)
 		}
-		if n.idle != "" && strings.Contains(next.Settings, `127.0.0.1:`+n.idle) {
-			return nil, wirecodec.InboundFallbackInvalid
+		for _, rule := range settingsFallbacks(next.Settings) {
+			_, to, local := strings.Cut(fmt.Sprint(rule["dest"]), "127.0.0.1:")
+			stored := n.rows[id] != nil && slices.ContainsFunc(settingsFallbacks(n.rows[id].Settings), func(r map[string]any) bool { return r["dest"] == rule["dest"] })
+			serves := to != n.idle && (!n.knowsServing || slices.ContainsFunc(slices.Collect(maps.Values(n.rows)), func(ib *model.Inbound) bool {
+				return ib.Enable && strconv.Itoa(ib.Port) == to
+			}))
+			if local && !stored && !serves {
+				return nil, wirecodec.InboundFallbackInvalid
+			}
 		}
 		for _, other := range n.rows {
 			sameHost := (other.NodeID == nil) == (n.rows[id] == nil || n.rows[id].NodeID == nil)
@@ -184,6 +193,16 @@ func (n *inboundNode) report(row *model.Inbound) *model.Inbound {
 		shown.OriginNodeGuid = cmp.Or(shown.OriginNodeGuid, n.guid)
 	}
 	return &shown
+}
+
+// writes forgets the requests until now, or lists those that wrote an inbound since.
+func (n *inboundNode) writes(forget bool) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if forget {
+		n.log = nil
+	}
+	return slices.DeleteFunc(slices.Clone(n.log), func(path string) bool { return !strings.HasPrefix(path, "update/") && path != "add" })
 }
 
 // state renders "id:tag:port:remark:up" per inbound, in id order, with ":off" behind a disabled one.

@@ -75,6 +75,52 @@ func TestInboundReconcileRetryFencesRevisionAndDoesNotBlockOtherInbounds(t *test
 	}
 }
 
+// An inbound refused over a fallback is pushed without it meanwhile. Neither push may end the delay of the other.
+func TestARefusedFallbackHasADelayOfItsOwn(t *testing.T) {
+	answers := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case answer := <-answers:
+			_, _ = io.WriteString(w, answer)
+		default:
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	defer srv.Close()
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	ts := time.Unix(123, 0)
+	full, without := &model.Inbound{Id: 1, Tag: "one", Remark: "full"}, &model.Inbound{Id: 1, Tag: "one", Remark: "without"}
+	const accepted, fallback, conflict = `{"success":true}`, `{"success":false,"code":"INBOUND_FALLBACK_INVALID"}`, `{"success":false,"code":"INBOUND_PORT_CONFLICT"}`
+	for i, step := range []struct {
+		push   *model.Inbound
+		answer string
+		later  time.Duration
+		want   error
+		cooled bool
+	}{
+		{push: full, answer: fallback, want: wirecodec.InboundFallbackInvalid},
+		{push: without, answer: conflict, want: wirecodec.InboundPortConflict},
+		{push: full, want: wirecodec.InboundFallbackInvalid, cooled: true},
+		{push: without, want: ErrInboundReconcileCoolingDown, cooled: true},
+		{push: without, later: 20 * time.Second, answer: accepted},
+		{push: full, answer: conflict, want: wirecodec.InboundPortConflict},
+		{push: full, want: ErrInboundReconcileCoolingDown, cooled: true},
+		{push: full, later: 40 * time.Second, answer: accepted},
+	} {
+		ts = ts.Add(step.later)
+		if step.answer != "" {
+			answers <- step.answer
+		}
+		_, err := r.reconcileInboundAt(t.Context(), step.push, nil, func() time.Time { return ts })
+		if !errors.Is(err, step.want) || errors.Is(err, ErrInboundReconcileCoolingDown) != step.cooled || len(answers) != 0 {
+			t.Fatalf("step %d, %s: %v, want %v, only waiting: %t", i, step.push.Remark, err, step.want, step.cooled)
+		}
+	}
+	if len(r.inboundRetries) != 0 {
+		t.Errorf("delays left after both were taken: %v", r.inboundRetries)
+	}
+}
+
 func TestInboundConfigRPCClassifiesFailuresWithoutEchoingResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string

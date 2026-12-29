@@ -194,23 +194,23 @@ func (s *FallbackService) hostsOnNode(tx *gorm.DB, nodeID int) (map[int]struct{}
 }
 
 func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[string]any, error) {
-	return s.buildFallbacks(tx, masterId, func(*model.Inbound) bool { return true })
+	all, _, err := s.buildFallbacks(tx, masterId)
+	return all, err
 }
 
-// buildFallbacks leaves out the rules that take their target from a child which leadsTo refuses.
-func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int, leadsTo func(child *model.Inbound) bool) ([]map[string]any, error) {
+// buildFallbacks also gives the rules without those that take their target from a child that is off.
+func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int) (all, serving []map[string]any, err error) {
 	if tx == nil {
 		tx = database.GetDB()
 	}
 	var rows []model.InboundFallback
-	err := tx.Where("master_id = ?", masterId).
+	if err := tx.Where("master_id = ?", masterId).
 		Order("sort_order ASC, id ASC").
-		Find(&rows).Error
-	if err != nil {
-		return nil, err
+		Find(&rows).Error; err != nil {
+		return nil, nil, err
 	}
 	if len(rows) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	childIds := make([]int, 0, len(rows))
@@ -219,23 +219,24 @@ func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int, leadsTo func
 	}
 	var children []model.Inbound
 	if err := tx.Where("id IN ?", childIds).Find(&children).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byId := make(map[int]*model.Inbound, len(children))
 	for i := range children {
 		byId[children[i].Id] = &children[i]
 	}
 
-	out := make([]map[string]any, 0, len(rows))
+	all, serving = make([]map[string]any, 0, len(rows)), make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
+		serves := true
 		dest := strings.TrimSpace(r.Dest)
 		xver := r.Xver
 		if dest == "" {
 			child, ok := byId[r.ChildId]
-			if !ok || !leadsTo(child) {
+			if !ok {
 				continue
 			}
-			dest = fallbackDest(child)
+			dest, serves = fallbackDest(child), child.Enable
 			// A child that accepts PROXY protocol rejects a fallback without the header (#6835);
 			// deriving it here keeps the row right through either order of toggling.
 			if xver == 0 && acceptsProxyProtocol(child.StreamSettings) {
@@ -257,9 +258,12 @@ func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int, leadsTo func
 		if xver > 0 {
 			entry["xver"] = xver
 		}
-		out = append(out, entry)
+		all = append(all, entry)
+		if serves {
+			serving = append(serving, entry)
+		}
 	}
-	return out, nil
+	return all, serving, nil
 }
 
 // forgetInboundTx drops the rules of an inbound that is deleted. It returns where inbounds fell back to it and

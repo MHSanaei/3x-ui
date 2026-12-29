@@ -178,6 +178,7 @@ type Remote struct {
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
 	pushedFP               map[string]pushedInboundState
 	inboundRetries         map[string]inboundReconcileRetry
+	fallbackRetries        map[string]inboundReconcileRetry
 	inboundRetryGeneration uint64
 	nextInboundReconcileID int
 	// supportsZstd and supportsProtobuf follow the latest validated capability response.
@@ -1018,6 +1019,7 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 		r.mu.Lock()
 		delete(r.pushedFP, oldTag)
 		delete(r.inboundRetries, oldTag)
+		delete(r.fallbackRetries, oldTag)
 		r.mu.Unlock()
 	}
 	r.noteHeld(newIb.Tag, id)
@@ -1117,6 +1119,7 @@ func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
 			delete(r.pushedFP, form)
 			if forgetRetry {
 				delete(r.inboundRetries, form)
+				delete(r.fallbackRetries, form)
 			}
 		}
 	}
