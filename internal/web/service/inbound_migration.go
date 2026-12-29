@@ -131,6 +131,39 @@ func (s *InboundService) MigrationRequirements() error {
 	return runInboundMigration(database.GetDB(), true, s.migrationRequirements)
 }
 
+// restoreLinkedClients puts clients that only client_inbounds has back into the settings, or SyncInbound
+// detaches them (#7901). Xray serves a local inbound from that table; a node serves the settings.
+func (s *InboundService) restoreLinkedClients(tx *gorm.DB, inbound *model.Inbound) error {
+	if inbound.NodeID != nil {
+		return nil
+	}
+	linked, err := s.clientService.ListForInbound(tx, inbound.Id)
+	if err != nil || len(linked) == 0 {
+		return err
+	}
+	doc, err := parseRawSettingsDoc(inbound.Settings)
+	if err != nil {
+		return fmt.Errorf("read the clients of inbound %d: %w", inbound.Id, err)
+	}
+	listed := make(map[string]struct{}, len(doc.rawClients))
+	for i := range doc.rawClients {
+		listed[strings.ToLower(strings.TrimSpace(doc.clientHeaderAt(i).Email))] = struct{}{}
+	}
+	method, now := shadowsocksMethodOf(inbound), time.Now().UnixMilli()
+	for _, client := range linked {
+		if _, ok := listed[strings.ToLower(client.Email)]; ok {
+			continue
+		}
+		entry, _, err := marshalClientWire(client, method, now)
+		if err != nil {
+			return err
+		}
+		doc.rawClients = append(doc.rawClients, entry)
+	}
+	inbound.Settings, err = doc.encodeCompact()
+	return err
+}
+
 func (s *InboundService) migrationRequirements(tx *gorm.DB) (err error) {
 	if tx.Name() == database.DialectSQLite && tx.Migrator().HasColumn(&model.Inbound{}, "all_time") {
 		if err = tx.Migrator().DropColumn(&model.Inbound{}, "all_time"); err != nil {
@@ -153,6 +186,9 @@ func (s *InboundService) migrationRequirements(tx *gorm.DB) (err error) {
 		return
 	}
 	for inbound_index := range inbounds {
+		if err = s.restoreLinkedClients(tx, inbounds[inbound_index]); err != nil {
+			return
+		}
 		settings := map[string]any{}
 		_ = json.Unmarshal([]byte(inbounds[inbound_index].Settings), &settings)
 		if raw, exists := settings["clients"]; exists && raw == nil {

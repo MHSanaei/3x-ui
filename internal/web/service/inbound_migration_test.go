@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -437,5 +438,48 @@ func TestMigrateDBRepairsLegacyInboundEnableWithScopedTrigger(t *testing.T) {
 	}
 	if before == after || len(after) != 32 {
 		t.Fatalf("repaired trigger missed structural update: %q -> %q", before, after)
+	}
+}
+
+// `x-ui migrate` runs on every update and used to detach a client that Xray served through
+// client_inbounds when the inbound's settings did not list it (#7901).
+func TestMigrateDBKeepsClientMissingFromInboundSettings(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "unlisted.db"))
+	svc := &InboundService{}
+	listed := model.Client{Email: "listed@x", ID: "11111111-1111-4111-8111-111111111111", SubID: "listed-sub", Enable: true}
+	unlisted := model.Client{Email: "unlisted@x", ID: "22222222-2222-4222-8222-222222222222", SubID: "unlisted-sub", Enable: true, TotalGB: 5}
+	inbound := &model.Inbound{
+		UserId: 1, Tag: "unlisted", Enable: true, Port: 31201, Protocol: model.VLESS,
+		Settings: clientsSettings(t, []model.Client{listed}), StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	if err := db.Create(inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.clientService.SyncInbound(nil, inbound.Id, []model.Client{listed, unlisted}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.MigrateDBOn(db); err != nil {
+		t.Fatal(err)
+	}
+
+	served, err := svc.ListClientsForInbound(inbound.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clientEmailsFromClients(served); !slices.Equal(got, []string{listed.Email, unlisted.Email}) {
+		t.Fatalf("clients served after the migration = %v, want both", got)
+	}
+	// Renewals and inbound saves sync from the settings, so the entry has to be back there too.
+	stored, err := svc.GetInbound(inbound.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := svc.GetClients(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clients) != 2 || clients[1].Email != unlisted.Email || clients[1].ID != unlisted.ID || clients[1].TotalGB != unlisted.TotalGB {
+		t.Fatalf("settings list %+v, want the client restored from its record", clients)
 	}
 }
