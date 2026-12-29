@@ -1,14 +1,14 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { useTheme } from 'next-themes';
+import { useResolvedTheme } from '@/lib/use-resolved-theme';
 
 // Client-side, theme-aware Mermaid renderer. Mermaid is imported dynamically so
 // it stays out of the initial bundle and only loads on pages that use a diagram.
 export function Mermaid({ chart }: { chart: string }) {
   const rawId = useId();
   const id = `mmd-${rawId.replace(/[^a-zA-Z0-9]/g, '')}`;
-  const { resolvedTheme } = useTheme();
+  const theme = useResolvedTheme();
   const [svg, setSvg] = useState('');
   const container = useRef<HTMLDivElement>(null);
 
@@ -20,10 +20,11 @@ export function Mermaid({ chart }: { chart: string }) {
       // With `inherit` the labels came out wider than their boxes.
       const { fontFamily } = getComputedStyle(container.current ?? document.body);
       await document.fonts.ready;
+      if (!active) return;
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
-        theme: resolvedTheme === 'dark' ? 'dark' : 'default',
+        theme: theme === 'dark' ? 'dark' : 'default',
         fontFamily,
       });
       try {
@@ -36,7 +37,7 @@ export function Mermaid({ chart }: { chart: string }) {
     return () => {
       active = false;
     };
-  }, [chart, resolvedTheme, id]);
+  }, [chart, theme, id]);
 
   return (
     <div
