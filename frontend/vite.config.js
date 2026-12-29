@@ -247,7 +247,7 @@ export default defineConfig({
     // `inset-inline-end` into left or right by language, mirroring a Persian panel.
     cssTarget: ['chrome89', 'edge89', 'firefox78', 'safari15', 'ios15'],
     chunkSizeWarningLimit: 1500,
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         index: path.resolve(import.meta.dirname, 'index.html'),
         login: path.resolve(import.meta.dirname, 'login.html'),

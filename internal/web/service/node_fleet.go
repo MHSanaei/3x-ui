@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -65,8 +66,8 @@ type nodeFleetStatsRow struct {
 	NodeFleetCounts
 }
 
-func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overview bool) (NodeFleetCounts, NodeFleetCounts, error) {
-	ambiguous := ambiguousNodeGuids(nodes, selfGUID)
+func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, ambiguous map[string]struct{}, overview bool) (NodeFleetCounts, NodeFleetCounts, error) {
+	ambiguous = maps.Clone(ambiguous)
 	// Always reserve the local GUID, including when an old topology advertises a loop.
 	ambiguous[selfGUID] = struct{}{}
 	ambiguous[""] = struct{}{}
@@ -139,30 +140,24 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 	master := byHost[""]
 	online := s.onlineEmailsByGuid()
 	uniqueOnline := make(map[string]struct{})
-	process := currentXrayProcess()
-	complete := process != nil && (&InboundService{}).HasFreshXrayOnlineSample()
-	var observations map[int]xray.NodeOnlineObservation
-	if process != nil {
-		observations = process.GetNodeOnlineObservations(time.Now())
-	}
+	process := onlineState()
+	complete := (&InboundService{}).HasFreshXrayOnlineSample()
+	observations := process.GetNodeOnlineObservations(time.Now())
 	if overview {
-		if process := currentXrayProcess(); process != nil {
-			for _, email := range process.GetLocalOnlineClientsAt(time.Now().UnixMilli(), onlineGracePeriodMs) {
-				uniqueOnline[email] = struct{}{}
-			}
+		for _, email := range process.GetLocalOnlineClientsAt(time.Now().UnixMilli(), onlineGracePeriodMs) {
+			uniqueOnline[email] = struct{}{}
 		}
 	}
 	master.OnlineCount = len(uniqueOnline)
 	totalOnline := (&InboundService{}).GetNodeOnlineTotals()
 	for _, node := range nodes {
-		guid := effectiveNodeGuid(node, ambiguous)
-		stats := byHost[guid]
+		stats := byHost[node.Key]
 		node.InboundCount = stats.InboundCount
 		node.ClientCount = stats.ClientCount
 		node.ActiveCount = stats.ActiveCount
 		node.DisabledCount = stats.DisabledCount
 		node.DepletedCount = stats.DepletedCount
-		node.OnlineCount = len(online[guid])
+		node.OnlineCount = len(online[node.Key])
 		node.OnlineTotalCount = totalOnline[node.Id]
 		if node.Id > 0 {
 			observation := xray.NodeOnlineObservation{Status: "unknown"}
@@ -178,7 +173,7 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 			complete = false
 		}
 		if overview {
-			for email := range online[guid] {
+			for email := range online[node.Key] {
 				uniqueOnline[email] = struct{}{}
 			}
 		}

@@ -79,7 +79,7 @@ func runResetJobAgainstGate(t *testing.T, gate *resetGate, want int32) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		NewPeriodicTrafficResetJob("daily", time.UTC).Run()
+		runResetsAt(t, midnight(10))
 	}()
 	t.Cleanup(func() { gate.open(); <-done })
 	gate.waitAll(t, want)
@@ -104,7 +104,7 @@ func TestPeriodicResetReachesClientNodesConcurrently(t *testing.T) {
 		client := model.Client{Email: email, ID: fmt.Sprintf("00000000-0000-4000-8000-00000000000%d", i), Enable: true, TrafficReset: "daily"}
 		settings, _ := json.Marshal(map[string]any{"clients": []model.Client{client}})
 		ib := model.Inbound{
-			UserId: 1, Enable: true, Port: 47000 + i, Protocol: model.VLESS, NodeID: &nodeID,
+			UserId: 1, Enable: true, Port: 47000 + i, Protocol: model.VLESS, NodeID: &nodeID, OriginNodeGuid: "reported-by-node",
 			Tag: "reset-client-" + strconv.Itoa(i), TrafficReset: "never", Settings: string(settings),
 		}
 		if err := db.Create(&ib).Error; err != nil {
@@ -129,7 +129,7 @@ func TestPeriodicResetReachesInboundNodesConcurrently(t *testing.T) {
 	for i := range 3 {
 		nodeID := resetNode(t, gate, fmt.Sprintf("inbound-node-%d", i), "reset-inbound-"+strconv.Itoa(i))
 		ib := model.Inbound{
-			UserId: 1, Enable: true, Port: 47100 + i, Protocol: model.VLESS, NodeID: &nodeID,
+			UserId: 1, Enable: true, Port: 47100 + i, Protocol: model.VLESS, NodeID: &nodeID, OriginNodeGuid: "reported",
 			Tag: "reset-inbound-" + strconv.Itoa(i), TrafficReset: "daily", Settings: `{"clients":[]}`,
 		}
 		if err := database.GetDB().Create(&ib).Error; err != nil {

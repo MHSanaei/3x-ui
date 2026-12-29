@@ -838,7 +838,7 @@ func TestAddInboundClientAuthoritativeSlowPathResolution(t *testing.T) {
 		localIb := mkInbound(t, 53632, model.VLESS, `{"clients":[]}`)
 		remoteWG := &model.Inbound{
 			UserId: 1, Tag: fmt.Sprintf("node-%d-wg-53633", node.Id), Enable: true,
-			Port: 53633, Protocol: model.WireGuard, NodeID: &node.Id,
+			Port: 53633, Protocol: model.WireGuard, NodeID: &node.Id, OriginNodeGuid: "reported",
 			Settings: `{"clients":[]}`, StreamSettings: `{}`, Sniffing: `{}`,
 		}
 		if err := database.GetDB().Create(remoteWG).Error; err != nil {

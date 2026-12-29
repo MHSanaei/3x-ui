@@ -318,7 +318,7 @@ func runSerializedTxAdmitted(ctx context.Context, detachOnAdmit bool, fn func(tx
 		})
 		if err == nil {
 			// Still on the writer, so no node merge runs between the commit and the lift.
-			withdrawClientTombstones(state.createdClientEmails...)
+			withdrawClientTombstones(state.takenClientEmails...)
 			applySerializedTxSettingsCacheOps(db, state.settingsCacheOps)
 			if afterCommit != nil {
 				afterCommit()
@@ -330,8 +330,8 @@ func runSerializedTxAdmitted(ctx context.Context, detachOnAdmit bool, fn func(tx
 
 // serializedTx carries what may only take effect once its transaction commits.
 type serializedTx struct {
-	createdClientEmails []string
-	settingsCacheOps    map[int]*fastSettingsIndex
+	takenClientEmails []string
+	settingsCacheOps  map[int]*fastSettingsIndex
 }
 
 func (s *serializedTx) stageSettingsCache(inboundId int, idx *fastSettingsIndex) {

@@ -110,6 +110,6 @@ html[data-theme='ultra-dark'] .panel-log {
   height: 100vh;
 }
 
-.logmodal-mobile .ant-modal-body {
-  padding: 12px;
+.logmodal-mobile {
+  --dialog-gap: 0px;
 }

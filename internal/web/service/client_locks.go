@@ -297,15 +297,11 @@ func withdrawClientTombstones(emails ...string) {
 	}
 }
 
-// liftTombstonesOnCommit withdraws the delete tombstones of clients a serialized
-// tx re-created once it commits; a rolled-back create leaves them standing.
-func liftTombstonesOnCommit(tx *gorm.DB, created []*model.ClientRecord) {
-	state := serializedTxOf(tx)
-	if state == nil {
-		return
-	}
-	for _, rec := range created {
-		state.createdClientEmails = append(state.createdClientEmails, rec.Email)
+// liftTombstonesOnCommit withdraws the delete tombstones of emails that a serialized tx gave to a new
+// or a renamed client once it commits; a rolled-back one leaves them standing.
+func liftTombstonesOnCommit(tx *gorm.DB, emails ...string) {
+	if state := serializedTxOf(tx); state != nil {
+		state.takenClientEmails = append(state.takenClientEmails, emails...)
 	}
 }
 

@@ -70,7 +70,6 @@ func (r *recordingBatchRuntime) ResetClientTraffic(context.Context, *model.Inbou
 func (r *recordingBatchRuntime) ResetInboundTraffic(context.Context, *model.Inbound) error {
 	return nil
 }
-func (r *recordingBatchRuntime) ResetAllTraffics(context.Context) error { return nil }
 
 func (r *recordingBatchRuntime) AddUser(_ context.Context, _ *model.Inbound, user map[string]any) error {
 	r.mu.Lock()
@@ -283,7 +282,7 @@ func TestLocalBulkEnableRechecksFrozenClientIdentity(t *testing.T) {
 	var result BulkSetEnableResult
 	var enableErr error
 	operation.Go(func() {
-		result, _, enableErr = svc.bulkSetEnable(inboundSvc, []string{email}, scope, true)
+		result, _, enableErr = svc.bulkSetEnable(inboundSvc, []string{email}, scope, true, noteClientSwitch)
 	})
 	select {
 	case <-planned:

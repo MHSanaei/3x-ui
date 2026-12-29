@@ -48,10 +48,7 @@ func (s *DiscordService) BuildReport(ctx context.Context, server ServerProvider,
 		status.Xray.Version = "unknown"
 	}
 
-	var onlines []string
-	if process := service.XrayProcess(); process != nil && process.IsRunning() {
-		onlines = process.GetOnlineClients()
-	}
+	onlines := (&service.InboundService{}).GetOnlineClients()
 
 	trDiff := int64(0)
 	exDiff := int64(0)

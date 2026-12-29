@@ -793,3 +793,55 @@ func TestNodeProtobufMovePeerRoundTrip(t *testing.T) {
 		t.Fatalf("unknown field in move peer Protobuf body returned HTTP %d, want 400", badResp.StatusCode)
 	}
 }
+
+// SQLite keeps text that is not valid UTF-8, as an older build left it when it cut a remark to length.
+// JSON carries it with a replacement sign for each bad byte, and Protobuf must not refuse it for good.
+func TestBrokenTextDoesNotStopTheSync(t *testing.T) {
+	ctx := t.Context()
+	node, token := startWireObservingNode(t)
+	master := runtime.NewRemote(node.nodeRecord(t, 1, token), nil)
+	if _, err := master.ListInboundOptions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	node.takeObs()
+
+	const broken, clean = "caf\xc3 \xff\xfe", "caf\ufffd \ufffd\ufffd"
+	pushed := &model.Inbound{
+		Tag: "in-broken", Remark: broken, Enable: true, Port: 24777, Protocol: model.VLESS,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	if err := master.AddInbound(ctx, pushed); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	row, ok := nodeRow(t, "in-broken")
+	if !ok || row.Remark != clean {
+		t.Fatalf("the node took %q, want %q", row.Remark, clean)
+	}
+
+	db := database.GetDB()
+	if err := db.Model(row).Update("remark", broken).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Host{GroupId: "g", InboundId: row.Id, Address: "a.example.com", Remark: broken}).Error; err != nil {
+		t.Fatal(err)
+	}
+	snap, err := master.FetchTrafficSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if got := snap.Inbounds[0].Remark; got != clean {
+		t.Fatalf("snapshot remark = %q, want %q", got, clean)
+	}
+	groups, err := master.FetchHostGroups(ctx)
+	if err != nil {
+		t.Fatalf("host groups: %v", err)
+	}
+	if len(groups) != 1 || groups[0].Remark != clean {
+		t.Fatalf("host groups = %+v, want one called %q", groups, clean)
+	}
+	for _, o := range node.takeObs() {
+		if !wirecodec.IsProtobufMediaType(o.reqAccept) {
+			t.Fatalf("%s did not go over Protobuf", o.path)
+		}
+	}
+}

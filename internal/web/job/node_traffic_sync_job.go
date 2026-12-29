@@ -54,6 +54,7 @@ type nodePollState struct {
 	lastAccounting              time.Time
 	snapshotSampling            snapshotdiag.Sampling
 	adoptionProbeFailures       uint64
+	hostGroupFailures           uint64
 }
 
 type nodeClientSample struct {
@@ -318,12 +319,12 @@ func (j *NodeTrafficSyncJob) maintainTraffic(nodes []*model.Node) {
 	if len(nodes) == 0 {
 		return
 	}
-	_, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
+	needRestart, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
 	if err != nil {
 		logger.Warning("node traffic sync: depletion check failed:", err)
 	}
+	j.xrayService.ApplyTrafficMaintenance(needRestart, clientsDisabled)
 	if clientsDisabled {
-		j.xrayService.ApplyPendingDepletionRestart()
 		j.structural.set()
 	}
 }
@@ -721,6 +722,12 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	prepareStarted = fetchedAt
 	diagnostic.Stage = "prepare_scope"
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
+	// Before the merge: a restored node costs this sample its authority over the panel's config.
+	if err := j.nodeService.NoteConfigMark(pollCtx, n, snap.ConfigMark); err != nil {
+		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
+		fail("merge")
+		return
+	}
 	// A narrower scope would read a renamed inbound as deleted, so the poll stops here instead.
 	if err := service.ScopeNodeSnapshot(pollCtx, n, snap); err != nil {
 		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
@@ -735,6 +742,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	}
 	syncCanAdopt := syncCanAdoptInbounds(n, snap.ManagedAliases)
 	if authority.MayAdopt() {
+		snap.HostGroupsUnknown = true
 		pending, checkErr := j.inboundService.SnapshotHasUnadoptedInbounds(n.Id, snap)
 		if checkErr != nil {
 			probeOutcome, probeSQL := snapshotDatabaseOutcome(pollCtx, checkErr)
@@ -750,10 +758,11 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 				hostCtx, hostCancel := context.WithTimeout(pollCtx, nodeTrafficSyncRequestTimeout)
 				groups, hgErr := rt.FetchHostGroups(hostCtx)
 				hostCancel()
-				if hgErr != nil {
-					logger.Debugf("node snapshot preparation: node_id=%d trace=%s phase=host_groups result=%s", n.Id, diagnostic.ID, runtime.SnapshotFetchFailure(hgErr))
-				} else {
-					snap.HostGroups = groups
+				if hgErr == nil || runtime.NodeEndpointUnsupported(hgErr) {
+					snap.HostGroups, snap.HostGroupsUnknown = groups, false
+					state.hostGroupFailures = 0
+				} else if state.hostGroupFailures++; snapshotdiag.Milestone(state.hostGroupFailures) {
+					logger.Warningf("node %s: its new inbounds are not taken over yet, as their host settings cannot be read (%d times): %v", n.Name, state.hostGroupFailures, hgErr)
 				}
 			}
 		}

@@ -143,7 +143,9 @@ func BenchmarkSlimInboundListProduction(b *testing.B) {
 			return nil, err
 		}
 		svc.annotateFallbackParents(db, rows)
-		svc.annotateLocalOriginGuid(rows)
+		if err := nameInboundServers(db, svc.panelGuid(), rows...); err != nil {
+			return nil, err
+		}
 		svc.backfillClientStats(db, rows)
 		svc.overlayInboundsClientStats(db, rows)
 		for _, row := range rows {

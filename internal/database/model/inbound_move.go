@@ -21,8 +21,11 @@ type InboundMoveJob struct {
 	PostRestartState       string                 `gorm:"size:24;not null;default:''"`
 	SourceBinding          InboundMoveHostBinding `gorm:"embedded;embeddedPrefix:source_binding_"`
 	DestinationBinding     InboundMoveHostBinding `gorm:"embedded;embeddedPrefix:destination_binding_"`
-	CreatedAt              int64                  `gorm:"autoCreateTime:milli"`
-	UpdatedAt              int64                  `gorm:"autoUpdateTime:milli"`
+	// Set when the move was given up while the node could still hold its reservation.
+	SourceReleaseOwed      bool  `gorm:"not null;default:false"`
+	DestinationReleaseOwed bool  `gorm:"not null;default:false"`
+	CreatedAt              int64 `gorm:"autoCreateTime:milli"`
+	UpdatedAt              int64 `gorm:"autoUpdateTime:milli"`
 }
 
 type InboundMoveHostBinding struct {

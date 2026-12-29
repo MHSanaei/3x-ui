@@ -3,11 +3,18 @@ import { useEffect, useRef, useState } from 'react';
 import { HttpUtil } from '@/utils';
 import type { FallbackRow } from '@/schemas/forms/inbound-form';
 import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
+import { inboundServer } from '@/lib/inbounds/server';
+import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 // Fallback rows for VLESS/Trojan TLS inbounds: state + the load/save/derive
 // and add/update/remove/move handlers, plus the eligible-child option list.
 // Lifted out of InboundFormModal so the modal body stays focused on layout.
-export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBInbound[]) {
+export function useInboundFallbacks(
+  dbInbound: DBInbound | null,
+  dbInbounds: DBInbound[],
+  nodes: NodeRecord[] = [],
+  deployTo: number | null = null,
+) {
   const fallbackKeyRef = useRef(0);
   const loadSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -23,12 +30,19 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
     };
   }, []);
 
-  const fallbackChildOptions = (dbInbounds || [])
+  const server = inboundServer(dbInbound ?? { nodeId: deployTo }, nodes);
+  const others = (dbInbounds || [])
     .filter((ib) => ib.id !== dbInbound?.id)
     .map((ib) => ({
       label: `${ib.remark || `#${ib.id}`} · ${ib.protocol}:${ib.port}`,
       value: ib.id,
+      near: inboundServer(ib, nodes) === server,
     }));
+  const asOptions = (list: typeof others) => list.map(({ label, value }) => ({ label, value }));
+  const fallbackChildOptions = asOptions(others.filter((ib) => ib.near));
+  // Without a destination of its own a rule leads to a port on this inbound's server.
+  const fallbackOptionsFor = (row: FallbackRow) =>
+    asOptions(others.filter((ib) => ib.near || !!row.dest?.trim() || ib.value === row.childId));
 
   const loadFallbacks = async (masterId: number | null) => {
     const seq = ++loadSeqRef.current;
@@ -201,6 +215,7 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
     hasStoredFallbacks,
     fallbacksLoaded,
     fallbackChildOptions,
+    fallbackOptionsFor,
     loadFallbacks,
     saveFallbacks,
     addFallback,

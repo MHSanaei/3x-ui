@@ -227,41 +227,31 @@ func TestRepairClientActivationExpiriesReadsSettingsOffTheWriter(t *testing.T) {
 	f.assertDeadline(t, deadline)
 }
 
-// A disabled-inbound move digests the settings it reserved, so they may not change under it.
-func TestFirstUseLiftWaitsForInboundMove(t *testing.T) {
-	for name, trigger := range map[string]func(firstUseFixture, *testing.T) int64{
-		"node activation": firstUseFixture.activateOnNode,
-		"repair job": func(f firstUseFixture, t *testing.T) int64 {
-			deadline := f.driftAfterActivation(t)
-			f.repair(t)
-			return deadline
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFirstUseFixture(t, initTrafficTestDB(t))
-			destination := model.Node{Name: "destination", Address: "127.0.0.1", Port: 2097, Enable: true}
-			if err := f.db.Create(&destination).Error; err != nil {
-				t.Fatal(err)
-			}
-			job, err := f.svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
-				OperationID: uuid.NewString(), InboundID: f.local, DestinationNodeID: destination.Id,
-				SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			deadline := trigger(f, t)
-			if got := f.settingsExpiry(t, f.local, f.activated); got != firstUseDuration {
-				t.Errorf("reserved inbound expiry = %d, want it untouched at %d", got, firstUseDuration)
-			}
-			if got := f.settingsExpiry(t, f.sibling, f.activated); got != deadline {
-				t.Errorf("unreserved inbound expiry = %d, want %d", got, deadline)
-			}
-			if err := inboundmove.CancelBeforeExecution(t.Context(), f.db, job.OperationID, job.Epoch); err != nil {
-				t.Fatal(err)
-			}
-			f.repair(t)
-			f.assertDeadline(t, deadline)
-		})
+// A move digests the settings it reserved, so they may not change under it.
+func TestFirstUseRepairWaitsForInboundMove(t *testing.T) {
+	f := newFirstUseFixture(t, initTrafficTestDB(t))
+	destination := model.Node{Name: "destination", Address: "127.0.0.1", Port: 2097, Enable: true}
+	if err := f.db.Create(&destination).Error; err != nil {
+		t.Fatal(err)
 	}
+	job, err := f.svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: f.local, DestinationNodeID: destination.Id,
+		SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := f.driftAfterActivation(t)
+	f.repair(t)
+	if got := f.settingsExpiry(t, f.local, f.activated); got != firstUseDuration {
+		t.Errorf("reserved inbound expiry = %d, want it untouched at %d", got, firstUseDuration)
+	}
+	if got := f.settingsExpiry(t, f.sibling, f.activated); got != deadline {
+		t.Errorf("unreserved inbound expiry = %d, want %d", got, deadline)
+	}
+	if err := inboundmove.CancelBeforeExecution(t.Context(), f.db, job.OperationID, job.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	f.repair(t)
+	f.assertDeadline(t, deadline)
 }

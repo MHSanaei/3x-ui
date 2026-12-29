@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -110,7 +111,7 @@ func readNodeMoveFences(db *gorm.DB, nodeID int) (nodeMoveFences, error) {
 		tags:      make(map[string]struct{}, len(rows)*2),
 		listeners: make(map[nodeMoveListener]struct{}, len(rows)),
 	}
-	prefix := nodeTagPrefix(&nodeID)
+	prefix := model.NodeTagPrefix(nodeID)
 	for _, row := range rows {
 		if row.JobTag == "" && row.CurrentTag == "" {
 			return nodeMoveFences{}, inboundmove.ErrIdentityMismatch
@@ -131,6 +132,17 @@ func readNodeMoveFences(db *gorm.DB, nodeID int) (nodeMoveFences, error) {
 		}
 	}
 	return fences, nil
+}
+
+// withHeld protects inbounds the node has not taken the same way as moving ones.
+func (f nodeMoveFences) withHeld(held map[int]struct{}) nodeMoveFences {
+	if len(held) == 0 {
+		return f
+	}
+	protected := maps.Clone(held)
+	maps.Copy(protected, f.inbounds)
+	f.inbounds = protected
+	return f
 }
 
 func (f nodeMoveFences) protectsRemote(ib runtime.RemoteInboundOption) bool {
@@ -161,6 +173,41 @@ func (f nodeMoveFences) clientEmails(db *gorm.DB) (map[string]struct{}, error) {
 		result[strings.ToLower(email)] = struct{}{}
 	}
 	return result, nil
+}
+
+// reservedByMoves lists the inbounds that are being moved. A move compares what it reserved at each step, so what
+// the panel changes there on its own waits for it, though not for one that is stuck.
+func reservedByMoves(db *gorm.DB) (map[int]struct{}, error) {
+	ids, err := inboundmove.ReservedSince(db, time.Now().Add(-heldInboundIsStuckAfter).UnixMilli())
+	moving := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		moving[id] = struct{}{}
+	}
+	return moving, err
+}
+
+// clientsOfMoves lists the clients of those inbounds in lower case.
+func clientsOfMoves(db *gorm.DB) (map[string]struct{}, error) {
+	moving, err := reservedByMoves(db)
+	if err != nil {
+		return nil, err
+	}
+	return nodeMoveFences{inbounds: moving}.clientEmails(db)
+}
+
+// withoutClientsOfMoves leaves out the rows whose lifecycle has to wait for a move.
+func withoutClientsOfMoves[T any](db *gorm.DB, rows []T, email func(T) string) ([]T, error) {
+	if len(rows) == 0 {
+		return rows, nil
+	}
+	moving, err := clientsOfMoves(db)
+	if err != nil || len(moving) == 0 {
+		return rows, err
+	}
+	return slices.DeleteFunc(rows, func(row T) bool {
+		_, waits := moving[strings.ToLower(email(row))]
+		return waits
+	}), nil
 }
 
 func (f nodeMoveFences) clientMemberships(db *gorm.DB) *gorm.DB {

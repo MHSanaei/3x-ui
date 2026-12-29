@@ -94,7 +94,7 @@ func TestNodeAccountingHeartbeatConflictPostgres(t *testing.T) {
 
 			if err := db.Model(node).Updates(map[string]any{
 				"uptime_secs":    uint64(100),
-				"last_heartbeat": time.Now().Unix() - 5,
+				"last_heartbeat": time.Now().Unix() - 5, "last_probe_at": time.Now().Unix() - 5,
 			}).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -260,15 +260,15 @@ func TestNodeAccountingHeartbeatConflictPostgres(t *testing.T) {
 					hbWorkers.Add(1)
 					go func(step uint64, up uint64) {
 						defer hbWorkers.Done()
-						err := (&NodeService{}).UpdateHeartbeat(sampled.Id, HeartbeatPatch{
-							Status:        "online",
-							Guid:          sampled.Guid,
-							LastHeartbeat: time.Now().Unix() + int64(step),
-							LatencyMs:     12 + int(step),
-							CpuPct:        25.5 + float64(step),
-							MemPct:        40.0 + float64(step),
-							UptimeSecs:    up,
-							Telemetry:     &model.NodeTelemetry{},
+						err := beat(sampled.Id, HeartbeatPatch{
+							Status:     "online",
+							Guid:       sampled.Guid,
+							ProbedAt:   time.Now().Unix() + int64(step),
+							LatencyMs:  12 + int(step),
+							CpuPct:     25.5 + float64(step),
+							MemPct:     40.0 + float64(step),
+							UptimeSecs: up,
+							Telemetry:  &model.NodeTelemetry{},
 						})
 						hbDone <- err
 					}(hbStep, uptime)
@@ -295,11 +295,11 @@ func TestNodeAccountingHeartbeatConflictPostgres(t *testing.T) {
 					// An independent peer's heartbeat must commit immediately while peer 1 holds its lock.
 					indCtx, cancelInd := context.WithTimeout(ctx, 2*time.Second)
 					updated, indErr := (&NodeService{}).UpdateHeartbeatForEnrollment(indCtx, healthySampled, HeartbeatPatch{
-						Status:        "online",
-						Guid:          healthySampled.Guid,
-						LastHeartbeat: time.Now().Unix() + int64(hbStep),
-						LatencyMs:     7,
-						UptimeSecs:    healthySampled.UptimeSecs + hbStep*5,
+						Status:     "online",
+						Guid:       healthySampled.Guid,
+						ProbedAt:   time.Now().Unix() + int64(hbStep),
+						LatencyMs:  7,
+						UptimeSecs: healthySampled.UptimeSecs + hbStep*5,
 					})
 					cancelInd()
 					if indErr != nil || !updated {
@@ -447,8 +447,8 @@ func TestNodeAccountingEarlyWindowConflictAndAuthorityPostgres(t *testing.T) {
 					}
 					_, locking := tx.Statement.Clauses["FOR"]
 					if tx.Statement.Table == "nodes" && locking && injected.CompareAndSwap(false, true) {
-						if hbErr := (&NodeService{}).UpdateHeartbeat(sampled.Id, HeartbeatPatch{
-							Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(),
+						if hbErr := beat(sampled.Id, HeartbeatPatch{
+							Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(),
 							LatencyMs: 9, UptimeSecs: sampled.UptimeSecs + 5,
 						}); hbErr != nil {
 							tx.AddError(hbErr)
@@ -1159,7 +1159,7 @@ func TestNodeAccountingLockOrderAndMaintenancePostgres(t *testing.T) {
 				wg.Go(func() {
 					edited := *sampled
 					edited.Remark = "edited-during-merge"
-					editErrCh <- (&NodeService{}).Update(sampled.Id, &edited)
+					editErrCh <- saveNode(sampled.Id, &edited)
 				})
 				wg.Go(func() {
 					attrErrCh <- svc.MergePolledClientIpsByGuid(ctx, sampled, map[string]map[string][]model.ClientIpEntry{
@@ -1379,7 +1379,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 		hbDone := make(chan error, 1)
 		go func() {
 			_, err := (&NodeService{}).UpdateHeartbeatForEnrollment(hbCtx, sampled, HeartbeatPatch{
-				Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(), LatencyMs: 42, UptimeSecs: 999,
+				Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(), LatencyMs: 42, UptimeSecs: 999,
 			})
 			hbDone <- err
 		}()
@@ -1422,7 +1422,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "offline", LastError: "stale-peer-error", LastHeartbeat: time.Now().Unix(),
+			Status: "offline", LastError: "stale-peer-error", ProbedAt: time.Now().Unix(),
 		})
 		if err != nil || updated {
 			t.Fatalf("stale heartbeat overwrote changed enrollment: updated=%t err=%v", updated, err)
@@ -1452,7 +1452,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 			t.Fatal("failed to seed online observation")
 		}
 		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(), UptimeSecs: 10,
+			Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(), UptimeSecs: 10,
 		})
 		if err != nil || !updated {
 			t.Fatalf("restart heartbeat failed: updated=%t err=%v", updated, err)
@@ -1529,7 +1529,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 		hbCtx, cancelHB := context.WithTimeout(ctx, 2*time.Second)
 		defer cancelHB()
 		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(hbCtx, sampledB, HeartbeatPatch{
-			Status: "online", Guid: sampledB.Guid, LastHeartbeat: time.Now().Unix(), LatencyMs: 11, UptimeSecs: 777,
+			Status: "online", Guid: sampledB.Guid, ProbedAt: time.Now().Unix(), LatencyMs: 11, UptimeSecs: 777,
 		})
 		if err != nil || !updated {
 			t.Fatalf("independent peer heartbeat blocked or failed: updated=%t err=%v", updated, err)
@@ -1553,7 +1553,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 		process := useOnlineTestProcess(t)
 		baseTS := time.Now().Unix()
 		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
-			"last_heartbeat": baseTS + 10, "uptime_secs": uint64(500), "latency_ms": 15,
+			"last_heartbeat": baseTS + 10, "last_probe_at": baseTS + 10, "uptime_secs": uint64(500), "latency_ms": 15,
 			"scheme": "http", "address": "127.0.0.1", "port": 2053, "base_path": "/",
 			"api_token": "token", "allow_private_address": true,
 		}).Error; err != nil {
@@ -1569,7 +1569,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 		// Delayed older scheduled and manual probes must be rejected atomically without side effects.
 		for _, manual := range []bool{false, true} {
 			patch := HeartbeatPatch{
-				Status: "offline", Guid: "stale-guid", LastHeartbeat: baseTS + 5, UptimeSecs: 10, LastError: "delayed",
+				Status: "offline", Guid: "stale-guid", ProbedAt: baseTS + 5, UptimeSecs: 10, LastError: "delayed",
 			}
 			var updated bool
 			if manual {
@@ -1594,7 +1594,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 
 		// Newer observation with lower uptime is an actual reboot and must persist and invalidate.
 		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 15, UptimeSecs: 8, LatencyMs: 12,
+			Status: "online", Guid: sampled.Guid, ProbedAt: baseTS + 15, UptimeSecs: 8, LatencyMs: 12,
 		})
 		if err != nil || !updated {
 			t.Fatalf("actual reboot heartbeat rejected: updated=%t err=%v", updated, err)
@@ -1612,7 +1612,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), disabledSample, HeartbeatPatch{
-			Status: "online", Guid: disabledSample.Guid, LastHeartbeat: baseTS + 20, LatencyMs: 9, UptimeSecs: 13,
+			Status: "online", Guid: disabledSample.Guid, ProbedAt: baseTS + 20, LatencyMs: 9, UptimeSecs: 13,
 		})
 		if err != nil || !updated {
 			t.Fatalf("disabled node manual probe failed: updated=%t err=%v", updated, err)
@@ -1621,7 +1621,7 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), disabledSample, HeartbeatPatch{
-			Status: "offline", LastHeartbeat: baseTS + 25, LastError: "old-endpoint",
+			Status: "offline", ProbedAt: baseTS + 25, LastError: "old-endpoint",
 		})
 		if err != nil || updated {
 			t.Fatalf("stale manual probe overwrote edited disabled node: updated=%t err=%v", updated, err)

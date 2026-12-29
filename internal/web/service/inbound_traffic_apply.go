@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -144,20 +145,28 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 			}
 			rt, push, _, err := s.nodePushPlan(&plan.newInbound)
 			if err == nil && push {
+				var sent *model.Inbound
 				err = checkNodeDeliveryPeer(ctx, database.GetDB(), rt, turn.nodeID, dbGen)
 				if err == nil {
-					err = rt.UpdateInbound(ctx, &plan.oldInbound, &plan.newInbound)
+					sent, err = s.buildInboundForNodePush(database.GetDB().WithContext(ctx), &plan.newInbound)
+				}
+				if err == nil {
+					err = joinsOfNode(database.GetDB().WithContext(ctx), turn.nodeID).name(sent, false)
+				}
+				if err == nil {
+					if err = rt.UpdateInbound(ctx, &plan.oldInbound, sent); err != nil {
+						err = errors.Join(err, loosenInboundBase(ctx, sent, turn.nodeID))
+					}
 				}
 				if err == nil && plan.newInbound.NodeID != nil {
 					if rem, ok := rt.(*runtime.Remote); ok {
-						fp := runtime.InboundWireFingerprint(&plan.newInbound, *plan.newInbound.NodeID)
 						if pErr := persistInboundDeliveredFingerprint(ctx, deliveredFingerprintGuard{
 							inboundID:  plan.newInbound.Id,
 							nodeID:     *plan.newInbound.NodeID,
 							generation: dbGen,
 							remote:     rem,
 							rosterMark: plan.newInbound.RosterRemovalMark,
-						}, fp); pErr != nil {
+						}, sent); pErr != nil {
 							rem.ForgetPushedInbound(plan.newInbound.Tag)
 							err = pErr
 						}

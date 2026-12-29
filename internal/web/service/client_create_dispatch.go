@@ -19,7 +19,7 @@ type queuedClientCreate struct {
 	remote    *runtime.Remote
 	inboundID int
 	nodeID    int
-	tag       string
+	inbound   *model.Inbound
 	client    string
 	prevFP    string
 	nextFP    string
@@ -28,7 +28,7 @@ type queuedClientCreate struct {
 }
 
 func (q *queuedClientCreate) prepare(turn *nodeConfigTurn, remote *runtime.Remote, previous, inbound *model.Inbound, client string, prunedOrphans bool) {
-	q.turn, q.remote, q.inboundID, q.nodeID, q.tag, q.client = turn, remote, inbound.Id, turn.nodeID, inbound.Tag, client
+	q.turn, q.remote, q.inboundID, q.nodeID, q.inbound, q.client = turn, remote, inbound.Id, turn.nodeID, &model.Inbound{Id: inbound.Id, Tag: inbound.Tag, OriginNodeGuid: inbound.OriginNodeGuid}, client
 	q.queuedAt = time.Now()
 	if !prunedOrphans {
 		q.prevFP = runtime.InboundWireFingerprint(previous, turn.nodeID)
@@ -169,35 +169,35 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 	defer func() {
 		if panicValue := recover(); panicValue != nil {
 			for _, push := range batch {
-				push.remote.ForgetPushedInbound(push.tag)
+				push.remote.ForgetPushedInbound(push.inbound.Tag)
 			}
 			err := fmt.Errorf("panic applying grouped client create: %v", panicValue)
 			s.recordClientNodePush(nodeID, true, runtime.ClientApplyResult{}, err)
 			logger.Errorf("%v for node %d\n%s", err, nodeID, debug.Stack())
 		}
 	}()
-	tags := make([]string, len(batch))
+	inbounds := make([]*model.Inbound, len(batch))
 	for i, push := range batch {
-		tags[i] = push.tag
+		inbounds[i] = push.inbound
 	}
 	remote := batch[0].remote
 	generation := batch[0].turn.generation
 	if err := checkNodeDeliveryPeer(ctx, database.GetDB(), remote, nodeID, generation); err != nil {
 		for _, push := range batch {
-			remote.ForgetPushedInbound(push.tag)
+			remote.ForgetPushedInbound(push.inbound.Tag)
 		}
 		s.recordClientNodePush(nodeID, false, runtime.ClientApplyResult{}, err)
 		return
 	}
 	started := time.Now()
-	result, acknowledged, err := remote.AddClientGroup(ctx, tags, json.RawMessage(batch[0].client))
+	result, acknowledged, err := remote.AddClientGroup(ctx, inbounds, json.RawMessage(batch[0].client))
 	if err != nil {
 		s.recordClientNodePush(nodeID, true, runtime.ClientApplyResult{}, err)
 		logger.Warning("Error applying clients on", remote.Name(), ":", err)
 	}
 	for i, push := range batch {
 		if i >= len(acknowledged) || !acknowledged[i] || push.advance == nil {
-			remote.ForgetPushedInbound(push.tag)
+			remote.ForgetPushedInbound(push.inbound.Tag)
 			s.recordClientNodePush(nodeID, i < len(acknowledged) && acknowledged[i] && result.DownstreamPending, result, nil)
 			continue
 		}
@@ -208,7 +208,7 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 				generation: generation,
 				remote:     remote,
 			}, push.prevFP, push.nextFP); pErr != nil {
-				remote.ForgetPushedInbound(push.tag)
+				remote.ForgetPushedInbound(push.inbound.Tag)
 				logger.Warningf("client create baseline advance failed for node %d inbound %d: %v", nodeID, push.inboundID, pErr)
 				s.recordClientNodePush(nodeID, true, result, pErr)
 				continue
@@ -217,5 +217,5 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 		s.recordClientNodePush(nodeID, true, result, nil)
 	}
 	logger.Debugf("client create node apply: node_id=%d inbounds=%d queue_wait_ms=%d rpc_ms=%d",
-		nodeID, len(tags), started.Sub(batch[0].queuedAt).Milliseconds(), time.Since(started).Milliseconds())
+		nodeID, len(inbounds), started.Sub(batch[0].queuedAt).Milliseconds(), time.Since(started).Milliseconds())
 }

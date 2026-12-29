@@ -26,6 +26,16 @@ inbounds** at once, with per-client traffic accounting.
 | **Group**      | all                   | Optional client group for organization and bulk filtering.        |
 | **Comment**    | all                   | Free-text note.                                                   |
 
+A client on several inbounds can have a different password on each of them: a
+Shadowsocks-2022 key fits one cipher only, so such an inbound gets a key of its
+own. The form shows the password new inbounds start with. Changing it there
+changes it on every inbound, with a fresh key where it is not a valid one. The
+client's links and subscription always carry the password of each inbound.
+
+A node on v3.13.0 or older holds one password per client. There, all inbounds of
+a client get the same one, a Shadowsocks-2022 key if one of them needs it, and a
+second cipher with another key length is refused until the node is updated.
+
 <Callout type="info">
   Reaching the **traffic** or **expiry** limit disables the client.
   `restartXrayOnClientDepleted` controls whether Xray restarts to close the

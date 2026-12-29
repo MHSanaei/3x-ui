@@ -30,11 +30,6 @@ func TestRemoteUpdatePanelWithChannelWireContracts(t *testing.T) {
 				wantDev: nil,
 			},
 			{
-				name:    "legacy_UpdatePanel_false",
-				call:    func(r *Remote) error { return r.UpdatePanel(t.Context(), false) },
-				wantDev: nil,
-			},
-			{
 				name:    "explicit_false",
 				call:    func(r *Remote) error { return r.UpdatePanelWithChannel(t.Context(), ptrBool(false)) },
 				wantDev: ptrBool(false),
@@ -42,11 +37,6 @@ func TestRemoteUpdatePanelWithChannelWireContracts(t *testing.T) {
 			{
 				name:    "explicit_true",
 				call:    func(r *Remote) error { return r.UpdatePanelWithChannel(t.Context(), ptrBool(true)) },
-				wantDev: ptrBool(true),
-			},
-			{
-				name:    "legacy_UpdatePanel_true",
-				call:    func(r *Remote) error { return r.UpdatePanel(t.Context(), true) },
 				wantDev: ptrBool(true),
 			},
 		} {
