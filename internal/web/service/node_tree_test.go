@@ -1,7 +1,12 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -10,6 +15,8 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
@@ -288,5 +295,87 @@ func TestLocalDescendantsNameTheServersFurtherDown(t *testing.T) {
 	}
 	if got[0].Instance != "node-1" || got[1].Instance != "" {
 		t.Fatalf("processes of the nodes %q and %q, want node-1 and none", got[0].Instance, got[1].Instance)
+	}
+}
+
+// Protobuf carries readings that JSON or the page cannot take, and one of them in a node of a node emptied the
+// whole Nodes page.
+func TestBrokenReadingOfANodeOfANodeIsLeftOut(t *testing.T) {
+	setupConflictDB(t)
+	useEgressManager(t)
+	sound := func() *model.NodeTelemetry {
+		return &model.NodeTelemetry{
+			SampledAt: 5, SampleAgeMillis: new(int64(0)), CpuPct: new(12.5), PhysicalCores: new(2), LogicalCores: new(4),
+			MemUsedBytes: new(uint64(1)), MemTotalBytes: new(uint64(4)), MemAvailableBytes: new(uint64(3)), TCPCount: new(7), UDPCount: new(8),
+			Load1: new(0.5), Load5: new(0.25), Load15: new(0.0), UptimeSecs: new(uint64(9)), NetUp: new(uint64(10)), NetDown: new(uint64(11)),
+		}
+	}
+	var sample *model.NodeTelemetry
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		body, err := wirecodec.MarshalProtobuf(&nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_Descendants{
+			Descendants: runtime.NodeSummaryListToProto([]model.NodeSummary{{Guid: "below", Name: "below", Status: "online", Telemetry: sample}}),
+		}})
+		if err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	id := egressNode(t, server.URL, "").Id
+	if err := database.GetDB().Model(&model.Node{Id: id}).Update("status", "online").Error; err != nil {
+		t.Fatal(err)
+	}
+	node := reloadNode(t, id)
+	t.Cleanup(func() { (&NodeService{}).PruneNodeDescendants(nil) })
+	shown := func(t *testing.T) map[string]any {
+		t.Helper()
+		(&NodeService{}).RefreshDescendants(t.Context(), node)
+		tree, err := (&NodeService{}).GetNodeTreeView()
+		if err != nil || len(tree) != 2 {
+			t.Fatalf("%d nodes: %v", len(tree), err)
+		}
+		raw, err := json.Marshal(tree[1].Telemetry)
+		if err != nil {
+			t.Fatalf("the page gets nothing: %v", err)
+		}
+		var readings map[string]any
+		if err := json.Unmarshal(raw, &readings); err != nil {
+			t.Fatal(err)
+		}
+		delete(readings, "sampledAt")
+		delete(readings, "sampleAgeMillis")
+		return readings
+	}
+
+	sample = sound()
+	whole := shown(t)
+	if len(whole) != 14 {
+		t.Fatalf("sound readings became %v", whole)
+	}
+	for _, tc := range []struct {
+		dropped string
+		spoil   func(*model.NodeTelemetry)
+	}{
+		{"cpuPct", func(n *model.NodeTelemetry) { *n.CpuPct = math.NaN() }},
+		{"cpuPct", func(n *model.NodeTelemetry) { *n.CpuPct = math.Inf(-1) }},
+		{"load1", func(n *model.NodeTelemetry) { *n.Load1 = math.Inf(1) }},
+		{"load5", func(n *model.NodeTelemetry) { *n.Load5 = math.NaN() }},
+		{"load15", func(n *model.NodeTelemetry) { *n.Load15 = -1 }},
+		{"tcpCount", func(n *model.NodeTelemetry) { *n.TCPCount = -1 }},
+		{"udpCount", func(n *model.NodeTelemetry) { *n.UDPCount = math.MinInt32 }},
+		{"physicalCores", func(n *model.NodeTelemetry) { *n.PhysicalCores = -2 }},
+		{"logicalCores", func(n *model.NodeTelemetry) { *n.LogicalCores = -2 }},
+		{"netUp", func(n *model.NodeTelemetry) { *n.NetUp = math.MaxUint64 }},
+	} {
+		t.Run(tc.dropped, func(t *testing.T) {
+			sample = sound()
+			tc.spoil(sample)
+			want := maps.Clone(whole)
+			delete(want, tc.dropped)
+			if got := shown(t); !maps.Equal(got, want) {
+				t.Errorf("the page shows %v, want all but %s", got, tc.dropped)
+			}
+		})
 	}
 }

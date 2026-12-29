@@ -1,7 +1,6 @@
 package service
 
 import (
-	"math"
 	"slices"
 	"time"
 
@@ -82,14 +81,14 @@ func ServerStatusToProto(s *Status) *nodepb.ServerStatus {
 func serverStatusTelemetryFromProto(pb *nodepb.ServerStatus, received time.Time) *model.NodeTelemetry {
 	unavailable := pb.UnavailableMetrics
 	metricFloat := func(v float64, key string) *float64 {
-		if slices.Contains(unavailable, key) || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		if slices.Contains(unavailable, key) {
 			return nil
 		}
 		out := v
 		return &out
 	}
 	metricInt := func(v int32, key string) *int {
-		if slices.Contains(unavailable, key) || v < 0 {
+		if slices.Contains(unavailable, key) {
 			return nil
 		}
 		out := int(v)
