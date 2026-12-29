@@ -117,7 +117,7 @@ func TestSetRemoteTrafficKeepsOnlyTheNodesOwnClientsOnline(t *testing.T) {
 func TestNodeClientIpReportsAreScopedToTheNode(t *testing.T) {
 	db := initTrafficTestDB(t)
 	svc := &InboundService{}
-	node := &model.Node{Id: 1, Name: "n1", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true, Guid: "node-guid"}
+	node := &model.Node{Id: 1, Name: "n1", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true, Status: "online", Guid: "node-guid"}
 	seedNodeRow(t, db, node)
 	createNodeInboundWithClient(t, db, 1, "keep", 41402, "kept@x")
 	settings := `{"clients":[{"email":"kept@x","enable":true}]}`
@@ -141,8 +141,8 @@ func TestNodeClientIpReportsAreScopedToTheNode(t *testing.T) {
 		"node-guid":    {"kept@x": {{IP: "198.51.100.3", Timestamp: future}}, "master-only@x": {{IP: "198.51.100.4", Timestamp: future}}},
 		"someone-else": {"kept@x": {{IP: "198.51.100.5", Timestamp: future}}},
 	}
-	if err := svc.MergeClientIpsByGuid(node, tree); err != nil {
-		t.Fatalf("MergeClientIpsByGuid: %v", err)
+	if err := svc.MergePolledClientIpsByGuid(t.Context(), node, tree); err != nil {
+		t.Fatalf("MergePolledClientIpsByGuid: %v", err)
 	}
 	var rows []model.NodeClientIp
 	db.Find(&rows)

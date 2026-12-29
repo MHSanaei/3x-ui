@@ -77,7 +77,7 @@ func (s *ClientService) DeleteOrphansContext(ctx context.Context) (int, error) {
 // eligibility and adjust group baselines before removing the traffic rows.
 func deleteFinalOrphanTraffic(tx *gorm.DB, emails []string) error {
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		for _, row := range []any{&xray.ClientTraffic{}, &model.NodeClientTraffic{}, &model.NodeClientIp{}} {
+		for _, row := range []any{&xray.ClientTraffic{}, &model.NodeClientTraffic{}, &model.NodeClientIp{}, &model.NodeClientSwitch{}} {
 			if err := tx.Where("email IN ?", batch).Delete(row).Error; err != nil {
 				return err
 			}

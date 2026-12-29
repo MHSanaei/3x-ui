@@ -170,13 +170,11 @@ export default function OverviewActionBar({
     <span className="ov-state" data-state={status.xray.state}>
       <span className="ov-state-dot" style={{ color: status.xray.color }} />
       <span>{`${t('pages.index.xrayStatus')} · ${stateText}`}</span>
-      {hasVersion && (
-        <Tooltip title={t('pages.index.xraySwitch')}>
-          <button type="button" className="ov-state-version" onClick={onOpenVersionSwitch}>
-            {`v${status.xray.version}`}
-          </button>
-        </Tooltip>
-      )}
+      <Tooltip title={t('pages.index.xraySwitch')}>
+        <button type="button" className="ov-state-version" onClick={onOpenVersionSwitch}>
+          {hasVersion ? `v${status.xray.version}` : t('pages.index.xraySwitch')}
+        </button>
+      </Tooltip>
     </span>
   );
 

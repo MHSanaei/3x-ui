@@ -70,6 +70,8 @@ export function useUnsavedChangesGuard({
     if (!dirty) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
+      // Chrome below 119 ignores preventDefault here, and the build still targets chrome89.
+      // oxlint-disable-next-line typescript/no-deprecated
       event.returnValue = '';
     };
     const onSessionEnd = () => {

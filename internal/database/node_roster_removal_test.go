@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -24,14 +25,14 @@ func TestRecordRosterRemovalsAlwaysNumbersAboveEarlierRows(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = CloseDB() })
 
-	if err := RecordRosterRemovalsTx(db, 7, []string{" a ", "", "a"}); err != nil {
+	if err := RecordRosterRemovalsTx(db, 7, []RemovedClient{{Email: " a "}, {}, {Email: "a"}}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	first := rosterRemovals(t)
 	if len(first) != 1 || first[0].Email != "a" {
 		t.Fatalf("rows = %+v, want one for a", first)
 	}
-	if err := RecordRosterRemovalsTx(db, 7, []string{"a"}); err != nil {
+	if err := RecordRosterRemovalsTx(db, 7, []RemovedClient{{Email: "a"}}); err != nil {
 		t.Fatalf("record again: %v", err)
 	}
 	second := rosterRemovals(t)
@@ -46,7 +47,7 @@ func TestInboundMoveForgetsRosterRemovals(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = CloseDB() })
 	for _, id := range []int{7, 8} {
-		if err := RecordRosterRemovalsTx(db, id, []string{"a"}); err != nil {
+		if err := RecordRosterRemovalsTx(db, id, []RemovedClient{{Email: "a"}}); err != nil {
 			t.Fatalf("record: %v", err)
 		}
 	}
@@ -114,11 +115,35 @@ func TestRosterRemovalsMigration(t *testing.T) {
 	if err := db.Where("1 = 1").Delete(&model.NodeRosterRemoval{}).Error; err != nil {
 		t.Fatalf("clear: %v", err)
 	}
-	if err := db.Create(&model.NodeRosterRemoval{InboundId: 999, Email: "orphan"}).Error; err != nil {
-		t.Fatalf("seed orphan: %v", err)
+	longAgo := time.Now().AddDate(-1, 0, 0).UnixMilli()
+	if err := db.Create([]model.NodeRosterRemoval{
+		{InboundId: 999, Email: "orphan"},
+		{InboundId: onClean.Id, Email: "outdated", SettledAt: longAgo},
+		{InboundId: onClean.Id, Email: "taken", SettledAt: time.Now().UnixMilli()},
+		{InboundId: onClean.Id, Email: "waiting"},
+	}).Error; err != nil {
+		t.Fatalf("seed rows: %v", err)
+	}
+	if err := db.Create([]model.NodePendingInboundDelete{
+		{NodeId: 1, RemoteId: 4, Tag: "outdated", SettledAt: longAgo},
+		{NodeId: 1, RemoteId: 5, Tag: "taken", SettledAt: time.Now().UnixMilli()},
+		{NodeId: 1, RemoteId: 6, Tag: "waiting"},
+	}).Error; err != nil {
+		t.Fatalf("seed deleted inbounds: %v", err)
 	}
 	reopen()
-	if got := rosterRemovals(t); len(got) != 0 {
-		t.Fatalf("rows after a second start = %+v, want no new sentinel and no orphan", got)
+	var deleted []string
+	if err := db.Model(&model.NodePendingInboundDelete{}).Where("tag <> ''").Order("remote_id").Pluck("tag", &deleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(deleted, []string{"taken", "waiting"}) {
+		t.Errorf("deleted inbounds after a second start = %q, want what is waiting and what a restored node may need", deleted)
+	}
+	var kept []string
+	for _, row := range rosterRemovals(t) {
+		kept = append(kept, row.Email)
+	}
+	if !reflect.DeepEqual(kept, []string{"taken", "waiting"}) {
+		t.Fatalf("rows after a second start = %q, want what is waiting and what a restored node may need", kept)
 	}
 }

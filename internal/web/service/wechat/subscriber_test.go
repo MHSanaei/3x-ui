@@ -45,7 +45,7 @@ func TestSubscriberFiltersEventsAndUsesIndependentWechatThresholds(t *testing.T)
 func TestSubscriberFailedSendDoesNotConsumeSuccessfulSendCooldown(t *testing.T) {
 	settings := setupSettings(t, map[string]string{
 		"wechatEnable": "true", "wechatMode": "webhook", "wechatWebhookURL": "https://receiver.example/notify",
-		"wechatEnabledEvents": "node.down", "wechatLang": "en-US",
+		"wechatEnabledEvents": "xray.crash", "wechatLang": "en-US",
 	})
 	var calls int
 	svc := NewService(settings)
@@ -58,7 +58,7 @@ func TestSubscriberFailedSendDoesNotConsumeSuccessfulSendCooldown(t *testing.T) 
 	subscriber := NewSubscriber(settings, svc)
 	clock := time.Unix(1000, 0)
 	subscriber.now = func() time.Time { return clock }
-	event := eventbus.Event{Type: eventbus.EventNodeDown, Source: "node-a"}
+	event := eventbus.Event{Type: eventbus.EventXrayCrash, Source: "xray"}
 	subscriber.HandleEvent(event)
 	subscriber.HandleEvent(event)
 	subscriber.HandleEvent(event)
@@ -233,5 +233,23 @@ func TestSubscriber_SubLeakDetected(t *testing.T) {
 	}
 	if strings.Contains(texts[0], strings.Repeat("z", 129)) {
 		t.Errorf("wechat alert did not cap a long label:\n%s", texts[0])
+	}
+}
+
+// The bus paces these; dropped here as well, the outage that lasts would never be told.
+func TestASecondOutageIsNotDroppedAsARepeat(t *testing.T) {
+	settings := setupSettings(t, map[string]string{
+		"wechatEnable": "true", "wechatMode": "webhook", "wechatWebhookURL": "https://receiver.example/notify",
+		"wechatEnabledEvents": "node.down,node.up", "wechatLang": "en-US",
+	})
+	var calls int
+	svc := NewService(settings)
+	svc.httpClient = localReceiver(t, func(http.ResponseWriter, *http.Request) { calls++ })
+	subscriber := NewSubscriber(settings, svc)
+	for _, kind := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp, eventbus.EventNodeDown} {
+		subscriber.HandleEvent(eventbus.Event{Type: kind, Source: "node-a"})
+	}
+	if calls != 3 {
+		t.Fatalf("%d messages for down, up and down, want 3", calls)
 	}
 }

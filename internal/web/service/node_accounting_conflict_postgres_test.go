@@ -224,7 +224,7 @@ func TestNodeAccountingRetryRevalidatesScopePostgres(t *testing.T) {
 						})
 						foreground <- err
 					case "reset":
-						foreground <- svc.ResetClientTrafficByEmail(report.Email)
+						foreground <- svc.resetUnhostedClientTraffic(report.Email)
 					case "renew":
 						foreground <- runSerializedTx(func(tx *gorm.DB) error {
 							_, renewed, err := svc.autoRenewClients(tx, &trafficMutationBatch{})
@@ -251,7 +251,7 @@ func TestNodeAccountingRetryRevalidatesScopePostgres(t *testing.T) {
 			if writeErr := waitTrafficWriterErr(t, foreground); writeErr != nil {
 				t.Fatal(writeErr)
 			}
-			wantErr := map[string]error{"identity": ErrIneligibleNodeSnapshot, "move": ErrStaleInboundMovePoll, "renew": ErrStaleNodeAccountingSnapshot, "delete": ErrStaleNodeAccountingSnapshot}[name]
+			wantErr := map[string]error{"identity": ErrIneligibleNodeSnapshot, "move": ErrStaleInboundMovePoll, "reset": ErrStaleNodeAccountingSnapshot, "renew": ErrStaleNodeAccountingSnapshot, "delete": ErrStaleNodeAccountingSnapshot}[name]
 			if !errors.Is(err, wantErr) || diagnostic.AccountingConflicts != 1 || diagnostic.AccountingRetries != 1 {
 				t.Fatalf("retry did not revalidate %s: %+v err=%v", name, diagnostic, err)
 			}
@@ -268,9 +268,6 @@ func TestNodeAccountingRetryRevalidatesScopePostgres(t *testing.T) {
 			}
 			if wantErr != nil && (got.Up != 0 || got.Down != 0) {
 				t.Fatalf("retry applied an ineligible snapshot: %+v", got)
-			}
-			if name == "reset" && (got.Up != 0 || got.Down != 0) {
-				t.Fatalf("retry charged the pre-reset observation: %+v", got)
 			}
 			if name == "renew" && (got.ResetCount != 1 || got.ExpiryTime <= time.Now().UnixMilli()) {
 				t.Fatalf("retry repeated or rolled back renewal: %+v", got)

@@ -207,7 +207,12 @@ export default function DnsServerModal({
       onCancel={onClose}
     >
       <FormProvider {...methods}>
-        <Form colon={false} labelCol={{ md: { span: 8 } }} wrapperCol={{ md: { span: 14 } }}>
+        <Form
+          className="compact-form"
+          colon={false}
+          labelCol={{ md: { span: 8 } }}
+          wrapperCol={{ md: { span: 14 } }}
+        >
           <FormField
             label={t('pages.inbounds.address')}
             name="address"

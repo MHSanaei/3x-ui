@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -272,7 +273,7 @@ func (s *InboundService) normalizeAmneziaWGSettings(inbound *model.Inbound, old 
 		}
 	}
 
-	portCtx, err := s.loadPortConflictContext(database.GetDB(), inbound.NodeID)
+	portCtx, err := s.loadPortConflictContext(database.GetDB(), inbound.NodeID, inbound.Id)
 	if err != nil {
 		return err
 	}
@@ -368,9 +369,9 @@ type portConflictContext struct {
 	onNode bool
 }
 
-// loadPortConflictContext loads every enabled inbound hosted where nodeID's rows
-// run -- this panel for nil, else that node -- plus this panel's own port.
-func (s *InboundService) loadPortConflictContext(db *gorm.DB, nodeID *int) (portConflictContext, error) {
+// loadPortConflictContext loads every enabled inbound on the server the given one runs
+// on -- this panel for a nil nodeID, else a node -- plus this panel's own port.
+func (s *InboundService) loadPortConflictContext(db *gorm.DB, nodeID *int, inboundID int) (portConflictContext, error) {
 	var ctx portConflictContext
 	q := db.Model(model.Inbound{}).Where("enable = ?", true)
 	if nodeID != nil {
@@ -382,7 +383,12 @@ func (s *InboundService) loadPortConflictContext(db *gorm.DB, nodeID *int) (port
 		}
 		q = q.Where("node_id IS NULL")
 	}
-	err := q.Find(&ctx.inbounds).Error
+	onServer, err := inboundsOnServer(db, nodeID, inboundID)
+	if err != nil {
+		return ctx, err
+	}
+	err = q.Find(&ctx.inbounds).Error
+	ctx.inbounds = slices.DeleteFunc(ctx.inbounds, func(ib *model.Inbound) bool { return !onServer(ib) })
 	return ctx, err
 }
 
@@ -403,7 +409,7 @@ func (s *InboundService) checkAmneziaWGForwardedPorts(db *gorm.DB, settings stri
 	if err := json.Unmarshal([]byte(settings), &parsed); err != nil {
 		return nil
 	}
-	ctx, err := s.loadPortConflictContext(db, nil)
+	ctx, err := s.loadPortConflictContext(db, nil, 0)
 	if err != nil {
 		return err
 	}

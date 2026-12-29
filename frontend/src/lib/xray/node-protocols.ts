@@ -19,3 +19,27 @@ export const NODE_ELIGIBLE_PROTOCOLS: Readonly<Record<string, true>> = {
   [Protocols.TUIC]: true,
   [Protocols.MASQUE]: true,
 };
+
+// Mirrors moveSupportsProtocol in Go. The sidecar protocols have no listener in the core to move.
+const MOVABLE_PROTOCOLS: ReadonlySet<string> = new Set([
+  Protocols.VLESS,
+  Protocols.VMESS,
+  Protocols.TROJAN,
+  Protocols.SHADOWSOCKS,
+  Protocols.HYSTERIA,
+  Protocols.WIREGUARD,
+  Protocols.MASQUE,
+  Protocols.HTTP,
+  Protocols.MIXED,
+  Protocols.TUNNEL,
+  Protocols.TUN,
+]);
+
+/** Whether an inbound has anywhere to move to: one that nodes cannot host only moves back to this panel. */
+export function canMoveInbound(
+  inbound: { protocol: string; nodeId?: number | null },
+  hasNodes: boolean,
+): boolean {
+  if (!hasNodes || !MOVABLE_PROTOCOLS.has(inbound.protocol)) return false;
+  return inbound.protocol in NODE_ELIGIBLE_PROTOCOLS || typeof inbound.nodeId === 'number';
+}

@@ -28,6 +28,19 @@ Provide the node's connection details:
 | **Inbound sync**  | `all` inbounds, or `selected` by tag.                                 |
 | **Outbound tag**  | Optionally reach the node **through** a named outbound (egress bridge).|
 
+With an **outbound tag** the node is never contacted directly, as that would show
+it the master's own address. It cannot be reached while Xray is stopped on the
+master or has no such outbound. A short restart of Xray does not matter: only
+after a minute the node is shown as `offline`, with the reason.
+
+The master keeps the stored **API token** for the server it was entered for. When
+you change the address or port, pin a certificate, or no longer check the
+certificate as before, enter the token again, or create a new one on the node. A
+node whose certificate is pinned already can move to another address without it,
+as the pin still proves which server answers. Without a certificate check the
+address and port alone stand for the server, whichever outbound leads there, so
+prefer a check.
+
 The master verifies reachability when you add or test a node. It then sends a
 **heartbeat** every few seconds, updating the node's status (`online` / `offline`)
 and emitting `node.up` / `node.down` events (see the
@@ -56,6 +69,52 @@ API tokens. Panel restart requires `node-admin` or `admin`; mTLS connections mus
 also present an explicit `node-admin` bearer token. Update older nodes before
 using `node-admin` for panel restart. The master-side node actions retain the
 normal Nodes API permissions.
+
+### Fallbacks on a node
+
+A node takes a fallback from the master only if it leads to an inbound that runs on that node, or to a public
+address. The inbound and its other rules do not wait for one that the node refuses:
+
+- A rule to an inbound that is switched off is sent once you switch that inbound on.
+- A rule to anything else on the node, such as a web server on `127.0.0.1:8080`, is refused, and the master shows
+  the configuration of the node as pending. Set the fallbacks of that inbound in the node's own panel instead,
+  and remove them on the master. Set all of them there: a node with fallbacks of its own for an inbound does not
+  use those of the master.
+
+Update the master before its nodes. A master of v3.13.0 or older holds back every change of an inbound with a new
+rule that the node does not take, and until a node is updated too, a new rule waits beside one that it refuses.
+
+### Switch a client off on a node
+
+A client you switch off in the node's own panel stays off there:
+
+- If it runs only on that node, the master takes the change over and shows the client as off. Switch it
+  on again on either panel.
+- If it also runs elsewhere, the master and the other nodes keep it on, and only this node keeps it off.
+  Switch it on again on the node, or switch it off and on again on the master.
+
+A client you switch off on the master stays off on every node until you switch it on again on the master.
+This needs the release after v3.13.0 on both panels; with an older one the master switches the client on again.
+
+### Edit a client on a node
+
+You can also rename a client, or change its limits, deadline or credentials, in the node's own panel, or
+from a second master that manages the same nodes:
+
+- If the client runs only on that node, the master takes the change over.
+- If it also runs elsewhere, it is one client with one version everywhere. The master takes the change over
+  once every other server of the client has it too, which is what a second master that manages all of
+  them brings about. Otherwise the master puts its own version back on the node after a short while.
+
+While one of the client's nodes is offline, the master waits for it and leaves the others as they are.
+If two panels each insist on their own version, both keep putting it back, but less and less often. Make
+the change on one panel only, and let the other follow.
+
+Some values belong to the inbound, not to the client: its password, its WireGuard devices and their
+addresses, and its forwarded ports. One you change on a node's inbound is taken over for that inbound alone.
+
+When you attach a client on the master to one more inbound of a node where it already runs, the node
+adds it with the limits and the name the client has there. This can take a few seconds.
 
 ### Shared routing rules
 

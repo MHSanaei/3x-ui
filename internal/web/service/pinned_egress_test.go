@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -108,7 +111,7 @@ func pinnedRequests(target string, node *model.Node, manager *runtime.Manager) m
 			return err
 		},
 		"node probe through a temporary bridge": func() error {
-			_, err := (&NodeService{}).ProbeWithOutbound(context.Background(), node, node.OutboundTag)
+			_, err := (&NodeService{}).ProbeCandidate(context.Background(), node)
 			return err
 		},
 		"node inbound list": func() error {
@@ -209,8 +212,36 @@ func TestPinToLostTargetIsNeverDialedDirectly(t *testing.T) {
 			}
 
 			storeTemplate(t, directOut+","+strings.ReplaceAll(tt.outbounds, `"enabled":false,`, ""), tt.balancers)
-			wantArrives(t, "enabled again", requests, hits)
+			wantArrives(t, "enabled again", map[string]func() error{"panel request": requests["panel request"]}, hits)
 		})
+	}
+}
+
+// The panel's own requests go on without the core, or nothing could repair it. A node would see this server's
+// address, token and all, whenever the core restarts.
+func TestNodeBehindAnOutboundWaitsForTheCore(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	target, hits := egressTarget(t)
+	manager := useEgressManager(t)
+	storeTemplate(t, directOut+","+proxyOn, "")
+	if err := (&SettingService{}).SetPanelOutbound("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	node := egressNode(t, target, "proxy")
+	requests := pinnedRequests(target, node, manager)
+	requests["certificate of the node"] = func() error {
+		overTLS := *node
+		overTLS.Scheme = "https"
+		_, err := (&NodeService{}).FetchCertFingerprint(t.Context(), &overTLS)
+		return err
+	}
+	wantArrives(t, "core stopped", map[string]func() error{"panel request": requests["panel request"]}, hits)
+	delete(requests, "panel request")
+	wantRefused(t, "core stopped", requests, hits)
+	for name, request := range requests {
+		if err := request(); !errors.Is(err, ErrNodeEgressDown) {
+			t.Errorf("%s = %v, which does not say that it is the core here", name, err)
+		}
 	}
 }
 
@@ -485,4 +516,63 @@ func TestConfigWithoutAnyOutboundIsNotBuilt(t *testing.T) {
 			t.Errorf("with fetched outbounds %s: err = %v, want %v", step.stored, err, step.wantErr)
 		}
 	}
+}
+
+// Reading the certificate directly would show this server's address to a node the operator
+// reaches only through an outbound, and could pin a certificate only this path sees.
+func TestCertificateIsNotReadPastALostOutbound(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	storeTemplate(t, directOut+","+proxyOff, "")
+	var reached atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	t.Cleanup(server.Close)
+	node := certificateNode(t, server.URL)
+	node.OutboundTag = "proxy"
+
+	fingerprint, err := (&NodeService{}).FetchCertFingerprint(t.Context(), node)
+	if err == nil || fingerprint != "" || reached.Load() != 0 {
+		t.Fatalf("fingerprint = %q, error = %v, direct requests = %d; want a refusal and no request", fingerprint, err, reached.Load())
+	}
+}
+
+func TestCertificateIsReadThroughTheProxy(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(server.Close)
+	var tunnels atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tunnels.Add(1)
+		upstream, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", r.Host)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		client, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(client, "HTTP/1.1 200 OK\r\n\r\n")
+		go func() { _, _ = io.Copy(upstream, client); upstream.Close() }()
+		go func() { _, _ = io.Copy(client, upstream); client.Close() }()
+	}))
+	t.Cleanup(proxy.Close)
+
+	got, err := fetchCertFingerprint(t.Context(), certificateNode(t, server.URL), proxy.URL)
+	sum := sha256.Sum256(server.Certificate().Raw)
+	if want := base64.StdEncoding.EncodeToString(sum[:]); err != nil || got != want || tunnels.Load() != 1 {
+		t.Fatalf("fingerprint = %q (error %v) over %d tunnels, want %q over 1", got, err, tunnels.Load(), want)
+	}
+}
+
+func certificateNode(t *testing.T, address string) *model.Node {
+	t.Helper()
+	u, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &model.Node{Scheme: "https", Address: u.Hostname(), Port: port, AllowPrivateAddress: true}
 }

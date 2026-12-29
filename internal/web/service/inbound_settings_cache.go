@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 
@@ -247,9 +248,27 @@ func fetchInboundsByIDs(tx *gorm.DB, ids []int) (map[int]*model.Inbound, error) 
 	return out, nil
 }
 
-// loadInboundsForClientWrite returns inbound rows and cached fastSettingsIndex entries.
-// On SQLite inside runSerializedTx, cache hits omit the settings column from SELECT.
+// loadInboundsForClientWrite reads the inbounds a client edit is about to change, and refuses one that is
+// being moved: ErrReserved, after the caller's lock on the rows.
 func loadInboundsForClientWrite(tx *gorm.DB, ids []int) (map[int]*model.Inbound, map[int]*fastSettingsIndex, error) {
+	inbounds, idxMap, err := readInboundsForClientWrite(tx, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tx == nil {
+		tx = database.GetDB()
+	}
+	for _, batch := range chunkInts(uniqueInts(ids), sqlInChunk) {
+		if err := inboundmove.CheckInboundFences(tx.Statement.Context, tx, batch); err != nil {
+			return nil, nil, err
+		}
+	}
+	return inbounds, idxMap, nil
+}
+
+// readInboundsForClientWrite returns inbound rows and cached fastSettingsIndex entries.
+// On SQLite inside runSerializedTx, cache hits omit the settings column from SELECT.
+func readInboundsForClientWrite(tx *gorm.DB, ids []int) (map[int]*model.Inbound, map[int]*fastSettingsIndex, error) {
 	out := make(map[int]*model.Inbound, len(ids))
 	idxMap := make(map[int]*fastSettingsIndex, len(ids))
 	if len(ids) == 0 {

@@ -30,6 +30,7 @@ import {
 import { invalidateInboundQueries } from '@/api/inboundInvalidation';
 import { HttpUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
+import { canMoveInbound } from '@/lib/xray/node-protocols';
 
 import { buildRowActionsMenu } from './RowActions';
 import { useInboundColumns } from './useInboundColumns';
@@ -364,7 +365,7 @@ export default function InboundList({
                             subEnable,
                             t,
                             isMobile: true,
-                            canMove: nodesById.size > 0,
+                            canMove: canMoveInbound(record, nodesById.size > 0),
                             hasClients: (clientCount[record.id]?.clients || 0) > 0,
                           }),
                           onClick: ({ key }) =>

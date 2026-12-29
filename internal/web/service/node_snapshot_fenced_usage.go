@@ -21,6 +21,7 @@ import (
 type fencedUsageMembership struct {
 	Membership                                                          legacyCounterMembership `gorm:"embedded"`
 	CreatedAt, LastOnline                                               int64
+	Allowed                                                             bool
 	Email, UUID, Password, Auth, Secret, PublicKey, PreSharedKey, SubID string
 	Devices                                                             []model.WireguardDevice `gorm:"serializer:json;column:wg_devices"`
 }
@@ -88,8 +89,11 @@ type fencedUsageCounter struct {
 	all                          nodeTrafficCounter
 	membership                   uint64
 	lastOnline, storedLastOnline int64
+	epoch                        int64
 	reported, matched            int
 	divergent                    bool
+	// allowed is a client this panel has not cut off.
+	allowed bool
 }
 
 func parseFencedUsageClients(snap *runtime.TrafficSnapshot) [][]model.Client {
@@ -155,9 +159,13 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 	if err != nil {
 		return nil, model.Node{}, model.Node{}, err
 	}
+	owedInboundResets, err := owedNodeInboundResets(tx, node.Id)
+	if err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
 	var rows []fencedUsageMembership
 	if err := tx.Table("client_inbounds ci").
-		Select("ci.inbound_id, ci.client_id, ci.incarnation, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online").
+		Select("ci.inbound_id, ci.client_id, ci.incarnation, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online, ct.enable AS allowed").
 		Joins("JOIN clients c ON c.id = ci.client_id").
 		Joins("JOIN client_traffics ct ON ct.email = c.email").
 		Joins("JOIN inbounds i ON i.id = ci.inbound_id").
@@ -172,6 +180,8 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		byRemote[inbound.remote] = inbound.local
 	}
 	masterEntries := fencedInboundEntries{tx: tx}
+	var endedPeriods []model.NodePendingReset
+	var endedInboundPeriods []model.NodePendingInboundReset
 	members := make(map[int]map[string]fencedUsageMembership, len(byRemote))
 	expected := make(map[string]int)
 	for _, row := range rows {
@@ -193,8 +203,13 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		accepted := make(map[string]bool)
 		if local != nil {
 			matchedInbounds[remote.Tag] = local
-			if err := mergeFencedInboundCounters(tx, local, remote, now); err != nil {
-				return nil, model.Node{}, model.Node{}, err
+			if _, owed := owedInboundResets[local.Id]; !owed {
+				if row, owes := endedPeriodInboundReset(local, remote, node.Id); owes {
+					endedInboundPeriods = append(endedInboundPeriods, row)
+				}
+				if err := mergeFencedInboundCounters(tx, local, remote, now); err != nil {
+					return nil, model.Node{}, model.Node{}, err
+				}
 			}
 			key := remote.OriginNodeGuid
 			if key == "" {
@@ -224,12 +239,14 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 			cur := clients[stat.Email]
 			cur.divergent = cur.divergent || cur.reported > 0 && cur.all != (nodeTrafficCounter{Up: stat.Up, Down: stat.Down})
 			cur.reported++
+			cur.epoch = stat.CounterEpoch
 			cur.all.Up, cur.all.Down = max(cur.all.Up, stat.Up), max(cur.all.Down, stat.Down)
 			if accepted[stat.Email] && stat.Up >= 0 && stat.Down >= 0 {
 				member := members[local.Id][stat.Email]
 				cur.matched++
 				cur.lastOnline = max(cur.lastOnline, stat.LastOnline)
 				cur.storedLastOnline = member.LastOnline
+				cur.allowed = member.Allowed
 				if snap.StructuralRevision == "" {
 					cur.membership ^= member.Membership.fingerprint()
 				}
@@ -260,8 +277,14 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		if sample.matched == sample.reported {
 			sample.lastOnline = max(sample.lastOnline, snap.LastOnlineMap[email])
 		}
+		sample.lastOnline = min(sample.lastOnline, now)
 		base, seen := prior[email]
-		dip := sample.all.Up < base.Up || sample.all.Down < base.Down
+		var from nodeTrafficCounter
+		var began bool
+		if seen {
+			from, began = countingFrom(nodeTrafficCounter{Up: base.Up, Down: base.Down}, base.CounterEpoch, sample.all, sample.epoch)
+		}
+		dip := began || (sample.epoch == 0 || base.CounterEpoch == 0) && (sample.all.Up < from.Up || sample.all.Down < from.Down)
 		complete := !sample.divergent && sample.matched == sample.reported && sample.matched == expected[email]
 		domain := authority.domains[email]
 		domain.membership = sample.membership
@@ -276,11 +299,14 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 			}
 			speedEmails[email] = struct{}{}
 			if seen {
-				up, down = max(0, sample.all.Up-base.Up), max(0, sample.all.Down-base.Down)
+				up, down = max(0, sample.all.Up-from.Up), max(0, sample.all.Down-from.Down)
 			}
-			if !seen || sample.all.Up != base.Up || sample.all.Down != base.Down {
+			if seen && sample.allowed && countsEndedPeriod(base.CounterEpoch, sample.epoch) {
+				endedPeriods = append(endedPeriods, endedPeriodReset(node.Id, email, sample.all, base.ResetCount, sample.epoch))
+			}
+			if !seen || sample.all.Up != base.Up || sample.all.Down != base.Down || sample.epoch != base.CounterEpoch {
 				changes[email] = model.NodeClientTraffic{
-					NodeId: node.Id, Email: email, Up: sample.all.Up, Down: sample.all.Down,
+					NodeId: node.Id, Email: email, Up: sample.all.Up, Down: sample.all.Down, CounterEpoch: sample.epoch,
 					DippedWhileFrozen: base.DippedWhileFrozen || dip, ResetCount: base.ResetCount,
 				}
 			}
@@ -295,6 +321,9 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		return nil, model.Node{}, model.Node{}, err
 	}
 	if err := upsertNodeBaselines(tx, changes); err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	if err := queueEndedPeriodResets(tx, endedPeriods, endedInboundPeriods); err != nil {
 		return nil, model.Node{}, model.Node{}, err
 	}
 	if !nodeLockedInTx {
@@ -317,7 +346,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		diag.AccountingVerified = len(speedEmails)
 		diag.AccountingDeferred = len(clients) - len(speedEmails)
 	}
-	metrics, partial := filterFencedMetrics(snap, scope.Guid, matchedInbounds, verifiedByHost, speedEmails)
+	metrics, partial := filterFencedMetrics(snap, scope.Id, scope.Guid, matchedInbounds, verifiedByHost, speedEmails)
 	partial = partial || len(speedEmails) != len(clients) || len(matchedInbounds) != len(snap.Inbounds)
 	var missing string
 	if partial {
@@ -327,7 +356,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 	return metrics, scope, current, nil
 }
 
-func filterFencedMetrics(snap *runtime.TrafficSnapshot, guid string, inbounds map[string]*model.Inbound,
+func filterFencedMetrics(snap *runtime.TrafficSnapshot, nodeID int, guid string, inbounds map[string]*model.Inbound,
 	verifiedByHost map[string]map[string]struct{}, speedEmails map[string]struct{},
 ) (*runtime.TrafficSnapshot, bool) {
 	partial := false
@@ -368,7 +397,7 @@ func filterFencedMetrics(snap *runtime.TrafficSnapshot, guid string, inbounds ma
 			kept := make([]string, 0, len(tags))
 			for _, tag := range tags {
 				inbound := inbounds[tag]
-				if tag == xray.PartialInboundActivityTag || inbound != nil && nodeSnapshotOriginKey(inbound, guid, guid) == key {
+				if tag == xray.PartialInboundActivityTag || inbound != nil && storedOriginKey(inbound, nodeID, guid) == key {
 					kept = append(kept, tag)
 				} else {
 					partial = true
@@ -394,16 +423,14 @@ func filterFencedMetrics(snap *runtime.TrafficSnapshot, guid string, inbounds ma
 }
 
 func mergeFencedInboundCounters(tx *gorm.DB, local, remote *model.Inbound, now int64) error {
-	if remote.Up < 0 || remote.Down < 0 || remote.Up == local.Up && remote.Down == local.Down {
+	if remote.Up < 0 || remote.Down < 0 {
 		return nil
 	}
-	inGrace := local.LastTrafficResetTime > 0 && now-local.LastTrafficResetTime < resetGracePeriodMs
-	up, down := min(remote.Up, database.TrafficMax), min(remote.Down, database.TrafficMax)
-	if inGrace && uint64(up)+uint64(down) > uint64(local.Up)+uint64(local.Down) {
+	updates, _ := foldNodeInboundCounters(local, remote, nil, now)
+	if len(updates) == 0 {
 		return nil
 	}
-	return tx.Model(&model.Inbound{}).Where("id = ?", local.Id).
-		Updates(map[string]any{"up": up, "down": down}).Error
+	return tx.Model(&model.Inbound{}).Where("id = ?", local.Id).Updates(updates).Error
 }
 
 func persistFencedClientCounters(tx *gorm.DB, writes []nodeClientTrafficWrite) error {
@@ -435,26 +462,39 @@ FROM usage WHERE client_traffics.email = usage.email`,
 	return nil
 }
 
+// storedOriginKey reads a panel row's origin as its node reports it: rows of a node without a GUID of
+// its own, or with one shared by a clone, carry the synthetic key.
+func storedOriginKey(ib *model.Inbound, nodeID int, nodeGuid string) string {
+	if ib.OriginNodeGuid == synthNodeGuid(nodeID) {
+		return nodeGuid
+	}
+	return nodeSnapshotOriginKey(ib, nodeGuid, nodeGuid)
+}
+
 type fencedInboundMatch struct {
 	local, remote *model.Inbound
 }
 
 func fencedUsageInbounds(tx *gorm.DB, nodeID int, nodeGuid string, snap *runtime.TrafficSnapshot, fences nodeMoveFences) (map[int]fencedInboundMatch, error) {
 	var inbounds []model.Inbound
-	if err := tx.Select("id", "tag", "port", "protocol", "listen", "origin_node_guid", "up", "down", "last_traffic_reset_time").
+	if err := tx.Select("id", "enable", "tag", "port", "protocol", "listen", "origin_node_guid", "node_delivered_fp", "up", "down", "last_traffic_reset_time",
+		"node_counter_up", "node_counter_down", "node_counter_epoch").
 		Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
 		return nil, err
 	}
-	prefix := nodeTagPrefix(&nodeID)
-	byTag := make(map[string]*model.Inbound, len(inbounds))
+	links, err := loadNodeInboundLinks(tx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	// A row the node never took may share its tag with an inbound of the node's own.
+	inbounds = slices.DeleteFunc(inbounds, func(ib model.Inbound) bool { return fences.protectsInbound(&ib) || !ib.KnownToNode() })
+	byTag := links.pair(inbounds, snap.Inbounds)
+	byID := make(map[int]*model.Inbound, len(inbounds))
 	byListener := make(map[nodeMoveListener][]*model.Inbound, len(inbounds))
 	for i := range inbounds {
 		ib := &inbounds[i]
-		if !fences.protectsInbound(ib) {
-			byTag[ib.Tag] = ib
-			key := nodeMoveListener{ib.Port, ib.Protocol, strings.TrimSpace(ib.Listen)}
-			byListener[key] = append(byListener[key], ib)
-		}
+		byID[ib.Id] = ib
+		byListener[listenerOf(ib)] = append(byListener[listenerOf(ib)], ib)
 	}
 	matches := make(map[int]fencedInboundMatch)
 	ambiguous := make(map[int]bool)
@@ -464,21 +504,15 @@ func fencedUsageInbounds(tx *gorm.DB, nodeID int, nodeGuid string, snap *runtime
 		}
 		master := byTag[remote.Tag]
 		if master == nil {
-			if stripped, ok := strings.CutPrefix(remote.Tag, prefix); ok {
-				master = byTag[stripped]
-			} else {
-				master = byTag[prefix+remote.Tag]
-			}
+			master = byID[links.byRemote[remote.Id].InboundId]
 		}
 		if master == nil && slices.Contains(snap.ManagedAliases, remote.Tag) {
-			key := nodeMoveListener{remote.Port, remote.Protocol, strings.TrimSpace(remote.Listen)}
-			if candidates := byListener[key]; len(candidates) == 1 {
+			if candidates := byListener[listenerOf(remote)]; len(candidates) == 1 {
 				master = candidates[0]
 			}
 		}
-		if master == nil || master.Port != remote.Port || master.Protocol != remote.Protocol ||
-			strings.TrimSpace(master.Listen) != strings.TrimSpace(remote.Listen) ||
-			nodeSnapshotOriginKey(remote, nodeGuid, nodeGuid) != nodeSnapshotOriginKey(master, nodeGuid, nodeGuid) {
+		if master == nil || listenerOf(master) != listenerOf(remote) && !links.vouches(master, refOfInbound(remote)) ||
+			nodeSnapshotOriginKey(remote, nodeGuid, nodeGuid) != storedOriginKey(master, nodeID, nodeGuid) {
 			continue
 		}
 		ambiguous[master.Id] = ambiguous[master.Id] || matches[master.Id].remote != nil

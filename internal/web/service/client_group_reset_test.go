@@ -134,8 +134,8 @@ func TestGroupTotalsSurviveSingleClientReset(t *testing.T) {
 	seedGroupedClient(t, "erin", "gold", 100, 200)
 	seedGroupedClient(t, "frank", "gold", 40, 60)
 
-	if err := isvc.ResetClientTrafficByEmail("erin"); err != nil {
-		t.Fatalf("ResetClientTrafficByEmail: %v", err)
+	if err := isvc.resetUnhostedClientTraffic("erin"); err != nil {
+		t.Fatalf("resetUnhostedClientTraffic: %v", err)
 	}
 
 	g := groupByName(t, csvc, "gold")
@@ -247,8 +247,8 @@ func TestGroupResetStillZeroesAfterBaselineAdjustments(t *testing.T) {
 	isvc := &InboundService{}
 
 	seedGroupedClient(t, "kate", "iron", 100, 100)
-	if err := isvc.ResetClientTrafficByEmail("kate"); err != nil {
-		t.Fatalf("ResetClientTrafficByEmail: %v", err)
+	if err := isvc.resetUnhostedClientTraffic("kate"); err != nil {
+		t.Fatalf("resetUnhostedClientTraffic: %v", err)
 	}
 	if g := groupByName(t, csvc, "iron"); g.TrafficUsed != 200 {
 		t.Fatalf("pre group-reset: got %+v, want used=200", g)

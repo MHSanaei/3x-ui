@@ -54,6 +54,12 @@ func startAliasBaselineNode(t *testing.T, initial model.Inbound) (*httptest.Serv
 			"protocol": ib.Protocol,
 		}})
 	})
+	mux.HandleFunc("/panel/api/inbounds/list", func(w http.ResponseWriter, _ *http.Request) {
+		rec.mu.Lock()
+		ib := rec.inbound
+		rec.mu.Unlock()
+		writeOK(w, []*model.Inbound{&ib})
+	})
 	mux.HandleFunc("/panel/api/inbounds/add", func(w http.ResponseWriter, _ *http.Request) {
 		rec.mu.Lock()
 		rec.adds++
@@ -608,7 +614,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n1.Id,
 		generation: dbGen,
 		remote:     rem1,
-	}, strings.Repeat("9", 64))
+	}, &ibN1)
 	if !errors.Is(staleErr, errDeliveredFingerprintStale) {
 		t.Fatalf("stale owner write err = %v, want errDeliveredFingerprintStale", staleErr)
 	}
@@ -622,7 +628,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n2.Id,
 		generation: dbGen + 99,
 		remote:     runtime.NewRemote(n2, nil),
-	}, strings.Repeat("8", 64))
+	}, &ibN2)
 	if !errors.Is(genErr, context.Canceled) {
 		t.Fatalf("stale generation err = %v, want context.Canceled", genErr)
 	}
@@ -631,6 +637,9 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 	}
 
 	// 4. Active move fence blocks post-RPC baseline persistence.
+	if err := db.Model(&model.Inbound{}).Where("id = ?", ibN2.Id).Update("origin_node_guid", n2.Guid).Error; err != nil {
+		t.Fatal(err)
+	}
 	job, err := inboundmove.Reserve(t.Context(), db, inboundmove.Plan{
 		OperationID:       "11111111-1111-4111-8111-111111117762",
 		InboundID:         ibN2.Id,
@@ -646,7 +655,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n2.Id,
 		generation: dbGen,
 		remote:     runtime.NewRemote(n2, nil),
-	}, strings.Repeat("7", 64))
+	}, &ibN2)
 	if !errors.Is(fenceErr, inboundmove.ErrReserved) {
 		t.Fatalf("move-fenced persist err = %v, want ErrReserved", fenceErr)
 	}
@@ -655,21 +664,23 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 	}
 
 	// 5. Same-peer restart retains baseline; genuine peer GUID swap clears it atomically.
-	nodeSvc := &NodeService{}
-	if _, err := nodeSvc.updateHeartbeat(t.Context(), n2.Id, nil, false, HeartbeatPatch{Status: "online", Guid: n2.Guid, UptimeSecs: 5}); err != nil {
-		t.Fatalf("same-peer updateHeartbeat: %v", err)
+	if err := beat(n2.Id, HeartbeatPatch{Status: "online", Guid: n2.Guid, UptimeSecs: 5}); err != nil {
+		t.Fatalf("same-peer heartbeat: %v", err)
 	}
 	if got := readFP(ibN2.Id); got != fp2 {
 		t.Fatalf("same-peer restart cleared baseline: got %q want %q", got, fp2)
 	}
-	if _, err := nodeSvc.updateHeartbeat(t.Context(), n2.Id, nil, false, HeartbeatPatch{Status: "online", Guid: "brand-new-peer-guid", UptimeSecs: 10}); err != nil {
-		t.Fatalf("peer-swap updateHeartbeat: %v", err)
+	if err := beat(n2.Id, HeartbeatPatch{Status: "online", Guid: "brand-new-peer-guid", UptimeSecs: 10}); err != nil {
+		t.Fatalf("peer-swap heartbeat: %v", err)
 	}
 	if got := readFP(ibN2.Id); got != "" {
 		t.Fatalf("peer GUID swap left stale baseline %q", got)
 	}
 
 	// 6. Clean adoption rollback after savepoint write leaves no durable baseline.
+	if err := db.Model(&model.Node{}).Where("id = ?", n2.Id).Update("config_dirty", false).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Exec("UPDATE inbounds SET node_delivered_fp = '' WHERE id = ?", ibN2.Id).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -833,7 +844,7 @@ func TestAliasDeliveredBaselineRejectsSupersededClientDelivery(t *testing.T) {
 						t.Fatal(err)
 					}
 					if updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(ctx, sampled, HeartbeatPatch{
-						Status: "online", Guid: "replacement-guid", LastHeartbeat: time.Now().Unix(),
+						Status: "online", Guid: "replacement-guid", ProbedAt: time.Now().Unix(),
 					}); err != nil || !updated {
 						t.Fatalf("peer swap: updated=%t err=%v", updated, err)
 					}

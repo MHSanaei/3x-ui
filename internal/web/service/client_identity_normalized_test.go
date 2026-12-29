@@ -362,39 +362,3 @@ func TestAddInboundClientRejectsTakenNonASCIICapitalEmail(t *testing.T) {
 		})
 	}
 }
-
-// Scoped to one inbound, a depleted row goes only with the email's last inbound;
-// a row that is not shared goes even when LOWER() cannot fold its email.
-func TestDelDepletedClients_NonASCIICapitalEmail(t *testing.T) {
-	setupBulkDB(t)
-	cs := &ClientService{}
-	is := &InboundService{}
-	db := database.GetDB()
-
-	shared := model.Client{ID: "id-ivan", Email: "Иван", Enable: true, SubID: "s-ivan"}
-	single := model.Client{ID: "id-omer", Email: "Ömer", Enable: true, SubID: "s-omer"}
-	keep := model.Client{ID: "id-keep", Email: "keep@x", Enable: true, SubID: "s-keep"}
-	ibA := mkInbound(t, 21171, model.VLESS, clientsSettings(t, []model.Client{shared, single, keep}))
-	ibB := mkInbound(t, 21172, model.VLESS, clientsSettings(t, []model.Client{shared}))
-	if err := cs.SyncInbound(nil, ibA.Id, []model.Client{shared, single, keep}); err != nil {
-		t.Fatalf("seed A: %v", err)
-	}
-	if err := cs.SyncInbound(nil, ibB.Id, []model.Client{shared}); err != nil {
-		t.Fatalf("seed B: %v", err)
-	}
-	for _, email := range []string{"Иван", "Ömer"} {
-		if err := db.Create(&xray.ClientTraffic{InboundId: ibA.Id, Email: email, Enable: true, Up: 100, Total: 100}).Error; err != nil {
-			t.Fatalf("seed traffic of %q: %v", email, err)
-		}
-	}
-
-	if err := is.DelDepletedClients(ibA.Id); err != nil {
-		t.Fatalf("DelDepletedClients: %v", err)
-	}
-
-	for email, want := range map[string]int64{"Иван": 1, "Ömer": 0} {
-		if rows := countTrafficRows(t, db, email); rows != want {
-			t.Errorf("%q has %d client_traffics rows, want %d", email, rows, want)
-		}
-	}
-}

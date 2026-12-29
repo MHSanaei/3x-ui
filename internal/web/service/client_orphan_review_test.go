@@ -252,7 +252,7 @@ func TestBulkAttachFanoutBindsLegacyIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 				inbound := durableTestInbound(&node.Id, fmt.Sprintf("attach-inbound-%d", i), 18310+i)
-				inbound.Protocol = model.Trojan
+				inbound.Protocol, inbound.OriginNodeGuid = model.Trojan, "reported"
 				if err := db.Create(inbound).Error; err != nil {
 					t.Fatal(err)
 				}

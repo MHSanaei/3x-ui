@@ -1,6 +1,8 @@
 package service
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,8 +31,8 @@ func queryFreshGlobalTraffic(db *gorm.DB, freshSince int64) (bool, error) {
 	return fresh && err == nil, err
 }
 
-// AcceptGlobalTraffic overwrites hosted clients' per-master usage, including lower resets.
-// Identical usage refreshes hourly; client_traffics remains local-only for delta accounting.
+// AcceptGlobalTraffic overwrites hosted clients' per-master usage, including lower resets. Identical usage
+// refreshes hourly; the counters of client_traffics remain local-only for delta accounting.
 func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray.ClientTraffic) error {
 	masterGuid = strings.TrimSpace(masterGuid)
 	if masterGuid == "" || len(masterGuid) > maxPanelGuidLen {
@@ -111,9 +113,30 @@ func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray
 					return err
 				}
 			}
-			return nil
+			return takeOverRenewalCounts(tx, rows, byEmail)
 		})
 	})
+}
+
+// takeOverRenewalCounts raises this panel's count of a prepaid plan's renewals to the pushing panel's. It
+// counts only those it made itself, and would go on renewing a plan that has ended there.
+func takeOverRenewalCounts(tx *gorm.DB, hosted []model.ClientGlobalTraffic, pushed map[string]*xray.ClientTraffic) error {
+	byCount := make(map[int][]string)
+	for _, row := range hosted {
+		if count := pushed[row.Email].ResetCount; count > 0 {
+			byCount[count] = append(byCount[count], row.Email)
+		}
+	}
+	for _, count := range slices.Sorted(maps.Keys(byCount)) {
+		for _, batch := range chunkStrings(byCount[count], sqlInChunk) {
+			if err := tx.Model(&xray.ClientTraffic{}).
+				Where("email IN ? AND reset_max > 0 AND reset_count < ?", batch, count).
+				UpdateColumn("reset_count", count).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type globalTrafficBinding struct {

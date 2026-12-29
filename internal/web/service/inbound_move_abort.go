@@ -67,7 +67,8 @@ func abortMoveParticipant(ctx context.Context, intent inboundmove.ParticipantInt
 			}
 			// Do not erase usage or canonical clients: normal inbound deletion
 			// preserves traffic rows across detach/re-attach, including shared clients.
-			return (&InboundService{}).deleteInboundRow(tx, row.Id)
+			_, err = (&InboundService{}).deleteInboundRow(tx, row.Id)
+			return err
 		})
 		return err
 	})

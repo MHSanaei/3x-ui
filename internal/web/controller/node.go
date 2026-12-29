@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 
@@ -56,6 +58,7 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.GET("/routing", a.sharedRouting)
 	g.POST("/routing", a.saveSharedRouting)
 	g.POST("/mtls/ca", a.mtlsCa)
+	g.GET("/mtls/trustCA", a.mtlsTrustCA)
 	g.POST("/mtls/trustCA", a.setMtlsTrustCA)
 	g.POST("/mtls/reloadClient", a.reloadMtlsClient)
 }
@@ -75,6 +78,17 @@ func (a *NodeController) reloadMtlsClient(c *gin.Context) {
 // first call.
 func (a *NodeController) mtlsCa(c *gin.Context) {
 	caCert, err := a.nodeService.NodeMtlsCaCert()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, gin.H{"caCert": caCert}, nil)
+}
+
+// mtlsTrustCA returns the stored CA bundle, so an editor starts from it and not from an
+// empty field whose save would switch client certificates off.
+func (a *NodeController) mtlsTrustCA(c *gin.Context) {
+	caCert, err := a.nodeService.NodeMtlsTrustCA()
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), err)
 		return
@@ -148,42 +162,72 @@ func (a *NodeController) webCert(c *gin.Context) {
 	jsonObj(c, files, nil)
 }
 
-func (a *NodeController) ensureReachable(c *gin.Context, n *service.NodeMutationRequest, id int) error {
-	runtimeNode, err := a.nodeService.RuntimeNodeFromRequest(id, n)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+const nodeProbeTimeout = 6 * time.Second
+
+// probeNode asks a node for its status as n describes it, over a temporary bridge when its outbound
+// has none in the running core yet.
+func (a *NodeController) probeNode(c *gin.Context, n *model.Node) (service.HeartbeatPatch, error) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), nodeProbeTimeout)
 	defer cancel()
-	if _, err := a.nodeService.Probe(ctx, runtimeNode); err != nil {
-		return errors.New(service.FriendlyProbeError(err.Error()))
+	patch, err := a.nodeService.ProbeCandidate(ctx, n)
+	patch.Status = "online"
+	if err != nil {
+		patch.Status = "offline"
+		if friendly := service.FriendlyProbeError(err.Error()); friendly != err.Error() {
+			err = errors.New(friendly)
+		}
 	}
-	return nil
+	return patch, err
+}
+
+// recordProbe stores what the server answered before the save, so the node need not wait for a
+// heartbeat to be identified. A concurrent edit wins: the next heartbeat then settles it.
+func (a *NodeController) recordProbe(c *gin.Context, id int, patch service.HeartbeatPatch) {
+	saved, err := a.nodeService.GetById(id)
+	if err == nil {
+		_, err = a.nodeService.UpdateHeartbeatForEnrollment(c.Request.Context(), saved, patch)
+	}
+	if err != nil {
+		logger.Warningf("node %d: store the probe result: %v", id, err)
+	}
+}
+
+func (a *NodeController) applyNodeEgress(before, after *model.Node) {
+	if !service.NodeEgressChanged(before, after) {
+		return
+	}
+	if err := a.xrayService.RestartXray(false); err != nil {
+		logger.Warning("apply node outbound bridge change failed:", err)
+	}
 }
 
 func (a *NodeController) add(c *gin.Context) {
-	n, ok := middleware.BindAndValidate[service.NodeMutationRequest](c)
+	req, ok := middleware.BindAndValidate[service.NodeMutationRequest](c)
 	if !ok {
 		return
 	}
-	if n.OutboundTag == "" {
-		if err := a.ensureReachable(c, n, 0); err != nil {
-			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.add"), err)
-			return
-		}
-	}
-	view, err := a.nodeService.CreateFromRequest(n)
+	candidate, err := a.nodeService.RuntimeNodeFromRequest(0, req)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.add"), err)
 		return
 	}
-	if n.OutboundTag != "" {
-		if err := a.xrayService.RestartXray(false); err != nil {
-			logger.Warning("apply node outbound bridge failed:", err)
-		}
-		if err := a.ensureReachable(c, n, view.Id); err != nil {
+	var patch service.HeartbeatPatch
+	if candidate.Enable {
+		if patch, err = a.probeNode(c, candidate); err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.add"), err)
 			return
+		}
+	}
+	view, err := a.nodeService.CreateFromRequest(req)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.add"), err)
+		return
+	}
+	a.applyNodeEgress(nil, candidate)
+	if candidate.Enable {
+		a.recordProbe(c, view.Id, patch)
+		if stored, err := a.nodeService.GetViewById(view.Id); err == nil {
+			view = stored
 		}
 	}
 	jsonMsgObj(c, I18nWeb(c, "pages.nodes.toasts.add"), view, nil)
@@ -195,7 +239,7 @@ func (a *NodeController) update(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "get"), err)
 		return
 	}
-	n, ok := middleware.BindAndValidate[service.NodeMutationRequest](c)
+	req, ok := middleware.BindAndValidate[service.NodeMutationRequest](c)
 	if !ok {
 		return
 	}
@@ -204,24 +248,28 @@ func (a *NodeController) update(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), err)
 		return
 	}
-	if n.OutboundTag == "" && old.OutboundTag == "" && (!n.ClearApiToken || n.Enable) {
-		if err := a.ensureReachable(c, n, id); err != nil {
-			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), err)
-			return
-		}
-	}
-	if err := a.nodeService.UpdateFromRequest(id, n); err != nil {
+	next, err := a.nodeService.RuntimeNodeFromRequest(id, req)
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), err)
 		return
 	}
-	if n.OutboundTag != old.OutboundTag {
-		if err := a.xrayService.RestartXray(false); err != nil {
-			logger.Warning("apply node outbound bridge change failed:", err)
-		}
-		if err := a.ensureReachable(c, n, id); err != nil {
+	next.CreatedAt = old.CreatedAt
+	// A rename or another selection says nothing new about the server, so an offline node can take it.
+	reconnects := next.Enable && !runtime.SameNodeEnrollment(old, next)
+	var patch service.HeartbeatPatch
+	if reconnects {
+		if patch, err = a.probeNode(c, next); err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), err)
 			return
 		}
+	}
+	if err := a.nodeService.UpdateFromRequest(id, req); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), err)
+		return
+	}
+	a.applyNodeEgress(old, next)
+	if reconnects {
+		a.recordProbe(c, id, patch)
 	}
 	jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), nil)
 }
@@ -232,10 +280,16 @@ func (a *NodeController) del(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "get"), err)
 		return
 	}
+	n, err := a.nodeService.GetById(id)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), err)
+		return
+	}
 	if err := a.nodeService.Delete(id); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.delete"), err)
 		return
 	}
+	a.applyNodeEgress(n, nil)
 	jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.delete"), nil)
 }
 
@@ -257,14 +311,31 @@ func (a *NodeController) setEnable(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), err)
 		return
 	}
-	if err := a.nodeService.SetEnable(id, body.Enable); err != nil {
+	next := *n
+	next.Enable = body.Enable
+	var patch service.HeartbeatPatch
+	switchesOn, answered := body.Enable && !n.Enable, false
+	if switchesOn {
+		patch, err = a.probeNode(c, &next)
+		// A server that is down may be switched on and is waited for; one in use elsewhere may not.
+		if conflict := (*service.NodeConflictError)(nil); errors.As(err, &conflict) {
+			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), err)
+			return
+		}
+		answered = err == nil
+	}
+	if answered {
+		err = a.nodeService.SwitchOnAnswering(id, patch)
+	} else {
+		err = a.nodeService.SetEnable(id, body.Enable)
+	}
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), err)
 		return
 	}
-	if n.OutboundTag != "" {
-		if err := a.xrayService.RestartXray(false); err != nil {
-			logger.Warning("apply node enable change failed:", err)
-		}
+	a.applyNodeEgress(n, &next)
+	if answered {
+		a.recordProbe(c, id, patch)
 	}
 	jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), nil)
 }
@@ -296,14 +367,7 @@ func (a *NodeController) test(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
-	defer cancel()
-	var patch service.HeartbeatPatch
-	if runtimeNode.OutboundTag != "" {
-		patch, err = a.nodeService.ProbeWithOutbound(ctx, runtimeNode, runtimeNode.OutboundTag)
-	} else {
-		patch, err = a.nodeService.Probe(ctx, runtimeNode)
-	}
+	patch, err := a.probeNode(c, runtimeNode)
 	jsonObj(c, patch.ToUI(err == nil), nil)
 }
 

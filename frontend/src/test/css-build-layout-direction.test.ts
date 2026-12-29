@@ -25,7 +25,7 @@ it('does not mirror a stylesheet for a Persian or Arabic panel', { timeout: 30_0
       target: options!.target,
       cssTarget: options!.cssTarget,
       write: false,
-      rollupOptions: { input: globSync('src/**/*.css', { cwd: root }) },
+      rolldownOptions: { input: globSync('src/**/*.css', { cwd: root }) },
     },
   })) as Rolldown.RolldownOutput;
 
