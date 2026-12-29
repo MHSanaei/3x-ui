@@ -100,12 +100,17 @@ func inboundBaseSources(tx *gorm.DB, nodeID int) (map[int]string, error) {
 }
 
 // adoptInboundBaseTx makes a node's report the base: the panel's row as pushed, but with the clients the node
-// itself listed, so that one the panel keeps in another version still counts as its own change.
-func adoptInboundBaseTx(tx *gorm.DB, pushed *model.Inbound, reported, source string, nodeID int) error {
+// itself listed, so that one the panel keeps in another version still counts as its own change once it is due.
+func adoptInboundBaseTx(tx *gorm.DB, pushed *model.Inbound, reported, source string, nodeID int, versions *clientVerdicts) error {
 	clients, err := ParseInboundSettingsClients(reported)
 	if err != nil {
 		return err
 	}
+	own, err := ParseInboundSettingsClients(pushed.Settings)
+	if err != nil {
+		return err
+	}
+	clients = versions.baseClients(clients, own)
 	if clients == nil {
 		clients = []model.Client{}
 	}

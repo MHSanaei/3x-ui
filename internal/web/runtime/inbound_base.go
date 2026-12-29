@@ -116,16 +116,36 @@ func digestInbound(ib *model.Inbound, settings string, nodeID int, clients, own 
 		stamps[strings.TrimSpace(own[i].Email)] = own[i].UpdatedAt
 	}
 	for i := range clients {
-		client := clients[i]
-		client.CreatedAt, client.UpdatedAt = 0, 0
-		raw, err := json.Marshal(&client)
+		digest, err := digestClient(ib.Protocol, clients[i])
 		if err != nil {
 			return nil, err
 		}
-		email := strings.TrimSpace(client.Email)
-		base.Clients[email] = shortDigest(raw) + "@" + strconv.FormatInt(stamps[email], 36)
+		email := strings.TrimSpace(clients[i].Email)
+		base.Clients[email] = digest + "@" + strconv.FormatInt(stamps[email], 36)
 	}
 	return base, nil
+}
+
+// digestClient leaves out a password the protocol does not use: it is whatever the client's other inbounds have.
+func digestClient(protocol model.Protocol, client model.Client) (string, error) {
+	client.CreatedAt, client.UpdatedAt = 0, 0
+	if !protocol.HasClientPassword() {
+		client.Password = ""
+	}
+	raw, err := json.Marshal(&client)
+	return shortDigest(raw), err
+}
+
+// ClientDiffersFromBase reports whether the node lists client otherwise than ib's base says it had it. A client
+// the base does not know cannot be told.
+func ClientDiffersFromBase(ib *model.Inbound, client model.Client) bool {
+	if ib.NodeBase == nil {
+		return false
+	}
+	had, known := ib.NodeBase.Clients[strings.TrimSpace(client.Email)]
+	digest, err := digestClient(ib.Protocol, client)
+	before, _, _ := strings.Cut(had, "@")
+	return known && err == nil && before != digest
 }
 
 // InboundChanges says what of ib this panel changed since its base. Without a base the push claims all of it.

@@ -1194,7 +1194,7 @@ jobs:
           from collections import Counter
 
           sqlite = {
-              "traffic": ["TestNodeGlobalTrafficHeartbeatChain", "TestClientMadeAnewWhileApartStaysOnItsNode", "TestPanelsThatDisagreeOnAClientDoNotTakeTurns", "TestMasterFollowsWhatTheNodesAdminDoes", "TestClientOnInboundsWithDifferentKeysRunsOnItsNode"],
+              "traffic": ["TestNodeGlobalTrafficHeartbeatChain", "TestClientMadeAnewWhileApartStaysOnItsNode", "TestPanelsThatDisagreeOnAClientDoNotTakeTurns", "TestSharedClientHasOneVersionOnAllItsServers", "TestMasterFollowsWhatTheNodesAdminDoes", "TestClientOnInboundsWithDifferentKeysRunsOnItsNode"],
               "sync": ["TestNodeSync", "TestAliasedInboundKeepsMasterEditsAcrossRestart", "TestScopedDetachReconcilesOfflineNode", "TestSharedInboundKeepsClientsOfBothMasters", "TestReturningMasterKeepsNewerChangesOfTheOther", "TestSharedTunnelInboundGivesEveryClientItsOwnAddress", "TestSharedRoutingReachesANodeThatWasDownAndLeavesOnDeselect", "TestSharedRoutingIsRefusedByANodeSyncToken"],
               "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestNodeProtobufMixedVersionBinariesE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
               "crud-recovery": ["TestRestoredNodeGetsTheMastersConfigBack", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart", "TestNodePermittedReaddIdentityConvergesAndDeletes"],

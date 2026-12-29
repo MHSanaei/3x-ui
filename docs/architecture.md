@@ -395,6 +395,14 @@ of this release tells when its database went back to a backup (`model.ConfigMark
 decides, whatever else changed there (`id_holds`). For an older one, or after a restore, the id needs the tag,
 the listener or a shared client credential to go with it (`service/node_inbound_link.go`).
 
+**One client, several servers.** A client of this panel is one record with one name, one set of values and one
+deadline, however many servers it runs on. If a node reports another version of it, the master takes that over
+at once when the client runs only there. Otherwise every other server has to report the same version first;
+until then the base of the inbound holds the master's own entry, so no push names the client. A server that
+says otherwise settles it: after a pause the node gets the master's version back. The pause starts shorter the
+later the client was changed here and doubles each time, so two masters that disagree do not push in turn
+(`service/node_client_versions.go`; names: `node_client_rename.go`). Passwords are kept per inbound instead.
+
 **Clients switched off on the node.** A node reports a client as off for two reasons, and the master has to
 treat them differently. A cut-off by the limits is lifted when the master's own limits allow the client. A
 switch by the node's admin is an edit: the node stamps it (`client_traffics.switched_at` / `switched_off`,

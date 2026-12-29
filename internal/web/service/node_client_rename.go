@@ -100,13 +100,13 @@ func clientsRenamedOnNode(central []model.Inbound, tagToCentral map[string]*mode
 	return names
 }
 
-// followClientRenames gives the clients the node renamed their new name on this whole panel, as an edit here
-// would. It returns those it did rename.
-func (s *InboundService) followClientRenames(tx *gorm.DB, nodeID int, names map[string]string, waits map[string]struct{}, batch *trafficMutationBatch) (map[string]string, error) {
+// followClientRenames gives the clients the node renamed their new name on this whole panel, when no other server
+// of theirs knows them by another one. It returns those it did rename; the others are left in verdicts.
+func (s *InboundService) followClientRenames(tx *gorm.DB, nodeID int, names map[string]string, waits map[string]struct{}, verdicts *clientVerdicts) (map[string]string, error) {
 	followed := make(map[string]string, len(names))
 	for _, from := range slices.Sorted(maps.Keys(names)) {
 		to := names[from]
-		if _, moving := waits[strings.ToLower(from)]; moving || isClientEmailTombstoned(from) || isClientEmailTombstoned(to) {
+		if isClientEmailTombstoned(from) {
 			continue
 		}
 		var record model.ClientRecord
@@ -115,29 +115,34 @@ func (s *InboundService) followClientRenames(tx *gorm.DB, nodeID int, names map[
 		} else if err != nil {
 			return nil, err
 		}
-		spellings := EmailSpellings([]string{to})
-		var others int64
-		if err := tx.Model(&model.ClientRecord{}).Where("id <> ? AND (LOWER(email) IN ? OR email IN ?)", record.Id, spellings, spellings).
-			Count(&others).Error; err != nil {
+		renamed := clientDispute{there: to}
+		if _, moving := waits[strings.ToLower(from)]; moving || isClientEmailTombstoned(to) {
+			verdicts.open(&record, renamed, consentUnknown)
+			continue
+		}
+		hosts, err := loadSharedClientHosts(tx, nodeID, []int{record.Id})
+		if err != nil {
 			return nil, err
+		}
+		answer := hosts[record.Id].consentTo(record.Id, func(there clientDispute) bool { return there.there == to })
+		if answer != consentGiven {
+			verdicts.open(&record, renamed, answer)
+			continue
 		}
 		var inbounds []*model.Inbound
 		if err := tx.Where("id IN (?)", tx.Model(&model.ClientInbound{}).Select("inbound_id").Where("client_id = ?", record.Id)).
 			Order("id").Find(&inbounds).Error; err != nil {
 			return nil, err
 		}
-		refused := validateClientEmail(to)
-		if strings.TrimSpace(to) != to {
-			refused = errors.New("it carries surrounding white space")
-		}
-		if refused == nil && slices.ContainsFunc(inbounds, func(ib *model.Inbound) bool { return ib.Protocol == model.TUIC }) {
-			refused = tuic.ValidateRelayEmail(to)
-		}
-		if refused == nil && others > 0 {
-			refused = errors.New("another client here has that name")
+		refused, err := refuseClientName(tx, record.Id, to, inbounds)
+		if err != nil {
+			return nil, err
 		}
 		if refused != nil {
-			logger.Warningf("node %d renamed client %.64q to %.64q, not following: %v", nodeID, from, to, refused)
+			if verdicts.before.disputes[record.Id].there != to {
+				logger.Warningf("node %d renamed client %.64q to %.64q, not following: %v", nodeID, from, to, refused)
+			}
+			verdicts.open(&record, renamed, consentRefused)
 			continue
 		}
 
@@ -148,54 +153,81 @@ func (s *InboundService) followClientRenames(tx *gorm.DB, nodeID int, names map[
 			return nil, err
 		}
 		for _, ib := range inbounds {
-			if err := s.renameClientOnInbound(tx, ib, nodeID, from, to, batch); err != nil {
+			settings, err := renameInSettings(ib.Settings, map[string]string{from: to})
+			if err != nil {
+				return nil, err
+			}
+			if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", settings).Error; err != nil {
+				return nil, err
+			}
+		}
+		for _, off := range hosts[record.Id].off {
+			if err := (&NodeService{}).MarkNodeDirtyTx(tx, off); err != nil {
 				return nil, err
 			}
 		}
 		followed[from] = to
+		verdicts.renamedHere[to] = struct{}{}
 	}
-	return followed, batch.markNodesTx(tx)
+	return followed, nil
 }
 
-func (s *InboundService) renameClientOnInbound(tx *gorm.DB, ib *model.Inbound, renamedOn int, from, to string, batch *trafficMutationBatch) error {
-	members, entries, ok := splitSettingsClients(ib.Settings)
-	if !ok {
-		return nil
+// refuseClientName says why a client of this panel cannot have a name that a node gave it.
+func refuseClientName(tx *gorm.DB, id int, name string, inbounds []*model.Inbound) (refused, err error) {
+	if refused = validateClientEmail(name); refused != nil {
+		return refused, nil
 	}
-	enabled, found := false, false
+	if strings.TrimSpace(name) != name {
+		return errors.New("it carries surrounding white space"), nil
+	}
+	if slices.ContainsFunc(inbounds, func(ib *model.Inbound) bool { return ib.Protocol == model.TUIC }) {
+		if refused = tuic.ValidateRelayEmail(name); refused != nil {
+			return refused, nil
+		}
+	}
+	spellings := EmailSpellings([]string{name})
+	var others int64
+	if err := tx.Model(&model.ClientRecord{}).Where("id <> ? AND (LOWER(email) IN ? OR email IN ?)", id, spellings, spellings).
+		Count(&others).Error; err != nil || others == 0 {
+		return nil, err
+	}
+	return errors.New("another client here has that name"), nil
+}
+
+// renameInSettings gives clients of an inbound other names, and leaves the rest of its settings as they are.
+func renameInSettings(settings string, names map[string]string) (string, error) {
+	if len(names) == 0 {
+		return settings, nil
+	}
+	members, entries, ok := splitSettingsClients(settings)
+	if !ok {
+		return settings, nil
+	}
+	found := false
 	for i, entry := range entries {
 		client, ok := readSettingsClient(entry)
-		if !ok || client.Email != from {
+		if !ok {
+			continue
+		}
+		name, renamed := names[client.Email]
+		if !renamed {
 			continue
 		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(entry, &fields); err != nil {
-			return err
+			return "", err
 		}
-		name, err := json.Marshal(to)
-		if err != nil {
-			return err
+		var err error
+		if fields["email"], err = json.Marshal(name); err != nil {
+			return "", err
 		}
-		fields["email"] = name
 		if entries[i], err = json.Marshal(fields); err != nil {
-			return err
+			return "", err
 		}
 		found = true
-		enabled = json.Unmarshal(client.Enable, &enabled) == nil && enabled
 	}
-	if !found {
-		return nil
+	if found {
+		settings, _ = joinSettingsClients(settings, members, entries)
 	}
-	ib.Settings, _ = joinSettingsClients(ib.Settings, members, entries)
-	if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", ib.Settings).Error; err != nil {
-		return err
-	}
-	switch {
-	case ib.NodeID == nil && ib.Enable && enabled:
-		batch.localPlans = append(batch.localPlans, trafficLocalApplyPlan{action: trafficRemoveUser, inbound: *ib, email: from})
-		batch.addLocalUsers(ib, map[string]struct{}{to: {}})
-	case ib.NodeID != nil && *ib.NodeID != renamedOn:
-		batch.addNode(*ib.NodeID)
-	}
-	return nil
+	return settings, nil
 }

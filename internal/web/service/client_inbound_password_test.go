@@ -297,15 +297,20 @@ func TestSharedClientKeepsItsPasswordsOnANode(t *testing.T) {
 		t.Fatalf("the passwords are %v, want %v; the node was sent %v", got, want, n.claims)
 	}
 
-	// The panel does not follow the node's own admin in giving such a client another key.
-	n.remote.change(2, func(ib *model.Inbound) {
-		ib.Settings = fmt.Sprintf(ss128Settings, passwordEntry("a", "MTExMTExMTExMTExMTExMQ=="))
-	})
-	for range 3 {
-		n.sync()
+	// Another key on the node is the one of that inbound, unless the core would refuse it.
+	const other = "MTExMTExMTExMTExMTExMQ=="
+	for _, key := range []string{other, "too short"} {
+		n.remote.change(2, func(ib *model.Inbound) { ib.Settings = fmt.Sprintf(ss128Settings, passwordEntry("a", key)) })
+		n.sequence++
+		for range 3 {
+			n.sync()
+		}
+		if got := passwordsOn(t, ids); got != [3]string{want[0], other, want[2]} {
+			t.Fatalf("after the key %q on the node the passwords are %v, want the others as before and %q", key, got, other)
+		}
 	}
-	if got := passwordsOn(t, ids); got != want {
-		t.Fatalf("after another key on the node the passwords are %v, want %v", got, want)
+	if got := lookupClientRecord(t, "a").Password; got != sharedPassword {
+		t.Fatalf("the client's own password is %q, want %q", got, sharedPassword)
 	}
 }
 

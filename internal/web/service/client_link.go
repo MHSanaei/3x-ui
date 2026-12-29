@@ -415,7 +415,11 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			}
 			applyClientRecordMerge(row, incoming)
 			if stepBefore.Password != "" && row.Password != stepBefore.Password {
-				offered[row.Id], row.Password = row.Password, stepBefore.Password
+				// What a node lists on an inbound without passwords is only left over from another inbound.
+				if node == nil || metaByInbound[ibID].protocol.HasClientPassword() {
+					offered[row.Id] = row.Password
+				}
+				row.Password = stepBefore.Password
 			}
 			if replaced := pushedOver[email]; replaced != nil {
 				dropPushedAway(row, replaced, incoming)

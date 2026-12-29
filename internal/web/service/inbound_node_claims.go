@@ -34,11 +34,15 @@ type nodeClientClaims struct {
 	// rejoined are the shared records a first import attached: the node's lifecycle for them is
 	// older than the master's, which has to be pushed back.
 	rejoined map[string]struct{}
+	// sharedSubID is storedSubID for the shared records, in case the node's version of one is taken.
+	sharedSubID map[string]string
+	// deadlines are those of shared records that stay, although the node has another one.
+	deadlines map[string]int64
 }
 
 // nodeKeptSharedKeys stay as the node reported them: per-link values, and the lifecycle
 // the merge already settles against the master's traffic row.
-var nodeKeptSharedKeys = []string{"flow", "privateKey", "publicKey", "allowedIPs", "preSharedKey", "keepAlive", "enable", "expiryTime"}
+var nodeKeptSharedKeys = []string{"flow", "password", "privateKey", "publicKey", "allowedIPs", "preSharedKey", "keepAlive", "enable", "expiryTime"}
 
 type clientLinkScope struct{ here, elsewhere bool }
 
@@ -94,6 +98,7 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs, known
 		storedSubID: map[string]string{},
 		usageOnly:   map[string]struct{}{},
 		rejoined:    map[string]struct{}{},
+		sharedSubID: map[string]string{},
 	}
 	if len(inputs.subIDByEmail) == 0 {
 		logRefusedClaims(nodeID, claims.refused)
@@ -170,9 +175,13 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs, known
 			continue
 		}
 		scope := scopes[rec.Id]
+		holdsAnothers := subID != rec.SubID && subID != "" && subIDTaken(email, subID)
 		switch {
 		case scope.elsewhere && scope.here:
 			claims.shared[email] = rec
+			if holdsAnothers {
+				claims.sharedSubID[email] = rec.SubID
+			}
 		case scope.elsewhere && knownHere != nil && knownHere(rec):
 			claims.shared[email] = rec
 			claims.rejoined[email] = struct{}{}
@@ -182,12 +191,22 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs, known
 		// A mark from before sync_orphaned_by existed names no node, so any node may take it back.
 		case !scope.here && rec.SyncOrphanedBy != nodeID && (rec.SyncOrphanedAt == 0 || rec.SyncOrphanedBy != 0):
 			claims.refused[email] = "it is detached from every inbound on the master"
-		case subID != rec.SubID && subID != "" && subIDTaken(email, subID):
+		case holdsAnothers:
 			claims.storedSubID[email] = rec.SubID
 		}
 	}
 	logRefusedClaims(nodeID, claims.refused)
 	return claims, nil
+}
+
+// take lets the node's version of shared clients count like that of a client it alone has.
+func (c *nodeClientClaims) take(emails map[string]struct{}) {
+	for email := range emails {
+		delete(c.shared, email)
+		if subID, holdsAnothers := c.sharedSubID[email]; holdsAnothers {
+			c.storedSubID[email] = subID
+		}
+	}
 }
 
 // reportedWithStoredCredential matches a record against the snapshot: every inbound listing the email must carry
@@ -294,22 +313,25 @@ func readInboundPasswords(reported, central *model.Inbound, cache *nodeSettingsC
 	return known
 }
 
-// sharedRecordOn is the record with the client's password on one inbound: the one this panel has for it there,
-// else the record's, and the node's own only where that one does not fit.
-func sharedRecordOn(rec *model.ClientRecord, reported *model.Client, protocol model.Protocol, known func() inboundPasswords) *model.ClientRecord {
-	if reported == nil || reported.Password == rec.Password || !protocol.HasClientPassword() {
-		return rec
+// passwordHere is the password to keep for a shared client on one reported inbound, empty when the node's stands:
+// each inbound has its own, but one that does not fit it would keep the core from starting.
+func passwordHere(rec *model.ClientRecord, reported *model.Client, protocol model.Protocol, known func() inboundPasswords) string {
+	if !protocol.HasClientPassword() || reported.Password == rec.Password || validShadowsocksClientKey(known().ssMethod, reported.Password) {
+		return ""
 	}
-	password := known().central[rec.Email]
-	if password == "" && !validShadowsocksClientKey(known().ssMethod, rec.Password) {
-		password = reported.Password
+	for _, password := range []string{known().central[rec.Email], rec.Password} {
+		if password != reported.Password && validShadowsocksClientKey(known().ssMethod, password) {
+			return password
+		}
 	}
-	if password == "" {
-		return rec
-	}
-	here := *rec
-	here.Password = password
-	return &here
+	return ""
+}
+
+// keepsShared reports whether a shared client's entry has anything that this panel stores in its own version.
+func (c *nodeClientClaims) keepsShared(rec *model.ClientRecord, reported *model.Client, protocol model.Protocol, known func() inboundPasswords) bool {
+	deadline, kept := c.deadlines[rec.Email]
+	return kept && deadline != reported.ExpiryTime || sharedValuesThere(rec, reported) != nil ||
+		passwordHere(rec, reported, protocol, known) != ""
 }
 
 // applyCached returns a snapshot inbound's settings as this node may claim them. central is this panel's copy
@@ -340,7 +362,7 @@ func (c *nodeClientClaims) applyCached(snapIb, central *model.Inbound, cache *no
 			if i < len(decodedClients) {
 				reported = &decodedClients[i]
 			}
-			if reported == nil || sharedRecordWouldChange(sharedRecordOn(shared, reported, snapIb.Protocol, passwords), reported) {
+			if reported == nil || c.keepsShared(shared, reported, snapIb.Protocol, passwords) {
 				needsRewrite = true
 				break
 			}
@@ -392,7 +414,9 @@ func (c *nodeClientClaims) applyCached(snapIb, central *model.Inbound, cache *no
 				}
 				reported = &decoded
 			}
-			override = sharedClientEntryDecoded(sharedRecordOn(shared, reported, snapIb.Protocol, passwords), entry, reported)
+			if c.keepsShared(shared, reported, snapIb.Protocol, passwords) {
+				override = c.sharedEntry(shared, entry, passwordHere(shared, reported, snapIb.Protocol, passwords))
+			}
 		} else if keepSubID {
 			if json.Unmarshal(entry, &override) == nil {
 				override["subId"], _ = json.Marshal(subID)
@@ -417,12 +441,8 @@ func (c *nodeClientClaims) applyCached(snapIb, central *model.Inbound, cache *no
 	return out
 }
 
-// sharedClientEntryDecoded is nil when the node's entry already agrees with the record on
-// every master-owned value, so an honest node's differing timestamps cause no re-push.
-func sharedClientEntryDecoded(rec *model.ClientRecord, nodeEntry json.RawMessage, reported *model.Client) map[string]json.RawMessage {
-	if !sharedRecordWouldChange(rec, reported) {
-		return nil
-	}
+// sharedEntry is the node's entry of a shared client with this panel's values, nil when either does not decode.
+func (c *nodeClientClaims) sharedEntry(rec *model.ClientRecord, nodeEntry json.RawMessage, password string) map[string]json.RawMessage {
 	var fromRecord, fromNode map[string]json.RawMessage
 	raw, err := json.Marshal(rec.ToClient())
 	if err != nil || json.Unmarshal(raw, &fromRecord) != nil || json.Unmarshal(nodeEntry, &fromNode) != nil {
@@ -435,17 +455,20 @@ func sharedClientEntryDecoded(rec *model.ClientRecord, nodeEntry json.RawMessage
 			delete(fromRecord, key)
 		}
 	}
+	if password != "" {
+		fromRecord["password"], _ = json.Marshal(password)
+	}
+	if deadline, kept := c.deadlines[rec.Email]; kept {
+		fromRecord["expiryTime"], _ = json.Marshal(deadline)
+	}
 	return fromRecord
 }
 
-// sharedRecordWouldChange merges the reported client onto a copy of the record the way
-// SyncInbound does, leaving out what the node may set and what the master restores anyway.
-func sharedRecordWouldChange(rec *model.ClientRecord, reported *model.Client) bool {
-	// The merge keeps a stored subId over a blank one, so compare the wire value directly.
-	if reported.SubID != rec.SubID {
-		return true
-	}
+// sharedValuesThere merges the reported client onto a copy of the record the way SyncInbound does, leaving out
+// what belongs to one inbound and what the master restores anyway. It is nil when nothing else differs.
+func sharedValuesThere(rec *model.ClientRecord, reported *model.Client) *model.ClientRecord {
 	incoming := reported.ToRecord()
+	incoming.Password = ""
 	incoming.Enable = rec.Enable
 	incoming.ExpiryTime = rec.ExpiryTime
 	incoming.Comment = rec.Comment
@@ -453,7 +476,12 @@ func sharedRecordWouldChange(rec *model.ClientRecord, reported *model.Client) bo
 	merged := *rec
 	applyClientRecordMerge(&merged, incoming)
 	keepLinkOwnedFields(&merged, rec, false, false)
-	return !reflect.DeepEqual(merged, *rec)
+	// The merge keeps a stored subId over a blank one, so compare the wire value directly.
+	merged.SubID = reported.SubID
+	if reflect.DeepEqual(merged, *rec) {
+		return nil
+	}
+	return &merged
 }
 
 // A node's stream, sniffing and remark are rendered into every subscription link of the

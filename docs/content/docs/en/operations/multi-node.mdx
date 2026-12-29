@@ -69,6 +69,22 @@ A client you switch off in the node's own panel stays off there:
 A client you switch off on the master stays off on every node until you switch it on again on the master.
 This needs the release after v3.13.0 on both panels; with an older one the master switches the client on again.
 
+### Edit a client on a node
+
+You can also rename a client, or change its limits, deadline or credentials, in the node's own panel, or
+from a second master that manages the same nodes:
+
+- If the client runs only on that node, the master takes the change over.
+- If it also runs elsewhere, it is one client with one version everywhere. The master takes the change over
+  once every other server of the client has it too, which is what a second master that manages all of
+  them brings about. Otherwise the master puts its own version back on the node after a short while.
+
+While one of the client's nodes is offline, the master waits for it and leaves the others as they are.
+If two panels each insist on their own version, both keep putting it back, but less and less often. Make
+the change on one panel only, and let the other follow.
+
+A password belongs to the inbound: one you change on a node's inbound is taken over for that inbound alone.
+
 ### Shared routing rules
 
 One list of Xray routing rules can run on several nodes. Open **Nodes → Shared

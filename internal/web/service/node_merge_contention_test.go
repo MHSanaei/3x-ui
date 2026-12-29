@@ -742,7 +742,8 @@ func TestNodeMergeLegacyMixedClientsKeyDegradedAndRepeatedNullLifecycle(t *testi
 		if !strings.Contains(ib.Settings, `"fresh-null@x"`) {
 			t.Fatalf("new client fresh-null@x was wrongly refused under trailing subId:null: settings=%s", ib.Settings)
 		}
-		if !strings.Contains(ib.Settings, `"expiryTime":9000`) || !strings.Contains(ib.Settings, `"enable":false`) {
+		// The deadline is an edit there, being off here is not.
+		if !strings.Contains(ib.Settings, `"expiryTime":5000`) || !strings.Contains(ib.Settings, `"enable":false`) {
 			t.Fatalf("repeat@x lifecycle was not lifted from trailing null: settings=%s", ib.Settings)
 		}
 		assertUpDown(t, readTraffic(t, db, "repeat@x"), 80, 0, "repeat@x traffic delta preserved")
