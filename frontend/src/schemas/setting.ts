@@ -148,6 +148,7 @@ export const AllSettingFieldsSchema = z
     subHappExcludeApns: z.boolean().optional(),
     subHappColorProfile: z.string().optional(),
     subHappPingType: z.string().optional(),
+    subHappProxyPingMode: z.string().optional(),
     subHappAutoConnect: z.boolean().optional(),
     subHappAutoConnectType: z.string().optional(),
     subHappPerAppMode: z.string().optional(),

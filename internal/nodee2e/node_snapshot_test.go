@@ -241,6 +241,10 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				master.stop()
 				master.start()
 				eventually(t, settleTimeout, "master restart reacquires complete structure", func() (bool, string) { return full.Load() > before, fmt.Sprint(full.Load()) })
+				// The restart leaves the node a full push, and a client saved during one travels with it, not in a request of its own.
+				eventually(t, settleTimeout, "the push after the restart is done", func() (bool, string) {
+					return !readMatrixState(t, master).dirty, "the node is still dirty"
+				})
 			}
 			if version.master == current {
 				first, hasFirst := master.inboundOnPort(inboundPort)

@@ -163,6 +163,7 @@ var defaultValueMap = map[string]string{
 	"subHappExcludeApns":          "false",
 	"subHappColorProfile":         "",
 	"subHappPingType":             "",
+	"subHappProxyPingMode":        "",
 	"subHappAutoConnect":          "false",
 	"subHappAutoConnectType":      "lowestdelay",
 	"subHappPerAppMode":           "off",
@@ -1405,6 +1406,10 @@ func (s *SettingService) GetSubHappColorProfile() (string, error) {
 
 func (s *SettingService) GetSubHappPingType() (string, error) {
 	return s.getString("subHappPingType")
+}
+
+func (s *SettingService) GetSubHappProxyPingMode() (string, error) {
+	return s.getString("subHappProxyPingMode")
 }
 
 func (s *SettingService) GetSubHappAutoConnect() (bool, error) {
