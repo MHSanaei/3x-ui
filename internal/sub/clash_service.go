@@ -906,7 +906,7 @@ func (s *SubClashService) buildWireguardProxy(subReq *SubService, inbound *model
 		}
 	}
 	if mtu, ok := inboundSettings["mtu"].(float64); ok && mtu > 0 {
-		proxy["mtu"] = int(mtu)
+		proxy["mtu"] = clashWireguardMTU(proxy, int(mtu))
 	}
 	if dns, _ := inboundSettings["dns"].(string); dns != "" {
 		servers := make([]string, 0)
@@ -1046,7 +1046,7 @@ func (s *SubClashService) buildAmneziaWGProxy(subReq *SubService, inbound *model
 
 	// Always emitted: mihomo's own 1408 default sits above the interface
 	// amneziawgnet actually runs once s4 passes 12, so the tunnel fragments.
-	proxy["mtu"] = amneziawg.EffectiveMTU(server.MTU, server.S4)
+	proxy["mtu"] = clashWireguardMTU(proxy, amneziawg.EffectiveMTU(server.MTU, server.S4))
 
 	var dns []string
 	if server.PrimaryDNS != "" {
