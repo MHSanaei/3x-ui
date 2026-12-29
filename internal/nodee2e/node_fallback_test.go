@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -125,4 +126,26 @@ func TestNodeFallsBackToTheInboundsItServes(t *testing.T) {
 	node.stop()
 	node.start()
 	falls("both fallbacks after a restart of the node", dest(sitePort), dest(laterPort))
+
+	// A web server of the node's own: the master cannot lead there, but keeps nobody else waiting.
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
+	t.Cleanup(web.Close)
+	own := map[string]any{"dest": web.Listener.Addr().String()}
+	setFallbacks := func(p *panel, id int, rules ...any) {
+		p.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/%d/fallbacks", id), map[string]any{"fallbacks": rules})
+	}
+	setFallbacks(master, id(hostPort), own, map[string]any{"childId": id(sitePort), "path": "/moved"}, map[string]any{"childId": id(laterPort)})
+	falls("the fallbacks beside a refused one", dest(sitePort), dest(laterPort))
+
+	there, _ := node.inboundOnPort(hostPort)
+	setFallbacks(master, id(hostPort))
+	setFallbacks(node, there.Id, own)
+	host["remark"] = "edited"
+	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/update/%d", id(hostPort)), host)
+	eventually(t, 2*settleTimeout, "the node's own web server behind the host", func() (bool, string) {
+		there, _ := node.inboundOnPort(hostPort)
+		status, err := httpStatus(hostPort, "/")
+		return status == http.StatusTeapot && there.Remark == "edited" && len(fallbackDestsOf(there)) == 0,
+			fmt.Sprintf("status=%d err=%v remark=%q dests=%v", status, err, there.Remark, fallbackDestsOf(there))
+	})
 }

@@ -39,13 +39,13 @@ type inboundReconcileRetry struct {
 	inboundID   int
 	attempt     int
 	next        time.Time
-	// overFallback says that a fallback rule was refused: the inbound is worth a push without it meanwhile.
-	overFallback bool
+	// overFallback is the refusal of a fallback rule: the inbound is worth a push without it meanwhile.
+	overFallback error
 }
 
 func (r inboundReconcileRetry) coolingDown() error {
-	if r.overFallback {
-		return fmt.Errorf("%w: %w", ErrInboundReconcileCoolingDown, wirecodec.InboundFallbackInvalid)
+	if r.overFallback != nil {
+		return fmt.Errorf("%w: %w", ErrInboundReconcileCoolingDown, r.overFallback)
 	}
 	return ErrInboundReconcileCoolingDown
 }
@@ -150,8 +150,8 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 	}
 	// The push without the rule has a delay of its own, and its success does not end this one.
 	retries := &r.inboundRetries
-	if retry.overFallback = errors.Is(err, wirecodec.InboundFallbackInvalid); retry.overFallback {
-		retries = &r.fallbackRetries
+	if retry.overFallback = nil; errors.Is(err, wirecodec.InboundFallbackInvalid) {
+		retry.overFallback, retries = err, &r.fallbackRetries
 	}
 	if fallback.fingerprint == fp {
 		delete(r.fallbackRetries, ib.Tag)

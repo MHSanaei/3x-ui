@@ -33,6 +33,8 @@ type inboundNode struct {
 	// knowsServing so is one to a port that no inbound which is on has.
 	idle         string
 	knowsServing bool
+	// namesNone is a build that does not tell which fallback it refused.
+	namesNone bool
 	// guid is what the node calls itself in the inbounds it runs.
 	guid string
 	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
@@ -58,6 +60,9 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			msg = err.Error()
 		}
 		body := map[string]any{"success": err == nil, "msg": msg, "obj": obj}
+		if dests, named := errors.AsType[wirecodec.RefusedFallbacks](err); named && !n.namesNone {
+			body["obj"] = dests
+		}
 		if reason, typed := errors.AsType[wirecodec.InboundConfigRejection](err); typed {
 			body["code"] = reason
 		}
@@ -91,6 +96,7 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		if n.refuse != nil && n.refuse(next) {
 			return nil, fmt.Errorf("refused %s", next.Tag)
 		}
+		var refused wirecodec.RefusedFallbacks
 		for _, rule := range settingsFallbacks(next.Settings) {
 			_, to, local := strings.Cut(fmt.Sprint(rule["dest"]), "127.0.0.1:")
 			stored := n.rows[id] != nil && slices.ContainsFunc(settingsFallbacks(n.rows[id].Settings), func(r map[string]any) bool { return r["dest"] == rule["dest"] })
@@ -98,8 +104,11 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 				return ib.Enable && strconv.Itoa(ib.Port) == to
 			}))
 			if local && !stored && !serves {
-				return nil, wirecodec.InboundFallbackInvalid
+				refused = append(refused, fmt.Sprint(rule["dest"]))
 			}
+		}
+		if len(refused) > 0 {
+			return nil, refused
 		}
 		for _, other := range n.rows {
 			sameHost := (other.NodeID == nil) == (n.rows[id] == nil || n.rows[id].NodeID == nil)

@@ -3625,12 +3625,10 @@ func withFallbacks(built *model.Inbound, rules []map[string]any) (*model.Inbound
 	return &changed, err
 }
 
-// withFallbacksOf is built with only those of its fallback rules that the node's copy of it has as well.
-func withFallbacksOf(built *model.Inbound, there string) (*model.Inbound, error) {
-	rules, held := settingsFallbacks(built.Settings), settingsFallbacks(there)
-	kept := slices.DeleteFunc(slices.Clone(rules), func(rule map[string]any) bool {
-		return !slices.ContainsFunc(held, func(r map[string]any) bool { return reflect.DeepEqual(r, rule) })
-	})
+// withFallbacksWhere is built with only those of its fallback rules that keep takes.
+func withFallbacksWhere(built *model.Inbound, keep func(rule map[string]any) bool) (*model.Inbound, error) {
+	rules := settingsFallbacks(built.Settings)
+	kept := slices.DeleteFunc(slices.Clone(rules), func(rule map[string]any) bool { return !keep(rule) })
 	if len(kept) == len(rules) {
 		return built, nil
 	}
@@ -3644,7 +3642,20 @@ func (s *InboundService) buildInboundAsHeld(tx *gorm.DB, inbound *model.Inbound,
 	if err != nil {
 		return nil, err
 	}
-	return withFallbacksOf(built, reported)
+	held := settingsFallbacks(reported)
+	return withFallbacksWhere(built, func(rule map[string]any) bool {
+		return slices.ContainsFunc(held, func(r map[string]any) bool { return reflect.DeepEqual(r, rule) })
+	})
+}
+
+// ruleDest is where rule leads, written as a node names it when it refuses the rule.
+func ruleDest(rule map[string]any) string {
+	for key, dest := range rule {
+		if foldKey(key) == "dest" {
+			return fmt.Sprint(dest)
+		}
+	}
+	return ""
 }
 
 func settingsFallbacks(settings string) []map[string]any {

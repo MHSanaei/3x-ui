@@ -257,6 +257,44 @@ func TestARefusedFallbackHoldsBackNothingElse(t *testing.T) {
 	}
 }
 
+// Nobody listens on 8080 of the node. The rule beside that one is a working one that gets edited, or a new one.
+func TestARefusedFallbackHoldsBackNoOtherRule(t *testing.T) {
+	for name, tc := range map[string]struct {
+		namesNone, there bool
+		want             []string
+	}{
+		"an edited rule": {there: true, want: []string{"127.0.0.1:445"}},
+		"a new rule":     {want: []string{"127.0.0.1:445"}},
+		"an edited rule on a node that does not tell which": {namesNone: true, there: true, want: []string{"127.0.0.1:445"}},
+		"a new rule on a node that does not tell which":     {namesNone: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := fallbackHost(t, "8080", true, "")
+			n.remote.namesNone = tc.namesNone
+			if !tc.there {
+				if err := (&FallbackService{}).SetByMaster(n.row("host").Id, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n.sync()
+			if err := (&FallbackService{}).SetByMaster(n.row("host").Id, []FallbackInput{
+				{ChildId: n.row("site").Id, Path: "/edited"}, {Dest: "127.0.0.1:8080"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			n.sync()
+			n.sync()
+			n.expectDests("beside a refused one", tc.want...)
+			if rules := settingsFallbacks(n.remote.inbounds()[0].Settings); len(rules) == 1 && rules[0]["path"] != "/edited" {
+				t.Errorf("the node has %v, want the edited rule", rules)
+			}
+			if !reloadNode(t, n.node.Id).ConfigDirty {
+				t.Error("the refused rule is not owed any more")
+			}
+		})
+	}
+}
+
 // The host is the older one; what it falls back to has to be there first.
 func TestANodeSetUpAnewGetsTheHostLast(t *testing.T) {
 	n := fallbackHost(t, "", true, "")
@@ -279,14 +317,17 @@ func TestANodeSetUpAnewGetsTheHostLast(t *testing.T) {
 
 // A new host is made on the node without the rule that nothing serves yet.
 func TestANewHostDoesNotWaitForItsFallback(t *testing.T) {
-	n := fallbackHost(t, "445", true, "")
-	n.remote.mu.Lock()
-	delete(n.remote.rows, 1)
-	n.remote.mu.Unlock()
-	n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
-	n.sync()
-	if got := n.remote.state(); !strings.Contains(got, "in-443-tcp:443:host") {
-		t.Errorf("the node has %s, want the host there too", got)
+	for _, namesNone := range []bool{false, true} {
+		n := fallbackHost(t, "445", true, "")
+		n.remote.namesNone = namesNone
+		n.remote.mu.Lock()
+		delete(n.remote.rows, 1)
+		n.remote.mu.Unlock()
+		n.edit("host", func(ib *model.Inbound) { ib.Total = 12345 })
+		n.sync()
+		if got := n.remote.state(); !strings.Contains(got, "in-443-tcp:443:host") {
+			t.Errorf("a node that does not tell the rule: %t: it has %s, want the host there too", namesNone, got)
+		}
 	}
 }
 

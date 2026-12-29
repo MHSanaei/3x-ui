@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -90,7 +91,7 @@ func TestARefusedFallbackHasADelayOfItsOwn(t *testing.T) {
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 	ts := time.Unix(123, 0)
 	full, without := &model.Inbound{Id: 1, Tag: "one", Remark: "full"}, &model.Inbound{Id: 1, Tag: "one", Remark: "without"}
-	const accepted, fallback, conflict = `{"success":true}`, `{"success":false,"code":"INBOUND_FALLBACK_INVALID"}`, `{"success":false,"code":"INBOUND_PORT_CONFLICT"}`
+	const accepted, fallback, conflict = `{"success":true}`, `{"success":false,"code":"INBOUND_FALLBACK_INVALID","obj":["127.0.0.1:445"]}`, `{"success":false,"code":"INBOUND_PORT_CONFLICT"}`
 	for i, step := range []struct {
 		push   *model.Inbound
 		answer string
@@ -115,6 +116,10 @@ func TestARefusedFallbackHasADelayOfItsOwn(t *testing.T) {
 		if !errors.Is(err, step.want) || errors.Is(err, ErrInboundReconcileCoolingDown) != step.cooled || len(answers) != 0 {
 			t.Fatalf("step %d, %s: %v, want %v, only waiting: %t", i, step.push.Remark, err, step.want, step.cooled)
 		}
+		refused, _ := errors.AsType[wirecodec.RefusedFallbacks](err)
+		if named := slices.Equal(refused, []string{"127.0.0.1:445"}); named != errors.Is(step.want, wirecodec.InboundFallbackInvalid) {
+			t.Fatalf("step %d, %s: %v names %q", i, step.push.Remark, err, []string(refused))
+		}
 	}
 	if len(r.inboundRetries) != 0 {
 		t.Errorf("delays left after both were taken: %v", r.inboundRetries)
@@ -129,7 +134,7 @@ func TestInboundConfigRPCClassifiesFailuresWithoutEchoingResponse(t *testing.T) 
 	}{
 		{"port conflict", `{"success":false,"code":"INBOUND_PORT_CONFLICT","msg":"private-marker"}`, "port already occupied", 200, wirecodec.InboundPortConflict},
 		{"legacy port conflict", `{"success":false,"msg":"Failed (port 443 (tcpudp) already used by inbound private-marker on *)"}`, "port already occupied", 200, wirecodec.InboundPortConflict},
-		{"typed fallback", `{"success":false,"code":"INBOUND_FALLBACK_INVALID","msg":"private-marker"}`, "VLESS fallback settings", 200, wirecodec.InboundFallbackInvalid},
+		{"typed fallback", `{"success":false,"code":"INBOUND_FALLBACK_INVALID","msg":"private-marker","obj":["private-marker"]}`, "VLESS fallback settings", 200, wirecodec.InboundFallbackInvalid},
 		{"typed TLS", `{"success":false,"code":"INBOUND_TLS_INVALID","msg":"private-marker"}`, "TLS settings", 200, wirecodec.InboundTLSInvalid},
 		{"unknown code", `{"success":false,"code":"private-marker","msg":"port already occupied"}`, "could not apply", 200, wirecodec.InboundApplyFailed},
 		{"malformed envelope", `{"msg":"private-marker"`, "malformed inbound config response", 200, ""},

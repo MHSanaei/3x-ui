@@ -71,14 +71,16 @@ normal Nodes API permissions.
 ### Fallbacks on a node
 
 A node takes a fallback from the master only if it leads to an inbound that runs on that node, or to a public
-address. The rest of the inbound does not wait for the rule:
+address. The inbound and its other rules do not wait for one that the node refuses:
 
 - A rule to an inbound that is switched off is sent once you switch that inbound on.
-- A rule to anything else on the node, such as a web server on `127.0.0.1:8080`, has to be set in the node's
-  own panel first. Until then the master shows the configuration of the node as pending.
+- A rule to anything else on the node, such as a web server on `127.0.0.1:8080`, is refused, and the master shows
+  the configuration of the node as pending. Set the fallbacks of that inbound in the node's own panel instead,
+  and remove them on the master. Set all of them there: a node with fallbacks of its own for an inbound does not
+  use those of the master.
 
 Update the master before its nodes. A master of v3.13.0 or older holds back every change of an inbound with a new
-rule that the node does not take.
+rule that the node does not take, and until a node is updated too, a new rule waits beside one that it refuses.
 
 ### Switch a client off on a node
 

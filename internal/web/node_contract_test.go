@@ -364,6 +364,16 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c0,c1,c2", got)
 					}
 				}},
+				{"a refused push names the fallbacks that lead nowhere on the node", []string{"AddInbound"}, func() error {
+					ib := masterInbound("falls back", true)
+					ib.Tag, ib.Port = contractTag+"-host", ib.Port+9
+					ib.Settings = `{"clients":[],"decryption":"none","fallbacks":[{"dest":"www.example.com:443"},{"dest":9},{"dest":"/run/none.sock"}]}`
+					err := master.AddInbound(ctx, ib)
+					if refused, _ := errors.AsType[wirecodec.RefusedFallbacks](err); !slices.Equal(refused, []string{"9", "/run/none.sock"}) {
+						return fmt.Errorf("the refusal names %q: %w", []string(refused), err)
+					}
+					return nil
+				}, nil},
 				{"a push that names its changes leaves the rest, and the catalog tells of it", []string{"UpdateInbound", "ListInboundOptions", "CatalogConfigMark"}, func() error {
 					mark := func() (model.ConfigMark, error) {
 						_, err := master.ListInboundOptions(ctx)

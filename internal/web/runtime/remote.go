@@ -821,7 +821,7 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	env.configMark.Run = resp.Header.Get(wirecodec.ConfigRunHeader)
 	if !env.Success {
 		if inboundPush {
-			return nil, inboundConfigAPIError(method, path, env.Code, env.Msg)
+			return nil, inboundConfigAPIError(method, path, &env)
 		}
 		env.Msg = truncateNodeMessage(env.Msg)
 		return &env, &remoteAPIError{msg: env.Msg}
