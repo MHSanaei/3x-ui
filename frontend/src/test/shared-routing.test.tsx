@@ -179,7 +179,7 @@ describe('NodeList shared routing', () => {
     fireEvent.mouseEnter(flags[0]);
     expect(
       await screen.findByText(
-        "The node's API token may not manage routing. Use an Administrator or Node administrator token.",
+        "The node's API token may not manage routing. Use an Administrator or Node administrator token. Over mTLS only a Node administrator token works.",
       ),
     ).toBeTruthy();
   });
