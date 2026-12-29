@@ -701,9 +701,7 @@ func (s *NodeService) GetRemoteInboundOptions(ctx context.Context, n *model.Node
 	return options, err
 }
 
-// staticEgressResolver hands a fixed proxy URL to runtime.NewRemote. An empty
-// string yields a direct connection, so it doubles as the graceful fallback
-// when a temporary bridge can't be built.
+// staticEgressResolver hands the proxy URL of a temporary bridge to runtime.NewRemote.
 type staticEgressResolver string
 
 func (r staticEgressResolver) NodeEgressProxyURL(int, string) (string, error) {
@@ -1771,22 +1769,15 @@ func (s *NodeService) ProbeCandidate(ctx context.Context, n *model.Node) (Heartb
 	return patch, err
 }
 
-// withOutboundBridge stands up a temporary loopback SOCKS5 inbound in the
-// running Xray, routes it through outboundTag, and runs fn with the bridge's
-// proxy URL before tearing it down. It is used to reach a node through its
-// connection outbound before the persistent egress bridge has been injected
-// into the config (e.g. while the node is still being added or edited). When
-// Xray isn't running or the bridge can't be built, fn runs with an empty
-// proxyURL so callers fall back to a direct connection.
+// withOutboundBridge runs fn with the URL of a temporary SOCKS5 bridge to outboundTag in the running Xray, for a node
+// that has none in the config yet, as while it is added or edited. Without one fn does not run.
 func (s *NodeService) withOutboundBridge(nodeID int, outboundTag string, fn func(proxyURL string)) error {
-	// Checked before fn, whose direct fallback would bypass a pin to a disabled outbound.
 	if err := refuseLostEgress(outboundTag); err != nil {
 		return err
 	}
 	bridge := openOutboundBridge(nodeID, outboundTag)
 	if bridge == nil {
-		fn("")
-		return nil
+		return refuseWithoutBridge(outboundTag)
 	}
 	defer bridge.close()
 	fn(bridge.proxyURL)

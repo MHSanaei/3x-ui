@@ -28,6 +28,11 @@ Provide the node's connection details:
 | **Inbound sync**  | `all` inbounds, or `selected` by tag.                                 |
 | **Outbound tag**  | Optionally reach the node **through** a named outbound (egress bridge).|
 
+With an **outbound tag** the node is never contacted directly, as that would show
+it the master's own address. It cannot be reached while Xray is stopped on the
+master or has no such outbound. A short restart of Xray does not matter: only
+after a minute the node is shown as `offline`, with the reason.
+
 The master verifies reachability when you add or test a node. It then sends a
 **heartbeat** every few seconds, updating the node's status (`online` / `offline`)
 and emitting `node.up` / `node.down` events (see the

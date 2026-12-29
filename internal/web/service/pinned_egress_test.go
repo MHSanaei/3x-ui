@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -211,8 +212,36 @@ func TestPinToLostTargetIsNeverDialedDirectly(t *testing.T) {
 			}
 
 			storeTemplate(t, directOut+","+strings.ReplaceAll(tt.outbounds, `"enabled":false,`, ""), tt.balancers)
-			wantArrives(t, "enabled again", requests, hits)
+			wantArrives(t, "enabled again", map[string]func() error{"panel request": requests["panel request"]}, hits)
 		})
+	}
+}
+
+// The panel's own requests go on without the core, or nothing could repair it. A node would see this server's
+// address, token and all, whenever the core restarts.
+func TestNodeBehindAnOutboundWaitsForTheCore(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	target, hits := egressTarget(t)
+	manager := useEgressManager(t)
+	storeTemplate(t, directOut+","+proxyOn, "")
+	if err := (&SettingService{}).SetPanelOutbound("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	node := egressNode(t, target, "proxy")
+	requests := pinnedRequests(target, node, manager)
+	requests["certificate of the node"] = func() error {
+		overTLS := *node
+		overTLS.Scheme = "https"
+		_, err := (&NodeService{}).FetchCertFingerprint(t.Context(), &overTLS)
+		return err
+	}
+	wantArrives(t, "core stopped", map[string]func() error{"panel request": requests["panel request"]}, hits)
+	delete(requests, "panel request")
+	wantRefused(t, "core stopped", requests, hits)
+	for name, request := range requests {
+		if err := request(); !errors.Is(err, ErrNodeEgressDown) {
+			t.Errorf("%s = %v, which does not say that it is the core here", name, err)
+		}
 	}
 }
 

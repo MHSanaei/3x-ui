@@ -1458,7 +1458,7 @@
       "allowPrivateAddress": "Povoliť súkromnú adresu",
       "allowPrivateAddressHint": "Zapnite iba pri serveroch v súkromnej sieti alebo VPN.",
       "outboundTag": "Výstup na pripojenie",
-      "outboundTagHint": "Smerovať požiadavky API tohto servera cez vybraný výstup Xray. Do bežiacej konfigurácie sa automaticky pridá miestny vstupný most a zmena sa použije za behu. Prázdne pole znamená priame pripojenie.",
+      "outboundTagHint": "Smerovať požiadavky API tohto servera cez vybraný výstup Xray. Do bežiacej konfigurácie sa automaticky pridá miestny vstupný most a zmena sa použije za behu. Prázdne pole znamená priame pripojenie. Ak je výstup vybraný, server sa nikdy nekontaktuje priamo, takže je nedostupný, kým je Xray na tomto paneli zastavený.",
       "outboundTagPlaceholder": "Priame pripojenie",
       "inboundSyncMode": "Import vstupov",
       "inboundSyncModeHint": "Vyberte vstupy, ktoré sa majú z tohto servera importovať. Pri existujúcich serveroch sú predvolene vybrané všetky.",
