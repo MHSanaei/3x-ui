@@ -1203,3 +1203,50 @@ describe('AmneziaWG version preset on a saved inbound', () => {
     },
   );
 });
+
+describe('VLESS encryption client RTT mode', () => {
+  const key = 'kO9pIKKPtoUCzo3ZWfWfp0lQoWCyJC1TqL8oz1hpsFM';
+  const decryption = `mlkem768x25519plus.native.600s.${key}`;
+  const encryption = (rtt: string) => `mlkem768x25519plus.native.${rtt}.${key}`;
+  const generated = {
+    success: true,
+    msg: '',
+    obj: { auths: [{ id: 'x25519', decryption, encryption: encryption('0rtt') }] },
+  };
+
+  async function openProtocolTab(settings: Record<string, unknown>) {
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = { clients: [], ...settings };
+    await renderCloneLikeEdit(inbound);
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await screen.findByLabelText('Decryption');
+  }
+  const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+  const rttSelect = () => screen.getByLabelText<HTMLSelectElement>('Client RTT mode');
+  const chooseRtt = (text: string) => chooseSelectOption(rttSelect().id, text);
+
+  it('switches a saved inbound to 1-RTT without touching its keys', async () => {
+    await openProtocolTab({ decryption, encryption: encryption('0rtt') });
+    chooseRtt('1-RTT (full handshake)');
+    expect(value('Encryption')).toBe(encryption('1rtt'));
+    expect(value('Decryption')).toBe(decryption);
+    expect(screen.getByText('Selected: X25519 (native), 1rtt')).toBeTruthy();
+  });
+
+  it('generates keys in the chosen mode and holds the choice until they arrive', async () => {
+    await openProtocolTab({ decryption: 'none', encryption: 'none' });
+    chooseRtt('1-RTT (full handshake)');
+    let reply: (msg: unknown) => void = () => {};
+    vi.mocked(HttpUtil.get).mockImplementationOnce(
+      () => new Promise((resolve) => (reply = resolve as typeof reply)),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(rttSelect().disabled).toBe(true));
+
+    await act(async () => reply(generated));
+
+    expect(value('Encryption')).toBe(encryption('1rtt'));
+    expect(value('Decryption')).toBe(decryption);
+    expect(rttSelect().disabled).toBe(false);
+  });
+});
