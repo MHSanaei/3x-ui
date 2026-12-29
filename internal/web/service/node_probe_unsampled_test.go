@@ -30,7 +30,8 @@ func TestProbeNamesANodeThatHasNoStatusYet(t *testing.T) {
 		t.Fatalf("parse port: %v", err)
 	}
 	n := &model.Node{
-		Id: 1, Name: "cold", Scheme: "http", Address: u.Hostname(), Port: port,
+		ApiToken: "t",
+		Id:       1, Name: "cold", Scheme: "http", Address: u.Hostname(), Port: port,
 		BasePath: "/", Enable: true, AllowPrivateAddress: true, TlsVerifyMode: "skip",
 	}
 

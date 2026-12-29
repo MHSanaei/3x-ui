@@ -195,7 +195,7 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 		t.Fatalf("detach c2New: %v", err)
 	}
 	if err := runSerializedTx(func(tx *gorm.DB) error {
-		_, err := queueNodeClientDeletes(tx, &node1.Id, []string{c2.Email})
+		_, err := queueNodeClientDeletes(tx, &node1.Id, []string{c2.Email}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("queueNodeClientDeletes: %v", err)
@@ -1282,5 +1282,87 @@ func TestReplicaLifecycle_NoOpDetachOfflineSubIDAndReattachRebind(t *testing.T) 
 	// Clean up unused inboundSvc check via final delete on c so no compiler warning.
 	if _, err := svc.Delete(inboundSvc, rec.Id, false); err != nil {
 		t.Fatalf("final delete c: %v", err)
+	}
+}
+
+// The node refuses while the client is still on another of its inbounds or its own child has
+// not caught up. Both pass, and a refusal kept for good left the client on the node forever.
+func TestReplicaRetirementIsTriedAgainAfterAPassingRefusal(t *testing.T) {
+	for conflict, final := range map[runtime.ReplicaRetireConflict]bool{
+		runtime.ReplicaConflictHasMemberships: false,
+		runtime.ReplicaConflictChildConflict:  false,
+		runtime.ReplicaConflictOwnerMismatch:  true,
+	} {
+		t.Run(string(conflict), func(t *testing.T) {
+			db := setupDeleteOrphans(t)
+			useTestRuntimeManager(t)
+			var refused atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path != "/panel/api/clients/retireReplica":
+					_, _ = w.Write([]byte(`{"success":true,"obj":[]}`))
+				case refused.CompareAndSwap(false, true):
+					_, _ = fmt.Fprintf(w, `{"success":true,"obj":{"retireOutcome":"conflict","retireConflict":%q}}`, string(conflict))
+				default:
+					_, _ = w.Write([]byte(`{"success":true,"obj":{"retireOutcome":"applied","nodePending":false}}`))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			parsed, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, _ := strconv.Atoi(parsed.Port())
+			node := &model.Node{
+				Name: "retire-again", Scheme: parsed.Scheme, Address: parsed.Hostname(), Port: port, BasePath: "/",
+				ApiToken: "test-token", Enable: true, AllowPrivateAddress: true, Status: "online", Guid: "peer-guid-1",
+			}
+			if err := db.Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.NodePendingReplicaRetirement{
+				NodeId: node.Id, Email: "gone@example.test", ClientId: 10, Generation: "gen-1",
+				Identity: strings.Repeat("b", 64), MasterGuid: "master-guid-1", NodeGuid: node.Guid, NodeCreatedAt: node.CreatedAt,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			rt := runtime.NewRemote(node, nil)
+			remaining := func() int64 {
+				t.Helper()
+				if err := (&InboundService{}).DeliverNodeReplicaRetirements(t.Context(), rt, node); err != nil {
+					t.Fatalf("deliver: %v", err)
+				}
+				var rows int64
+				if err := db.Model(&model.NodePendingReplicaRetirement{}).Count(&rows).Error; err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+			if rows := remaining(); rows != 1 {
+				t.Fatalf("%d retirements after the refusal, want it kept", rows)
+			}
+			if rows := remaining(); rows != 1 {
+				t.Fatalf("%d retirements right after the refusal, want the next try to wait", rows)
+			}
+			later := time.Now().Add(-nodeReplicaRetireProbeDelay - time.Second).UnixNano()
+			if err := db.Model(&model.NodePendingReplicaRetirement{}).Where("node_id = ?", node.Id).Update("last_attempt_at", later).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := refreshNodeReplicaRetirementHint(db, node.Id); err != nil {
+				t.Fatal(err)
+			}
+			if due := NodeHasDueReplicaRetirements(node.Id, time.Now()); due == final {
+				t.Fatalf("retirement due = %t after %s, want %t", due, string(conflict), !final)
+			}
+			want := int64(0)
+			if final {
+				want = 1
+			}
+			if rows := remaining(); rows != want {
+				t.Fatalf("%d retirements after the later try, want %d", rows, want)
+			}
+		})
 	}
 }

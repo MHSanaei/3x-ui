@@ -112,12 +112,8 @@ func (s *xrayLifecycle) noteLocalRevocation() {
 	s.mu.Lock()
 	s.configEpoch++
 	s.revocationGen++
-	s.startupCanceled = true
-	cancel := s.startupCancel
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	s.cancelStartupForRemoval()
 }
 
 func (s *xrayLifecycle) currentBuildState() (configEpoch, revocationGen uint64) {

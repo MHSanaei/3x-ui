@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
@@ -24,9 +25,11 @@ func (a *InboundController) registerMoveRoutes(g *gin.RouterGroup) {
 	g.POST("/move/:id/preview", a.previewMove)
 	g.POST("/move/:id/reserve", a.reserveMove)
 	g.GET("/move/:id/status", a.moveStatus)
+	g.GET("/move/held", a.heldInbounds)
 	g.POST("/move/operation/:operation/start", a.startMove)
 	g.POST("/move/operation/:operation/cancel", a.cancelMove)
 	g.POST("/move/operation/:operation/recover", a.recoverMove)
+	g.POST("/move/operation/:operation/abandon", a.abandonMove)
 	g.POST("/move/enroll/:id", a.enrollMoveNode)
 }
 
@@ -90,6 +93,21 @@ func (a *InboundController) moveStatus(c *gin.Context) {
 func (a *InboundController) startMove(c *gin.Context)   { changeMove(c, "start") }
 func (a *InboundController) cancelMove(c *gin.Context)  { changeMove(c, "cancel") }
 func (a *InboundController) recoverMove(c *gin.Context) { changeMove(c, "recover") }
+func (a *InboundController) abandonMove(c *gin.Context) { changeMove(c, "abandon") }
+
+func (a *InboundController) heldInbounds(c *gin.Context) {
+	user := session.GetLoginUser(c)
+	if user == nil {
+		writeMoveRequestError(c, inboundmove.ErrInvalidPlan)
+		return
+	}
+	held, err := service.InboundsHeldByOtherPanels(c.Request.Context(), user.Id)
+	if err != nil {
+		writeMoveRequestError(c, err)
+		return
+	}
+	jsonObj(c, held, nil)
+}
 
 func changeMove(c *gin.Context, action string) {
 	user := session.GetLoginUser(c)
@@ -122,6 +140,12 @@ func writeMoveRequestError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrMoveReservationExpired):
 		key = "pages.inbounds.move.reservationExpired"
+	case errors.Is(err, runtime.ErrInboundMovePeerTLS):
+		key = "pages.inbounds.move.needsHttps"
+	case errors.Is(err, runtime.ErrInboundMovePeerUnsupported), errors.Is(err, service.ErrNodeHoldsOnePassword):
+		key = "pages.inbounds.move.nodeOutdated"
+	case errors.Is(err, inboundmove.ErrHostBoundSetting):
+		key = "pages.inbounds.move.hostBound"
 	case errors.Is(err, inboundmove.ErrInvalidPlan):
 		code, key = http.StatusBadRequest, "pages.inbounds.move.invalid"
 	case errors.Is(err, gorm.ErrRecordNotFound):

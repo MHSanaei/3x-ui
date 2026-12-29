@@ -1215,16 +1215,16 @@ func TestRemoteReconcileHealsLegacyVlessTestseedEndToEnd(t *testing.T) {
 			rem := panelruntime.NewRemote(node, nil)
 			if useProto {
 				// Negotiate node capabilities via list endpoint before pushing the inbound.
-				if _, err := rem.ListRemoteTags(context.Background()); err != nil {
+				if _, err := rem.ListInboundOptions(context.Background()); err != nil {
 					t.Fatalf("negotiate caps via ListRemoteTags: %v", err)
 				}
 			}
-			changed, err := rem.ReconcileInbound(context.Background(), masterLegacy, false)
+			changed, err := rem.ReconcileInbound(context.Background(), masterLegacy, nil)
 			if err != nil || !changed {
 				t.Fatalf("first ReconcileInbound = (changed=%v, err=%v), want (true, nil)", changed, err)
 			}
 			// Second reconcile must converge with zero retries (no endless backoff).
-			changed, err = rem.ReconcileInbound(context.Background(), masterLegacy, true)
+			changed, err = rem.ReconcileInbound(context.Background(), masterLegacy, &panelruntime.RemoteInboundOption{Id: 7, Tag: masterLegacy.Tag})
 			if err != nil || changed {
 				t.Fatalf("second ReconcileInbound = (changed=%v, err=%v), want (false, nil)", changed, err)
 			}

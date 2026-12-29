@@ -187,8 +187,8 @@ func TestGlobalRows_ClearedOnReset(t *testing.T) {
 	if err := svc.AcceptGlobalTraffic("master-a", []*xray.ClientTraffic{{Email: "alice", Up: 999, Down: 999}}); err != nil {
 		t.Fatalf("AcceptGlobalTraffic: %v", err)
 	}
-	if err := svc.ResetClientTrafficByEmail("alice"); err != nil {
-		t.Fatalf("ResetClientTrafficByEmail: %v", err)
+	if err := svc.resetUnhostedClientTraffic("alice"); err != nil {
+		t.Fatalf("resetUnhostedClientTraffic: %v", err)
 	}
 	var cnt int64
 	db.Model(&model.ClientGlobalTraffic{}).Count(&cnt)

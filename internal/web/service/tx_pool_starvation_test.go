@@ -52,17 +52,6 @@ func syncNodeSnapshot(t *testing.T, svc *InboundService, nodeID int, inbounds ..
 	return err
 }
 
-func assertNoTraffic(t *testing.T, email string) {
-	t.Helper()
-	var n int64
-	if err := database.GetDB().Model(xray.ClientTraffic{}).Where("email = ?", email).Count(&n).Error; err != nil {
-		t.Fatalf("count traffic %q: %v", email, err)
-	}
-	if n != 0 {
-		t.Fatalf("traffic rows for %q = %d, want 0", email, n)
-	}
-}
-
 func TestNodeSyncInboundRemovalStaysOnOneConnection(t *testing.T) {
 	db := initTrafficTestDB(t)
 	goneSettings := `{"clients": [{"email": "gone", "enable": true}]}`
@@ -85,7 +74,12 @@ func TestNodeSyncInboundRemovalStaysOnOneConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sync node 1 without n1-gone: %v", err)
 	}
-	assertNoTraffic(t, "gone")
+	var left int64
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", "n1-gone").Count(&left).Error; err != nil || left != 0 {
+		t.Fatalf("the inbound the node lost is still here: %d, %v", left, err)
+	}
+	// Its client stays on the panel, and with it the row that holds its usage and quota.
+	readTraffic(t, db, "gone")
 }
 
 func TestNodeSyncClientGoneStaysOnOneConnection(t *testing.T) {

@@ -52,6 +52,7 @@ const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { useInbounds } from './useInbounds';
 import { summaryTableState } from './summaryQuery';
 import { InboundList } from './list';
+import HeldInboundsNotice from './HeldInboundsNotice';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
 const CloneInboundModal = lazy(() => import('./CloneInboundModal'));
@@ -950,6 +951,8 @@ function InboundsPageView({
                       </div>
                     </Col>
                   )}
+
+                  <HeldInboundsNotice />
 
                   <Col span={24} aria-busy={clientCountsPending}>
                     <InboundList

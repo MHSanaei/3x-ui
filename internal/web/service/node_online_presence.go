@@ -40,7 +40,7 @@ type NodePresenceSource struct {
 }
 
 func (*InboundService) CaptureNodePresenceSource(ctx context.Context, nodeID int) (NodePresenceSource, error) {
-	online, exists := currentXrayProcess().CurrentNodeOnlinePresencePoll(nodeID)
+	online, exists := onlineState().CurrentNodeOnlinePresencePoll(nodeID)
 	if !exists {
 		return NodePresenceSource{}, nil
 	}
@@ -65,14 +65,14 @@ func (*InboundService) AllowLegacyNodePresence(ctx context.Context, node *model.
 			return err
 		})
 	}, func() xray.NodePresenceOutcome {
-		return source.online.AllowLegacy(currentXrayProcess())
+		return source.online.AllowLegacy(onlineState())
 	})
 	attempt.ClassifyContextError(err)
 	return attempt
 }
 
 func (*InboundService) HeartbeatOnlineReport(guid string, now time.Time) xray.NodeOnlineReport {
-	return currentXrayProcess().NodeOnlineReport(guid, now, onlineGracePeriodMs)
+	return onlineState().NodeOnlineReport(guid, now, onlineGracePeriodMs)
 }
 
 func readPresenceInbounds(db *gorm.DB, nodeID int) ([]nodePresenceInbound, error) {
@@ -90,7 +90,7 @@ func (*InboundService) BeginNodePresencePoll(ctx context.Context, nodeID int) (N
 		return NodePresencePoll{}, ErrDatabaseRestoring
 	}
 	defer end()
-	poll := NodePresencePoll{online: currentXrayProcess().BeginNodeOnlinePresencePoll(nodeID)}
+	poll := NodePresencePoll{online: onlineState().BeginNodeOnlinePresencePoll(nodeID)}
 	err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
 		var err error
 		poll.move, err = readNodeMovePollStamp(tx, nodeID)
@@ -129,7 +129,7 @@ func (*InboundService) PublishNodePresence(ctx context.Context, sampled *model.N
 	}
 	err := prepareAndPublishNodePresence(ctx, sampled, poll, guid, report, sent, &attempt)
 	if presenceScopeChanged(err) {
-		poll.online.Fail(currentXrayProcess(), "unavailable")
+		poll.online.Fail(onlineState(), "unavailable")
 	}
 	if errors.Is(err, context.DeadlineExceeded) && !attempt.SampleAt.IsZero() && time.Since(attempt.SampleAt) >= xray.NodeOnlineMaxAge {
 		attempt.Outcome = xray.PresenceExpired
@@ -218,11 +218,11 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 		})
 	}, func() xray.NodePresenceOutcome {
 		if report == nil {
-			return poll.online.AllowLegacy(currentXrayProcess())
+			return poll.online.AllowLegacy(onlineState())
 		}
 		own, hasOwn := report.Hosts[guid]
 		partial := prepared.partial || hasOwn && (own.Emails == nil || own.Active == nil)
-		return poll.online.PublishPresence(currentXrayProcess(), prepared.tree, prepared.active, prepared.self, prepared.total, attempt.SampleAt, prepared.times, partial)
+		return poll.online.PublishPresence(onlineState(), prepared.tree, prepared.active, prepared.self, prepared.total, attempt.SampleAt, prepared.times, partial)
 	})
 }
 
@@ -331,15 +331,15 @@ func trustedPresenceRevision(s string) bool {
 func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodePresenceInbound, fences nodeMoveFences, report *xray.NodeOnlineReport, sent time.Time) (preparedNodePresence, error) {
 	ids := make(map[string][]int)
 	tags := make(map[string]map[string]string)
-	prefix := nodeTagPrefix(&node.Id)
-	skip := unmanagedTagPredicate(node)
+	prefix := model.NodeTagPrefix(node.Id)
+	selection := nodeSelectionOf(node)
 	moving := false
 	var aliases map[string]string
 	if mgr := runtime.GetManager(); mgr != nil {
 		aliases = mgr.NodeOnlineTagAliases(node)
 	}
 	for _, ib := range scope {
-		if skip(ib.Tag) {
+		if !selection.manages(node, ib.Tag, ib.OriginNodeGuid) {
 			continue
 		}
 		if _, fenced := fences.inbounds[ib.ID]; fenced || fences.protects(ib.Tag, ib.Port, ib.Protocol, strings.TrimSpace(ib.Listen)) {
@@ -391,7 +391,7 @@ func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodeP
 		gap := key == self && (host.Emails == nil || host.Active == nil)
 		for _, tag := range host.Active {
 			central := tags[key][tag]
-			if central == "" && tag != xray.PartialInboundActivityTag && skip(tag) {
+			if central == "" && tag != xray.PartialInboundActivityTag && len(selection.picks(node, map[string]string{tag: guid})) == 0 {
 				continue
 			}
 			if central == "" {

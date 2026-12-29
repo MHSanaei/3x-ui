@@ -316,3 +316,48 @@ func TestDisabledMovePartialAbortSealsDelayedReserve(t *testing.T) {
 		}
 	}
 }
+
+// Replacing a node's API token changes the credential; refusing it for good left "Authorize
+// moves" failing on that node with no way to repair it.
+func TestIdlePeerCanBeEnrolledAgainWithANewCredential(t *testing.T) {
+	openMoveDB(t)
+	ctx, db := t.Context(), database.GetDB()
+	p := newParticipantRequest()
+	p.Authority, p.KeepDisabled = testMoveAuthority(), true
+	if err := inboundmove.EnrollPeer(ctx, db, p.CoordinatorGUID, p.Authority); err != nil {
+		t.Fatal(err)
+	}
+	other := testMoveAuthority()
+	other.CredentialDigest = strings.Repeat("d", 64)
+	if err := inboundmove.EnrollPeer(ctx, db, uuid.NewString(), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inboundmove.ReserveParticipant(ctx, db, p); err != nil {
+		t.Fatal(err)
+	}
+	rotated := p.Authority
+	rotated.CredentialDigest = strings.Repeat("e", 64)
+	if err := inboundmove.RefreshIdlePeerEnrollment(ctx, db, p.CoordinatorGUID, rotated); !errors.Is(err, inboundmove.ErrPeerRecovery) {
+		t.Fatalf("new credential during a move: %v, want ErrPeerRecovery", err)
+	}
+	abort := inboundmove.ParticipantIntent{Participant: p, Step: inboundmove.AbortBeforeCutover, RequestDigest: p.SnapshotDigest}
+	nothingStaged := func(*gorm.DB, *model.InboundMoveParticipant) error { return nil }
+	if _, _, err := inboundmove.ApplyParticipantAbort(ctx, db, abort, nothingStaged); err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.RefreshIdlePeerEnrollment(ctx, db, p.CoordinatorGUID, other); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("the credential of another coordinator: %v, want ErrIdentityMismatch", err)
+	}
+
+	if err := inboundmove.RefreshIdlePeerEnrollment(ctx, db, p.CoordinatorGUID, rotated); err != nil {
+		t.Fatalf("new credential on an idle peer: %v", err)
+	}
+	next := p
+	next.OperationID, next.Epoch, next.Authority = uuid.NewString(), p.Epoch+1, rotated
+	if _, err := inboundmove.ReserveParticipant(ctx, db, next); err != nil {
+		t.Fatalf("reserve with the new credential: %v", err)
+	}
+	if err := inboundmove.ObservePeer(ctx, db, p.CoordinatorGUID, p.Authority); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("the replaced credential: %v, want ErrIdentityMismatch", err)
+	}
+}

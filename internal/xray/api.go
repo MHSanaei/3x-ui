@@ -1724,7 +1724,12 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 
 // GetTrafficWithCoverage returns cumulative deltas and whether user and inbound families were observed.
 func (x *XrayAPI) GetTrafficWithCoverage() ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
-	return x.getTraffic(context.Background(), false, nil)
+	return x.GetTrafficWithCoverageContext(context.Background())
+}
+
+// GetTrafficWithCoverageContext is GetTrafficWithCoverage bounded by ctx.
+func (x *XrayAPI) GetTrafficWithCoverageContext(ctx context.Context) ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
+	return x.getTraffic(ctx, false, nil)
 }
 
 // GetCompleteTraffic verifies the sample before consuming any counter deltas.

@@ -9,13 +9,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -36,6 +37,12 @@ const (
 // on first use and reusing the stored pair thereafter. The CA private key never
 // leaves the panel.
 func (s *SettingService) EnsureNodeMtlsCA() (crypto.CertKeyPEM, error) {
+	masterClientCredentialMu.Lock()
+	defer masterClientCredentialMu.Unlock()
+	return s.ensureNodeMtlsCALocked()
+}
+
+func (s *SettingService) ensureNodeMtlsCALocked() (crypto.CertKeyPEM, error) {
 	certPem, err := s.getString(settingNodeMtlsCaCert)
 	if err != nil {
 		return crypto.CertKeyPEM{}, err
@@ -57,10 +64,10 @@ func (s *SettingService) EnsureNodeMtlsCA() (crypto.CertKeyPEM, error) {
 	if err != nil {
 		return crypto.CertKeyPEM{}, err
 	}
-	if err := s.saveSetting(settingNodeMtlsCaCert, string(ca.CertPEM)); err != nil {
-		return crypto.CertKeyPEM{}, err
-	}
-	if err := s.saveSetting(settingNodeMtlsCaKey, string(ca.KeyPEM)); err != nil {
+	if err := saveSettingsTogether(map[string]string{
+		settingNodeMtlsCaCert: string(ca.CertPEM),
+		settingNodeMtlsCaKey:  string(ca.KeyPEM),
+	}); err != nil {
 		return crypto.CertKeyPEM{}, err
 	}
 	return ca, nil
@@ -122,7 +129,7 @@ func (s *SettingService) EnsureMasterClientCert() (crypto.CertKeyPEM, error) {
 	if certPem != "" || keyPem != "" {
 		return crypto.CertKeyPEM{}, common.NewError("master client cert is incomplete: one of cert/key is missing; refusing to reissue")
 	}
-	ca, err := s.EnsureNodeMtlsCA()
+	ca, err := s.ensureNodeMtlsCALocked()
 	if err != nil {
 		return crypto.CertKeyPEM{}, err
 	}
@@ -134,29 +141,24 @@ func (s *SettingService) EnsureMasterClientCert() (crypto.CertKeyPEM, error) {
 	if err != nil {
 		return crypto.CertKeyPEM{}, err
 	}
-	if err := saveMasterClientCredential(client, pin); err != nil {
+	if err := saveSettingsTogether(map[string]string{
+		settingNodeMtlsClientCert: string(client.CertPEM),
+		settingNodeMtlsClientKey:  string(client.KeyPEM),
+		settingNodeMtlsClientPin:  pin,
+	}); err != nil {
 		return crypto.CertKeyPEM{}, err
 	}
 	runtime.InvalidateMasterClientConnections()
 	return client, nil
 }
 
-func saveMasterClientCredential(client crypto.CertKeyPEM, pin string) error {
-	values := map[string]string{
-		settingNodeMtlsClientCert: string(client.CertPEM),
-		settingNodeMtlsClientKey:  string(client.KeyPEM),
-		settingNodeMtlsClientPin:  pin,
-	}
+// saveSettingsTogether stores all of values or none: half a key pair is refused on every
+// later read.
+func saveSettingsTogether(values map[string]string) error {
 	if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
-		for key, value := range values {
-			result := tx.Model(&model.Setting{}).Where("key = ?", key).Update("value", value)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected == 0 {
-				if err := tx.Create(&model.Setting{Key: key, Value: value}).Error; err != nil {
-					return err
-				}
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			if err := saveSettingOn(tx, key, values[key]); err != nil {
+				return err
 			}
 		}
 		return nil

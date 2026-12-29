@@ -235,7 +235,8 @@ func TestSnapshotRevisionInboundsTriggerScopedColumns(t *testing.T) {
 			}
 			expectedCols := make(map[string]bool)
 			for _, col := range stmt.Schema.DBNames {
-				if col == "up" || col == "down" || col == "node_delivered_fp" {
+				switch col {
+				case "up", "down", "node_delivered_fp", "counter_epoch", "node_counter_up", "node_counter_down", "node_counter_epoch":
 					continue
 				}
 				if col == "snapshot_revision" && dialect != DialectPostgres {

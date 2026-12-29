@@ -69,13 +69,8 @@ func validateMasterGuid(raw string) (string, error) {
 	return guid, nil
 }
 
-// Accept stores the rules one master wants this panel to run and returns their hash.
+// AcceptContext stores the rules one master wants this panel to run and returns their hash.
 // Nothing is stored unless every rule resolves here and the installed core takes them.
-func (s *MasterRoutingService) Accept(masterGuid string, raw []byte) (string, error) {
-	return s.AcceptContext(context.Background(), masterGuid, raw)
-}
-
-// AcceptContext is Accept bounded by ctx while awaiting missing geofile downloads.
 func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid string, raw []byte) (string, error) {
 	guid, err := validateMasterGuid(masterGuid)
 	if err != nil {

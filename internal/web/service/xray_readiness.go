@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -557,8 +558,5 @@ func sanitizeXrayDiagnostic(raw string) string {
 			return "Xray process failed (details redacted)"
 		}
 	}
-	if len(s) > 180 {
-		return s[:180]
-	}
-	return s
+	return common.CutText(s, 180)
 }

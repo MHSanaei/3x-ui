@@ -93,6 +93,7 @@ func groupHosts(hosts []*model.Host) []*entity.HostGroup {
 		if !slices.Contains(g.Hosts, hostStr) {
 			g.Hosts = append(g.Hosts, hostStr)
 		}
+		g.Rows = append(g.Rows, entity.HostRowRef{Id: h.Id, InboundId: h.InboundId, Host: hostStr})
 		if h.SortOrder < g.SortOrder {
 			g.SortOrder = h.SortOrder
 		}
@@ -196,7 +197,9 @@ func adoptableHostGroups(groups []*entity.HostGroup) []*entity.HostGroup {
 		if g == nil {
 			return true
 		}
-		wire, err := json.Marshal(g)
+		stored := *g
+		stored.Rows = nil
+		wire, err := json.Marshal(stored)
 		return err != nil || len(wire) > maxAdoptedHostGroupBytes
 	})
 }
@@ -228,6 +231,50 @@ func adoptedHostRows(groups []*entity.HostGroup, nodeInboundId, centralInboundId
 		rows = append(rows, buildHostRows(g.GroupId, &scoped)...)
 	}
 	return rows, skipped
+}
+
+// adoptedHostIds tells which of rows, created for centralInboundId, stands for which host row of the node.
+func adoptedHostIds(groups []*entity.HostGroup, nodeInboundId int, rows []*model.Host, into map[int]int) {
+	type place struct{ group, host string }
+	created := make(map[place]int, len(rows))
+	for _, row := range rows {
+		created[place{row.GroupId, formatHostAddr(row.Address, row.Port)}] = row.Id
+	}
+	for _, g := range groups {
+		for _, there := range g.Rows {
+			if id, ok := created[place{g.GroupId, there.Host}]; ok && there.InboundId == nodeInboundId {
+				into[there.Id] = id
+			}
+		}
+	}
+}
+
+// bindAdoptedHosts binds the clients of an adopted inbound to the rows their host rules on the node became here.
+func bindAdoptedHosts(tx *gorm.DB, clients []model.Client, rules map[string][]int, hostIds map[int]int) error {
+	if len(rules) == 0 || len(hostIds) == 0 {
+		return nil
+	}
+	for i := range clients {
+		var here []int
+		for _, id := range rules[clients[i].Email] {
+			if row, ok := hostIds[id]; ok {
+				here = append(here, row)
+			}
+		}
+		if len(here) == 0 {
+			continue
+		}
+		var record model.ClientRecord
+		if err := tx.Select("id", "client_host_rule_ids").Where("email = ?", clients[i].Email).Take(&record).Error; err != nil {
+			return err
+		}
+		bound := model.NormalizeClientHostRuleIds(append(record.ClientHostRuleIds, here...))
+		if err := tx.Model(&model.ClientRecord{}).Where("id = ?", record.Id).
+			UpdateColumn("client_host_rule_ids", model.EncodeClientHostRuleIds(bound)).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateInboundsExist(tx *gorm.DB, inboundIds []int) error {

@@ -763,8 +763,18 @@ func testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t *testing.T, bin strin
 				pA.Items[0].Email == keepEmail && pA.Items[0].Reason == "receiver_identity_mismatch",
 			fmt.Sprintf("items=%+v summary=%+v", pA.Items, pA.Summary)
 	})
-	ibPeerA, ok := peerA.inboundOnPort(portA)
-	if !ok || ibPeerA.client(keepEmail) == nil || ibPeerA.client(origEmail) != nil {
-		t.Fatalf("peer A final state wrong: ok=%t keep=%v orig=%v", ok, ibPeerA.client(keepEmail), ibPeerA.client(origEmail))
-	}
+	// The master's inbound no longer lists the unresolved client, so peer A stops serving it;
+	// only its record, which is not the master's to delete, stays on peer A.
+	eventually(t, settleTimeout, "peer A stops serving the set-aside client and keeps its record", func() (bool, string) {
+		ibPeerA, ok := peerA.inboundOnPort(portA)
+		var kept struct {
+			Client model.ClientRecord `json:"client"`
+		}
+		env, err := peerA.try(http.MethodGet, "/panel/api/clients/get/"+keepEmail, nil)
+		if err != nil || !env.Success || json.Unmarshal(env.Obj, &kept) != nil {
+			return false, fmt.Sprintf("read the kept record: %v", err)
+		}
+		return ok && ibPeerA.client(keepEmail) == nil && ibPeerA.client(origEmail) == nil && ibPeerA.client(attachEmail) != nil && kept.Client.CreatedAt == olderTs,
+			fmt.Sprintf("ok=%t emails=%v keptCreatedAt=%d", ok, ibPeerA.emails(), kept.Client.CreatedAt)
+	})
 }

@@ -24,6 +24,7 @@ const (
 	clientChangeSourcePanel = "panel"
 	clientChangeSourceTgbot = "tgbot"
 	clientChangeSourceRenew = "auto-renew"
+	clientChangeSourceNode  = "node"
 )
 
 // Per-client row caps: both tables stay bounded by the number of clients.
@@ -308,7 +309,7 @@ func renameClientHistoryTx(tx *gorm.DB, oldEmail, newEmail, source string, inclu
 	if oldEmail == "" || newEmail == "" || oldEmail == newEmail {
 		return nil
 	}
-	tables := []any{&model.NodeClientTraffic{}, &model.ClientGlobalTraffic{}, &model.NodeClientIp{}}
+	tables := []any{&model.NodeClientTraffic{}, &model.NodePendingReset{}, &model.ClientGlobalTraffic{}, &model.NodeClientIp{}, &model.NodeClientSwitch{}}
 	if includeLocal {
 		if err := (&InboundService{}).UpdateClientIPs(tx, oldEmail, newEmail); err != nil {
 			return err
@@ -329,6 +330,7 @@ func renameClientHistoryTx(tx *gorm.DB, oldEmail, newEmail, source string, inclu
 	if err := tx.Model(&model.ClientTrafficWindow{}).Where("email = ?", oldEmail).Update("email", newEmail).Error; err != nil {
 		return err
 	}
+	liftTombstonesOnCommit(tx, newEmail)
 	return logClientChangesTx(tx, []model.ClientChangeLog{{
 		Email: newEmail, Field: "name", OldValue: oldEmail, NewValue: newEmail, Source: source,
 	}})

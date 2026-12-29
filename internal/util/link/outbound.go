@@ -635,6 +635,7 @@ func rawQueryPlugin(rawQuery string) string {
 // --- hysteria2 ---
 
 func parseHysteria2(link string) (*ParseResult, error) {
+	link, hopPorts := cutHysteria2HopPorts(link)
 	u, remark, err := parseShareURL(link)
 	if err != nil {
 		return nil, err
@@ -650,6 +651,9 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	host := u.Hostname()
 	port := defaultPort(u.Port(), 443)
 	params := u.Query()
+	if hopPorts != "" && params.Get("mport") == "" {
+		params.Set("mport", hopPorts)
+	}
 
 	stream := map[string]any{
 		"network":  "hysteria",
@@ -681,6 +685,45 @@ func parseHysteria2(link string) (*ParseResult, error) {
 		"streamSettings": stream,
 	}
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
+}
+
+// cutHysteria2HopPorts reduces a multi-port authority ("host:123,5000-6000") to its first port and
+// returns the list. Anything else, a malformed list included, is left for url.Parse to judge.
+func cutHysteria2HopPorts(link string) (string, string) {
+	start := strings.Index(link, "://") + len("://")
+	end := len(link)
+	if i := strings.IndexAny(link[start:], "/?#"); i >= 0 {
+		end = start + i
+	}
+	hostStart := start + strings.LastIndex(link[start:end], "@") + 1
+	colon := strings.LastIndex(link[hostStart:end], ":")
+	if colon < 0 {
+		return link, ""
+	}
+	portStart := hostStart + colon + 1
+	ports := link[portStart:end]
+	if !strings.ContainsAny(ports, ",-") {
+		return link, ""
+	}
+	parts := strings.Split(ports, ",")
+	for i, part := range parts {
+		from, to, isRange := strings.Cut(part, "-")
+		if !isRange {
+			to = from
+		}
+		lo, loErr := strconv.ParseUint(from, 10, 16)
+		hi, hiErr := strconv.ParseUint(to, 10, 16)
+		if loErr != nil || hiErr != nil || lo == 0 || hi == 0 {
+			return link, ""
+		}
+		// Hysteria swaps a reversed range; the core would read it as no ports at all.
+		if lo > hi {
+			parts[i] = to + "-" + from
+		}
+	}
+	ports = strings.Join(parts, ",")
+	first := ports[:strings.IndexAny(ports, ",-")]
+	return link[:portStart] + first + link[end:], ports
 }
 
 // --- wireguard ---
