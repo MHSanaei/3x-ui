@@ -7,10 +7,8 @@ export function splitCsv(value?: string): string[] {
     .filter(Boolean);
 }
 
-/**
- * Matcher-oriented comma splitting that preserves nested regexp syntax and
- * backslash escapes during interactive editing.
- */
+// Splits a matcher list at its commas, except those inside `{m,n}`, a backslash escape
+// or, in a `regexp:` entry, a group, a character class or a `\Q...\E` literal.
 export function splitMatcherCsv(value?: string): string[] {
   if (!value) return [];
   const src = String(value);
@@ -31,7 +29,8 @@ export function splitMatcherCsv(value?: string): string[] {
       continue;
     }
     if (ch === '\\') {
-      if (regexp && classStart === -1 && src[i + 1] === 'Q') quoted = true;
+      // Go lets an open \Q quote to the end of the pattern, which here is the next comma.
+      if (regexp && classStart === -1 && src[i + 1] === 'Q') quoted = src.includes('\\E', i + 2);
       i++;
       continue;
     }

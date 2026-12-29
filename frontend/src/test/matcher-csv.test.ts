@@ -12,6 +12,10 @@ describe('splitMatcherCsv', () => {
     ['regexp:^a[^]x,]$, example.org', ['regexp:^a[^]x,]$', 'example.org']],
     [String.raw`regexp:^\Q[a,b]\E$, other.test`, [String.raw`regexp:^\Q[a,b]\E$`, 'other.test']],
     [String.raw`regexp:^a\(b\,c\)$, other.test`, [String.raw`regexp:^a\(b\,c\)$`, 'other.test']],
+    [
+      String.raw`regexp:^\Qads.example, geosite:cn`,
+      [String.raw`regexp:^\Qads.example`, 'geosite:cn'],
+    ],
     ['regexp:^a{1,3}$, b.example', ['regexp:^a{1,3}$', 'b.example']],
     ['geoip:private, [2001:db8::1], 192.0.2.1', ['geoip:private', '[2001:db8::1]', '192.0.2.1']],
   ])('preserves matcher boundaries for %s', (input, expected) => {
