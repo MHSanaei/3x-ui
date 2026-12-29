@@ -729,7 +729,7 @@ func cutHysteria2HopPorts(link string) (string, string) {
 // --- wireguard ---
 
 func parseWireguard(link string) (*ParseResult, error) {
-	u, remark, err := parseShareURL(link)
+	u, remark, err := parseShareURL(escapeUserinfoSlashes(link))
 	if err != nil {
 		return nil, err
 	}
@@ -757,11 +757,11 @@ func parseWireguard(link string) (*ParseResult, error) {
 	}
 
 	peer := map[string]any{
-		"publicKey":  firstParam(params, "publickey", "publicKey", "public_key", "peerPublicKey"),
+		"publicKey":  keyParam(params, "publickey", "publicKey", "public_key", "peerPublicKey"),
 		"endpoint":   endpoint,
 		"allowedIPs": allowed,
 	}
-	if psk := firstParam(params, "presharedkey", "preshared_key", "pre-shared-key", "psk"); psk != "" {
+	if psk := keyParam(params, "presharedkey", "preshared_key", "pre-shared-key", "psk"); psk != "" {
 		peer["preSharedKey"] = psk
 	}
 	if ka := firstParam(params, "keepalive", "persistentkeepalive", "persistent_keepalive"); ka != "" {
@@ -810,6 +810,26 @@ func parseWireguard(link string) (*ParseResult, error) {
 		ob["streamSettings"] = stream
 	}
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
+}
+
+// escapeUserinfoSlashes keeps a base64 private key pasted unescaped in the userinfo:
+// url.Parse ends the authority at the first "/" and would dial a host named after the key.
+func escapeUserinfoSlashes(link string) string {
+	start := strings.Index(link, "://") + len("://")
+	end := len(link)
+	if i := strings.IndexAny(link[start:], "?#"); i >= 0 {
+		end = start + i
+	}
+	at := strings.LastIndex(link[start:end], "@")
+	if at < 0 {
+		return link
+	}
+	return link[:start] + strings.ReplaceAll(link[start:start+at], "/", "%2F") + link[start+at:]
+}
+
+// keyParam reads a base64 key: it never holds a space, so one is a "+" the link left unescaped.
+func keyParam(p url.Values, keys ...string) string {
+	return strings.ReplaceAll(firstParam(p, keys...), " ", "+")
 }
 
 // --- amneziawg (vpn://) ---
