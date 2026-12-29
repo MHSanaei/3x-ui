@@ -173,6 +173,23 @@ reject() {
     if "$@" > "$TEMP/rejected" 2>&1; then fail "unexpected success: $*"; fi
 }
 
+pointer="$TEMP/pointer"
+mkdir -p "$pointer"/{pending,old,new}
+ln -s old "$pointer/current"
+# uutils mv -T follows both links when comparing their types.
+# shellcheck disable=SC2317,SC2329
+mv() {
+    local src="${*: -2:1}" dest="${!#}"
+    if [[ -d "$dest" && ! -d "$src" ]]; then return 1; fi
+    command mv "$@"
+}
+ip_ssl_link "$pointer" new "$pointer/current" || fail 'could not replace the link to the previous generation'
+unset -f mv
+[[ "$(readlink "$pointer/current")" == new && -d "$pointer/old" ]] || fail 'generation swap changed the wrong path'
+reject ip_ssl_link "$pointer" new "$pointer/old"
+[[ -d "$pointer/old" && ! -L "$pointer/old" ]] || fail 'generation swap replaced a real directory'
+printf 'PASS: generation links resolve during promotion and real directories are preserved\n'
+
 fixture new
 : > "$ACME_LOG"
 CRON_FAIL=1 reject issue
@@ -260,7 +277,7 @@ ISSUE_MODE=ok
 # shellcheck disable=SC2317,SC2329
 mv() {
     command mv "$@" || return
-    if [[ "${!#}" == "$cert_dir/fullchain.pem" && "$*" == *'/pending/link '* ]]; then kill -KILL "$BASHPID"; fi
+    if [[ "${!#}" == "$cert_dir/fullchain.pem" && "$*" == *'/pending-link '* ]]; then kill -KILL "$BASHPID"; fi
 }
 reject issue
 unset -f mv
@@ -364,6 +381,7 @@ mv() {
 }
 reject ip_ssl_scheduled "$cert_dir"
 unset -f mv
+[[ ! -L "$state/pending-link" ]] || fail 'promotion failure left a staged link'
 if ! live_is new || ! cmp "$TEMP/working.conf" "$working_conf"; then fail 'promotion failure damaged the previous generation'; fi
 "$runner"
 if ! live_is later || ! grep -q advanced "$working_conf"; then fail 'valid persistent renewal did not commit files and ACME state'; fi
