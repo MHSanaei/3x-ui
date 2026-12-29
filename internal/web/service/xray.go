@@ -655,13 +655,12 @@ func (s *XrayService) GetXrayResult() string {
 	return result
 }
 
-// GetXrayVersion returns the version of the running Xray process.
+// GetXrayVersion returns the version of the running core, or of the installed one while none runs.
 func (s *XrayService) GetXrayVersion() string {
-	process := currentXrayProcess()
-	if process == nil {
-		return "Unknown"
+	if process := currentXrayProcess(); process != nil && process.IsRunning() {
+		return process.GetXrayVersion()
 	}
-	return process.GetXrayVersion()
+	return installedCore.currentVersion()
 }
 
 // RemoveIndex removes an element at the specified index from a slice.
