@@ -42,6 +42,8 @@ export function Mermaid({ chart }: { chart: string }) {
   return (
     <div
       ref={container}
+      // Labels such as `VLESS / VMess / ...` come out reordered on RTL pages otherwise.
+      dir="ltr"
       className="my-6 flex justify-center overflow-x-auto rounded-xl border bg-fd-card p-4 [&_svg]:max-w-full"
       role="img"
       aria-label="Architecture diagram"
