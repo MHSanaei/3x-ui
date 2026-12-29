@@ -1377,28 +1377,6 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 		return fmt.Errorf("xray %s installation was canceled before swap: %w", version, err)
 	}
 
-	patchedCore := false
-	if xrayCorePatchBuild != nil {
-		patched, patchErr := xrayCorePatchBuild(version, staged)
-		if patchErr != nil {
-			return fmt.Errorf("xray %s was not installed: targeted-cutoff patch failed: %w", version, patchErr)
-		}
-		if patched != staged {
-			defer os.Remove(patched)
-			patchedConfig, cfgErr := s.xrayService.GetXrayConfig()
-			if cfgErr != nil {
-				return fmt.Errorf("xray %s patched core could not be checked and was not installed: %w", version, cfgErr)
-			}
-			patchCheckErr := xray.CheckConfigContext(prepCtx, patched, patchedConfig)
-			panelOpenVPN.Release(patchedConfig.OpenVPN)
-			if patchCheckErr != nil {
-				return fmt.Errorf("xray %s patched core failed the config check and was not installed: %w", version, patchCheckErr)
-			}
-			staged = patched
-			patchedCore = true
-		}
-	}
-
 	if runtime.GOOS == "windows" {
 		// Windows cannot replace a running executable.
 		if err := s.stopXrayService(XrayOriginBinaryUpdate); err != nil {
@@ -1408,9 +1386,6 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 	}
 	if err := os.Rename(staged, target); err != nil {
 		return err
-	}
-	if err := recordInstalledCutoffDigest(patchedCore, target); err != nil {
-		return fmt.Errorf("xray %s is installed, but recording its cutoff proof failed: %w", version, err)
 	}
 
 	if err := s.xrayService.RestartXrayFrom(true, XrayOriginBinaryUpdate); err != nil {

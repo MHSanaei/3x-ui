@@ -1,14 +1,8 @@
 package service
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"os"
-	"path/filepath"
-	"runtime"
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -69,131 +63,5 @@ func TestBroadTargetedCutoffCoversAllMultiUserXrayInbounds(t *testing.T) {
 	}
 	if runningInboundSupportsTargetedCutoffForCore(cfg, "vless", false) {
 		t.Fatal("legacy core must not claim VLESS targeted cutoff")
-	}
-}
-
-func startBroadCutoffTestProcess(t *testing.T) *xray.Process {
-	t.Helper()
-	testBin, err := testxray.FakeCoreBinary()
-	if err != nil {
-		t.Fatalf("build fake core: %v", err)
-	}
-	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
-	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
-	data, err := os.ReadFile(testBin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(xray.GetBinaryPath(), data, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	process := xray.NewProcess(&xray.Config{})
-	if err := process.Start(); err != nil {
-		t.Fatalf("start fake core: %v", err)
-	}
-	t.Cleanup(func() { _ = process.Stop() })
-	return process
-}
-
-func TestBroadTargetedCutoffRequiresRecordedPatchedDigest(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake cores are shell scripts")
-	}
-	const (
-		patchedHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		otherHex   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	)
-	process := startBroadCutoffTestProcess(t)
-	prevVersion := processXrayVersion
-	processXrayVersion = func(*xray.Process) string { return "26.12.22" }
-	t.Cleanup(func() { processXrayVersion = prevVersion })
-	prevIdentity := processExecutableIdentity
-	t.Cleanup(func() { processExecutableIdentity = prevIdentity })
-	prevDigest := readRecordedCutoffDigest
-	t.Cleanup(func() { readRecordedCutoffDigest = prevDigest })
-
-	t.Run("no recorded digest", func(t *testing.T) {
-		readRecordedCutoffDigest = func() string { return "" }
-		processExecutableIdentity = func(*xray.Process) string { return "sha256:" + patchedHex }
-		if processHasBroadTargetedCutoff(process) {
-			t.Fatal("26.12.22 process without a recorded patched digest got broad cutoff")
-		}
-	})
-	t.Run("mismatched recorded digest", func(t *testing.T) {
-		readRecordedCutoffDigest = func() string { return otherHex }
-		processExecutableIdentity = func(*xray.Process) string { return "sha256:" + patchedHex }
-		if processHasBroadTargetedCutoff(process) {
-			t.Fatal("26.12.22 process with a different executable digest got broad cutoff")
-		}
-	})
-	t.Run("empty executable identity", func(t *testing.T) {
-		readRecordedCutoffDigest = func() string { return patchedHex }
-		processExecutableIdentity = func(*xray.Process) string { return "" }
-		if processHasBroadTargetedCutoff(process) {
-			t.Fatal("26.12.22 process without executable identity got broad cutoff")
-		}
-	})
-	t.Run("matching recorded digest", func(t *testing.T) {
-		readRecordedCutoffDigest = func() string { return "  " + patchedHex + "\n" }
-		processExecutableIdentity = func(*xray.Process) string { return "sha256:" + patchedHex }
-		if !processHasBroadTargetedCutoff(process) {
-			t.Fatal("26.12.22 process matching the recorded patched digest did not get broad cutoff")
-		}
-		if !processSupportsTargetedCutoff(process) {
-			t.Fatal("process matching the recorded patched digest did not support targeted cutoff")
-		}
-	})
-	t.Run("verified official digest still allowed", func(t *testing.T) {
-		readRecordedCutoffDigest = func() string { return "" }
-		identity := "sha256:" + patchedHex
-		processExecutableIdentity = func(*xray.Process) string { return identity }
-		_, existed := verifiedTargetedCutoffDigests[identity]
-		verifiedTargetedCutoffDigests[identity] = struct{}{}
-		t.Cleanup(func() {
-			if !existed {
-				delete(verifiedTargetedCutoffDigests, identity)
-			}
-		})
-		if processHasBroadTargetedCutoff(process) {
-			t.Fatal("verified official digest must not imply broad cutoff without the recorded patched digest")
-		}
-		if !processSupportsTargetedCutoff(process) {
-			t.Fatal("verified official digest lost targeted cutoff fallback")
-		}
-	})
-}
-
-func TestRecordInstalledCutoffDigest(t *testing.T) {
-	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
-	target := filepath.Join(t.TempDir(), "xray")
-	patched := []byte("patched xray binary")
-	if err := os.WriteFile(target, patched, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := recordInstalledCutoffDigest(true, target); err != nil {
-		t.Fatalf("recordInstalledCutoffDigest(true): %v", err)
-	}
-	sum := sha256.Sum256(patched)
-	want := hex.EncodeToString(sum[:])
-	if got := readInstalledCutoffDigest(); got != want {
-		t.Fatalf("readInstalledCutoffDigest = %q, want %q", got, want)
-	}
-	if err := os.WriteFile(installedCutoffDigestPath(), []byte("  "+want+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := readInstalledCutoffDigest(); got != want {
-		t.Fatalf("readInstalledCutoffDigest with whitespace = %q, want %q", got, want)
-	}
-	if err := recordInstalledCutoffDigest(false, target); err != nil {
-		t.Fatalf("recordInstalledCutoffDigest(false): %v", err)
-	}
-	if got := readInstalledCutoffDigest(); got != "" {
-		t.Fatalf("readInstalledCutoffDigest after unpatched install = %q, want empty", got)
-	}
-	if _, err := os.Stat(installedCutoffDigestPath()); !os.IsNotExist(err) {
-		t.Fatalf("digest file still exists after unpatched install: %v", err)
-	}
-	if err := recordInstalledCutoffDigest(false, target); err != nil {
-		t.Fatalf("recordInstalledCutoffDigest(false) without file: %v", err)
 	}
 }
