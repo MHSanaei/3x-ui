@@ -119,10 +119,10 @@ func sameClientVersion(a, b model.Client) bool {
 		*optional[0] = cmp.Or(*optional[0], *optional[1])
 	}
 	before := *merged
-	other.Password, other.ForwardedPorts, other.ClientHostRuleIds = "", "", nil
+	other.Password, other.ClientHostRuleIds = "", nil
 	other.Enable, other.CreatedAt = before.Enable, 0
 	applyClientRecordMerge(merged, other)
-	keepLinkOwnedFields(merged, &before, false, false)
+	keepLinkOwnedFields(merged, &before, tunnelOwnership{})
 	return reflect.DeepEqual(*merged, before)
 }
 

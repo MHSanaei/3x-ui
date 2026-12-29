@@ -42,7 +42,10 @@ type nodeClientClaims struct {
 
 // nodeKeptSharedKeys stay as the node reported them: per-link values, and the lifecycle
 // the merge already settles against the master's traffic row.
-var nodeKeptSharedKeys = []string{"flow", "password", "privateKey", "publicKey", "allowedIPs", "preSharedKey", "keepAlive", "enable", "expiryTime"}
+var nodeKeptSharedKeys = []string{
+	"flow", "password", "privateKey", "publicKey", "allowedIPs", "preSharedKey", "keepAlive",
+	"wireguardDevices", "wgDeviceLimit", "forwardedPorts", "enable", "expiryTime",
+}
 
 type clientLinkScope struct{ here, elsewhere bool }
 
@@ -475,7 +478,7 @@ func sharedValuesThere(rec *model.ClientRecord, reported *model.Client) *model.C
 	incoming.CreatedAt = 0
 	merged := *rec
 	applyClientRecordMerge(&merged, incoming)
-	keepLinkOwnedFields(&merged, rec, false, false)
+	keepLinkOwnedFields(&merged, rec, tunnelOwnership{})
 	// The merge keeps a stored subId over a blank one, so compare the wire value directly.
 	merged.SubID = reported.SubID
 	if reflect.DeepEqual(merged, *rec) {

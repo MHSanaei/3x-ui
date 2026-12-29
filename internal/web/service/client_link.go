@@ -385,25 +385,22 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			// ToRecord copies the raw email; store the trimmed key this function looks up by.
 			incoming.Email = email
 			incoming.ClientHostRuleIds = model.NormalizeClientHostRuleIds(incoming.ClientHostRuleIds)
-			owner := owners[email]
-			ownsPeer := owner.peer.inboundID == ibID
-			ownsDevices := owner.devices.inboundID == ibID
+			owns := owners[email].ownedBy(ibID)
 			_, retained := s.retainedEmails[email]
 			row, ok := existing[email]
 			if !ok {
 				// Pending rows have no previous owner; preserve the initial record
 				// behavior for fields without any owning tunnel in this batch.
-				ownsPeer = ownsPeer || owner.peer.inboundID == 0
-				ownsDevices = ownsDevices || owner.devices.inboundID == 0
+				owns = owns.orUnowned(owners[email])
 				if prev, dup := pending[email]; !dup {
-					keepTunnelOwnedFields(incoming, &model.ClientRecord{}, ownsPeer, ownsDevices)
+					keepTunnelOwnedFields(incoming, &model.ClientRecord{}, owns)
 					stampNewClientProvenance(incoming, origin, s.MasterGuid, fromNodeSnapshot || retained)
 					pending[email] = incoming
 					toCreate = append(toCreate, incoming)
 				} else {
 					before := *prev
 					applyClientRecordMerge(prev, incoming)
-					keepTunnelOwnedFields(prev, &before, ownsPeer, ownsDevices)
+					keepTunnelOwnedFields(prev, &before, owns)
 					prev.UpdatedAt = max(incoming.UpdatedAt, before.UpdatedAt)
 				}
 				continue
@@ -424,7 +421,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			if replaced := pushedOver[email]; replaced != nil {
 				dropPushedAway(row, replaced, incoming)
 			}
-			keepLinkOwnedFields(row, &stepBefore, ownsPeer, ownsDevices)
+			keepLinkOwnedFields(row, &stepBefore, owns)
 			_, alreadyAttached := existingInboundLinks[inboundClientKey{inboundID: ibID, clientID: row.Id}]
 			transitionExistingClientProvenance(row, beforeByEmail[email], origin, s.MasterGuid, fromNodeSnapshot || retained, !prune, prune && !alreadyAttached)
 			row.UpdatedAt = max(incoming.UpdatedAt, row.UpdatedAt)
@@ -857,18 +854,21 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 }
 
 // keepLinkOwnedFields preserves the canonical flow and the fields owned by other links.
-func keepLinkOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWireguardDevices bool) {
+func keepLinkOwnedFields(row, before *model.ClientRecord, owns tunnelOwnership) {
 	row.Flow = before.Flow
-	keepTunnelOwnedFields(row, before, ownsTunnelPeer, ownsWireguardDevices)
+	keepTunnelOwnedFields(row, before, owns)
 }
 
 // keepTunnelOwnedFields prevents a non-owning inbound from replacing shared tunnel fields.
-func keepTunnelOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWireguardDevices bool) {
-	if !ownsWireguardDevices {
+func keepTunnelOwnedFields(row, before *model.ClientRecord, owns tunnelOwnership) {
+	if !owns.forwards {
+		row.ForwardedPorts = before.ForwardedPorts
+	}
+	if !owns.devices {
 		row.WireguardDevices = model.CloneWireguardDevices(before.WireguardDevices)
 		row.WgDeviceLimit = before.WgDeviceLimit
 	}
-	if ownsTunnelPeer {
+	if owns.peer {
 		return
 	}
 	row.PrivateKey = before.PrivateKey
@@ -894,8 +894,25 @@ func (o tunnelOwner) outranks(other tunnelOwner) bool {
 }
 
 type tunnelClientOwners struct {
-	peer    tunnelOwner
-	devices tunnelOwner
+	peer     tunnelOwner
+	devices  tunnelOwner
+	forwards tunnelOwner
+}
+
+// tunnelOwnership is what the record of a client takes from one of its inbounds.
+type tunnelOwnership struct{ peer, devices, forwards bool }
+
+func (o tunnelClientOwners) ownedBy(inboundID int) tunnelOwnership {
+	return tunnelOwnership{
+		peer: o.peer.inboundID == inboundID, devices: o.devices.inboundID == inboundID, forwards: o.forwards.inboundID == inboundID,
+	}
+}
+
+func (t tunnelOwnership) orUnowned(owners tunnelClientOwners) tunnelOwnership {
+	unowned := owners.ownedBy(0)
+	return tunnelOwnership{
+		peer: t.peer || unowned.peer, devices: t.devices || unowned.devices, forwards: t.forwards || unowned.forwards,
+	}
 }
 
 func (o tunnelClientOwners) consider(inboundID int, meta inboundClientMeta) tunnelClientOwners {
@@ -906,11 +923,14 @@ func (o tunnelClientOwners) consider(inboundID int, meta inboundClientMeta) tunn
 	if meta.protocol == model.WireGuard && candidate.outranks(o.devices) {
 		o.devices = candidate
 	}
+	if meta.protocol == model.AmneziaWG && candidate.outranks(o.forwards) {
+		o.forwards = candidate
+	}
 	return o
 }
 
 // resolveTunnelClientOwners ranks the union of incoming and retained links. Peer
-// fields are shared with AmneziaWG, while devices belong only to WireGuard.
+// fields are shared, while devices belong only to WireGuard and forwards only to AmneziaWG.
 func resolveTunnelClientOwners(tx *gorm.DB, deltas []inboundClientDelta, metaByInbound map[int]inboundClientMeta, existing map[string]*model.ClientRecord, prune bool) (map[string]tunnelClientOwners, error) {
 	owners := make(map[string]tunnelClientOwners)
 	linkChanges := make(map[int]map[string]bool)
