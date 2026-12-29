@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -153,7 +152,7 @@ func (s *InboundService) followClientRenames(tx *gorm.DB, nodeID int, names map[
 			return nil, err
 		}
 		for _, ib := range inbounds {
-			settings, err := renameInSettings(ib.Settings, map[string]string{from: to})
+			settings, err := editSettingsClients(ib.Settings, "email", map[string]string{from: to})
 			if err != nil {
 				return nil, err
 			}
@@ -192,42 +191,4 @@ func refuseClientName(tx *gorm.DB, id int, name string, inbounds []*model.Inboun
 		return nil, err
 	}
 	return errors.New("another client here has that name"), nil
-}
-
-// renameInSettings gives clients of an inbound other names, and leaves the rest of its settings as they are.
-func renameInSettings(settings string, names map[string]string) (string, error) {
-	if len(names) == 0 {
-		return settings, nil
-	}
-	members, entries, ok := splitSettingsClients(settings)
-	if !ok {
-		return settings, nil
-	}
-	found := false
-	for i, entry := range entries {
-		client, ok := readSettingsClient(entry)
-		if !ok {
-			continue
-		}
-		name, renamed := names[client.Email]
-		if !renamed {
-			continue
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(entry, &fields); err != nil {
-			return "", err
-		}
-		var err error
-		if fields["email"], err = json.Marshal(name); err != nil {
-			return "", err
-		}
-		if entries[i], err = json.Marshal(fields); err != nil {
-			return "", err
-		}
-		found = true
-	}
-	if found {
-		settings, _ = joinSettingsClients(settings, members, entries)
-	}
-	return settings, nil
 }

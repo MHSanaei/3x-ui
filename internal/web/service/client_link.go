@@ -550,6 +550,12 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	if err := settleRecordPasswords(tx, relinked, offered); err != nil {
 		return err
 	}
+	if node == nil {
+		asked := slices.DeleteFunc(slices.Clone(relinked), func(id int) bool { return slices.Contains(detached, id) })
+		if err := settlePasswordsOnOldNodes(tx, inboundIDs, allWantedIDs, asked); err != nil {
+			return err
+		}
+	}
 	if err := checkTuicDuplicateUUIDs(tx, uniqueInts(inboundIDs), allWantedIDs, anyTUIC); err != nil {
 		return err
 	}

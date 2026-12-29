@@ -270,7 +270,7 @@ func passwordRow(tag string, port int, protocol model.Protocol, settings, email,
 
 // The panel owns a client that runs elsewhere too, but not by giving every inbound of the node one password.
 func TestSharedClientKeepsItsPasswordsOnANode(t *testing.T) {
-	n := newSyncedNode(t, "all", nil,
+	n := newSyncedNodeOf(t, "data/first/10", "all", nil,
 		passwordRow("in-443-tcp", 443, model.Trojan, trojanSettings, "a", sharedPassword),
 		passwordRow("in-444-tcp", 444, model.Shadowsocks, ss128Settings, "a", ownKey16))
 	var rows []model.Inbound
@@ -315,7 +315,7 @@ func TestSharedClientKeepsItsPasswordsOnANode(t *testing.T) {
 }
 
 func TestBulkAdjustSendsANodeThePasswordOfItsInbound(t *testing.T) {
-	n := newSyncedNode(t, "all", nil,
+	n := newSyncedNodeOf(t, "data/first/10", "all", nil,
 		passwordRow("in-443-tcp", 443, model.Trojan, trojanSettings, "a", sharedPassword),
 		passwordRow("in-444-tcp", 444, model.Shadowsocks, ss128Settings, "a", ownKey16))
 	n.editClient("a", func(c *model.Client) { c.TotalGB = 1 << 30 })

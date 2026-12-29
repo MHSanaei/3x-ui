@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -165,4 +166,81 @@ func TestClientOnInboundsWithDifferentKeysRunsOnItsNode(t *testing.T) {
 	if got := passwords(master); !slices.Equal(got, want) {
 		t.Fatalf("the master has %q now, want %q", got, want)
 	}
+}
+
+// A panel up to v3.13.0 gives a client one password for all its inbounds, whatever their entries say.
+func TestOlderNodeServesTheKeyItsMasterShows(t *testing.T) {
+	bin, old := panelBinary(t), os.Getenv("XUI_NODE_E2E_OLD_BINARY")
+	if old == "" || os.Getenv("XUI_NODE_E2E_XRAY_BINARY") == "" {
+		t.Skip("requires a baseline panel and Xray")
+	}
+	master, node := newPanel(t, bin, "one-key-master"), newPanel(t, old, "one-key-node")
+	master.start()
+	node.start()
+	ports := []int{freePort(t), freePort(t), freePort(t)}
+	key := func(length int) string { return base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", length))) }
+	ss := `{"method":"2022-blake3-aes-%d-gcm","password":"%s","network":"tcp","clients":[]}`
+	for i, settings := range []string{`{"clients":[]}`, fmt.Sprintf(ss, 128, key(16)), fmt.Sprintf(ss, 256, key(32))} {
+		node.call(http.MethodPost, "/panel/api/inbounds/add", map[string]any{
+			"remark": fmt.Sprint(i), "enable": true, "port": ports[i], "protocol": []string{"trojan", "shadowsocks", "shadowsocks"}[i],
+			"settings": settings, "streamSettings": tcpStream, "sniffing": `{}`,
+		})
+	}
+	enrollTrafficNode(t, master, node)
+	var ids []int
+	for _, port := range ports {
+		ids = append(ids, adoptedOnPort(t, master, port).Id)
+	}
+	waitNothingPending(t, master)
+	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+		"client": map[string]any{"email": "keys", "enable": true, "password": "of-trojan"}, "inboundIds": ids[:1],
+	})
+	master.call(http.MethodPost, "/panel/api/clients/keys/attach", map[string]any{"inboundIds": ids[1:2]})
+	if env, err := master.try(http.MethodPost, "/panel/api/clients/keys/attach", map[string]any{"inboundIds": ids[2:]}); err != nil || env.Success || !strings.Contains(env.Msg, "update the node first") {
+		t.Fatalf("a key of another length for the same client: %+v, %v", env, err)
+	}
+
+	// served is what the core of the node was started with, by port.
+	served := func() map[int]string {
+		var config struct {
+			Inbounds []struct {
+				Port     int `json:"port"`
+				Settings struct {
+					Clients []struct{ Password string } `json:"clients"`
+					Users   []struct{ Password string } `json:"users"`
+				} `json:"settings"`
+			} `json:"inbounds"`
+		}
+		if err := json.Unmarshal(node.call(http.MethodGet, "/panel/api/server/getConfigJson", nil), &config); err != nil {
+			t.Fatal(err)
+		}
+		passwords := make(map[int]string)
+		for _, ib := range config.Inbounds {
+			for _, client := range append(ib.Settings.Clients, ib.Settings.Users...) {
+				passwords[ib.Port] = client.Password
+			}
+		}
+		return passwords
+	}
+	shown := func() (bool, string) {
+		got := served()
+		for _, port := range ports[:2] {
+			ib, _ := master.inboundOnPort(port)
+			if want := fmt.Sprint(ib.client("keys")["password"]); got[port] != want {
+				return false, fmt.Sprintf("the node serves %q on port %d, its master shows %q", got[port], port, want)
+			}
+		}
+		return got[ports[0]] == got[ports[1]], fmt.Sprint(got)
+	}
+	eventually(t, settleTimeout, "the node serves what the master shows", shown)
+	waitNothingPending(t, master)
+	node.call(http.MethodPost, "/panel/api/server/restartXrayService", nil)
+	eventually(t, settleTimeout, "a core started anew listens", func() (bool, string) {
+		for _, port := range ports[:2] {
+			if err := dialFixturePort(port); err != nil {
+				return false, err.Error()
+			}
+		}
+		return shown()
+	})
 }

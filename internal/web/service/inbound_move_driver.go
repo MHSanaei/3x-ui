@@ -82,6 +82,9 @@ func (s *InboundService) previewDisabledMove(ctx context.Context, userID, inboun
 		if err := checkNodeCanHostProtocol(db, destinationID, row.Protocol); err != nil {
 			return preview, plan, err
 		}
+		if err := checkOldNodeTakesClients(db, destinationID, row.Id); err != nil {
+			return preview, plan, err
+		}
 	}
 	body, digest, err := encodeDisabledMoveStage(row, clients)
 	if err != nil {

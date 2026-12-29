@@ -35,6 +35,9 @@ func (m ConfigMark) parts() (data, opened string, start int64, ok bool) {
 // or after its data was replaced, and that must not delete here what it still has or should have.
 func (m ConfigMark) VouchesForAnEmptyList() bool { return m.Run != "" }
 
+// KeepsInboundPasswords reports that the server serves a client on each inbound with that inbound's password.
+func (m ConfigMark) KeepsInboundPasswords() bool { return m.Run != "" }
+
 // KeepsIDs reports that an id of the server stays with what has it until WentBackSince says otherwise.
 func (m ConfigMark) KeepsIDs() bool { return m.Run != "" }
 

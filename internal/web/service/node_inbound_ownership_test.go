@@ -58,13 +58,18 @@ type syncedNode struct {
 
 func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbound) *syncedNode {
 	t.Helper()
+	return newSyncedNodeOf(t, "", mode, tags, rows...)
+}
+
+func newSyncedNodeOf(t *testing.T, run, mode string, tags []string, rows ...model.Inbound) *syncedNode {
+	t.Helper()
 	setupConflictDB(t)
 	StartTrafficWriter()
 	t.Cleanup(StopTrafficWriter)
 	useTestRuntimeManager(t)
 	remote, direct := startInboundNode(t, rows...)
 	remote.guid = "owner-guid"
-	n := &syncedNode{t: t, remote: remote, svc: &InboundService{}, fence: &NodeConfigFence{}, sequence: 10}
+	n := &syncedNode{t: t, remote: remote, svc: &InboundService{}, fence: &NodeConfigFence{}, sequence: 10, run: run}
 	target, err := url.Parse(direct.URL)
 	if err != nil {
 		t.Fatal(err)

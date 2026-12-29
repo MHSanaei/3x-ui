@@ -1577,7 +1577,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if ib == nil {
 				continue
 			}
-			settings, err := renameInSettings(ib.Settings, namesHere)
+			settings, err := editSettingsClients(ib.Settings, "email", namesHere)
 			if err != nil {
 				return err
 			}
@@ -2986,6 +2986,16 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				return false, err
 			}
 		}
+	}
+	if !skipStructure && !dirty && !snap.ConfigMark.KeepsInboundPasswords() {
+		settled, unfit, err := settleOneNodePasswords(tx, nodeID, nil, nil)
+		if err != nil {
+			return false, err
+		}
+		if len(unfit) > 0 {
+			logger.Warningf("node %d cannot hold the two passwords of client %.64q and %d more: update it", nodeID, unfit[0].Email, len(unfit)-1)
+		}
+		owesConfig, storedSettingsChanged = owesConfig || settled, storedSettingsChanged || settled
 	}
 	// Only now: the check above takes a node marked in the meantime for one whose sample is out of date.
 	if owesConfig {
