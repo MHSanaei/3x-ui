@@ -373,6 +373,41 @@ func (p *panel) setClientTrafficHome(email string, inboundID int) {
 	}
 }
 
+// switchClientOffUnmarked leaves a client off as a copy from an older state would: nothing says that anyone did it.
+func (p *panel) switchClientOffUnmarked(email string, port int) {
+	p.t.Helper()
+	if p.cmd != nil {
+		p.t.Fatalf("%s: switchClientOffUnmarked on a running panel", p.name)
+	}
+	db, closeDB := p.openDB(false)
+	defer closeDB()
+	var ib model.Inbound
+	if err := db.Where("port = ?", port).First(&ib).Error; err != nil {
+		p.t.Fatalf("%s: inbound on port %d: %v", p.name, port, err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(ib.Settings), &settings); err != nil {
+		p.t.Fatalf("%s: decode inbound settings: %v", p.name, err)
+	}
+	for _, entry := range settings["clients"].([]any) {
+		if client := entry.(map[string]any); client["email"] == email {
+			client["enable"] = false
+		}
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if err := db.Model(&ib).Update("settings", string(raw)).Error; err != nil {
+		p.t.Fatalf("%s: store inbound settings: %v", p.name, err)
+	}
+	for _, table := range []string{"clients", "client_traffics"} {
+		if result := db.Table(table).Where("email = ?", email).Update("enable", false); result.Error != nil || result.RowsAffected != 1 {
+			p.t.Fatalf("%s: switch %s off in %s: rows=%d error=%v", p.name, email, table, result.RowsAffected, result.Error)
+		}
+	}
+}
+
 func (p *panel) seedClientIpAttribution(email, ips string) string {
 	p.t.Helper()
 	if p.cmd != nil {
@@ -474,13 +509,14 @@ func eventually(t *testing.T, timeout time.Duration, what string, check func() (
 
 // inboundView is the subset of an inbound row the scenarios assert on.
 type inboundView struct {
-	Id       int             `json:"id"`
-	Remark   string          `json:"remark"`
-	Enable   bool            `json:"enable"`
-	Port     int             `json:"port"`
-	Tag      string          `json:"tag"`
-	NodeID   *int            `json:"nodeId"`
-	Settings json.RawMessage `json:"settings"`
+	Id               int             `json:"id"`
+	Remark           string          `json:"remark"`
+	Enable           bool            `json:"enable"`
+	Port             int             `json:"port"`
+	Tag              string          `json:"tag"`
+	NodeID           *int            `json:"nodeId"`
+	Settings         json.RawMessage `json:"settings"`
+	TrafficResetZone string          `json:"trafficResetZone"`
 }
 
 type clientEntry map[string]any
