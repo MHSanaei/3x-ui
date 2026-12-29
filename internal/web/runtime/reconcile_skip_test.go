@@ -346,13 +346,13 @@ func TestDeleteUserNotFoundHandling(t *testing.T) {
 // The node can have taken a push whose answer was lost, so putting the former config back is a change to it.
 func TestReconcilePutsBackWhatAnUnansweredPushMayHaveChanged(t *testing.T) {
 	var held atomic.Value
-	lose := false
+	var lose atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			t.Error(err)
 		}
 		held.Store(r.Form.Get("remark"))
-		if lose {
+		if lose.Load() {
 			panic(http.ErrAbortHandler)
 		}
 		_, _ = w.Write([]byte(`{"success":true}`))
@@ -367,11 +367,11 @@ func TestReconcilePutsBackWhatAnUnansweredPushMayHaveChanged(t *testing.T) {
 	if err := push("first"); err != nil {
 		t.Fatal(err)
 	}
-	lose = true
+	lose.Store(true)
 	if err := push("second"); !errors.Is(err, ErrInboundPushUnanswered) {
 		t.Fatalf("push without an answer = %v", err)
 	}
-	lose = false
+	lose.Store(false)
 	if err := push("first"); err != nil || held.Load() != "first" {
 		t.Fatalf("node holds %q after the edit was taken back (%v)", held.Load(), err)
 	}
