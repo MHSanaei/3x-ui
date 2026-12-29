@@ -341,6 +341,7 @@
         "nodeOutdated": "Zúčastnený uzol je na presun vstupov príliš starý. Najprv aktualizujte jeho panel.",
         "invalid": "Neplatná požiadavka alebo nepodporovaný vstup.",
         "conflict": "Vstup alebo jeho závislosti sú v konflikte s cieľom.",
+        "hostBound": "Vstup používa niečo zo servera, na ktorom beží, napríklad lokálny súbor, soket alebo adresu, prípadne premennú prostredia. Odstráňte toto nastavenie, presuňte vstup a v cieli ho nastavte znova.",
         "changed": "Vstup sa zmenil alebo sa už presúva."
       },
       "totalDownUp": "Celkom odoslané/prijaté",

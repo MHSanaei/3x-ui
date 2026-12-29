@@ -341,6 +341,7 @@
         "nodeOutdated": "Katılan bir düğüm, girişleri taşımak için çok eski. Önce panelini güncelleyin.",
         "invalid": "Geçersiz istek veya desteklenmeyen giriş.",
         "conflict": "Giriş veya bağımlılıkları hedefle çakışıyor.",
+        "hostBound": "Giriş, çalıştığı sunucuya ait bir şey kullanıyor; örneğin yerel bir dosya, soket veya adres ya da bir ortam değişkeni. Bu ayarı kaldırın, girişi taşıyın ve hedefte yeniden ayarlayın.",
         "changed": "Giriş değişti ya da taşınıyor."
       },
       "totalDownUp": "Toplam Gönderilen/Alınan",

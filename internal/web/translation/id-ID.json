@@ -341,6 +341,7 @@
         "nodeOutdated": "Salah satu node yang terlibat terlalu lama untuk memindahkan inbound. Perbarui panelnya terlebih dahulu.",
         "invalid": "Permintaan tidak valid atau inbound tidak didukung.",
         "conflict": "Inbound atau dependensinya bentrok dengan tujuan.",
+        "hostBound": "Inbound ini memakai sesuatu milik server tempatnya berjalan, seperti berkas, soket, atau alamat lokal, atau variabel lingkungan. Hapus pengaturan itu, pindahkan inbound, lalu atur lagi di tujuan.",
         "changed": "Inbound berubah atau sedang dipindahkan."
       },
       "totalDownUp": "Total Terkirim/Diterima",

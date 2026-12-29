@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -189,7 +190,7 @@ func moveParticipantDatabaseStep(tx *gorm.DB, receipt *model.InboundMoveParticip
 			return inboundmove.ErrInvalidPhase
 		}
 		if step == inboundmove.ValidateDestination {
-			return checkMoveStageDestination(tx, &row)
+			return checkMovedToNode(tx, &row)
 		}
 		return nil
 	default:
@@ -216,7 +217,7 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	}
 	row := payload.Inbound
 	row.Id = 0
-	if err := checkMoveStageDestination(tx, &row); err != nil {
+	if err := checkMovedToNode(tx, &row); err != nil {
 		return err
 	}
 	if err := guardMoveClientIdentities(tx, receipt.CoordinatorGUID, payload.Clients); err != nil {
@@ -263,7 +264,19 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	return tx.Model(receipt).Update("local_inbound_id", row.Id).Error
 }
 
+// checkMovedToNode takes from another panel's move only what a push of it could bring.
+func checkMovedToNode(tx *gorm.DB, row *model.Inbound) error {
+	if !nodeEligibleProtocols[row.Protocol] {
+		return inboundmove.ErrInvalidPlan
+	}
+	return checkMoveStageDestination(tx, row)
+}
+
 func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound) error {
+	// It was set up for another server: a path, socket or address of its own is another one here.
+	if err := cmp.Or(validateInboundEnvRefs(row), validateHostReaches(tx, row, nil)); err != nil {
+		return errors.Join(inboundmove.ErrHostBoundSetting, err)
+	}
 	conflict, err := checkPortConflictTx(tx, row, row.Id)
 	if err != nil {
 		return err
@@ -317,7 +330,7 @@ func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantR
 		if found != 0 {
 			return ErrMoveDestinationConflict
 		}
-		if err := checkMoveStageDestination(db, &payload.Inbound); err != nil {
+		if err := checkMovedToNode(db, &payload.Inbound); err != nil {
 			return err
 		}
 		if err := guardMoveClientIdentities(db, p.CoordinatorGUID, payload.Clients); err != nil {

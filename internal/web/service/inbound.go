@@ -1736,7 +1736,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	// Normalize streamSettings based on protocol
 	s.normalizeStreamSettings(inbound)
 	if s.FromNodeSync {
-		if err := validatePushedInbound(inbound, nil); err != nil {
+		if err := validatePushedInbound(database.GetDB(), inbound, nil); err != nil {
 			return inbound, false, err
 		}
 	} else if err := setOwnResetZone(inbound); err != nil {
@@ -2747,7 +2747,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if s.FromNodeSync {
-		if err := validatePushedInbound(inbound, oldInbound); err != nil {
+		if err := validatePushedInbound(database.GetDB(), inbound, oldInbound); err != nil {
 			return inbound, false, err
 		}
 	}

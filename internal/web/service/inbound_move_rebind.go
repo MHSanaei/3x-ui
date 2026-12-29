@@ -213,7 +213,10 @@ func checkMoveRebindState(tx *gorm.DB, p inboundmove.ParticipantRequest, proof i
 		if err := verifyMoveSourceConfig(tx, &row, proof.DestinationDigest); err != nil {
 			return errors.Join(inboundmove.ErrPeerRecovery, err)
 		}
-		return checkMoveStageDestination(tx, &row)
+		if proof.Aborting {
+			return nil // The copy is only deleted.
+		}
+		return checkMovedToNode(tx, &row)
 	}
 	return nil
 }

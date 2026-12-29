@@ -10,7 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
@@ -109,17 +110,22 @@ type pushReach struct {
 
 // validatePushedInbound refuses, on a master's push, the fields that reach this host's own
 // files, sockets and services; a value the stored row already carries was set here and stays.
-func validatePushedInbound(inbound, stored *model.Inbound) error {
+func validatePushedInbound(tx *gorm.DB, inbound, stored *model.Inbound) error {
 	if (stored == nil || stored.Protocol != inbound.Protocol) && !nodeEligibleProtocols[inbound.Protocol] {
 		return wirecodec.WithInboundConfigRejection(common.NewErrorf("%s inbounds cannot be pushed to a node", inbound.Protocol), wirecodec.InboundCapabilityUnsupported)
 	}
-	reaches, err := hostReaches(inbound)
+	return validateHostReaches(tx, inbound, stored)
+}
+
+// validateHostReaches is validatePushedInbound for any protocol: what a panel was handed by another one.
+func validateHostReaches(tx *gorm.DB, inbound, stored *model.Inbound) error {
+	reaches, err := hostReaches(tx, inbound)
 	if err != nil {
 		return err
 	}
 	var allowed []pushReach
 	if stored != nil {
-		if allowed, err = hostReaches(stored); err != nil {
+		if allowed, err = hostReaches(tx, stored); err != nil {
 			return err
 		}
 	}
@@ -137,8 +143,8 @@ func validatePushedInbound(inbound, stored *model.Inbound) error {
 	return nil
 }
 
-func hostReaches(inbound *model.Inbound) ([]pushReach, error) {
-	neighbors := sync.OnceValues(func() ([]xrayExpectedListener, error) { return neighborListeners(inbound) })
+func hostReaches(tx *gorm.DB, inbound *model.Inbound) ([]pushReach, error) {
+	neighbors := sync.OnceValues(func() ([]xrayExpectedListener, error) { return neighborListeners(tx, inbound) })
 	var reaches []pushReach
 	add := func(field string, leaf jsonLeaf) {
 		reaches = append(reaches, pushReach{field: field, value: leaf.value})
@@ -237,8 +243,7 @@ func (l xrayExpectedListener) reachedAt(dest string) bool {
 
 // neighborListeners lists where the other inbounds on the server of inbound take connections, the only local
 // fallback dests a master generates. What only a row claims may belong to another program of this host.
-func neighborListeners(inbound *model.Inbound) ([]xrayExpectedListener, error) {
-	db := database.GetDB()
+func neighborListeners(db *gorm.DB, inbound *model.Inbound) ([]xrayExpectedListener, error) {
 	there, err := inboundsOnServer(db, inbound.NodeID, inbound.Id)
 	if err != nil {
 		return nil, err

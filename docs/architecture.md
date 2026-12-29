@@ -689,6 +689,8 @@ for AutoMigrate in `internal/database/db.go`.
 
 The coordinator records a dispatch before calling a participant. Expiry lets a worker inspect the same step for authenticated evidence. A worker may send a new command only after claiming an undispatched step. Checkpoint writes run on the traffic writer, and participant calls run outside the write transaction. Ownership finalization uses the recorded destination verification and updates the central inbound atomically with its checkpoint.
 
+A destination takes a moved inbound under the same rules as a pushed one. The preview and the stage and validate steps refuse a protocol nodes do not host, and anything that belongs to the server the inbound ran on (`ErrHostBoundSetting`).
+
 Node polling records move state before fetching the snapshot and checks it again before merging. This prevents a delayed poll from adopting a staged copy after the reservation changes. The coordinator reads the inbound, client associations, shared memberships, dependent references, central counters and node/email baselines in one database snapshot. That internal capture includes credentials and must stay out of progress responses and logs.
 
 The participant transport negotiates panel identity over verified HTTPS and binds requests to an enrolled node token or verified client certificate. An administrator uses the Inbounds move dialog to preview the change, reserve it and start the worker. Compatible nodes can be explicitly enrolled using the configured node-admin credential. Reservation and step status bind the GUID, generations, epoch, resource and digest. Recovery status lets the enrolled credential inspect its high-water mark and latest receipt without authorizing a runtime mutation.

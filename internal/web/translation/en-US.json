@@ -341,6 +341,7 @@
         "nodeOutdated": "A participating node is too old to move inbounds. Update its panel first.",
         "invalid": "Invalid move request or unsupported inbound.",
         "conflict": "The inbound or its dependencies conflict with the destination.",
+        "hostBound": "The inbound uses something of the server it runs on, such as a local file, socket or address, or an environment variable. Remove that setting, move the inbound, and set it again at the destination.",
         "changed": "The inbound changed or already has a move in progress."
       },
       "totalDownUp": "Total Sent/Received",

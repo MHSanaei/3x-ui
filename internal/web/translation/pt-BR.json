@@ -341,6 +341,7 @@
         "nodeOutdated": "Um nó participante é antigo demais para transferir entradas. Atualize primeiro o painel dele.",
         "invalid": "Solicitação inválida ou entrada incompatível.",
         "conflict": "A entrada ou suas dependências conflitam com o destino.",
+        "hostBound": "A entrada usa algo do servidor em que é executada, como um arquivo, um socket ou um endereço local, ou uma variável de ambiente. Remova essa configuração, transfira a entrada e configure-a novamente no destino.",
         "changed": "A entrada mudou ou já está sendo movida."
       },
       "totalDownUp": "Total Enviado/Recebido",

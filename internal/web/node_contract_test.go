@@ -693,10 +693,24 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					req.OperationID, req.Epoch, req.InboundID = uuid.NewString(), 8, 8
 					req.Role, req.Resource, req.KeepDisabled = "destination", "tag:move-contract", true
-					payload, err := json.Marshal(service.MoveStagePayload{Inbound: model.Inbound{
+					draft := model.Inbound{
 						Tag: "move-contract", Port: 51012, Protocol: model.VLESS,
 						Settings: "{\"clients\":[]}", StreamSettings: "{}", Sniffing: "{}",
-					}})
+					}
+					bound := draft
+					bound.StreamSettings = `{"security":"reality","realitySettings":{"target":"127.0.0.1:2053"}}`
+					stage, err := json.Marshal(service.MoveStagePayload{Inbound: bound})
+					if err != nil {
+						return err
+					}
+					sum := sha256.Sum256(stage)
+					check := req
+					check.Step, check.Stage, check.RequestDigest = "stage_destination", stage, hex.EncodeToString(sum[:])
+					check.SnapshotDigest = check.RequestDigest
+					if err := remote.CheckInboundMovePeer(ctx, check); !errors.Is(err, inboundmove.ErrHostBoundSetting) {
+						return fmt.Errorf("the answer to an inbound with a target on its own server: %w", err)
+					}
+					payload, err := json.Marshal(service.MoveStagePayload{Inbound: draft})
 					if err != nil {
 						return err
 					}

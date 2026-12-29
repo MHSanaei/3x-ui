@@ -144,6 +144,8 @@ func writeMoveRequestError(c *gin.Context, err error) {
 		key = "pages.inbounds.move.needsHttps"
 	case errors.Is(err, runtime.ErrInboundMovePeerUnsupported), errors.Is(err, service.ErrNodeHoldsOnePassword):
 		key = "pages.inbounds.move.nodeOutdated"
+	case errors.Is(err, inboundmove.ErrHostBoundSetting):
+		key = "pages.inbounds.move.hostBound"
 	case errors.Is(err, inboundmove.ErrInvalidPlan):
 		code, key = http.StatusBadRequest, "pages.inbounds.move.invalid"
 	case errors.Is(err, gorm.ErrRecordNotFound):

@@ -109,7 +109,7 @@ func TestPushedFieldsAreReadAsTheCoreReadsThem(t *testing.T) {
 		if err := json.Unmarshal([]byte(stream), &read); err != nil || read.RealitySettings.Target == "" {
 			t.Fatalf("%q does not name the field: %v", key, err)
 		}
-		err := validatePushedInbound(&model.Inbound{Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: stream}, nil)
+		err := validatePushedInbound(nil, &model.Inbound{Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: stream}, nil)
 		if err == nil || !strings.Contains(err.Error(), "may not set REALITY target") {
 			t.Errorf("%q: %v, want it refused", key, err)
 		}
