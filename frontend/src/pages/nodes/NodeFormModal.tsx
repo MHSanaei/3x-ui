@@ -314,7 +314,7 @@ function NodeFormSession({
         onCancel={close}
       >
         <FormProvider {...methods}>
-          <Form layout="vertical">
+          <Form className="compact-form" layout="vertical">
             <Row gutter={16}>
               <Col xs={24} md={12}>
                 <FormField

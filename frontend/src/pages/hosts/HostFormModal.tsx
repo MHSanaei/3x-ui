@@ -472,6 +472,7 @@ function HostFormSession({
       {modalContextHolder}
       <FormProvider {...methods}>
         <Form
+          className="compact-form"
           colon={false}
           labelCol={{ sm: { span: 8 } }}
           wrapperCol={{ sm: { span: 14 } }}

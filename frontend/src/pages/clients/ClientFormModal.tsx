@@ -1007,7 +1007,7 @@ export default function ClientFormModal({
         }
       >
         <FormProvider {...methods}>
-          <Form layout="vertical">
+          <Form className="compact-form" layout="vertical">
             <Tabs
               activeKey={activeTab}
               onChange={setActiveTab}

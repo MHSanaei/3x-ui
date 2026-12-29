@@ -261,7 +261,12 @@ export default function ClientBulkAddModal({
         onCancel={() => onOpenChange(false)}
       >
         <FormProvider {...methods}>
-          <Form colon={false} labelCol={{ sm: { span: 8 } }} wrapperCol={{ sm: { span: 14 } }}>
+          <Form
+            className="compact-form"
+            colon={false}
+            labelCol={{ sm: { span: 8 } }}
+            wrapperCol={{ sm: { span: 14 } }}
+          >
             <Form.Item
               label={t('pages.clients.attachedInbounds')}
               required
