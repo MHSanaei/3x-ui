@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ type syncedNode struct {
 	run string
 	// afterWrite runs once, when the node has stored the next pushed inbound and before the panel hears of it.
 	afterWrite func()
+	// recording guards what the requests below leave, as one operation can push several inbounds at once.
+	recording sync.Mutex
 	// clientCalls are the per-client requests; the fake node only stores whole inbounds.
 	clientCalls []string
 	// passwords are what the updates among those requests said.
@@ -78,45 +81,24 @@ func newSyncedNodeOf(t *testing.T, run, mode string, tags []string, rows ...mode
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/clients/") {
-			n.clientCalls = append(n.clientCalls, r.URL.Path)
-			n.known = r.URL.Query().Get(runtime.KnownSwitchParam)
-			if strings.Contains(r.URL.Path, "/clients/update/") {
-				var sent struct{ Password string }
-				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
-					n.t.Errorf("%s: %v", r.URL.Path, err)
-				}
-				n.passwords = append(n.passwords, sent.Password)
-			}
-			fmt.Fprint(w, `{"success":true}`)
-			return
-		}
 		if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") {
 			w.Header().Set(wirecodec.ConfigSequenceHeader, strconv.FormatInt(n.sequence, 10))
 			w.Header().Set(wirecodec.ConfigRunHeader, n.run)
 		}
-		if strings.Contains(r.URL.Path, "/inbounds/update/") {
-			body, _ := io.ReadAll(r.Body)
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			claim := "everything"
-			if form, _ := url.ParseQuery(string(body)); form.Get("namesChanges") == "true" {
-				claim = strings.Join(form["changedFields"], ",") + "|" + strings.Join(form["changedClients"], ",")
-			}
-			n.claims = append(n.claims, claim)
-			form, _ := url.ParseQuery(string(body))
-			n.known = strings.Join(form["switchEmails"], ",") + "@" + strings.Join(form["switchStamps"], ",")
-		}
-		wrote := strings.Contains(r.URL.Path, "/inbounds/update/") || strings.HasSuffix(r.URL.Path, "/inbounds/add")
-		if wrote {
-			body, _ := io.ReadAll(r.Body)
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			form, _ := url.ParseQuery(string(body))
-			n.joined = append(n.joined, form.Get("remark")+":"+strings.Join(form["joinedClients"], ","))
+		n.record(r)
+		if strings.Contains(r.URL.Path, "/clients/") {
+			fmt.Fprint(w, `{"success":true}`)
+			return
 		}
 		proxy.ServeHTTP(w, r)
-		if hook := n.afterWrite; wrote && hook != nil {
+		if writesInbound(r) {
+			n.recording.Lock()
+			hook := n.afterWrite
 			n.afterWrite = nil
-			hook()
+			n.recording.Unlock()
+			if hook != nil {
+				hook()
+			}
 		}
 	}))
 	t.Cleanup(front.Close)
@@ -126,6 +108,43 @@ func newSyncedNodeOf(t *testing.T, run, mode string, tags []string, rows ...mode
 	}
 	n.sync()
 	return n
+}
+
+func writesInbound(r *http.Request) bool {
+	return strings.Contains(r.URL.Path, "/inbounds/update/") || strings.HasSuffix(r.URL.Path, "/inbounds/add")
+}
+
+func (n *syncedNode) record(r *http.Request) {
+	n.recording.Lock()
+	defer n.recording.Unlock()
+	if strings.Contains(r.URL.Path, "/clients/") {
+		n.clientCalls = append(n.clientCalls, r.URL.Path)
+		n.known = r.URL.Query().Get(runtime.KnownSwitchParam)
+		if strings.Contains(r.URL.Path, "/clients/update/") {
+			var sent struct{ Password string }
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				n.t.Errorf("%s: %v", r.URL.Path, err)
+			}
+			n.passwords = append(n.passwords, sent.Password)
+		}
+		return
+	}
+	if !writesInbound(r) {
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	form, _ := url.ParseQuery(string(body))
+	n.joined = append(n.joined, form.Get("remark")+":"+strings.Join(form["joinedClients"], ","))
+	if strings.HasSuffix(r.URL.Path, "/inbounds/add") {
+		return
+	}
+	claim := "everything"
+	if form.Get("namesChanges") == "true" {
+		claim = strings.Join(form["changedFields"], ",") + "|" + strings.Join(form["changedClients"], ",")
+	}
+	n.claims = append(n.claims, claim)
+	n.known = strings.Join(form["switchEmails"], ",") + "@" + strings.Join(form["switchStamps"], ",")
 }
 
 // sync is a tick with a new runtime, so a refused push is tried again at once.
