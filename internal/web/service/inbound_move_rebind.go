@@ -216,7 +216,8 @@ func checkMoveRebindState(tx *gorm.DB, p inboundmove.ParticipantRequest, proof i
 		if proof.Aborting {
 			return nil // The copy is only deleted.
 		}
-		return checkMovedToNode(tx, &row)
+		// What it brings from its own server was judged when it was staged and validated.
+		return checkMoveFits(tx, &row)
 	}
 	return nil
 }

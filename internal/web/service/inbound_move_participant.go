@@ -1,7 +1,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -274,9 +274,21 @@ func checkMovedToNode(tx *gorm.DB, row *model.Inbound) error {
 
 func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound) error {
 	// It was set up for another server: a path, socket or address of its own is another one here.
-	if err := cmp.Or(validateInboundEnvRefs(row), validateHostReaches(tx, row, nil)); err != nil {
+	if err := validateInboundEnvRefs(row); err != nil {
 		return errors.Join(inboundmove.ErrHostBoundSetting, err)
 	}
+	err := validateHostReaches(tx, row, nil)
+	if _, refused := errors.AsType[wirecodec.InboundConfigRejection](err); refused {
+		return errors.Join(inboundmove.ErrHostBoundSetting, err)
+	}
+	if err != nil {
+		return err
+	}
+	return checkMoveFits(tx, row)
+}
+
+// checkMoveFits reports whether this panel can run row, and has its port free.
+func checkMoveFits(tx *gorm.DB, row *model.Inbound) error {
 	conflict, err := checkPortConflictTx(tx, row, row.Id)
 	if err != nil {
 		return err

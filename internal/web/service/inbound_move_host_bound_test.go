@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -64,7 +65,8 @@ func TestMoveBringsANodeNoSettingOfAnotherServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A copy that an older build staged is judged before the move goes on, and can always be given back.
+	// A copy that an older build staged is judged before the source is switched off. Taken up again after that, the
+	// move can no longer be cancelled or the inbound edited, so it goes on.
 	row := model.Inbound{Id: receipt.LocalInboundID}
 	if err := db.Model(&row).Update("stream_settings", ownTargetStream).Error; err != nil {
 		t.Fatal(err)
@@ -83,9 +85,22 @@ func TestMoveBringsANodeNoSettingOfAnotherServer(t *testing.T) {
 	staged := []model.InboundMoveParticipantAction{{Step: string(inboundmove.StageDestination)}}
 	for _, aborting := range []bool{false, true} {
 		proof := inboundmove.RebindProof{DestinationDigest: digests[0], Aborting: aborting}
-		if err := checkMoveRebindState(db, p, proof, receipt, staged); errors.Is(err, inboundmove.ErrHostBoundSetting) == aborting || aborting && err != nil {
+		if err := checkMoveRebindState(db, p, proof, receipt, staged); err != nil {
 			t.Errorf("taking the move up again, to cancel it: %t: %v", aborting, err)
 		}
+	}
+}
+
+// The setting is named only when it is the reason.
+func TestAMoveThatCannotBeCheckedNamesNoSetting(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "move-unchecked.db"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	draft := moveDraft(func(ib *model.Inbound) {
+		ib.Settings = `{"decryption":"none","clients":[],"fallbacks":[{"dest":"127.0.0.1:8443"}]}`
+	})
+	if err := checkMovedToNode(db.WithContext(ctx), &draft.Inbound); !errors.Is(err, context.Canceled) || errors.Is(err, inboundmove.ErrHostBoundSetting) {
+		t.Errorf("%v, want only that the check was cancelled", err)
 	}
 }
 
