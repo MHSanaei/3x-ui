@@ -6,6 +6,602 @@ blue='\033[0;34m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
+# --- i18n: menu language (en / zh) -------------------------------------------
+# Language is chosen from the main menu (option 30) and persisted to a small
+# file; $XUI_LANG overrides it. Only the main menu and status lines are
+# translated for now; t() falls back to English for untranslated strings, so
+# adding a language is just adding another dictionary below.
+XUI_LANG_FILE="${XUI_LANG_FILE:-/etc/x-ui/.menu-lang}"
+if [[ -n "${XUI_LANG:-}" ]]; then
+    xui_lang="${XUI_LANG}"
+elif [[ -r "${XUI_LANG_FILE}" ]]; then
+    xui_lang="$(cat "${XUI_LANG_FILE}" 2>/dev/null)"
+else
+    xui_lang="en"
+fi
+declare -A _xui_i18n_zh=(
+    ["3X-UI Panel Management Script"]="3X-UI 面板管理脚本"
+    ["Exit Script"]="退出脚本"
+    ["Install"]="安装"
+    ["Update"]="更新"
+    ["Update to Dev Channel (latest commit)"]="更新到开发版（最新提交）"
+    ["Update Menu"]="更新菜单脚本"
+    ["Legacy Version"]="旧版本"
+    ["Uninstall"]="卸载"
+    ["Reset Username & Password"]="重置用户名和密码"
+    ["Reset Web Base Path"]="重置面板访问路径"
+    ["Reset Settings"]="重置全部设置"
+    ["Change Port"]="修改面板端口"
+    ["View Current Settings"]="查看当前设置"
+    ["Start"]="启动面板"
+    ["Stop"]="停止面板"
+    ["Restart"]="重启面板"
+    ["Restart Xray"]="重启 Xray"
+    ["Check Status"]="查看状态"
+    ["Logs Management"]="日志管理"
+    ["Enable Autostart"]="启用开机自启"
+    ["Disable Autostart"]="禁用开机自启"
+    ["SSL Certificate Management"]="SSL 证书管理"
+    ["Cloudflare SSL Certificate"]="Cloudflare SSL 证书"
+    ["IP Limit Management"]="IP 限制管理"
+    ["Firewall Management"]="防火墙管理"
+    ["SSH Port Forwarding Management"]="SSH 端口转发管理"
+    ["PostgreSQL Management"]="PostgreSQL 管理"
+    ["Enable BBR"]="开启 BBR"
+    ["Update Geo Files"]="更新 Geo 数据文件"
+    ["Speedtest by Ookla"]="Ookla 测速"
+    ["Librespeed"]="Librespeed 测速"
+    ["Language / 语言"]="语言 / Language"
+    ["Please enter your selection [0-30]: "]="请输入选项 [0-30]: "
+    ["Please enter the correct number [0-30]"]="请输入正确的数字 [0-30]"
+    ["Press enter to return to the main menu: "]="按回车返回主菜单: "
+    ["Panel state:"]="面板状态:"
+    ["Running"]="运行中"
+    ["Not Running"]="未运行"
+    ["Not Installed"]="未安装"
+    ["Start automatically:"]="开机自启:"
+    ["Managed by Docker"]="由 Docker 管理"
+    ["Yes"]="是"
+    ["No"]="否"
+    ["xray state:"]="xray 状态:"
+    ["Select language / 选择语言"]="选择语言 / Select language"
+    ["Language set to Simplified Chinese"]="语言已切换为简体中文"
+    ["ERROR: You must be root to run this script! \\n"]="错误：必须以 root 身份运行此脚本！\\n"
+    ["Failed to check the system OS, please contact the author!"]="检测系统 OS 失败，请联系作者！"
+    ["The OS release is: %s"]="系统版本为：%s"
+    ["$1 [Default $2]: "]="$1 [默认 $2]: "
+    ["This panel runs from a Docker image and cannot be updated in place."]="此面板通过 Docker 镜像运行，无法原地更新。"
+    ["Update the image and recreate the container on the host:"]="请在宿主机上更新镜像并重建容器："
+    ["or, if you build the image from the repository:"]="或者，如果您从仓库构建镜像："
+    ["Cancelled"]="已取消"
+    ["Update is complete, Panel has automatically restarted "]="更新完成，面板已自动重启 "
+    ["Dev update is complete, Panel has automatically restarted "]="开发版更新完成，面板已自动重启 "
+    ["${yellow}No x-ui.sh published for the installed version (%s), using main${plain}"]="${yellow}已安装版本（%s）没有发布 x-ui.sh，改用 main${plain}"
+    ["${yellow}Updating Menu${plain}"]="${yellow}正在更新菜单${plain}"
+    ["${green}Update successful. The panel has automatically restarted.${plain}"]="${green}更新成功，面板已自动重启。${plain}"
+    ["${red}Failed to update the menu.${plain}"]="${red}菜单更新失败。${plain}"
+    ["Enter the panel version (like 2.4.0):"]="请输入面板版本（如 2.4.0）："
+    ["Panel version cannot be empty. Exiting."]="面板版本不能为空，正在退出。"
+    ["${red}Invalid panel version format: %s${plain}"]="${red}面板版本格式无效：%s${plain}"
+    ["Downloading and installing panel version %s..."]="正在下载并安装面板版本 %s..."
+    ["Remove PostgreSQL maintenance with its host installer before uninstalling x-ui."]="卸载 x-ui 前，请先用其宿主机安装程序移除 PostgreSQL 维护组件。"
+    ["Uninstalled Successfully.\\n"]="卸载成功。\\n"
+    ["If you need to install this panel again, you can use below command:"]="如需重新安装此面板，可使用以下命令："
+    ["Two factor authentication has been disabled."]="双因素认证已禁用。"
+    ["Panel login username has been reset to: ${green} %s ${plain}"]="面板登录用户名已重置为：${green} %s ${plain}"
+    ["Panel login password has been reset to: ${green} %s ${plain}"]="面板登录密码已重置为：${green} %s ${plain}"
+    ["${green} Please use the new login username and password to access the X-UI panel. Also remember them! ${plain}"]="${green} 请使用新的登录用户名和密码访问 X-UI 面板，并妥善记住！ ${plain}"
+    ["${yellow}Resetting Web Base Path${plain}"]="${yellow}正在重置 Web 基础路径${plain}"
+    ["${yellow}Operation canceled.${plain}"]="${yellow}操作已取消。${plain}"
+    ["Your Web Base Path will be: ${green}%s${plain}"]="您的 Web 基础路径将设为：${green}%s${plain}"
+    ["${green}Please use %s to access the panel.${plain}"]="${green}请使用 %s 访问面板。${plain}"
+    ["All panel settings have been reset to default."]="所有面板设置已重置为默认值。"
+    ["Invalid IPv4 address. Please try again."]="IPv4 地址无效，请重试。"
+    ["No server IP was given."]="未提供服务器 IP。"
+    ["get current settings error, please check logs"]="获取当前设置出错，请查看日志"
+    ["${green}Database: PostgreSQL — %s${plain}"]="${green}数据库：PostgreSQL — %s${plain}"
+    ["${green}Database: SQLite (/etc/x-ui/x-ui.db)${plain}"]="${green}数据库：SQLite (/etc/x-ui/x-ui.db)${plain}"
+    ["${yellow}Could not auto-detect server IP from any provider.${plain}"]="${yellow}无法从任何服务商自动检测服务器 IP。${plain}"
+    ["${green}Access URL: https://%s:%s%s${plain}"]="${green}访问 URL：https://%s:%s%s${plain}"
+    ["${red}⚠ WARNING: No SSL certificate configured!${plain}"]="${red}⚠ 警告：未配置 SSL 证书！${plain}"
+    ["${yellow}You can get a Let's Encrypt certificate for your IP address (valid ~6 days, auto-renews).${plain}"]="${yellow}您可以为 IP 地址申请 Let's Encrypt 证书（有效期约 6 天，自动续期）。${plain}"
+    ["IP certificate setup failed."]="IP 证书设置失败。"
+    ["${yellow}You can try again via main menu option 20 (SSL Certificate Management).${plain}"]="${yellow}可通过主菜单选项 20（SSL 证书管理）重试。${plain}"
+    ["${yellow}Access URL: http://%s:%s%s${plain}"]="${yellow}访问 URL：http://%s:%s%s${plain}"
+    ["${yellow}For security, please configure SSL certificate using main menu option 20 (SSL Certificate Management)${plain}"]="${yellow}为安全起见，请通过主菜单选项 20（SSL 证书管理）配置 SSL 证书${plain}"
+    ["Enter port number[1-65535]: "]="请输入端口号[1-65535]: "
+    ["The port was not changed."]="端口未更改。"
+    ["The port is set, Please restart the panel now, and use the new port ${green}%s${plain} to access web panel"]="端口已设置，请立即重启面板，并使用新端口 ${green}%s${plain} 访问 Web 面板"
+    ["Panel is running, No need to start again, If you need to restart, please select restart"]="面板正在运行，无需重复启动；如需重启，请选择重启"
+    ["Panel process is not running inside this container."]="面板进程未在此容器内运行。"
+    ["In Docker the panel is the container's main process. Restart the container to bring it back up:"]="在 Docker 中，面板是容器的主进程。请重启容器以恢复运行："
+    ["x-ui Started Successfully"]="x-ui 启动成功"
+    ["panel Failed to start, Probably because it takes longer than two seconds to start, Please check the log information later"]="面板启动失败，可能是启动耗时超过两秒，请稍后查看日志"
+    ["Panel stopped, No need to stop again!"]="面板已停止，无需重复停止！"
+    ["In Docker the panel runs as the container's main process."]="在 Docker 中，面板作为容器的主进程运行。"
+    ["To stop it, stop the container from the host:"]="如需停止，请在宿主机上停止容器："
+    ["x-ui and xray stopped successfully"]="x-ui 和 xray 已成功停止"
+    ["Panel stop failed, Probably because the stop time exceeds two seconds, Please check the log information later"]="面板停止失败，可能是停止耗时超过两秒，请稍后查看日志"
+    ["Restart signal sent to the panel and xray-core."]="已向面板和 xray-core 发送重启信号。"
+    ["Could not find the running panel process to signal."]="找不到正在运行的面板进程，无法发送信号。"
+    ["x-ui and xray Restarted successfully"]="x-ui 和 xray 重启成功"
+    ["Panel restart failed, Please check the log information later"]="面板重启失败，请稍后查看日志"
+    ["Panel restart failed, Probably because it takes longer than two seconds to start, Please check the log information later"]="面板重启失败，可能是启动耗时超过两秒，请稍后查看日志"
+    ["xray-core Restart signal sent successfully, Please check the log information to confirm whether xray restarted successfully"]="xray-core 重启信号已成功发送，请查看日志确认 xray 是否重启成功"
+    ["Autostart is controlled by the Docker restart policy (e.g. 'restart: unless-stopped' in docker-compose.yml)."]="开机自启由 Docker 重启策略控制（例如 docker-compose.yml 中的 'restart: unless-stopped'）。"
+    ["There is no service to enable inside the container."]="容器内没有可启用的服务。"
+    ["x-ui Set to boot automatically on startup successfully"]="x-ui 已成功设为开机自启"
+    ["x-ui Failed to set Autostart"]="x-ui 设置开机自启失败"
+    ["Set 'restart: no' for the container on the host to disable autostart."]="在宿主机上将容器的重启策略设为 'restart: no' 以禁用开机自启。"
+    ["x-ui Autostart Cancelled successfully"]="x-ui 已成功取消开机自启"
+    ["x-ui Failed to cancel autostart"]="x-ui 取消开机自启失败"
+    ["${green}\\t1.${plain} Debug Log"]="${green}\\t1.${plain} 调试日志"
+    ["${green}\\t0.${plain} Back to Main Menu"]="${green}\\t0.${plain} 返回主菜单"
+    ["${red}Invalid option. Please select a valid number.${plain}\\n"]="${red}选项无效，请选择有效的数字。${plain}\\n"
+    ["${green}\\t2.${plain} Clear All logs"]="${green}\\t2.${plain} 清除所有日志"
+    ["All Logs cleared."]="所有日志已清除。"
+    ["${green}\\t1.${plain} Enable BBR"]="${green}\\t1.${plain} 启用 BBR"
+    ["${green}\\t2.${plain} Disable BBR"]="${green}\\t2.${plain} 禁用 BBR"
+    ["${yellow}BBR is not currently enabled.${plain}"]="${yellow}BBR 当前未启用。${plain}"
+    ["${green}BBR has been replaced with CUBIC successfully.${plain}"]="${green}BBR 已成功替换为 CUBIC。${plain}"
+    ["${red}Failed to replace BBR with CUBIC. Please check your system configuration.${plain}"]="${red}将 BBR 替换为 CUBIC 失败，请检查系统配置。${plain}"
+    ["${green}BBR is already enabled!${plain}"]="${green}BBR 已经启用！${plain}"
+    ["${green}BBR has been enabled successfully.${plain}"]="${green}BBR 已成功启用。${plain}"
+    ["${red}Failed to enable BBR. Please check your system configuration.${plain}"]="${red}启用 BBR 失败，请检查系统配置。${plain}"
+    ["Upgrade script succeeded, Please rerun the script"]="脚本升级成功，请重新运行脚本"
+    ["Failed to download script, Please check whether the machine can connect Github"]="脚本下载失败，请检查本机能否连接 GitHub"
+    ["Panel installed, Please do not reinstall"]="面板已安装，请勿重复安装"
+    ["Please install the panel first"]="请先安装面板"
+    ["xray state: ${red}Not Running${plain}"]="xray 状态：${red}未运行${plain}"
+    ["mtproto inbound %s (%s): ${green}Running${plain}"]="mtproto 入站 %s (%s)：${green}运行中${plain}"
+    ["mtproto inbound %s (%s): ${red}Not Running${plain}"]="mtproto 入站 %s (%s)：${red}未运行${plain}"
+    ["${green}\\t1.${plain} ${green}Install${plain} Firewall"]="${green}\\t1.${plain} ${green}安装${plain} 防火墙"
+    ["${green}\\t2.${plain} Port List [numbered]"]="${green}\\t2.${plain} 端口列表 [带编号]"
+    ["${green}\\t3.${plain} ${green}Open${plain} Ports"]="${green}\\t3.${plain} ${green}打开${plain}端口"
+    ["${green}\\t4.${plain} ${red}Delete${plain} Ports from List"]="${green}\\t4.${plain} ${red}删除${plain}列表中的端口"
+    ["${green}\\t5.${plain} ${green}Enable${plain} Firewall"]="${green}\\t5.${plain} ${green}启用${plain}防火墙"
+    ["${green}\\t6.${plain} ${red}Disable${plain} Firewall"]="${green}\\t6.${plain} ${red}禁用${plain}防火墙"
+    ["${green}\\t7.${plain} Firewall Status"]="${green}\\t7.${plain} 防火墙状态"
+    ["${green}\\t8.${plain} Allow/Block Ping (ICMP)"]="${green}\\t8.${plain} 允许/屏蔽 Ping (ICMP)"
+    ["ufw firewall is not installed. Installing now..."]="未安装 ufw 防火墙，正在安装..."
+    ["ufw firewall is already installed"]="ufw 防火墙已安装"
+    ["Firewall is already active"]="防火墙已启用"
+    ["Activating firewall..."]="正在启用防火墙..."
+    ["Error: Invalid input. Please enter a comma-separated list of ports or a range of ports (e.g. 80,443,2053 or 400-500)."]="错误：输入无效。请输入以逗号分隔的端口列表或端口范围（例如 80,443,2053 或 400-500）。"
+    ["Opened the specified ports:"]="已打开指定的端口："
+    ["Current UFW rules:"]="当前 UFW 规则："
+    ["Do you want to delete rules by:"]="要按什么方式删除规则："
+    ["1) Rule numbers"]="1) 规则编号"
+    ["2) Ports"]="2) 端口"
+    ["Error: Invalid input. Please enter a comma-separated list of rule numbers."]="错误：输入无效。请输入以逗号分隔的规则编号列表。"
+    ["Failed to delete rule number %s"]="删除规则编号 %s 失败"
+    ["Selected rules have been deleted."]="已删除所选规则。"
+    ["Deleted the specified ports:"]="已删除指定的端口："
+    ["${red}Error:${plain} Invalid choice. Please enter 1 or 2."]="${red}错误：${plain}选择无效。请输入 1 或 2。"
+    ["ufw is not installed. Install the firewall first (option 1)."]="未安装 ufw。请先安装防火墙（选项 1）。"
+    ["No echo-request rule found in %s/before.rules, so it was left unchanged."]="在 %s/before.rules 中未找到 echo-request 规则，因此未做修改。"
+    ["The server currently answers ping."]="服务器当前会响应 ping。"
+    ["The server currently ignores ping."]="服务器当前会忽略 ping。"
+    ["Could not update the echo-request rule in %s/%s."]="无法更新 %s/%s 中的 echo-request 规则。"
+    ["ufw reload failed. The rules files are updated, but the running firewall still uses the old rule."]="ufw reload 失败。规则文件已更新，但运行中的防火墙仍在使用旧规则。"
+    ["The firewall is not active, so the change applies once it is enabled."]="防火墙未启用，因此该更改将在启用后生效。"
+    ["Ping is now blocked."]="Ping 现已屏蔽。"
+    ["Ping is now allowed."]="Ping 现已允许。"
+    ["${red}update_geofiles: unknown dataset '%s'${plain}"]="${red}update_geofiles：未知的数据集 '%s'${plain}"
+    ["${red}%s.dat: download failed${plain}"]="${red}%s.dat：下载失败${plain}"
+    ["%s.dat: already up to date"]="%s.dat：已是最新版本"
+    ["${red}%s.dat: downloaded file is empty${plain}"]="${red}%s.dat：下载的文件为空${plain}"
+    ["${red}%s.dat: failed to install${plain}"]="${red}%s.dat：安装失败${plain}"
+    ["${green}%s.dat: updated${plain}"]="${green}%s.dat：已更新${plain}"
+    ["${red}Some %s could not be updated. Check the errors above.${plain}"]="${red}部分 %s 无法更新。请查看上方错误。${plain}"
+    ["${green}%s have been updated successfully!${plain}"]="${green}%s 已成功更新！${plain}"
+    ["${green}%s are already up to date, restart is not needed.${plain}"]="${green}%s 已是最新版本，无需重启。${plain}"
+    ["${green}\\t1.${plain} Loyalsoldier (geoip.dat, geosite.dat)"]="${green}\\t1.${plain} Loyalsoldier (geoip.dat, geosite.dat)"
+    ["${green}\\t2.${plain} FDeghy (geoip_IR.dat, geosite_IR.dat)"]="${green}\\t2.${plain} FDeghy (geoip_IR.dat, geosite_IR.dat)"
+    ["${green}\\t3.${plain} runetfreedom (geoip_RU.dat, geosite_RU.dat)"]="${green}\\t3.${plain} runetfreedom (geoip_RU.dat, geosite_RU.dat)"
+    ["${green}\\t4.${plain} All"]="${green}\\t4.${plain} 全部"
+    ["acme.sh is already installed."]="acme.sh 已安装。"
+    ["Installing acme.sh..."]="正在安装 acme.sh..."
+    ["Installation of acme.sh failed."]="acme.sh 安装失败。"
+    ["Installation of acme.sh succeeded."]="acme.sh 安装成功。"
+    ["${green}\\t1.${plain} Get SSL (Domain)"]="${green}\\t1.${plain} 获取 SSL（域名）"
+    ["${green}\\t2.${plain} Revoke & Remove"]="${green}\\t2.${plain} 吊销并删除"
+    ["${green}\\t3.${plain} Force Renew"]="${green}\\t3.${plain} 强制续期"
+    ["${green}\\t4.${plain} Show Existing Domains"]="${green}\\t4.${plain} 显示现有域名"
+    ["${green}\\t5.${plain} Set Cert paths for the panel"]="${green}\\t5.${plain} 为面板设置证书路径"
+    ["${green}\\t6.${plain} Get SSL for IP Address (6-day cert, auto-renews)"]="${green}\\t6.${plain} 为 IP 地址获取 SSL（6 天证书，自动续期）"
+    ["No certificates found to revoke."]="未找到可吊销的证书。"
+    ["Existing domains:"]="现有域名："
+    ["Could not remove the managed IP certificate."]="无法删除托管的 IP 证书。"
+    ["Certificate revoked and removed for domain: %s"]="已吊销并删除域名 %s 的证书"
+    ["Cleared panel certificate paths referencing %s; restarting panel."]="已清除引用 %s 的面板证书路径；正在重启面板。"
+    ["Invalid domain entered."]="输入的域名无效。"
+    ["No certificates found to renew."]="未找到可续期的证书。"
+    ["IP certificate renewed."]="IP 证书已续期。"
+    ["IP certificate renewal failed."]="IP 证书续期失败。"
+    ["Certificate forcefully renewed for domain: %s"]="已强制续期域名 %s 的证书"
+    ["No certificates found under /root/cert."]="在 /root/cert 下未找到证书。"
+    ["Existing domains and their paths:"]="现有域名及其路径："
+    ["Domain: %s"]="域名：%s"
+    ["\\tCertificate Path: %s"]="\\t证书路径：%s"
+    ["\\tPrivate Key Path: %s"]="\\t私钥路径：%s"
+    ["Domain: %s - Certificate or Key missing."]="域名：%s - 证书或私钥缺失。"
+    ["Panel certificate (custom path): %s"]="面板证书（自定义路径）：%s"
+    ["\\tCovers: %s"]="\\t覆盖范围：%s"
+    ["${green}\\t1.${plain} Use a certificate from /root/cert"]="${green}\\t1.${plain} 使用 /root/cert 中的证书"
+    ["${green}\\t2.${plain} Enter custom certificate file paths (e.g. certbot, /etc/letsencrypt/...)"]="${green}\\t2.${plain} 输入自定义证书文件路径（例如 certbot、/etc/letsencrypt/...）"
+    ["Panel certificate paths set:"]="面板证书路径已设置："
+    ["  - Certificate File: %s"]="  - 证书文件：%s"
+    ["  - Private Key File: %s"]="  - 私钥文件：%s"
+    ["Certificate or private key file not found."]="未找到证书或私钥文件。"
+    ["No certificates found."]="未找到证书。"
+    ["Available domains:"]="可用域名："
+    ["Panel paths set for domain: %s"]="已为域名 %s 设置面板路径"
+    ["Registered acme.sh auto-renewal hook for %s."]="已为 %s 注册 acme.sh 自动续期钩子。"
+    ["Certificate or private key not found for domain: %s."]="未找到域名 %s 的证书或私钥。"
+    ["${yellow}Let's Encrypt SSL Certificate for IP Address${plain}"]="${yellow}Let's Encrypt IP 地址 SSL 证书${plain}"
+    ["This will obtain a certificate for your server's IP using the shortlived profile."]="这将使用 shortlived 配置文件为服务器 IP 获取证书。"
+    ["${yellow}Certificate valid for ~6 days, auto-renews via acme.sh cron job.${plain}"]="${yellow}证书有效期约 6 天，通过 acme.sh 定时任务自动续期。${plain}"
+    ["${yellow}Port 80 must be open and accessible from the internet.${plain}"]="${yellow}80 端口必须开放且可从互联网访问。${plain}"
+    ["Starting automatic SSL certificate generation for server IP..."]="正在开始自动为服务器 IP 生成 SSL 证书..."
+    ["Using Let's Encrypt shortlived profile (~6 days validity, auto-renews)"]="使用 Let's Encrypt shortlived 配置文件（有效期约 6 天，自动续期）"
+    ["Server IP detected: %s"]="检测到服务器 IP：%s"
+    ["Could not auto-detect server IP from any provider."]="无法从任何提供商自动检测服务器 IP。"
+    ["Issuing certificate for server IP: %s"]="正在为服务器 IP 签发证书：%s"
+    ["acme.sh not found, installing..."]="未找到 acme.sh，正在安装..."
+    ["Failed to install acme.sh"]="acme.sh 安装失败"
+    ["Invalid port provided. Falling back to 80."]="提供的端口无效。回退到 80。"
+    ["Port %s is currently in use."]="端口 %s 当前正在使用中。"
+    ["Port %s is busy; cannot proceed with issuance."]="端口 %s 被占用；无法继续签发。"
+    ["Invalid port provided."]="提供的端口无效。"
+    ["Port %s is free and ready for standalone validation."]="端口 %s 空闲，可用于独立验证。"
+    ["Using port %s to issue certificate for IP: %s"]="使用端口 %s 为 IP 签发证书：%s"
+    ["Reminder: Let's Encrypt still reaches port 80; forward external port 80 to %s for validation."]="提醒：Let's Encrypt 仍会访问 80 端口；请将外部 80 端口转发到 %s 以进行验证。"
+    ["Certificate files installed and verified successfully"]="证书文件已成功安装并验证"
+    ["Panel paths set for IP: %s"]="已为 IP 设置面板路径：%s"
+    ["  - Validity: ~6 days (auto-renews via the x-ui IP certificate job)"]="  - 有效期：约 6 天（通过 x-ui IP 证书任务自动续期）"
+    ["${green}IPv6 access URL: https://[%s]:%s%s${plain}"]="${green}IPv6 访问 URL：https://[%s]:%s%s${plain}"
+    ["Panel will restart to apply SSL certificate..."]="面板将重启以应用 SSL 证书..."
+    ["Error: Certificate or private key file not found for IP: %s."]="错误：未找到 IP %s 的证书或私钥文件。"
+    ["Skipping panel path setting."]="跳过面板路径设置。"
+    ["acme.sh could not be found. we will install it"]="未找到 acme.sh，将进行安装"
+    ["install acme failed, please check logs"]="acme 安装失败，请查看日志"
+    ["install socat failed, please check logs"]="socat 安装失败，请查看日志"
+    ["install socat succeed..."]="socat 安装成功..."
+    ["Domain name cannot be empty. Please try again."]="域名不能为空，请重试。"
+    ["Invalid domain format: %s. Please enter a valid domain name."]="域名格式无效：%s。请输入有效的域名。"
+    ["Your domain is: %s, checking it..."]="您的域名是：%s，正在检查..."
+    ["Existing certificate found for %s, will reuse it."]="已找到 %s 的现有证书，将重复使用。"
+    ["Your domain is ready for issuing certificates now..."]="您的域名已可用于签发证书..."
+    ["Your input %s is invalid, will use default port 80."]="您输入的 %s 无效，将使用默认端口 80。"
+    ["Will use port: %s to issue certificates. Please make sure this port is open."]="将使用端口 %s 签发证书，请确保该端口已开放。"
+    ["Issuing certificate failed, please check logs."]="证书签发失败，请检查日志。"
+    ["Issuing certificate succeeded, installing certificates..."]="证书签发成功，正在安装证书..."
+    ["Using existing certificate, installing certificates..."]="使用已有证书，正在安装证书..."
+    ["Default --reloadcmd for ACME is: ${yellow}x-ui restart"]="ACME 默认的 --reloadcmd 为：${yellow}x-ui restart"
+    ["This command will run on every certificate issue and renew."]="该命令将在每次签发和续期证书时运行。"
+    ["\\n${green}\\t1.${plain} Preset: systemctl reload nginx ; x-ui restart"]="\\n${green}\\t1.${plain} 预设：systemctl reload nginx ; x-ui restart"
+    ["${green}\\t2.${plain} Input your own command"]="${green}\\t2.${plain} 输入您自己的命令"
+    ["${green}\\t0.${plain} Keep default reloadcmd"]="${green}\\t0.${plain} 保留默认 reloadcmd"
+    ["Reloadcmd is: systemctl reload nginx ; x-ui restart"]="reloadcmd 为：systemctl reload nginx ; x-ui restart"
+    ["It's recommended to put x-ui restart at the end, so it won't raise an error if other services fails"]="建议将 x-ui restart 放在末尾，这样其他服务失败时不会报错"
+    ["Your reloadcmd is: %s"]="您的 reloadcmd 为：%s"
+    ["Keep default reloadcmd"]="保留默认 reloadcmd"
+    ["Installing key to:"]="正在将私钥安装到："
+    ["Installing full chain to:"]="正在将完整证书链安装到："
+    ["Installing certificate succeeded, enabling auto renew..."]="证书安装成功，正在启用自动续期..."
+    ["Installing certificate failed, exiting."]="证书安装失败，正在退出。"
+    ["Auto renew failed, certificate details:"]="自动续期失败，证书详情："
+    ["Auto renew succeeded, certificate details:"]="自动续期成功，证书详情："
+    ["Error: Certificate or private key file not found for domain: %s."]="错误：未找到域名 %s 的证书或私钥文件。"
+    ["****** Instructions for Use ******"]="****** 使用说明 ******"
+    ["Follow the steps below to complete the process:"]="请按以下步骤完成操作："
+    ["1. A Cloudflare API Token (recommended, scoped to Zone:DNS:Edit) or the Global API Key + registered email."]="1. Cloudflare API Token（推荐，权限范围为 Zone:DNS:Edit），或 Global API Key + 注册邮箱。"
+    ["2. The Domain Name."]="2. 域名。"
+    ["3. Once the certificate is issued, you will be prompted to set the certificate for the panel (optional)."]="3. 证书签发后，系统会提示您为面板设置证书（可选）。"
+    ["4. The script also supports automatic renewal of the SSL certificate after installation."]="4. 本脚本还支持安装后自动续期 SSL 证书。"
+    ["acme.sh could not be found. We will install it."]="未找到 acme.sh，将为您安装。"
+    ["Install acme failed, please check logs."]="acme 安装失败，请检查日志。"
+    ["Please set a domain name:"]="请设置域名："
+    ["Your domain name is set to: %s"]="您的域名已设置为：%s"
+    ["Please set the Global API Key:"]="请设置 Global API Key："
+    ["Please set up the registered email:"]="请设置注册邮箱："
+    ["Please set the API Token:"]="请设置 API Token："
+    ["Default CA, Let'sEncrypt fail, script exiting..."]="默认 CA Let'sEncrypt 失败，脚本正在退出..."
+    ["Certificate issuance failed, script exiting..."]="证书签发失败，脚本正在退出..."
+    ["Certificate issued successfully, Installing..."]="证书签发成功，正在安装..."
+    ["Failed to create directory: %s"]="创建目录失败：%s"
+    ["Certificate installation failed, script exiting..."]="证书安装失败，脚本正在退出..."
+    ["Certificate installed successfully, Turning on automatic updates..."]="证书安装成功，正在开启自动更新..."
+    ["Auto update setup failed, script exiting..."]="自动更新设置失败，脚本正在退出..."
+    ["The certificate is installed and auto-renewal is turned on. Specific information is as follows:"]="证书已安装且自动续期已开启，具体信息如下："
+    ["Installing Speedtest using snap..."]="正在使用 snap 安装 Speedtest..."
+    ["Error: Package manager not found. You may need to install Speedtest manually."]="错误：未找到包管理器，您可能需要手动安装 Speedtest。"
+    ["Installing Speedtest using %s..."]="正在使用 %s 安装 Speedtest..."
+    ["${red}Run as root (needed for install and user management).${nc}"]="${red}请以 root 身份运行（安装和用户管理需要）。${nc}"
+    ["${yellow}What do you want to do?\\n1) Use\\n2) Install/Update\\n3) Delete${nc}"]="${yellow}您想做什么？\\n1) 使用\\n2) 安装/更新\\n3) 删除${nc}"
+    ["${red}LibreSpeed is not installed!${nc}"]="${red}LibreSpeed 尚未安装！${nc}"
+    ["${yellow}Installing/Updating LibreSpeed...${nc}"]="${yellow}正在安装/更新 LibreSpeed...${nc}"
+    ["${red}Invalid LibreSpeed release metadata${nc}"]="${red}LibreSpeed 发布元数据无效${nc}"
+    ["${yellow}Downloading %s...${nc}"]="${yellow}正在下载 %s...${nc}"
+    ["${red}Checksum mismatch!\\n expected: %s\\n actual:   %s${nc}"]="${red}校验和不匹配！\\n 预期：%s\\n 实际：  %s${nc}"
+    ["${green}Checksum OK.${nc}"]="${green}校验和正确。${nc}"
+    ["${green}LibreSpeed was deleted!${nc}"]="${green}LibreSpeed 已删除！${nc}"
+    ["${red}Invalid option.${nc}"]="${red}选项无效。${nc}"
+    ["${green}Starting LibreSpeed...${nc}"]="${green}正在启动 LibreSpeed...${nc}"
+    ["\\n${green}\\t1.${plain} Install Fail2ban and configure IP Limit"]="\\n${green}\\t1.${plain} 安装 Fail2ban 并配置 IP Limit"
+    ["${green}\\t2.${plain} Change Ban Duration"]="${green}\\t2.${plain} 修改封禁时长"
+    ["${green}\\t3.${plain} Unban Everyone"]="${green}\\t3.${plain} 解封所有人"
+    ["${green}\\t4.${plain} Ban Logs"]="${green}\\t4.${plain} 封禁日志"
+    ["${green}\\t5.${plain} Ban an IP Address"]="${green}\\t5.${plain} 封禁一个 IP 地址"
+    ["${green}\\t6.${plain} Unban an IP Address"]="${green}\\t6.${plain} 解封一个 IP 地址"
+    ["${green}\\t7.${plain} Real-Time Logs"]="${green}\\t7.${plain} 实时日志"
+    ["${green}\\t8.${plain} Service Status"]="${green}\\t8.${plain} 服务状态"
+    ["${green}\\t9.${plain} Service Restart"]="${green}\\t9.${plain} 重启服务"
+    ["${green}\\t10.${plain} Uninstall Fail2ban and IP Limit"]="${green}\\t10.${plain} 卸载 Fail2ban 和 IP Limit"
+    ["IP Limit bans apply host-wide and can interrupt other clients behind a shared relay."]="IP Limit 封禁在全主机范围内生效，可能会中断共享中继后的其他客户端。"
+    ["Enable IP Limit before changing its ban duration."]="请先启用 IP Limit，再修改其封禁时长。"
+    ["${red}%s is not a number! Please, try again.${plain}"]="${red}%s 不是数字！请重试。${plain}"
+    ["${green}All users Unbanned successfully.${plain}"]="${green}所有用户已成功解封。${plain}"
+    ["${yellow}Cancelled.${plain}"]="${yellow}已取消。${plain}"
+    ["${green}IP Address %s has been banned successfully.${plain}"]="${green}IP 地址 %s 已成功封禁。${plain}"
+    ["${red}Invalid IP address format! Please try again.${plain}"]="${red}IP 地址格式无效！请重试。${plain}"
+    ["${green}IP Address %s has been unbanned successfully.${plain}"]="${green}IP 地址 %s 已成功解封。${plain}"
+    ["IP Limit enforcement is opted out."]="已选择不启用 IP Limit 强制执行。"
+    ["${green}Fail2ban is not installed. Installing now...!${plain}\\n"]="${green}Fail2ban 尚未安装，正在安装...!${plain}\\n"
+    ["${yellow}Could not enable the EPEL repository; fail2ban is only available from EPEL on this distro.${plain}"]="${yellow}无法启用 EPEL 仓库；在此发行版上，fail2ban 仅可从 EPEL 获取。${plain}"
+    ["${red}Unsupported operating system. Please check the script and install the necessary packages manually.${plain}\\n"]="${red}不支持的操作系统。请检查脚本并手动安装必要的软件包。${plain}\\n"
+    ["${red}Fail2ban installation failed.${plain}\\n"]="${red}Fail2ban 安装失败。${plain}\\n"
+    ["${green}Fail2ban installed successfully!${plain}\\n"]="${green}Fail2ban 安装成功！${plain}\\n"
+    ["${yellow}Fail2ban is already installed.${plain}\\n"]="${yellow}Fail2ban 已安装。${plain}\\n"
+    ["${green}Configuring IP Limit...${plain}\\n"]="${green}正在配置 IP Limit...${plain}\\n"
+    ["${green}IP Limit installed and configured successfully!${plain}\\n"]="${green}IP Limit 安装并配置成功！${plain}\\n"
+    ["Could not save the IP Limit preference."]="无法保存 IP Limit 偏好设置。"
+    ["IP Limit setup did not finish."]="IP Limit 设置未完成。"
+    ["${green}\\t1.${plain} Only remove IP Limit configurations"]="${green}\\t1.${plain} 仅移除 IP Limit 配置"
+    ["${green}\\t2.${plain} Uninstall Fail2ban and IP Limit"]="${green}\\t2.${plain} 卸载 Fail2ban 和 IP Limit"
+    ["IP Limit removal did not finish."]="IP Limit 移除未完成。"
+    ["Could not uninstall Fail2ban."]="无法卸载 Fail2ban。"
+    ["Keeping Fail2ban because other jails are present or its configuration could not be verified."]="因存在其他 jail 或无法验证其配置，保留 Fail2ban。"
+    ["${green}IP Limit removed. Future updates will respect this choice.${plain}\\n"]="${green}IP Limit 已移除，后续更新将遵循此选择。${plain}\\n"
+    ["${green}Checking ban logs...${plain}\\n"]="${green}正在检查封禁日志...${plain}\\n"
+    ["${red}Fail2ban service is not running!${plain}\\n"]="${red}Fail2ban 服务未运行！${plain}\\n"
+    ["${green}Recent system ban activities from fail2ban.log:${plain}"]="${green}fail2ban.log 中最近的系统封禁活动：${plain}"
+    ["${yellow}No recent system ban activities found${plain}"]="${yellow}未找到最近的系统封禁活动${plain}"
+    ["${green}3X-IPL ban log entries:${plain}"]="${green}3X-IPL 封禁日志条目：${plain}"
+    ["${yellow}No ban entries found${plain}"]="${yellow}未找到封禁条目${plain}"
+    ["${yellow}Ban log file is empty${plain}"]="${yellow}封禁日志文件为空${plain}"
+    ["${red}Ban log file not found at: %s${plain}"]="${red}未找到封禁日志文件：%s${plain}"
+    ["\\n${green}Current jail status:${plain}"]="\\n${green}当前 jail 状态：${plain}"
+    ["${yellow}Unable to get jail status${plain}"]="${yellow}无法获取 jail 状态${plain}"
+    ["IP Limit bans need iptables and ip6tables, which could not be installed."]="IP Limit 封禁需要 iptables 和 ip6tables，但无法安装它们。"
+    ["${green}Ip Limit jail files created with a bantime of %s minutes.${plain}"]="${green}已创建 IP Limit jail 文件，封禁时长为 %s 分钟。${plain}"
+    ["${green}Panel is secure with SSL.${plain}"]="${green}面板已通过 SSL 保护。${plain}"
+    ["\\n${red}Warning: No Cert and Key found! The panel is not secure.${plain}"]="\\n${red}警告：未找到证书和私钥！面板不安全。${plain}"
+    ["Please obtain a certificate or set up SSH port forwarding."]="请获取证书或设置 SSH 端口转发。"
+    ["\\n${green}Current SSH Port Forwarding Configuration:${plain}"]="\\n${green}当前 SSH 端口转发配置：${plain}"
+    ["Standard SSH command:"]="标准 SSH 命令："
+    ["\\nIf using SSH key:"]="\\n如果使用 SSH 密钥："
+    ["\\nAfter connecting, access the panel at:"]="\\n连接后，通过以下地址访问面板："
+    ["\\nChoose an option:"]="\\n请选择一个选项："
+    ["${green}1.${plain} Set listen IP"]="${green}1.${plain} 设置监听 IP"
+    ["${green}2.${plain} Clear listen IP"]="${green}2.${plain} 清除监听 IP"
+    ["${green}0.${plain} Back to Main Menu"]="${green}0.${plain} 返回主菜单"
+    ["\\nNo listenIP configured. Choose an option:"]="\\n尚未配置监听 IP。请选择一个选项："
+    ["1. Use default IP (127.0.0.1)"]="1. 使用默认 IP (127.0.0.1)"
+    ["2. Set a custom IP"]="2. 设置自定义 IP"
+    ["The listen IP was not set."]="未设置监听 IP。"
+    ["${green}listen IP has been set to %s.${plain}"]="${green}监听 IP 已设置为 %s。${plain}"
+    ["\\n${green}SSH Port Forwarding Configuration:${plain}"]="\\n${green}SSH 端口转发配置：${plain}"
+    ["${green}Current listen IP is already set to %s.${plain}"]="${green}当前监听 IP 已设置为 %s。${plain}"
+    ["${green}Listen IP has been cleared.${plain}"]="${green}监听 IP 已清除。${plain}"
+    ["The listen IP was not cleared."]="未清除监听 IP。"
+    ["PostgreSQL does not appear to be installed on this system."]="本系统似乎未安装 PostgreSQL。"
+    ["${green}PostgreSQL is listening on port 5432:${plain}"]="${green}PostgreSQL 正在监听 5432 端口：${plain}"
+    ["${red}Nothing is listening on port 5432 - the database is not running.${plain}"]="${red}5432 端口无监听进程 - 数据库未运行。${plain}"
+    ["PostgreSQL stop signal sent."]="已发送 PostgreSQL 停止信号。"
+    ["PostgreSQL set to start automatically on boot."]="PostgreSQL 已设置为开机自启。"
+    ["Failed to enable PostgreSQL autostart."]="启用 PostgreSQL 开机自启失败。"
+    ["No PostgreSQL log found."]="未找到 PostgreSQL 日志。"
+    ["PostgreSQL is not installed. Use option 1 (Install PostgreSQL) in this menu first."]="尚未安装 PostgreSQL。请先使用本菜单的选项 1（安装 PostgreSQL）。"
+    ["${yellow}This panel was using PostgreSQL.${plain}"]="${yellow}此面板此前使用的是 PostgreSQL。${plain}"
+    ["${red}WARNING:${plain} purging removes the PostgreSQL server and ${red}ALL${plain} of its databases on"]="${red}警告：${plain}清除将删除 PostgreSQL 服务器及其在本机上的${red}全部${plain}数据库，"
+    ["this machine, including any used by other applications. This cannot be undone."]="包括其他应用程序使用的数据库。此操作无法撤销。"
+    ["Left PostgreSQL installed; its data was not removed."]="已保留 PostgreSQL 安装；其数据未被删除。"
+    ["Unsupported distro for automatic PostgreSQL purge: %s. Remove it manually."]="不支持自动清除 PostgreSQL 的发行版：%s。请手动删除。"
+    ["PostgreSQL has been purged."]="PostgreSQL 已清除。"
+    ["${yellow}PostgreSQL %s is not available for this system; installing the distribution's PostgreSQL instead.${plain}"]="${yellow}本系统不支持 PostgreSQL %s；改为安装发行版自带的 PostgreSQL。${plain}"
+    ["${red}Unsupported distro for automatic PostgreSQL install: %s${plain}"]="${red}不支持自动安装 PostgreSQL 的发行版：%s${plain}"
+    ["${yellow}Warning: could not update pg_hba.conf; PostgreSQL may reject the panel's TCP login (ident auth).${plain}"]="${yellow}警告：无法更新 pg_hba.conf；PostgreSQL 可能会拒绝面板的 TCP 登录（ident 认证）。${plain}"
+    ["${yellow}Installing PostgreSQL client tools (pg_dump/pg_restore)...${plain}"]="${yellow}正在安装 PostgreSQL 客户端工具 (pg_dump/pg_restore)...${plain}"
+    ["Invalid PostgreSQL major version '%s' (expected a number like 17)."]="PostgreSQL 主版本号 '%s' 无效（应为 17 之类的数字）。"
+    ["PostgreSQL client tools are already installed (version %s)."]="PostgreSQL 客户端工具已安装（版本 %s）。"
+    ["Installed PostgreSQL client tools are version %s; version %s or newer is required."]="已安装的 PostgreSQL 客户端工具版本为 %s；需要 %s 或更高版本。"
+    ["Note: packages installed inside the container are lost when the container is recreated."]="注意：容器内安装的软件包会在容器重建时丢失。"
+    ["postgresql-client-%s is not in the distribution repositories; adding the official PostgreSQL apt repository..."]="发行版仓库中没有 postgresql-client-%s；正在添加 PostgreSQL 官方 apt 仓库..."
+    ["Could not determine the Enterprise Linux release; install the PostgreSQL %s client tools manually."]="无法确定 Enterprise Linux 版本；请手动安装 PostgreSQL %s 客户端工具。"
+    ["postgresql%s is not in the enabled repositories; adding the official PostgreSQL yum repository..."]="已启用的仓库中没有 postgresql%s；正在添加 PostgreSQL 官方 yum 仓库..."
+    ["Unsupported OS '%s'; install the PostgreSQL client tools manually."]="不支持的操作系统 '%s'；请手动安装 PostgreSQL 客户端工具。"
+    ["pg_dump/pg_restore are still unavailable after installation."]="安装后 pg_dump/pg_restore 仍不可用。"
+    ["PostgreSQL client tools are version %s after installation but %s or newer is required; install them manually."]="安装后 PostgreSQL 客户端工具版本为 %s，但需要 %s 或更高版本；请手动安装。"
+    ["PostgreSQL client tools are ready (version %s)."]="PostgreSQL 客户端工具已就绪（版本 %s）。"
+    ["PostgreSQL already appears to be installed on this system."]="本系统似乎已安装 PostgreSQL。"
+    ["Installing PostgreSQL server and creating a dedicated user/database..."]="正在安装 PostgreSQL 服务器并创建专用用户/数据库..."
+    ["PostgreSQL installation failed."]="PostgreSQL 安装失败。"
+    ["Could not install pg_dump/pg_restore (panel DB backup may be unavailable)."]="无法安装 pg_dump/pg_restore（面板数据库备份可能不可用）。"
+    ["PostgreSQL is installed and ready."]="PostgreSQL 已安装并就绪。"
+    ["${green}Connection DSN:${plain} %s"]="${green}连接 DSN：${plain} %s"
+    ["${yellow}Use option 2 to migrate your SQLite data and switch the panel to PostgreSQL.${plain}"]="${yellow}使用选项 2 迁移 SQLite 数据，并将面板切换到 PostgreSQL。${plain}"
+    ["x-ui is not installed."]="x-ui 尚未安装。"
+    ["${yellow}This copies your current SQLite data into a PostgreSQL database,${plain}"]="${yellow}这会将当前的 SQLite 数据复制到 PostgreSQL 数据库，${plain}"
+    ["${yellow}then switches the panel to PostgreSQL and restarts it.${plain}"]="${yellow}然后将面板切换到 PostgreSQL 并重启面板。${plain}"
+    ["${red}Any existing panel tables in the destination will be cleared and overwritten.${plain}"]="${red}目标数据库中现有的面板数据表将被清空并覆盖。${plain}"
+    ["A PostgreSQL database was created in this session:"]="本次会话中已创建 PostgreSQL 数据库："
+    ["${green}\\t1.${plain} Install PostgreSQL locally and create a dedicated user/db (recommended)"]="${green}\\t1.${plain} 在本地安装 PostgreSQL 并创建专用用户/数据库（推荐）"
+    ["${green}\\t2.${plain} Use an existing PostgreSQL server (enter DSN)"]="${green}\\t2.${plain} 使用现有的 PostgreSQL 服务器（输入 DSN）"
+    ["Installing PostgreSQL locally (this may take a moment)..."]="正在本地安装 PostgreSQL（可能需要一些时间）..."
+    ["PostgreSQL installation failed. Aborting migration."]="PostgreSQL 安装失败。正在中止迁移。"
+    ["Could not install pg_dump/pg_restore (in-panel DB backup/restore may be unavailable)."]="无法安装 pg_dump/pg_restore（面板内数据库备份/恢复可能不可用）。"
+    ["Stopping panel to take a consistent snapshot..."]="正在停止面板以获取一致性快照..."
+    ["Migrating data into PostgreSQL..."]="正在将数据迁移到 PostgreSQL..."
+    ["Migration failed. The panel was NOT switched to PostgreSQL."]="迁移失败。面板未切换到 PostgreSQL。"
+    ["Wrote database settings to %s (XUI_DB_TYPE=postgres)."]="已将数据库设置写入 %s (XUI_DB_TYPE=postgres)。"
+    ["Restarting panel on PostgreSQL..."]="正在以 PostgreSQL 重启面板..."
+    ["Migration complete. The panel is now running on PostgreSQL."]="迁移完成。面板现已运行在 PostgreSQL 上。"
+    ["Panel did not come up. Check logs (main menu option 17). Your SQLite data is left intact."]="面板未能启动。请查看日志（主菜单选项 17）。SQLite 数据保持完好。"
+    ["Run this option as root (sudo x-ui)."]="请以 root 身份运行此选项 (sudo x-ui)。"
+    ["x-ui is not installed at %s/x-ui."]="x-ui 未安装在 %s/x-ui。"
+    ["Maintenance setup script not found at %s. Update x-ui first."]="未在 %s 找到维护设置脚本。请先更新 x-ui。"
+    ["${green}=== PostgreSQL Automatic Maintenance Setup ===${plain}"]="${green}=== PostgreSQL 自动维护设置 ===${plain}"
+    ["${yellow}This prepares local PostgreSQL 16-18 (Debian/Ubuntu with systemd) for optional${plain}"]="${yellow}这将为本地 PostgreSQL 16-18（使用 systemd 的 Debian/Ubuntu）准备可选的${plain}"
+    ["${yellow}automatic public.clients compaction:${plain}"]="${yellow}public.clients 自动压缩：${plain}"
+    ["  - Verifies the active local PostgreSQL target and restricted owner role"]="  - 验证当前本地 PostgreSQL 目标和受限所有者角色"
+    ["  - Installs matching pg_repack (>=1.5.3) and pgstattuple from configured apt sources if missing"]="  - 如缺失，从已配置的 apt 源安装匹配的 pg_repack (>=1.5.3) 和 pgstattuple"
+    ["  - Applies restricted owner-mode grants, data-directory helper, and minimal --x traversal ACLs"]="  - 应用受限所有者模式授权、数据目录辅助工具和最小化的 --x 遍历 ACL"
+    ["  - Enrolls the unprivileged xui-pg-maintenance runner, enables the 1-minute systemd timer,"]="  - 注册无特权的 xui-pg-maintenance 运行器，启用 1 分钟 systemd 定时器，"
+    ["    verifies runner readiness, and enables automatic maintenance (preserving schedule, default 03:00)"]="    验证运行器就绪状态，并启用自动维护（保留计划，默认 03:00）"
+    ["${yellow}No compaction is forced during setup; scheduled compaction runs only when thresholds are met.${plain}"]="${yellow}设置期间不会强制压缩；计划压缩仅在达到阈值时运行。${plain}"
+    ["PostgreSQL automatic maintenance is configured and enabled."]="PostgreSQL 自动维护已配置并启用。"
+    ["PostgreSQL automatic maintenance setup did not complete. Review the error above; no unsafe changes were forced."]="PostgreSQL 自动维护设置未完成。请查看上方错误；未强制执行任何不安全的更改。"
+    ["${green}\\t1.${plain} ${green}Install${plain} PostgreSQL (server + client + xui db)"]="${green}\\t1.${plain} ${green}安装${plain} PostgreSQL（服务器 + 客户端 + xui 数据库）"
+    ["${green}\\t3.${plain} Status (clusters & port 5432)"]="${green}\\t3.${plain} 状态（集群与 5432 端口）"
+    ["${green}\\t4.${plain} ${green}Start${plain} PostgreSQL"]="${green}\\t4.${plain} ${green}启动${plain} PostgreSQL"
+    ["${green}\\t5.${plain} ${red}Stop${plain} PostgreSQL"]="${green}\\t5.${plain} ${red}停止${plain} PostgreSQL"
+    ["${green}\\t6.${plain} Restart PostgreSQL"]="${green}\\t6.${plain} 重启 PostgreSQL"
+    ["${green}\\t7.${plain} ${green}Enable${plain} Autostart on boot"]="${green}\\t7.${plain} ${green}启用${plain}开机自启"
+    ["${green}\\t8.${plain} View PostgreSQL Log"]="${green}\\t8.${plain} 查看 PostgreSQL 日志"
+    ["${green}\\t9.${plain} Convert SQLite ${green}.db <-> .dump${plain}"]="${green}\\t9.${plain} 转换 SQLite ${green}.db <-> .dump${plain}"
+    ["${green}\\t10.${plain} Install/Upgrade client tools (pg_dump/pg_restore)"]="${green}\\t10.${plain} 安装/升级客户端工具 (pg_dump/pg_restore)"
+    ["${green}\\t11.${plain} ${green}Setup & Enable${plain} Automatic Maintenance"]="${green}\\t11.${plain} ${green}设置并启用${plain}自动维护"
+    ["x-ui binary not found at %s. Is the panel installed?"]="未在 %s 找到 x-ui 二进制文件。面板是否已安装？"
+    ["This x-ui build does not support .db <-> .dump conversion yet."]="此 x-ui 构建尚不支持 .db <-> .dump 转换。"
+    ["Update the panel first (x-ui update) to a version with 'migrate-db --dump/--restore'."]="请先将面板更新 (x-ui update) 到支持 'migrate-db --dump/--restore' 的版本。"
+    ["Input file not found: %s"]="输入文件不存在：%s"
+    ["Usage: ${green}x-ui migrateDB [file.db|file.dump] [output]${plain}"]="用法：${green}x-ui migrateDB [file.db|file.dump] [output]${plain}"
+    ["Dumping SQLite database to SQL text:"]="正在将 SQLite 数据库转储为 SQL 文本："
+    ["Done. Wrote %s."]="完成。已写入 %s。"
+    ["Dump failed."]="转储失败。"
+    ["Refusing to restore into the live database (%s) while x-ui is running."]="拒绝在 x-ui 运行期间恢复到正在使用的数据库 (%s)。"
+    ["Stop the panel first (x-ui stop) or choose a different output path."]="请先停止面板 (x-ui stop)，或选择其他输出路径。"
+    ["Rebuilding SQLite database from SQL text:"]="正在根据 SQL 文本重建 SQLite 数据库："
+    ["Done. Created %s."]="完成。已创建 %s。"
+    ["Restore failed."]="恢复失败。"
+    ["Convert between a SQLite ${green}.db${plain} and a portable ${green}.dump${plain} (direction auto-detected)."]="在 SQLite ${green}.db${plain} 与可移植的 ${green}.dump${plain} 之间转换（自动检测方向）。"
+    ["Choose an option: "]="请选择: "
+    ["Choose an option (a running panel will restart to apply the change): "]="请选择（运行中的面板将重启以应用更改）: "
+    ["Would you like to modify --reloadcmd for ACME? (y/n): "]="是否修改 ACME 的 --reloadcmd？(y/n): "
+    ["Please enter your reloadcmd (example: systemctl reload nginx ; x-ui restart): "]="请输入 reloadcmd（例如: systemctl reload nginx ; x-ui restart）: "
+    ["Please set the login username [default is a random username]: "]="请设置登录用户名 [默认随机生成]: "
+    ["Please set the login password [default is a random password]: "]="请设置登录密码 [默认随机生成]: "
+    ["Do you want to disable currently configured two-factor authentication? (y/n): "]="是否禁用当前配置的双因素认证？(y/n): "
+    ["Please enter your server's public IPv4 address: "]="请输入服务器的公网 IPv4 地址: "
+    ["Generate SSL certificate for IP now? [y/N]: "]="现在为 IP 生成 SSL 证书？[y/N]: "
+    ["Enter the ports you want to open (e.g. 80,443,2053 or range 400-500): "]="输入要开放的端口（如 80,443,2053 或范围 400-500）: "
+    ["Enter your choice (1 or 2): "]="请输入选择（1 或 2）: "
+    ["Enter the rule numbers you want to delete (1, 2, etc.): "]="输入要删除的规则编号（1, 2 等）: "
+    ["Enter the ports you want to delete (e.g. 80,443,2053 or range 400-500): "]="输入要删除的端口（如 80,443,2053 或范围 400-500）: "
+    ["Please enter a domain from the list to revoke and remove the certificate: "]="从列表中输入要吊销并删除证书的域名: "
+    ["Please enter a domain from the list to renew the SSL certificate: "]="从列表中输入要续期 SSL 证书的域名: "
+    ["Certificate file path (fullchain): "]="证书文件路径（fullchain）: "
+    ["Private key file path: "]="私钥文件路径: "
+    ["Please choose a domain to set the panel paths: "]="请选择要设置面板路径的域名: "
+    ["Port to use for ACME HTTP-01 listener (default 80): "]="ACME HTTP-01 监听端口（默认 80）: "
+    ["Enter another port for acme.sh standalone listener (leave empty to abort): "]="输入 acme.sh 独立监听的其他端口（留空取消）: "
+    ["Please enter your domain name: "]="请输入域名: "
+    ["Please choose which port to use (default is 80): "]="请选择使用的端口（默认 80）: "
+    ["Input your domain here: "]="在此输入域名: "
+    ["Are you using a Cloudflare API Token or Global API Key? (t/g) [Default t]: "]="使用 Cloudflare API Token 还是 Global API Key？(t/g) [默认 t]: "
+    ["Input your key here: "]="在此输入 Key: "
+    ["Input your email here: "]="在此输入邮箱: "
+    ["Input your token here: "]="在此输入 Token: "
+    ["Please enter new Ban Duration in Minutes [default 30]: "]="请输入新的封禁时长（分钟）[默认 30]: "
+    ["Enter the IP address you want to ban: "]="输入要封禁的 IP 地址: "
+    ["Enter the IP address you want to unban: "]="输入要解封的 IP 地址: "
+    ["Select an option (1 or 2): "]="请选择（1 或 2）: "
+    ["Enter custom IP to listen on: "]="输入要监听的自定义 IP: "
+    ["Enter PostgreSQL DSN (postgres://user:pass@host:port/dbname?sslmode=disable): "]="输入 PostgreSQL DSN（postgres://user:pass@host:port/dbname?sslmode=disable）: "
+    ["Required PostgreSQL major version (empty = any): "]="需要的 PostgreSQL 主版本（留空 = 任意）: "
+    ["Input file [%s]: "]="输入文件 [%s]: "
+    ["Output file (leave empty to auto-name next to input): "]="输出文件（留空则在输入文件旁自动命名）: "
+    ["Please enter your selection [0-2]: "]="请输入选项 [0-2]: "
+    ["Enter your custom Web Base Path: "]="输入自定义面板访问路径: "
+    ["Restart the panel, Attention: Restarting the panel will also restart xray"]="重启面板，注意：重启面板也会重启 xray"
+    ["This function will update all x-ui components to the latest version, and the data will not be lost. Do you want to continue?"]="此功能会将所有 x-ui 组件更新到最新版本，数据不会丢失。是否继续？"
+    ["This will update x-ui to the latest DEV commit (the rolling 'dev-latest' build, not a stable release). Your data is preserved. Continue?"]="这会将 x-ui 更新到最新 DEV 提交（滚动的 'dev-latest' 构建，非稳定版）。数据会保留。是否继续？"
+    ["This function will update the menu to the latest changes."]="此功能会将菜单更新到最新版本。"
+    ["Are you sure you want to uninstall the panel? xray will also uninstalled!"]="确定要卸载面板吗？xray 也会被卸载！"
+    ["Are you sure to reset the username and password of the panel?"]="确定要重置面板的用户名和密码吗？"
+    ["Are you sure to reset all panel settings, Account data will not be lost, Username and password will not change"]="确定要重置所有面板设置吗？账户数据不会丢失，用户名和密码不变"
+    ["Block ping (ICMP echo requests) on IPv4 and IPv6?"]="在 IPv4 和 IPv6 上屏蔽 ping（ICMP echo 请求）？"
+    ["Allow ping (ICMP echo requests) on IPv4 and IPv6?"]="在 IPv4 和 IPv6 上允许 ping（ICMP echo 请求）？"
+    ["Do you want to proceed?"]="是否继续？"
+    ["Is %s the correct incoming public IPv4 address for this server?"]="%s 是这台服务器正确的公网 IPv4 地址吗？"
+    ["Do you confirm the information and wish to proceed? [y/n]"]="确认信息无误并继续？[y/n]"
+    ["Enable IP Limit and restart the running panel to apply the choice?"]="启用 IP Limit 并重启运行中的面板以应用？"
+    ["Proceed with Unbanning everyone from IP Limit jail?"]="确定解封 IP Limit 中的所有人？"
+    ["Install Fail2ban and enable IP Limit?"]="安装 Fail2ban 并启用 IP Limit？"
+    ["Also purge PostgreSQL and delete all of its data?"]="同时清除 PostgreSQL 并删除其全部数据？"
+    ["Run setup anyway (ensures the xui database/user exist)?"]="仍要运行设置（确保 xui 数据库/用户存在）？"
+    ["Continue?"]="是否继续？"
+    ["Migrate into this database?"]="迁移到这个数据库？"
+    ["Continue with PostgreSQL automatic maintenance setup?"]="继续 PostgreSQL 自动维护设置？"
+    ["Output %s already exists and will be overwritten. Continue?"]="输出 %s 已存在，将被覆盖。是否继续？"
+    ["[Default %s]"]="[默认 %s]"
+    ["Would you like to set this certificate for the panel? (y/n): "]="是否将此证书设置为面板证书？(y/n): "
+    ["Choose [1]: "]="请选择 [1]: "
+    ["x-ui control menu usages (subcommands):"]="x-ui 控制菜单用法（子命令）:"
+    ["Admin Management Script"]="管理脚本"
+    ["Current Status"]="当前状态"
+    ["Current Settings"]="当前设置"
+    ["Enable Autostart on OS Startup"]="启用开机自启"
+    ["Disable Autostart on OS Startup"]="禁用开机自启"
+    ["Check logs"]="查看日志"
+    ["Check Fail2ban ban logs"]="查看 Fail2ban 封禁日志"
+    ["Update to Dev channel (latest)"]="更新到开发版（最新）"
+    ["Update all geo files"]="更新全部 Geo 文件"
+    ["Convert .db <-> .dump (SQLite)"]="转换 .db <-> .dump（SQLite）"
+    ["Upgrade pg_dump/pg_restore tools"]="升级 pg_dump/pg_restore 工具"
+    ["Legacy version"]="旧版本"
+    ["Default"]="默认"
+    ["${yellow}firewalld was pulled in by fail2ban and has been disabled so it does not block your ports after a reboot.${plain}"]="${yellow}firewalld 是被 fail2ban 拉入的，已禁用，以免重启后封堵您的端口。${plain}"
+    ["${green}\\t2.${plain} Migrate SQLite ${green}->${plain} PostgreSQL"]="${green}\\t2.${plain} 迁移 SQLite ${green}->${plain} PostgreSQL"
+)
+t() {
+    if [[ "${xui_lang}" == "zh" && -n "${_xui_i18n_zh[$1]:-}" ]]; then
+        printf '%s' "${_xui_i18n_zh[$1]}"
+    else
+        printf '%s' "$1"
+    fi
+}
+tf() {
+    # printf-style variant of t(): tf "Port %s is in use" "$port"
+    local _fmt
+    _fmt="$(t "$1")"
+    shift
+    # shellcheck disable=SC2059
+    printf "${_fmt}" "$@"
+}
+select_language() {
+    echo -e "\n${green}$(t "Select language / 选择语言")${plain}"
+    echo -e "  ${green}1.${plain} English"
+    echo -e "  ${green}2.${plain} 简体中文"
+    read -rp "[1-2]: " _lang_choice
+    case "${_lang_choice}" in
+        1) xui_lang="en" ;;
+        2) xui_lang="zh" ;;
+        *) before_show_menu; return ;;
+    esac
+    mkdir -p "$(dirname "${XUI_LANG_FILE}")" 2>/dev/null
+    echo "${xui_lang}" > "${XUI_LANG_FILE}" 2>/dev/null || echo "${xui_lang}" > "${HOME}/.x-ui-menu-lang"
+    if [[ "${xui_lang}" == "zh" ]]; then
+        LOGI "$(t "Language set to Simplified Chinese")"
+    else
+        LOGI "Language set to English"
+    fi
+    before_show_menu
+}
+# --- end i18n -----------------------------------------------------------------
+
 #Add some basic function here
 function LOGD() {
     echo -e "${yellow}[DEG] $* ${plain}"
@@ -706,7 +1302,7 @@ acme_listen_flag() {
 }
 
 # check root
-[[ $EUID -ne 0 ]] && LOGE "ERROR: You must be root to run this script! \n" && exit 1
+[[ $EUID -ne 0 ]] && LOGE "$(t "ERROR: You must be root to run this script! \\n")" && exit 1
 
 # Check OS and set release variable
 if [[ -f /etc/os-release ]]; then
@@ -716,10 +1312,10 @@ elif [[ -f /usr/lib/os-release ]]; then
     source /usr/lib/os-release
     release=$ID
 else
-    echo "Failed to check the system OS, please contact the author!" >&2
+    echo "$(t "Failed to check the system OS, please contact the author!")" >&2
     exit 1
 fi
-echo "The OS release is: $release"
+echo "$(tf "The OS release is: %s" "$release")"
 
 os_version=""
 os_version=$(grep "^VERSION_ID" /etc/os-release | cut -d '=' -f2 | tr -d '"' | tr -d '.')
@@ -744,7 +1340,7 @@ iplimit_banned_log_path="${log_folder}/3xipl-banned.log"
 
 confirm() {
     if [[ $# -gt 1 ]]; then
-        echo && read -rp "$1 [Default $2]: " temp
+        echo && read -rp "$(t "$1 [Default $2]: ")" temp
         if [[ "${temp}" == "" ]]; then
             temp=$2
         fi
@@ -759,7 +1355,7 @@ confirm() {
 }
 
 confirm_restart() {
-    confirm "Restart the panel, Attention: Restarting the panel will also restart xray" "y"
+    confirm "$(t "Restart the panel, Attention: Restarting the panel will also restart xray")" "y"
     if [[ $? == 0 ]]; then
         restart
     else
@@ -768,7 +1364,7 @@ confirm_restart() {
 }
 
 before_show_menu() {
-    echo && echo -n -e "${yellow}Press enter to return to the main menu: ${plain}" && read -r temp
+    echo && echo -n -e "${yellow}$(t "Press enter to return to the main menu: ")${plain}" && read -r temp
     show_menu
 }
 
@@ -786,10 +1382,10 @@ install_panel() {
 # The image owns the panel files, so update.sh and install.sh must not replace them.
 refuse_update_in_docker_image() {
     [[ "${XUI_IN_DOCKER:-}" == "true" ]] || return 1
-    LOGE "This panel runs from a Docker image and cannot be updated in place."
-    LOGI "Update the image and recreate the container on the host:"
+    LOGE "$(t "This panel runs from a Docker image and cannot be updated in place.")"
+    LOGI "$(t "Update the image and recreate the container on the host:")"
     LOGI "  docker compose pull && docker compose up -d"
-    LOGI "or, if you build the image from the repository:"
+    LOGI "$(t "or, if you build the image from the repository:")"
     LOGI "  git pull && docker compose up -d --build"
     if [[ $# == 0 ]]; then
         before_show_menu
@@ -799,9 +1395,9 @@ refuse_update_in_docker_image() {
 
 update() {
     refuse_update_in_docker_image "$@" && return 1
-    confirm "This function will update all x-ui components to the latest version, and the data will not be lost. Do you want to continue?" "y"
+    confirm "$(t "This function will update all x-ui components to the latest version, and the data will not be lost. Do you want to continue?")" "y"
     if [[ $? != 0 ]]; then
-        LOGE "Cancelled"
+        LOGE "$(t "Cancelled")"
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
@@ -809,16 +1405,16 @@ update() {
     fi
     bash <(curl -Ls https://raw.githubusercontent.com/MHSanaei/3x-ui/main/update.sh)
     if [[ $? == 0 ]]; then
-        LOGI "Update is complete, Panel has automatically restarted "
+        LOGI "$(t "Update is complete, Panel has automatically restarted ")"
         before_show_menu
     fi
 }
 
 update_dev() {
     refuse_update_in_docker_image "$@" && return 1
-    confirm "This will update x-ui to the latest DEV commit (the rolling 'dev-latest' build, not a stable release). Your data is preserved. Continue?" "y"
+    confirm "$(t "This will update x-ui to the latest DEV commit (the rolling 'dev-latest' build, not a stable release). Your data is preserved. Continue?")" "y"
     if [[ $? != 0 ]]; then
-        LOGE "Cancelled"
+        LOGE "$(t "Cancelled")"
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
@@ -828,7 +1424,7 @@ update_dev() {
     # instead of the latest stable tag.
     XUI_UPDATE_TAG="dev-latest" bash <(curl -Ls https://raw.githubusercontent.com/MHSanaei/3x-ui/main/update.sh)
     if [[ $? == 0 ]]; then
-        LOGI "Dev update is complete, Panel has automatically restarted "
+        LOGI "$(t "Dev update is complete, Panel has automatically restarted ")"
         before_show_menu
     fi
 }
@@ -876,16 +1472,16 @@ installed_script_url() {
     if [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && curl -fsIL -o /dev/null "https://raw.githubusercontent.com/MHSanaei/3x-ui/v${ver}/x-ui.sh"; then
         echo "https://raw.githubusercontent.com/MHSanaei/3x-ui/v${ver}/x-ui.sh"
     else
-        echo -e "${yellow}No x-ui.sh published for the installed version (${ver:-unknown}), using main${plain}" >&2
+        echo -e "$(tf "${yellow}No x-ui.sh published for the installed version (%s), using main${plain}" "${ver:-unknown}")" >&2
         echo "https://raw.githubusercontent.com/MHSanaei/3x-ui/main/x-ui.sh"
     fi
 }
 
 update_menu() {
-    echo -e "${yellow}Updating Menu${plain}"
-    confirm "This function will update the menu to the latest changes." "y"
+    echo -e "$(t "${yellow}Updating Menu${plain}")"
+    confirm "$(t "This function will update the menu to the latest changes.")" "y"
     if [[ $? != 0 ]]; then
-        LOGE "Cancelled"
+        LOGE "$(t "Cancelled")"
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
@@ -894,29 +1490,29 @@ update_menu() {
 
     if replace_xui_script "$(installed_script_url)" "false"; then
         chmod +x ${xui_folder}/x-ui.sh
-        echo -e "${green}Update successful. The panel has automatically restarted.${plain}"
+        echo -e "$(t "${green}Update successful. The panel has automatically restarted.${plain}")"
         exit 0
     else
-        echo -e "${red}Failed to update the menu.${plain}"
+        echo -e "$(t "${red}Failed to update the menu.${plain}")"
         return 1
     fi
 }
 
 legacy_version() {
     refuse_update_in_docker_image "$@" && return 1
-    echo -n "Enter the panel version (like 2.4.0):"
+    echo -n "$(t "Enter the panel version (like 2.4.0):")"
     read -r tag_version
 
     if [ -z "$tag_version" ]; then
-        echo "Panel version cannot be empty. Exiting."
+        echo "$(t "Panel version cannot be empty. Exiting.")"
         exit 1
     fi
     if [[ ! "$tag_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
-        echo -e "${red}Invalid panel version format: ${tag_version}${plain}"
+        echo -e "$(tf "${red}Invalid panel version format: %s${plain}" "${tag_version}")"
         exit 1
     fi
 
-    echo "Downloading and installing panel version ${tag_version}..."
+    echo "$(tf "Downloading and installing panel version %s..." "${tag_version}")"
     bash <(curl -Ls "https://raw.githubusercontent.com/mhsanaei/3x-ui/v${tag_version}/install.sh") "v${tag_version}"
 }
 
@@ -941,7 +1537,7 @@ xui_env_file_path() {
 }
 
 uninstall() {
-    confirm "Are you sure you want to uninstall the panel? xray will also uninstalled!" "n"
+    confirm "$(t "Are you sure you want to uninstall the panel? xray will also uninstalled!")" "n"
     if [[ $? != 0 ]]; then
         if [[ $# == 0 ]]; then
             show_menu
@@ -958,7 +1554,7 @@ uninstall() {
             if [[ -f /usr/local/x-ui/scripts/install-postgres-maintenance.sh ]]; then
                 bash /usr/local/x-ui/scripts/install-postgres-maintenance.sh --uninstall || return 1
             else
-                echo "Remove PostgreSQL maintenance with its host installer before uninstalling x-ui." >&2
+                echo "$(t "Remove PostgreSQL maintenance with its host installer before uninstalling x-ui.")" >&2
                 return 1
             fi
         fi
@@ -991,8 +1587,8 @@ uninstall() {
     fi
 
     echo ""
-    echo -e "Uninstalled Successfully.\n"
-    echo "If you need to install this panel again, you can use below command:"
+    echo -e "$(t "Uninstalled Successfully.\\n")"
+    echo "$(t "If you need to install this panel again, you can use below command:")"
     echo -e "${green}bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh)${plain}"
     echo ""
     # Trap the SIGTERM signal
@@ -1001,7 +1597,7 @@ uninstall() {
 }
 
 reset_user() {
-    confirm "Are you sure to reset the username and password of the panel?" "n"
+    confirm "$(t "Are you sure to reset the username and password of the panel?")" "n"
     if [[ $? != 0 ]]; then
         if [[ $# == 0 ]]; then
             show_menu
@@ -1009,22 +1605,22 @@ reset_user() {
         return 0
     fi
 
-    read -rp "Please set the login username [default is a random username]: " config_account
+    read -rp "$(t "Please set the login username [default is a random username]: ")" config_account
     [[ -z $config_account ]] && config_account=$(gen_random_string 10)
-    read -rp "Please set the login password [default is a random password]: " config_password
+    read -rp "$(t "Please set the login password [default is a random password]: ")" config_password
     [[ -z $config_password ]] && config_password=$(gen_random_string 18)
 
-    read -rp "Do you want to disable currently configured two-factor authentication? (y/n): " twoFactorConfirm
+    read -rp "$(t "Do you want to disable currently configured two-factor authentication? (y/n): ")" twoFactorConfirm
     if [[ $twoFactorConfirm != "y" && $twoFactorConfirm != "Y" ]]; then
         ${xui_folder}/x-ui setting -username "${config_account}" -password "${config_password}" > /dev/null 2>&1
     else
         ${xui_folder}/x-ui setting -username "${config_account}" -password "${config_password}" -resetTwoFactor=true > /dev/null 2>&1
-        echo -e "Two factor authentication has been disabled."
+        echo -e "$(t "Two factor authentication has been disabled.")"
     fi
 
-    echo -e "Panel login username has been reset to: ${green} ${config_account} ${plain}"
-    echo -e "Panel login password has been reset to: ${green} ${config_password} ${plain}"
-    echo -e "${green} Please use the new login username and password to access the X-UI panel. Also remember them! ${plain}"
+    echo -e "$(tf "Panel login username has been reset to: ${green} %s ${plain}" "${config_account}")"
+    echo -e "$(tf "Panel login password has been reset to: ${green} %s ${plain}" "${config_password}")"
+    echo -e "$(t "${green} Please use the new login username and password to access the X-UI panel. Also remember them! ${plain}")"
     confirm_restart
 }
 
@@ -1071,9 +1667,9 @@ read_menu_webbasepath() {
 }
 
 reset_webbasepath() {
-    echo -e "${yellow}Resetting Web Base Path${plain}"
+    echo -e "$(t "${yellow}Resetting Web Base Path${plain}")"
     if ! confirm_menu_webbasepath 'Are you sure you want to change the web base path?'; then
-        echo -e "${yellow}Operation canceled.${plain}"
+        echo -e "$(t "${yellow}Operation canceled.${plain}")"
         return 0
     fi
 
@@ -1083,7 +1679,7 @@ reset_webbasepath() {
     echo '2. Set a custom Web Base Path'
     echo '0. Cancel'
     while true; do
-        if ! read -rp 'Please enter your selection [0-2]: ' selection; then
+        if ! read -rp "$(t "Please enter your selection [0-2]: ")" selection; then
             echo 'Operation canceled.'
             return 0
         fi
@@ -1098,7 +1694,7 @@ reset_webbasepath() {
                 ;;
             2)
                 while true; do
-                    if ! IFS= read -rp 'Enter your custom Web Base Path: ' config_webBasePath; then
+                    if ! IFS= read -rp "$(t "Enter your custom Web Base Path: ")" config_webBasePath; then
                         echo 'Operation canceled.'
                         return 0
                     fi
@@ -1122,7 +1718,7 @@ reset_webbasepath() {
         echo 'No change is necessary; this Web Base Path is already configured.'
         return 0
     fi
-    echo -e "Your Web Base Path will be: ${green}${config_webBasePath}${plain}"
+    echo -e "$(tf "Your Web Base Path will be: ${green}%s${plain}" "${config_webBasePath}")"
     if ! confirm_menu_webbasepath 'Apply this Web Base Path?'; then
         echo 'Operation canceled.'
         return 0
@@ -1139,7 +1735,7 @@ reset_webbasepath() {
         return 1
     fi
     echo 'Web Base Path updated successfully.'
-    echo -e "${green}Please use ${config_webBasePath} to access the panel.${plain}"
+    echo -e "$(tf "${green}Please use %s to access the panel.${plain}" "${config_webBasePath}")"
     restart
 }
 
@@ -1152,7 +1748,7 @@ reset_config() {
         return 0
     fi
     ${xui_folder}/x-ui setting -reset
-    echo -e "All panel settings have been reset to default."
+    echo -e "$(t "All panel settings have been reset to default.")"
     restart
 }
 
@@ -1160,23 +1756,23 @@ reset_config() {
 # would loop forever.
 prompt_server_ipv4() {
     local answer
-    while read -rp "Please enter your server's public IPv4 address: " answer; do
+    while read -rp "$(t "Please enter your server's public IPv4 address: ")" answer; do
         answer="${answer// /}"
         if ip_ssl_ipv4 "$answer"; then
             server_ip="$answer"
             return 0
         fi
-        LOGE "Invalid IPv4 address. Please try again."
+        LOGE "$(t "Invalid IPv4 address. Please try again.")"
     done
     echo ""
-    LOGE "No server IP was given."
+    LOGE "$(t "No server IP was given.")"
     return 1
 }
 
 check_config() {
     local info=$(${xui_folder}/x-ui setting -show)
     if [[ $? != 0 ]]; then
-        LOGE "get current settings error, please check logs"
+        LOGE "$(t "get current settings error, please check logs")"
         show_menu
         return
     fi
@@ -1189,9 +1785,9 @@ check_config() {
         dsn="$(grep -E '^XUI_DB_DSN=' "$db_env_file" | head -1 | cut -d= -f2-)"
         local dsn_safe
         dsn_safe="$(echo "$dsn" | sed -E 's|(://[^:/@]+:)[^@]+@|\1****@|')"
-        echo -e "${green}Database: PostgreSQL — ${dsn_safe}${plain}"
+        echo -e "$(tf "${green}Database: PostgreSQL — %s${plain}" "${dsn_safe}")"
     else
-        echo -e "${green}Database: SQLite (/etc/x-ui/x-ui.db)${plain}"
+        echo -e "$(t "${green}Database: SQLite (/etc/x-ui/x-ui.db)${plain}")"
     fi
 
     local existing_webBasePath=$(echo "$info" | grep -Eo 'webBasePath: .+' | awk '{print $2}')
@@ -1217,7 +1813,7 @@ check_config() {
     done
 
     if [[ -z "$server_ip" ]]; then
-        echo -e "${yellow}Could not auto-detect server IP from any provider.${plain}"
+        echo -e "$(t "${yellow}Could not auto-detect server IP from any provider.${plain}")"
         # The settings are still worth showing; only the host in the URL is left to the reader.
         prompt_server_ipv4 || server_ip="SERVER_IP"
     fi
@@ -1237,41 +1833,41 @@ check_config() {
         fi
 
         if [[ "$domain" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; then
-            echo -e "${green}Access URL: https://${domain}:${existing_port}${existing_webBasePath}${plain}"
+            echo -e "$(tf "${green}Access URL: https://%s:%s%s${plain}" "${domain}" "${existing_port}" "${existing_webBasePath}")"
         else
-            echo -e "${green}Access URL: https://${server_ip}:${existing_port}${existing_webBasePath}${plain}"
+            echo -e "$(tf "${green}Access URL: https://%s:%s%s${plain}" "${server_ip}" "${existing_port}" "${existing_webBasePath}")"
         fi
         if [[ -n "$cert_sans" && $(echo "$cert_sans" | wc -l) -gt 1 ]]; then
             echo -e "${yellow}The certificate also covers:${plain} $(echo "$cert_sans" | grep -vx "$domain" | tr '\n' ' ')"
         fi
     else
-        echo -e "${red}⚠ WARNING: No SSL certificate configured!${plain}"
-        echo -e "${yellow}You can get a Let's Encrypt certificate for your IP address (valid ~6 days, auto-renews).${plain}"
-        read -rp "Generate SSL certificate for IP now? [y/N]: " gen_ssl
+        echo -e "$(t "${red}⚠ WARNING: No SSL certificate configured!${plain}")"
+        echo -e "$(t "${yellow}You can get a Let's Encrypt certificate for your IP address (valid ~6 days, auto-renews).${plain}")"
+        read -rp "$(t "Generate SSL certificate for IP now? [y/N]: ")" gen_ssl
         if [[ "$gen_ssl" == "y" || "$gen_ssl" == "Y" ]]; then
             stop 0 > /dev/null 2>&1
             ssl_cert_issue_for_ip
             if [[ $? -eq 0 ]]; then
-                echo -e "${green}Access URL: https://${server_ip}:${existing_port}${existing_webBasePath}${plain}"
+                echo -e "$(tf "${green}Access URL: https://%s:%s%s${plain}" "${server_ip}" "${existing_port}" "${existing_webBasePath}")"
                 # ssl_cert_issue_for_ip already restarts the panel, but ensure it's running
                 start 0 > /dev/null 2>&1
             else
-                LOGE "IP certificate setup failed."
-                echo -e "${yellow}You can try again via main menu option 20 (SSL Certificate Management).${plain}"
+                LOGE "$(t "IP certificate setup failed.")"
+                echo -e "$(t "${yellow}You can try again via main menu option 20 (SSL Certificate Management).${plain}")"
                 start 0 > /dev/null 2>&1
             fi
         else
-            echo -e "${yellow}Access URL: http://${server_ip}:${existing_port}${existing_webBasePath}${plain}"
-            echo -e "${yellow}For security, please configure SSL certificate using main menu option 20 (SSL Certificate Management)${plain}"
+            echo -e "$(tf "${yellow}Access URL: http://%s:%s%s${plain}" "${server_ip}" "${existing_port}" "${existing_webBasePath}")"
+            echo -e "$(t "${yellow}For security, please configure SSL certificate using main menu option 20 (SSL Certificate Management)${plain}")"
         fi
     fi
 }
 
 set_port() {
-    echo -n "Enter port number[1-65535]: "
+    echo -n "$(t "Enter port number[1-65535]: ")"
     read -r port
     if [[ -z "${port}" ]]; then
-        LOGD "Cancelled"
+        LOGD "$(t "Cancelled")"
         before_show_menu
     else
         local output
@@ -1279,11 +1875,11 @@ set_port() {
         echo "${output}"
         # The panel refuses a port one of its own inbounds listens on.
         if ! grep -Fxq "Port set successfully: ${port}" <<< "${output}"; then
-            LOGE "The port was not changed."
+            LOGE "$(t "The port was not changed.")"
             before_show_menu
             return
         fi
-        echo -e "The port is set, Please restart the panel now, and use the new port ${green}${port}${plain} to access web panel"
+        echo -e "$(tf "The port is set, Please restart the panel now, and use the new port ${green}%s${plain} to access web panel" "${port}")"
         confirm_restart
     fi
 }
@@ -1292,11 +1888,11 @@ start() {
     check_status
     if [[ $? == 0 ]]; then
         echo ""
-        LOGI "Panel is running, No need to start again, If you need to restart, please select restart"
+        LOGI "$(t "Panel is running, No need to start again, If you need to restart, please select restart")"
     else
         if [[ "${running_in_docker}" == "true" ]]; then
-            LOGE "Panel process is not running inside this container."
-            LOGI "In Docker the panel is the container's main process. Restart the container to bring it back up:"
+            LOGE "$(t "Panel process is not running inside this container.")"
+            LOGI "$(t "In Docker the panel is the container's main process. Restart the container to bring it back up:")"
             LOGI "  docker restart <container_name>"
             if [[ $# == 0 ]]; then
                 before_show_menu
@@ -1311,9 +1907,9 @@ start() {
         sleep 2
         check_status
         if [[ $? == 0 ]]; then
-            LOGI "x-ui Started Successfully"
+            LOGI "$(t "x-ui Started Successfully")"
         else
-            LOGE "panel Failed to start, Probably because it takes longer than two seconds to start, Please check the log information later"
+            LOGE "$(t "panel Failed to start, Probably because it takes longer than two seconds to start, Please check the log information later")"
         fi
     fi
 
@@ -1326,11 +1922,11 @@ stop() {
     check_status
     if [[ $? == 1 ]]; then
         echo ""
-        LOGI "Panel stopped, No need to stop again!"
+        LOGI "$(t "Panel stopped, No need to stop again!")"
     else
         if [[ "${running_in_docker}" == "true" ]]; then
-            LOGI "In Docker the panel runs as the container's main process."
-            LOGI "To stop it, stop the container from the host:"
+            LOGI "$(t "In Docker the panel runs as the container's main process.")"
+            LOGI "$(t "To stop it, stop the container from the host:")"
             LOGI "  docker stop <container_name>"
             if [[ $# == 0 ]]; then
                 before_show_menu
@@ -1345,9 +1941,9 @@ stop() {
         sleep 2
         check_status
         if [[ $? == 1 ]]; then
-            LOGI "x-ui and xray stopped successfully"
+            LOGI "$(t "x-ui and xray stopped successfully")"
         else
-            LOGE "Panel stop failed, Probably because the stop time exceeds two seconds, Please check the log information later"
+            LOGE "$(t "Panel stop failed, Probably because the stop time exceeds two seconds, Please check the log information later")"
         fi
     fi
 
@@ -1361,16 +1957,16 @@ restart() {
         if signal_xui HUP; then
             sleep 1
             signal_xui USR1
-            LOGI "Restart signal sent to the panel and xray-core."
+            LOGI "$(t "Restart signal sent to the panel and xray-core.")"
         else
-            LOGE "Could not find the running panel process to signal."
+            LOGE "$(t "Could not find the running panel process to signal.")"
         fi
         sleep 2
         check_status
         if [[ $? == 0 ]]; then
-            LOGI "x-ui and xray Restarted successfully"
+            LOGI "$(t "x-ui and xray Restarted successfully")"
         else
-            LOGE "Panel restart failed, Please check the log information later"
+            LOGE "$(t "Panel restart failed, Please check the log information later")"
         fi
         if [[ $# == 0 ]]; then
             before_show_menu
@@ -1385,9 +1981,9 @@ restart() {
     sleep 2
     check_status
     if [[ $? == 0 ]]; then
-        LOGI "x-ui and xray Restarted successfully"
+        LOGI "$(t "x-ui and xray Restarted successfully")"
     else
-        LOGE "Panel restart failed, Probably because it takes longer than two seconds to start, Please check the log information later"
+        LOGE "$(t "Panel restart failed, Probably because it takes longer than two seconds to start, Please check the log information later")"
     fi
     if [[ $# == 0 ]]; then
         before_show_menu
@@ -1397,9 +1993,9 @@ restart() {
 restart_xray() {
     if [[ "${running_in_docker}" == "true" ]]; then
         if signal_xui USR1; then
-            LOGI "xray-core Restart signal sent successfully, Please check the log information to confirm whether xray restarted successfully"
+            LOGI "$(t "xray-core Restart signal sent successfully, Please check the log information to confirm whether xray restarted successfully")"
         else
-            LOGE "Could not find the running panel process to signal."
+            LOGE "$(t "Could not find the running panel process to signal.")"
         fi
         sleep 2
         show_xray_status
@@ -1413,7 +2009,7 @@ restart_xray() {
     else
         systemctl reload x-ui
     fi
-    LOGI "xray-core Restart signal sent successfully, Please check the log information to confirm whether xray restarted successfully"
+    LOGI "$(t "xray-core Restart signal sent successfully, Please check the log information to confirm whether xray restarted successfully")"
     sleep 2
     show_xray_status
     if [[ $# == 0 ]]; then
@@ -1441,8 +2037,8 @@ status() {
 
 enable() {
     if [[ "${running_in_docker}" == "true" ]]; then
-        LOGI "Autostart is controlled by the Docker restart policy (e.g. 'restart: unless-stopped' in docker-compose.yml)."
-        LOGI "There is no service to enable inside the container."
+        LOGI "$(t "Autostart is controlled by the Docker restart policy (e.g. 'restart: unless-stopped' in docker-compose.yml).")"
+        LOGI "$(t "There is no service to enable inside the container.")"
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
@@ -1454,9 +2050,9 @@ enable() {
         systemctl enable x-ui
     fi
     if [[ $? == 0 ]]; then
-        LOGI "x-ui Set to boot automatically on startup successfully"
+        LOGI "$(t "x-ui Set to boot automatically on startup successfully")"
     else
-        LOGE "x-ui Failed to set Autostart"
+        LOGE "$(t "x-ui Failed to set Autostart")"
     fi
 
     if [[ $# == 0 ]]; then
@@ -1466,8 +2062,8 @@ enable() {
 
 disable() {
     if [[ "${running_in_docker}" == "true" ]]; then
-        LOGI "Autostart is controlled by the Docker restart policy (e.g. 'restart: unless-stopped' in docker-compose.yml)."
-        LOGI "Set 'restart: no' for the container on the host to disable autostart."
+        LOGI "$(t "Autostart is controlled by the Docker restart policy (e.g. 'restart: unless-stopped' in docker-compose.yml).")"
+        LOGI "$(t "Set 'restart: no' for the container on the host to disable autostart.")"
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
@@ -1479,9 +2075,9 @@ disable() {
         systemctl disable x-ui
     fi
     if [[ $? == 0 ]]; then
-        LOGI "x-ui Autostart Cancelled successfully"
+        LOGI "$(t "x-ui Autostart Cancelled successfully")"
     else
-        LOGE "x-ui Failed to cancel autostart"
+        LOGE "$(t "x-ui Failed to cancel autostart")"
     fi
 
     if [[ $# == 0 ]]; then
@@ -1491,9 +2087,9 @@ disable() {
 
 show_log() {
     if [[ $release == "alpine" ]]; then
-        echo -e "${green}\t1.${plain} Debug Log"
-        echo -e "${green}\t0.${plain} Back to Main Menu"
-        read -rp "Choose an option: " choice
+        echo -e "$(t "${green}\\t1.${plain} Debug Log")"
+        echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
+        read -rp "$(t "Choose an option: ")" choice
 
         case "$choice" in
             0)
@@ -1506,15 +2102,15 @@ show_log() {
                 fi
                 ;;
             *)
-                echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+                echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
                 show_log
                 ;;
         esac
     else
-        echo -e "${green}\t1.${plain} Debug Log"
-        echo -e "${green}\t2.${plain} Clear All logs"
-        echo -e "${green}\t0.${plain} Back to Main Menu"
-        read -rp "Choose an option: " choice
+        echo -e "$(t "${green}\\t1.${plain} Debug Log")"
+        echo -e "$(t "${green}\\t2.${plain} Clear All logs")"
+        echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
+        read -rp "$(t "Choose an option: ")" choice
 
         case "$choice" in
             0)
@@ -1529,11 +2125,11 @@ show_log() {
             2)
                 sudo journalctl --rotate
                 sudo journalctl --vacuum-time=1s
-                echo "All Logs cleared."
+                echo "$(t "All Logs cleared.")"
                 restart
                 ;;
             *)
-                echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+                echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
                 show_log
                 ;;
         esac
@@ -1541,10 +2137,10 @@ show_log() {
 }
 
 bbr_menu() {
-    echo -e "${green}\t1.${plain} Enable BBR"
-    echo -e "${green}\t2.${plain} Disable BBR"
-    echo -e "${green}\t0.${plain} Back to Main Menu"
-    read -rp "Choose an option: " choice
+    echo -e "$(t "${green}\\t1.${plain} Enable BBR")"
+    echo -e "$(t "${green}\\t2.${plain} Disable BBR")"
+    echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
+    read -rp "$(t "Choose an option: ")" choice
     case "$choice" in
         0)
             show_menu
@@ -1558,7 +2154,7 @@ bbr_menu() {
             bbr_menu
             ;;
         *)
-            echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+            echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
             bbr_menu
             ;;
     esac
@@ -1567,7 +2163,7 @@ bbr_menu() {
 disable_bbr() {
 
     if [[ $(sysctl -n net.ipv4.tcp_congestion_control) != "bbr" ]] || [[ ! $(sysctl -n net.core.default_qdisc) =~ ^(fq|cake)$ ]]; then
-        echo -e "${yellow}BBR is not currently enabled.${plain}"
+        echo -e "$(t "${yellow}BBR is not currently enabled.${plain}")"
         before_show_menu
     fi
 
@@ -1589,15 +2185,15 @@ disable_bbr() {
     fi
 
     if [[ $(sysctl -n net.ipv4.tcp_congestion_control) != "bbr" ]]; then
-        echo -e "${green}BBR has been replaced with CUBIC successfully.${plain}"
+        echo -e "$(t "${green}BBR has been replaced with CUBIC successfully.${plain}")"
     else
-        echo -e "${red}Failed to replace BBR with CUBIC. Please check your system configuration.${plain}"
+        echo -e "$(t "${red}Failed to replace BBR with CUBIC. Please check your system configuration.${plain}")"
     fi
 }
 
 enable_bbr() {
     if [[ $(sysctl -n net.ipv4.tcp_congestion_control) == "bbr" ]] && [[ $(sysctl -n net.core.default_qdisc) =~ ^(fq|cake)$ ]]; then
-        echo -e "${green}BBR is already enabled!${plain}"
+        echo -e "$(t "${green}BBR is already enabled!${plain}")"
         before_show_menu
     fi
 
@@ -1627,19 +2223,19 @@ enable_bbr() {
 
     # Verify that BBR is enabled
     if [[ $(sysctl -n net.ipv4.tcp_congestion_control) == "bbr" ]]; then
-        echo -e "${green}BBR has been enabled successfully.${plain}"
+        echo -e "$(t "${green}BBR has been enabled successfully.${plain}")"
     else
-        echo -e "${red}Failed to enable BBR. Please check your system configuration.${plain}"
+        echo -e "$(t "${red}Failed to enable BBR. Please check your system configuration.${plain}")"
     fi
 }
 
 update_shell() {
     if replace_xui_script "$(installed_script_url)" "true"; then
-        LOGI "Upgrade script succeeded, Please rerun the script"
+        LOGI "$(t "Upgrade script succeeded, Please rerun the script")"
         before_show_menu
     else
         echo ""
-        LOGE "Failed to download script, Please check whether the machine can connect Github"
+        LOGE "$(t "Failed to download script, Please check whether the machine can connect Github")"
         before_show_menu
     fi
 }
@@ -1713,7 +2309,7 @@ check_uninstall() {
     check_status
     if [[ $? != 2 ]]; then
         echo ""
-        LOGE "Panel installed, Please do not reinstall"
+        LOGE "$(t "Panel installed, Please do not reinstall")"
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
@@ -1727,7 +2323,7 @@ check_install() {
     check_status
     if [[ $? == 2 ]]; then
         echo ""
-        LOGE "Please install the panel first"
+        LOGE "$(t "Please install the panel first")"
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
@@ -1741,15 +2337,15 @@ show_status() {
     check_status
     case $? in
         0)
-            echo -e "Panel state: ${green}Running${plain}"
+            echo -e "$(t "Panel state:") ${green}$(t "Running")${plain}"
             show_enable_status
             ;;
         1)
-            echo -e "Panel state: ${yellow}Not Running${plain}"
+            echo -e "$(t "Panel state:") ${yellow}$(t "Not Running")${plain}"
             show_enable_status
             ;;
         2)
-            echo -e "Panel state: ${red}Not Installed${plain}"
+            echo -e "$(t "Panel state:") ${red}$(t "Not Installed")${plain}"
             ;;
     esac
     show_xray_status
@@ -1758,14 +2354,14 @@ show_status() {
 
 show_enable_status() {
     if [[ "${running_in_docker}" == "true" ]]; then
-        echo -e "Start automatically: ${green}Managed by Docker${plain}"
+        echo -e "$(t "Start automatically:") ${green}$(t "Managed by Docker")${plain}"
         return
     fi
     check_enabled
     if [[ $? == 0 ]]; then
-        echo -e "Start automatically: ${green}Yes${plain}"
+        echo -e "$(t "Start automatically:") ${green}$(t "Yes")${plain}"
     else
-        echo -e "Start automatically: ${red}No${plain}"
+        echo -e "$(t "Start automatically:") ${red}$(t "No")${plain}"
     fi
 }
 
@@ -1781,9 +2377,9 @@ check_xray_status() {
 show_xray_status() {
     check_xray_status
     if [[ $? == 0 ]]; then
-        echo -e "xray state: ${green}Running${plain}"
+        echo -e "$(t "xray state:") ${green}$(t "Running")${plain}"
     else
-        echo -e "xray state: ${red}Not Running${plain}"
+        echo -e "$(t "xray state: ${red}Not Running${plain}")"
     fi
 }
 
@@ -1807,24 +2403,24 @@ show_mtproto_status() {
         id=$(echo "${name}" | sed -E 's/mtg-([0-9]+)\.toml/\1/')
         bind=$(grep -E '^[[:space:]]*bind-to' "$f" | head -1 | cut -d'"' -f2)
         if echo "${running}" | grep -qx "${name}"; then
-            echo -e "mtproto inbound ${id} (${bind}): ${green}Running${plain}"
+            echo -e "$(tf "mtproto inbound %s (%s): ${green}Running${plain}" "${id}" "${bind}")"
         else
-            echo -e "mtproto inbound ${id} (${bind}): ${red}Not Running${plain}"
+            echo -e "$(tf "mtproto inbound %s (%s): ${red}Not Running${plain}" "${id}" "${bind}")"
         fi
     done
 }
 
 firewall_menu() {
-    echo -e "${green}\t1.${plain} ${green}Install${plain} Firewall"
-    echo -e "${green}\t2.${plain} Port List [numbered]"
-    echo -e "${green}\t3.${plain} ${green}Open${plain} Ports"
-    echo -e "${green}\t4.${plain} ${red}Delete${plain} Ports from List"
-    echo -e "${green}\t5.${plain} ${green}Enable${plain} Firewall"
-    echo -e "${green}\t6.${plain} ${red}Disable${plain} Firewall"
-    echo -e "${green}\t7.${plain} Firewall Status"
-    echo -e "${green}\t8.${plain} Allow/Block Ping (ICMP)"
-    echo -e "${green}\t0.${plain} Back to Main Menu"
-    read -rp "Choose an option: " choice
+    echo -e "$(t "${green}\\t1.${plain} ${green}Install${plain} Firewall")"
+    echo -e "$(t "${green}\\t2.${plain} Port List [numbered]")"
+    echo -e "$(t "${green}\\t3.${plain} ${green}Open${plain} Ports")"
+    echo -e "$(t "${green}\\t4.${plain} ${red}Delete${plain} Ports from List")"
+    echo -e "$(t "${green}\\t5.${plain} ${green}Enable${plain} Firewall")"
+    echo -e "$(t "${green}\\t6.${plain} ${red}Disable${plain} Firewall")"
+    echo -e "$(t "${green}\\t7.${plain} Firewall Status")"
+    echo -e "$(t "${green}\\t8.${plain} Allow/Block Ping (ICMP)")"
+    echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
+    read -rp "$(t "Choose an option: ")" choice
     case "$choice" in
         0)
             show_menu
@@ -1862,7 +2458,7 @@ firewall_menu() {
             firewall_menu
             ;;
         *)
-            echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+            echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
             firewall_menu
             ;;
     esac
@@ -1870,18 +2466,18 @@ firewall_menu() {
 
 install_firewall() {
     if ! command -v ufw &> /dev/null; then
-        echo "ufw firewall is not installed. Installing now..."
+        echo "$(t "ufw firewall is not installed. Installing now...")"
         apt-get update
         apt-get install -y ufw
     else
-        echo "ufw firewall is already installed"
+        echo "$(t "ufw firewall is already installed")"
     fi
 
     # Check if the firewall is inactive
     if ufw status | grep -q "Status: active"; then
-        echo "Firewall is already active"
+        echo "$(t "Firewall is already active")"
     else
-        echo "Activating firewall..."
+        echo "$(t "Activating firewall...")"
         # Open the necessary ports
         ufw allow ssh
         ufw allow http
@@ -1896,11 +2492,11 @@ install_firewall() {
 
 open_ports() {
     # Prompt the user to enter the ports they want to open
-    read -rp "Enter the ports you want to open (e.g. 80,443,2053 or range 400-500): " ports
+    read -rp "$(t "Enter the ports you want to open (e.g. 80,443,2053 or range 400-500): ")" ports
 
     # Check if the input is valid
     if ! [[ $ports =~ ^([0-9]+|[0-9]+-[0-9]+)(,([0-9]+|[0-9]+-[0-9]+))*$ ]]; then
-        echo "Error: Invalid input. Please enter a comma-separated list of ports or a range of ports (e.g. 80,443,2053 or 400-500)." >&2
+        echo "$(t "Error: Invalid input. Please enter a comma-separated list of ports or a range of ports (e.g. 80,443,2053 or 400-500).")" >&2
         exit 1
     fi
 
@@ -1921,7 +2517,7 @@ open_ports() {
     done
 
     # Confirm that the ports are opened
-    echo "Opened the specified ports:"
+    echo "$(t "Opened the specified ports:")"
     for port in "${PORT_LIST[@]}"; do
         if [[ $port == *-* ]]; then
             start_port=$(echo $port | cut -d'-' -f1)
@@ -1937,22 +2533,22 @@ open_ports() {
 
 delete_ports() {
     # Display current rules with numbers
-    echo "Current UFW rules:"
+    echo "$(t "Current UFW rules:")"
     ufw status numbered
 
     # Ask the user how they want to delete rules
-    echo "Do you want to delete rules by:"
-    echo "1) Rule numbers"
-    echo "2) Ports"
-    read -rp "Enter your choice (1 or 2): " choice
+    echo "$(t "Do you want to delete rules by:")"
+    echo "$(t "1) Rule numbers")"
+    echo "$(t "2) Ports")"
+    read -rp "$(t "Enter your choice (1 or 2): ")" choice
 
     if [[ $choice -eq 1 ]]; then
         # Deleting by rule numbers
-        read -rp "Enter the rule numbers you want to delete (1, 2, etc.): " rule_numbers
+        read -rp "$(t "Enter the rule numbers you want to delete (1, 2, etc.): ")" rule_numbers
 
         # Validate the input
         if ! [[ $rule_numbers =~ ^([0-9]+)(,[0-9]+)*$ ]]; then
-            echo "Error: Invalid input. Please enter a comma-separated list of rule numbers." >&2
+            echo "$(t "Error: Invalid input. Please enter a comma-separated list of rule numbers.")" >&2
             exit 1
         fi
 
@@ -1960,18 +2556,18 @@ delete_ports() {
         IFS=',' read -ra RULE_NUMBERS <<< "$rule_numbers"
         for rule_number in "${RULE_NUMBERS[@]}"; do
             # Delete the rule by number
-            ufw delete "$rule_number" || echo "Failed to delete rule number $rule_number"
+            ufw delete "$rule_number" || echo "$(tf "Failed to delete rule number %s" "$rule_number")"
         done
 
-        echo "Selected rules have been deleted."
+        echo "$(t "Selected rules have been deleted.")"
 
     elif [[ $choice -eq 2 ]]; then
         # Deleting by ports
-        read -rp "Enter the ports you want to delete (e.g. 80,443,2053 or range 400-500): " ports
+        read -rp "$(t "Enter the ports you want to delete (e.g. 80,443,2053 or range 400-500): ")" ports
 
         # Validate the input
         if ! [[ $ports =~ ^([0-9]+|[0-9]+-[0-9]+)(,([0-9]+|[0-9]+-[0-9]+))*$ ]]; then
-            echo "Error: Invalid input. Please enter a comma-separated list of ports or a range of ports (e.g. 80,443,2053 or 400-500)." >&2
+            echo "$(t "Error: Invalid input. Please enter a comma-separated list of ports or a range of ports (e.g. 80,443,2053 or 400-500).")" >&2
             exit 1
         fi
 
@@ -1992,7 +2588,7 @@ delete_ports() {
         done
 
         # Confirmation of deletion
-        echo "Deleted the specified ports:"
+        echo "$(t "Deleted the specified ports:")"
         for port in "${PORT_LIST[@]}"; do
             if [[ $port == *-* ]]; then
                 start_port=$(echo $port | cut -d'-' -f1)
@@ -2005,7 +2601,7 @@ delete_ports() {
             fi
         done
     else
-        echo "${red}Error:${plain} Invalid choice. Please enter 1 or 2." >&2
+        echo "$(t "${red}Error:${plain} Invalid choice. Please enter 1 or 2.")" >&2
         exit 1
     fi
 }
@@ -2028,24 +2624,24 @@ ufw_ping_target() {
 
 toggle_ping() {
     if ! command -v ufw &>/dev/null || [[ ! -f "${ufw_rules_folder}/before.rules" ]]; then
-        LOGE "ufw is not installed. Install the firewall first (option 1)."
+        LOGE "$(t "ufw is not installed. Install the firewall first (option 1).")"
         return 1
     fi
     local current
     current=$(ufw_ping_target before.rules)
     if [[ -z "${current}" ]]; then
-        LOGE "No echo-request rule found in ${ufw_rules_folder}/before.rules, so it was left unchanged."
+        LOGE "$(tf "No echo-request rule found in %s/before.rules, so it was left unchanged." "${ufw_rules_folder}")"
         return 1
     fi
 
     local target
     if [[ "${current}" == "ACCEPT" ]]; then
-        echo "The server currently answers ping."
-        confirm "Block ping (ICMP echo requests) on IPv4 and IPv6?" "n" || return 0
+        echo "$(t "The server currently answers ping.")"
+        confirm "$(t "Block ping (ICMP echo requests) on IPv4 and IPv6?")" "n" || return 0
         target="DROP"
     else
-        echo "The server currently ignores ping."
-        confirm "Allow ping (ICMP echo requests) on IPv4 and IPv6?" "n" || return 0
+        echo "$(t "The server currently ignores ping.")"
+        confirm "$(t "Allow ping (ICMP echo requests) on IPv4 and IPv6?")" "n" || return 0
         target="ACCEPT"
     fi
 
@@ -2057,7 +2653,7 @@ toggle_ping() {
         sed -E -i.bak "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
         rm -f "${ufw_rules_folder}/${file}.bak"
         if [[ "$(ufw_ping_target "${file}")" != "${target}" ]]; then
-            LOGE "Could not update the echo-request rule in ${ufw_rules_folder}/${file}."
+            LOGE "$(tf "Could not update the echo-request rule in %s/%s." "${ufw_rules_folder}" "${file}")"
             failed=1
         fi
     done
@@ -2065,17 +2661,17 @@ toggle_ping() {
     # ufw translates its status line, so read it in the C locale.
     if grep -q "Status: active" <<<"$(LC_ALL=C ufw status)"; then
         if ! ufw reload; then
-            LOGE "ufw reload failed. The rules files are updated, but the running firewall still uses the old rule."
+            LOGE "$(t "ufw reload failed. The rules files are updated, but the running firewall still uses the old rule.")"
             return 1
         fi
     else
-        echo "The firewall is not active, so the change applies once it is enabled."
+        echo "$(t "The firewall is not active, so the change applies once it is enabled.")"
     fi
     [[ ${failed} == 0 ]] || return 1
     if [[ "${target}" == "DROP" ]]; then
-        LOGI "Ping is now blocked."
+        LOGI "$(t "Ping is now blocked.")"
     else
-        LOGI "Ping is now allowed."
+        LOGI "$(t "Ping is now allowed.")"
     fi
 }
 
@@ -2102,7 +2698,7 @@ update_geofiles() {
             dat_source="runetfreedom/russia-v2ray-rules-dat"
             ;;
         *)
-            echo -e "${red}update_geofiles: unknown dataset '${1}'${plain}"
+            echo -e "$(tf "${red}update_geofiles: unknown dataset '%s'${plain}" "${1}")"
             return 1
             ;;
     esac
@@ -2118,24 +2714,24 @@ update_geofiles() {
         http_code=$(curl -sSfLRo "$temp_file" -z "$dest" -w '%{http_code}' \
             https://github.com/${dat_source}/releases/latest/download/${remote_file}.dat)
         if [[ $? -ne 0 ]]; then
-            echo -e "${red}${dat}.dat: download failed${plain}"
+            echo -e "$(tf "${red}%s.dat: download failed${plain}" "${dat}")"
             rm -f "$temp_file"
             failed=1
         elif [[ "$http_code" == "304" ]]; then
-            echo -e "${dat}.dat: already up to date"
+            echo -e "$(tf "%s.dat: already up to date" "${dat}")"
             rm -f "$temp_file"
         elif [[ ! -s "$temp_file" ]]; then
-            echo -e "${red}${dat}.dat: downloaded file is empty${plain}"
+            echo -e "$(tf "${red}%s.dat: downloaded file is empty${plain}" "${dat}")"
             rm -f "$temp_file"
             failed=1
         else
             mv -f "$temp_file" "$dest"
             if [[ $? -ne 0 ]]; then
-                echo -e "${red}${dat}.dat: failed to install${plain}"
+                echo -e "$(tf "${red}%s.dat: failed to install${plain}" "${dat}")"
                 rm -f "$temp_file"
                 failed=1
             else
-                echo -e "${green}${dat}.dat: updated${plain}"
+                echo -e "$(tf "${green}%s.dat: updated${plain}" "${dat}")"
                 geo_updated=1
             fi
         fi
@@ -2149,22 +2745,22 @@ run_geo_update() {
     geo_updated=0
     "$@"
     if [[ $? -ne 0 ]]; then
-        echo -e "${red}Some ${name} could not be updated. Check the errors above.${plain}"
+        echo -e "$(tf "${red}Some %s could not be updated. Check the errors above.${plain}" "${name}")"
     elif [[ $geo_updated -eq 1 ]]; then
-        echo -e "${green}${name} have been updated successfully!${plain}"
+        echo -e "$(tf "${green}%s have been updated successfully!${plain}" "${name}")"
         restart
     else
-        echo -e "${green}${name} are already up to date, restart is not needed.${plain}"
+        echo -e "$(tf "${green}%s are already up to date, restart is not needed.${plain}" "${name}")"
     fi
 }
 
 update_geo() {
-    echo -e "${green}\t1.${plain} Loyalsoldier (geoip.dat, geosite.dat)"
-    echo -e "${green}\t2.${plain} FDeghy (geoip_IR.dat, geosite_IR.dat)"
-    echo -e "${green}\t3.${plain} runetfreedom (geoip_RU.dat, geosite_RU.dat)"
-    echo -e "${green}\t4.${plain} All"
-    echo -e "${green}\t0.${plain} Back to Main Menu"
-    read -rp "Choose an option: " choice
+    echo -e "$(t "${green}\\t1.${plain} Loyalsoldier (geoip.dat, geosite.dat)")"
+    echo -e "$(t "${green}\\t2.${plain} FDeghy (geoip_IR.dat, geosite_IR.dat)")"
+    echo -e "$(t "${green}\\t3.${plain} runetfreedom (geoip_RU.dat, geosite_RU.dat)")"
+    echo -e "$(t "${green}\\t4.${plain} All")"
+    echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
+    read -rp "$(t "Choose an option: ")" choice
 
     case "$choice" in
         0)
@@ -2183,7 +2779,7 @@ update_geo() {
             run_geo_update "geo files" update_all_geofiles
             ;;
         *)
-            echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+            echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
             update_geo
             ;;
     esac
@@ -2194,34 +2790,34 @@ update_geo() {
 install_acme() {
     # Check if acme.sh is already installed
     if command -v ~/.acme.sh/acme.sh &> /dev/null; then
-        LOGI "acme.sh is already installed."
+        LOGI "$(t "acme.sh is already installed.")"
         return 0
     fi
 
-    LOGI "Installing acme.sh..."
+    LOGI "$(t "Installing acme.sh...")"
     cd ~ || return 1 # Ensure you can change to the home directory
 
     curl -s https://get.acme.sh | sh
     if [ $? -ne 0 ]; then
-        LOGE "Installation of acme.sh failed."
+        LOGE "$(t "Installation of acme.sh failed.")"
         return 1
     else
-        LOGI "Installation of acme.sh succeeded."
+        LOGI "$(t "Installation of acme.sh succeeded.")"
     fi
 
     return 0
 }
 
 ssl_cert_issue_main() {
-    echo -e "${green}\t1.${plain} Get SSL (Domain)"
-    echo -e "${green}\t2.${plain} Revoke & Remove"
-    echo -e "${green}\t3.${plain} Force Renew"
-    echo -e "${green}\t4.${plain} Show Existing Domains"
-    echo -e "${green}\t5.${plain} Set Cert paths for the panel"
-    echo -e "${green}\t6.${plain} Get SSL for IP Address (6-day cert, auto-renews)"
-    echo -e "${green}\t0.${plain} Back to Main Menu"
+    echo -e "$(t "${green}\\t1.${plain} Get SSL (Domain)")"
+    echo -e "$(t "${green}\\t2.${plain} Revoke & Remove")"
+    echo -e "$(t "${green}\\t3.${plain} Force Renew")"
+    echo -e "$(t "${green}\\t4.${plain} Show Existing Domains")"
+    echo -e "$(t "${green}\\t5.${plain} Set Cert paths for the panel")"
+    echo -e "$(t "${green}\\t6.${plain} Get SSL for IP Address (6-day cert, auto-renews)")"
+    echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
 
-    read -rp "Choose an option: " choice
+    read -rp "$(t "Choose an option: ")" choice
     case "$choice" in
         0)
             show_menu
@@ -2233,11 +2829,11 @@ ssl_cert_issue_main() {
         2)
             local domains=$(find /root/cert/ -mindepth 1 -maxdepth 1 -type d -exec basename {} \; 2> /dev/null)
             if [ -z "$domains" ]; then
-                echo "No certificates found to revoke."
+                echo "$(t "No certificates found to revoke.")"
             else
-                echo "Existing domains:"
+                echo "$(t "Existing domains:")"
                 echo "$domains"
-                read -rp "Please enter a domain from the list to revoke and remove the certificate: " domain
+                read -rp "$(t "Please enter a domain from the list to revoke and remove the certificate: ")" domain
                 if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     # The IP-cert flow (option 6) stores files under /root/cert/ip, but acme.sh
                     # tracks the cert under the actual IP address(es). Resolve those so renewal
@@ -2245,7 +2841,7 @@ ssl_cert_issue_main() {
                     local acme_ids="${domain}"
                     if [[ "${domain}" == "ip" && -f /root/cert/ip/.xui-ip-ssl/current/config ]]; then
                         if ! ip_ssl_revoke_managed /root/cert/ip; then
-                            LOGE "Could not remove the managed IP certificate."
+                            LOGE "$(t "Could not remove the managed IP certificate.")"
                             return 1
                         fi
                         acme_ids=''
@@ -2264,18 +2860,18 @@ ssl_cert_issue_main() {
                     if [[ "${domain}" != "ip" || ! -d /root/cert/ip/.xui-ip-ssl ]]; then
                         rm -rf -- "/root/cert/${domain}"
                     fi
-                    LOGI "Certificate revoked and removed for domain: ${domain}"
+                    LOGI "$(tf "Certificate revoked and removed for domain: %s" "${domain}")"
 
                     # If the panel currently serves this domain's cert, clear the stored paths
                     # so it stops loading the now-deleted files, then restart.
                     local existing_cert=$(${xui_folder}/x-ui setting -getCert | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
                     if [[ "${existing_cert}" == "/root/cert/${domain}/"* ]]; then
                         ${xui_folder}/x-ui cert -reset
-                        LOGI "Cleared panel certificate paths referencing ${domain}; restarting panel."
+                        LOGI "$(tf "Cleared panel certificate paths referencing %s; restarting panel." "${domain}")"
                         restart
                     fi
                 else
-                    echo "Invalid domain entered."
+                    echo "$(t "Invalid domain entered.")"
                 fi
             fi
             ssl_cert_issue_main
@@ -2283,24 +2879,24 @@ ssl_cert_issue_main() {
         3)
             local domains=$(find /root/cert/ -mindepth 1 -maxdepth 1 -type d -exec basename {} \; 2> /dev/null)
             if [ -z "$domains" ]; then
-                echo "No certificates found to renew."
+                echo "$(t "No certificates found to renew.")"
             else
-                echo "Existing domains:"
+                echo "$(t "Existing domains:")"
                 echo "$domains"
-                read -rp "Please enter a domain from the list to renew the SSL certificate: " domain
+                read -rp "$(t "Please enter a domain from the list to renew the SSL certificate: ")" domain
                 if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     if [[ "$domain" == ip && -f /root/cert/ip/.xui-ip-ssl/current/config ]]; then
                         if ip_ssl_scheduled /root/cert/ip renew-force; then
-                            LOGI "IP certificate renewed."
+                            LOGI "$(t "IP certificate renewed.")"
                         else
-                            LOGE "IP certificate renewal failed."
+                            LOGE "$(t "IP certificate renewal failed.")"
                         fi
                     else
                         ~/.acme.sh/acme.sh --renew -d "${domain}" --force
-                        LOGI "Certificate forcefully renewed for domain: $domain"
+                        LOGI "$(tf "Certificate forcefully renewed for domain: %s" "$domain")"
                     fi
                 else
-                    echo "Invalid domain entered."
+                    echo "$(t "Invalid domain entered.")"
                 fi
             fi
             ssl_cert_issue_main
@@ -2308,18 +2904,18 @@ ssl_cert_issue_main() {
         4)
             local domains=$(find /root/cert/ -mindepth 1 -maxdepth 1 -type d -exec basename {} \; 2> /dev/null)
             if [ -z "$domains" ]; then
-                echo "No certificates found under /root/cert."
+                echo "$(t "No certificates found under /root/cert.")"
             else
-                echo "Existing domains and their paths:"
+                echo "$(t "Existing domains and their paths:")"
                 for domain in $domains; do
                     local cert_path="/root/cert/${domain}/fullchain.pem"
                     local key_path="/root/cert/${domain}/privkey.pem"
                     if [[ -f "${cert_path}" && -f "${key_path}" ]]; then
-                        echo -e "Domain: ${domain}"
-                        echo -e "\tCertificate Path: ${cert_path}"
-                        echo -e "\tPrivate Key Path: ${key_path}"
+                        echo -e "$(tf "Domain: %s" "${domain}")"
+                        echo -e "$(tf "\\tCertificate Path: %s" "${cert_path}")"
+                        echo -e "$(tf "\\tPrivate Key Path: %s" "${key_path}")"
                     else
-                        echo -e "Domain: ${domain} - Certificate or Key missing."
+                        echo -e "$(tf "Domain: %s - Certificate or Key missing." "${domain}")"
                     fi
                 done
             fi
@@ -2327,41 +2923,41 @@ ssl_cert_issue_main() {
             # (e.g. certbot under /etc/letsencrypt) — show it too (#5070).
             local panel_cert=$(${xui_folder}/x-ui setting -getCert | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
             if [[ -n "${panel_cert}" && "${panel_cert}" != /root/cert/* ]]; then
-                echo -e "Panel certificate (custom path): ${panel_cert}"
+                echo -e "$(tf "Panel certificate (custom path): %s" "${panel_cert}")"
                 if [[ -f "${panel_cert}" ]] && command -v openssl > /dev/null 2>&1; then
                     local panel_sans=$(openssl x509 -in "${panel_cert}" -noout -ext subjectAltName 2> /dev/null \
                         | grep -Eo 'DNS:[^,[:space:]]+' | cut -d: -f2 | tr '\n' ' ')
-                    [[ -n "${panel_sans}" ]] && echo -e "\tCovers: ${panel_sans}"
+                    [[ -n "${panel_sans}" ]] && echo -e "$(tf "\\tCovers: %s" "${panel_sans}")"
                 fi
             fi
             ssl_cert_issue_main
             ;;
         5)
-            echo -e "${green}\t1.${plain} Use a certificate from /root/cert"
-            echo -e "${green}\t2.${plain} Enter custom certificate file paths (e.g. certbot, /etc/letsencrypt/...)"
-            read -rp "Choose an option: " pathChoice
+            echo -e "$(t "${green}\\t1.${plain} Use a certificate from /root/cert")"
+            echo -e "$(t "${green}\\t2.${plain} Enter custom certificate file paths (e.g. certbot, /etc/letsencrypt/...)")"
+            read -rp "$(t "Choose an option: ")" pathChoice
             if [[ "$pathChoice" == "2" ]]; then
-                read -rp "Certificate file path (fullchain): " webCertFile
-                read -rp "Private key file path: " webKeyFile
+                read -rp "$(t "Certificate file path (fullchain): ")" webCertFile
+                read -rp "$(t "Private key file path: ")" webKeyFile
                 if [[ -f "${webCertFile}" && -f "${webKeyFile}" ]]; then
                     ${xui_folder}/x-ui cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
-                    echo "Panel certificate paths set:"
-                    echo "  - Certificate File: $webCertFile"
-                    echo "  - Private Key File: $webKeyFile"
+                    echo "$(t "Panel certificate paths set:")"
+                    echo "$(tf "  - Certificate File: %s" "$webCertFile")"
+                    echo "$(tf "  - Private Key File: %s" "$webKeyFile")"
                     restart
                 else
-                    echo "Certificate or private key file not found."
+                    echo "$(t "Certificate or private key file not found.")"
                 fi
                 ssl_cert_issue_main
                 return
             fi
             local domains=$(find /root/cert/ -mindepth 1 -maxdepth 1 -type d -exec basename {} \; 2> /dev/null)
             if [ -z "$domains" ]; then
-                echo "No certificates found."
+                echo "$(t "No certificates found.")"
             else
-                echo "Available domains:"
+                echo "$(t "Available domains:")"
                 echo "$domains"
-                read -rp "Please choose a domain to set the panel paths: " domain
+                read -rp "$(t "Please choose a domain to set the panel paths: ")" domain
 
                 if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     local webCertFile="/root/cert/${domain}/fullchain.pem"
@@ -2369,9 +2965,9 @@ ssl_cert_issue_main() {
 
                     if [[ -f "${webCertFile}" && -f "${webKeyFile}" ]]; then
                         ${xui_folder}/x-ui cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
-                        echo "Panel paths set for domain: $domain"
-                        echo "  - Certificate File: $webCertFile"
-                        echo "  - Private Key File: $webKeyFile"
+                        echo "$(tf "Panel paths set for domain: %s" "$domain")"
+                        echo "$(tf "  - Certificate File: %s" "$webCertFile")"
+                        echo "$(tf "  - Private Key File: %s" "$webKeyFile")"
                         # Register the acme.sh install-cert hook so auto-renewal copies the
                         # renewed cert to these paths and reloads the panel. Without it acme.sh
                         # renews but never updates /root/cert, silently serving a stale cert.
@@ -2380,24 +2976,24 @@ ssl_cert_issue_main() {
                                 --key-file "${webKeyFile}" \
                                 --fullchain-file "${webCertFile}" \
                                 --reloadcmd "x-ui restart" 2>&1 || true
-                            echo "Registered acme.sh auto-renewal hook for ${domain}."
+                            echo "$(tf "Registered acme.sh auto-renewal hook for %s." "${domain}")"
                         fi
                         restart
                     else
-                        echo "Certificate or private key not found for domain: $domain."
+                        echo "$(tf "Certificate or private key not found for domain: %s." "$domain")"
                     fi
                 else
-                    echo "Invalid domain entered."
+                    echo "$(t "Invalid domain entered.")"
                 fi
             fi
             ssl_cert_issue_main
             ;;
         6)
-            echo -e "${yellow}Let's Encrypt SSL Certificate for IP Address${plain}"
-            echo -e "This will obtain a certificate for your server's IP using the shortlived profile."
-            echo -e "${yellow}Certificate valid for ~6 days, auto-renews via acme.sh cron job.${plain}"
-            echo -e "${yellow}Port 80 must be open and accessible from the internet.${plain}"
-            confirm "Do you want to proceed?" "y"
+            echo -e "$(t "${yellow}Let's Encrypt SSL Certificate for IP Address${plain}")"
+            echo -e "$(t "This will obtain a certificate for your server's IP using the shortlived profile.")"
+            echo -e "$(t "${yellow}Certificate valid for ~6 days, auto-renews via acme.sh cron job.${plain}")"
+            echo -e "$(t "${yellow}Port 80 must be open and accessible from the internet.${plain}")"
+            confirm "$(t "Do you want to proceed?")" "y"
             if [[ $? == 0 ]]; then
                 ssl_cert_issue_for_ip
             fi
@@ -2405,7 +3001,7 @@ ssl_cert_issue_main() {
             ;;
 
         *)
-            echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+            echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
             ssl_cert_issue_main
             ;;
     esac
@@ -2413,8 +3009,8 @@ ssl_cert_issue_main() {
 
 ssl_cert_issue_for_ip() {
     local certPath="${1:-/root/cert/ip}"
-    LOGI "Starting automatic SSL certificate generation for server IP..."
-    LOGI "Using Let's Encrypt shortlived profile (~6 days validity, auto-renews)"
+    LOGI "$(t "Starting automatic SSL certificate generation for server IP...")"
+    LOGI "$(t "Using Let's Encrypt shortlived profile (~6 days validity, auto-renews)")"
 
     local existing_webBasePath=$(${xui_folder}/x-ui setting -show | grep -Eo 'webBasePath: .+' | awk '{print $2}')
     local existing_port=$(${xui_folder}/x-ui setting -show | grep -Eo 'port: .+' | awk '{print $2}')
@@ -2440,29 +3036,29 @@ ssl_cert_issue_for_ip() {
     done
 
     if [[ -n "$server_ip" ]]; then
-        LOGI "Server IP detected: ${server_ip}"
-        if ! confirm "Is ${server_ip} the correct incoming public IPv4 address for this server?" "y"; then
+        LOGI "$(tf "Server IP detected: %s" "${server_ip}")"
+        if ! confirm "$(tf "Is %s the correct incoming public IPv4 address for this server?" "${server_ip}")" "y"; then
             server_ip=""
         fi
     else
-        LOGI "Could not auto-detect server IP from any provider."
+        LOGI "$(t "Could not auto-detect server IP from any provider.")"
     fi
 
     if [[ -z "$server_ip" ]]; then
         prompt_server_ipv4 || return 1
     fi
 
-    LOGI "Issuing certificate for server IP: ${server_ip}"
+    LOGI "$(tf "Issuing certificate for server IP: %s" "${server_ip}")"
 
     local ipv6_addr
     ipv6_addr=$(ip_ssl_select_ipv6 1) || return 1
 
     # check for acme.sh first
     if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
-        LOGI "acme.sh not found, installing..."
+        LOGI "$(t "acme.sh not found, installing...")"
         install_acme
         if [ $? -ne 0 ]; then
-            LOGE "Failed to install acme.sh"
+            LOGE "$(t "Failed to install acme.sh")"
             return 1
         fi
     fi
@@ -2498,39 +3094,39 @@ ssl_cert_issue_for_ip() {
 
     # Choose port for HTTP-01 listener (default 80, allow override)
     local WebPort=""
-    read -rp "Port to use for ACME HTTP-01 listener (default 80): " WebPort
+    read -rp "$(t "Port to use for ACME HTTP-01 listener (default 80): ")" WebPort
     WebPort="${WebPort:-80}"
     if ! [[ "${WebPort}" =~ ^[0-9]+$ ]] || ((WebPort < 1 || WebPort > 65535)); then
-        LOGE "Invalid port provided. Falling back to 80."
+        LOGE "$(t "Invalid port provided. Falling back to 80.")"
         WebPort=80
     fi
 
     while true; do
         if is_port_in_use "${WebPort}"; then
-            LOGI "Port ${WebPort} is currently in use."
+            LOGI "$(tf "Port %s is currently in use." "${WebPort}")"
 
             local alt_port=""
-            read -rp "Enter another port for acme.sh standalone listener (leave empty to abort): " alt_port
+            read -rp "$(t "Enter another port for acme.sh standalone listener (leave empty to abort): ")" alt_port
             alt_port="${alt_port// /}"
             if [[ -z "${alt_port}" ]]; then
-                LOGE "Port ${WebPort} is busy; cannot proceed with issuance."
+                LOGE "$(tf "Port %s is busy; cannot proceed with issuance." "${WebPort}")"
                 return 1
             fi
             if ! [[ "${alt_port}" =~ ^[0-9]+$ ]] || ((alt_port < 1 || alt_port > 65535)); then
-                LOGE "Invalid port provided."
+                LOGE "$(t "Invalid port provided.")"
                 return 1
             fi
             WebPort="${alt_port}"
             continue
         else
-            LOGI "Port ${WebPort} is free and ready for standalone validation."
+            LOGI "$(tf "Port %s is free and ready for standalone validation." "${WebPort}")"
             break
         fi
     done
 
-    LOGI "Using port ${WebPort} to issue certificate for IP: ${server_ip}"
+    LOGI "$(tf "Using port %s to issue certificate for IP: %s" "${WebPort}" "${server_ip}")"
     if [[ "${WebPort}" -ne 80 ]]; then
-        LOGI "Reminder: Let's Encrypt still reaches port 80; forward external port 80 to ${WebPort} for validation."
+        LOGI "$(tf "Reminder: Let's Encrypt still reaches port 80; forward external port 80 to %s for validation." "${WebPort}")"
     fi
 
     # Reload command - restarts panel after renewal
@@ -2540,33 +3136,33 @@ ssl_cert_issue_for_ip() {
     if ! ip_ssl_issue_and_install "$HOME/.acme.sh/acme.sh" "$server_ip" "$ipv6_addr" "$WebPort" "$certPath" "$reloadCmd"; then
         return 1
     fi
-    LOGI "Certificate files installed and verified successfully"
+    LOGI "$(t "Certificate files installed and verified successfully")"
     ~/.acme.sh/acme.sh --upgrade --auto-upgrade > /dev/null 2>&1
 
     # Prompt user to set panel paths after successful certificate installation
     local webCertFile="${certPath}/fullchain.pem"
     local webKeyFile="${certPath}/privkey.pem"
 
-    read -rp "Would you like to set this certificate for the panel? (y/n): " setPanel
+    read -rp "$(t "Would you like to set this certificate for the panel? (y/n): ")" setPanel
     if [[ "$setPanel" == "y" || "$setPanel" == "Y" ]]; then
         if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
             ${xui_folder}/x-ui cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
-            LOGI "Panel paths set for IP: $server_ip"
-            LOGI "  - Certificate File: $webCertFile"
-            LOGI "  - Private Key File: $webKeyFile"
-            LOGI "  - Validity: ~6 days (auto-renews via the x-ui IP certificate job)"
-            echo -e "${green}Access URL: https://${server_ip}:${existing_port}${existing_webBasePath}${plain}"
+            LOGI "$(tf "Panel paths set for IP: %s" "$server_ip")"
+            LOGI "$(tf "  - Certificate File: %s" "$webCertFile")"
+            LOGI "$(tf "  - Private Key File: %s" "$webKeyFile")"
+            LOGI "$(t "  - Validity: ~6 days (auto-renews via the x-ui IP certificate job)")"
+            echo -e "$(tf "${green}Access URL: https://%s:%s%s${plain}" "${server_ip}" "${existing_port}" "${existing_webBasePath}")"
             if [[ -n "$ipv6_addr" ]]; then
-                echo -e "${green}IPv6 access URL: https://[${ipv6_addr}]:${existing_port}${existing_webBasePath}${plain}"
+                echo -e "$(tf "${green}IPv6 access URL: https://[%s]:%s%s${plain}" "${ipv6_addr}" "${existing_port}" "${existing_webBasePath}")"
             fi
-            LOGI "Panel will restart to apply SSL certificate..."
+            LOGI "$(t "Panel will restart to apply SSL certificate...")"
             restart
         else
-            LOGE "Error: Certificate or private key file not found for IP: $server_ip."
+            LOGE "$(tf "Error: Certificate or private key file not found for IP: %s." "$server_ip")"
             return 1
         fi
     else
-        LOGI "Skipping panel path setting."
+        LOGI "$(t "Skipping panel path setting.")"
     fi
 
     return 0
@@ -2577,10 +3173,10 @@ ssl_cert_issue() {
     local existing_port=$(${xui_folder}/x-ui setting -show | grep -Eo 'port: .+' | awk '{print $2}')
     # check for acme.sh first
     if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
-        echo "acme.sh could not be found. we will install it"
+        echo "$(t "acme.sh could not be found. we will install it")"
         install_acme
         if [ $? -ne 0 ]; then
-            LOGE "install acme failed, please check logs"
+            LOGE "$(t "install acme failed, please check logs")"
             exit 1
         fi
     fi
@@ -2614,31 +3210,31 @@ ssl_cert_issue() {
             ;;
     esac
     if [ $? -ne 0 ]; then
-        LOGE "install socat failed, please check logs"
+        LOGE "$(t "install socat failed, please check logs")"
         exit 1
     else
-        LOGI "install socat succeed..."
+        LOGI "$(t "install socat succeed...")"
     fi
 
     # get the domain here, and we need to verify it
     local domain=""
     while true; do
-        read -rp "Please enter your domain name: " domain
+        read -rp "$(t "Please enter your domain name: ")" domain
         domain="${domain// /}" # Trim whitespace
 
         if [[ -z "$domain" ]]; then
-            LOGE "Domain name cannot be empty. Please try again."
+            LOGE "$(t "Domain name cannot be empty. Please try again.")"
             continue
         fi
 
         if ! is_domain "$domain"; then
-            LOGE "Invalid domain format: ${domain}. Please enter a valid domain name."
+            LOGE "$(tf "Invalid domain format: %s. Please enter a valid domain name." "${domain}")"
             continue
         fi
 
         break
     done
-    LOGD "Your domain is: ${domain}, checking it..."
+    LOGD "$(tf "Your domain is: %s, checking it..." "${domain}")"
     SSL_ISSUED_DOMAIN="${domain}"
 
     # detect existing certificate and reuse it only if its files are actually
@@ -2657,7 +3253,7 @@ ssl_cert_issue() {
         if [[ -n "${acmeCertDir}" ]]; then
             cert_exists=1
             local certInfo=$(~/.acme.sh/acme.sh --list 2> /dev/null | grep -F "${domain}")
-            LOGI "Existing certificate found for ${domain}, will reuse it."
+            LOGI "$(tf "Existing certificate found for %s, will reuse it." "${domain}")"
             [[ -n "${certInfo}" ]] && LOGI "${certInfo}"
         else
             LOGW "Found incomplete acme.sh state for ${domain} (no valid certificate files); cleaning it up and re-issuing."
@@ -2665,7 +3261,7 @@ ssl_cert_issue() {
         fi
     fi
     if [[ ${cert_exists} -eq 0 ]]; then
-        LOGI "Your domain is ready for issuing certificates now..."
+        LOGI "$(t "Your domain is ready for issuing certificates now...")"
     fi
 
     # create a directory for the certificate
@@ -2679,52 +3275,52 @@ ssl_cert_issue() {
 
     # get the port number for the standalone server
     local WebPort=80
-    read -rp "Please choose which port to use (default is 80): " WebPort
+    read -rp "$(t "Please choose which port to use (default is 80): ")" WebPort
     if [[ -z ${WebPort} ]]; then
         WebPort=80
     elif [[ ! ${WebPort} =~ ^[1-9][0-9]*$ || ${WebPort} -gt 65535 ]]; then
-        LOGE "Your input ${WebPort} is invalid, will use default port 80."
+        LOGE "$(tf "Your input %s is invalid, will use default port 80." "${WebPort}")"
         WebPort=80
     fi
-    LOGI "Will use port: ${WebPort} to issue certificates. Please make sure this port is open."
+    LOGI "$(tf "Will use port: %s to issue certificates. Please make sure this port is open." "${WebPort}")"
 
     if [[ ${cert_exists} -eq 0 ]]; then
         # issue the certificate
         ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt --force
         ~/.acme.sh/acme.sh --issue -d ${domain} $(acme_listen_flag) --standalone --httpport ${WebPort} --force
         if [ $? -ne 0 ]; then
-            LOGE "Issuing certificate failed, please check logs."
+            LOGE "$(t "Issuing certificate failed, please check logs.")"
             rm -rf ~/.acme.sh/${domain} ~/.acme.sh/${domain}_ecc
             exit 1
         else
-            LOGE "Issuing certificate succeeded, installing certificates..."
+            LOGE "$(t "Issuing certificate succeeded, installing certificates...")"
         fi
     else
-        LOGI "Using existing certificate, installing certificates..."
+        LOGI "$(t "Using existing certificate, installing certificates...")"
     fi
 
     reloadCmd="x-ui restart"
 
-    LOGI "Default --reloadcmd for ACME is: ${yellow}x-ui restart"
-    LOGI "This command will run on every certificate issue and renew."
-    read -rp "Would you like to modify --reloadcmd for ACME? (y/n): " setReloadcmd
+    LOGI "$(t "Default --reloadcmd for ACME is: ${yellow}x-ui restart")"
+    LOGI "$(t "This command will run on every certificate issue and renew.")"
+    read -rp "$(t "Would you like to modify --reloadcmd for ACME? (y/n): ")" setReloadcmd
     if [[ "$setReloadcmd" == "y" || "$setReloadcmd" == "Y" ]]; then
-        echo -e "\n${green}\t1.${plain} Preset: systemctl reload nginx ; x-ui restart"
-        echo -e "${green}\t2.${plain} Input your own command"
-        echo -e "${green}\t0.${plain} Keep default reloadcmd"
-        read -rp "Choose an option: " choice
+        echo -e "$(t "\\n${green}\\t1.${plain} Preset: systemctl reload nginx ; x-ui restart")"
+        echo -e "$(t "${green}\\t2.${plain} Input your own command")"
+        echo -e "$(t "${green}\\t0.${plain} Keep default reloadcmd")"
+        read -rp "$(t "Choose an option: ")" choice
         case "$choice" in
             1)
-                LOGI "Reloadcmd is: systemctl reload nginx ; x-ui restart"
+                LOGI "$(t "Reloadcmd is: systemctl reload nginx ; x-ui restart")"
                 reloadCmd="systemctl reload nginx ; x-ui restart"
                 ;;
             2)
-                LOGD "It's recommended to put x-ui restart at the end, so it won't raise an error if other services fails"
-                read -rp "Please enter your reloadcmd (example: systemctl reload nginx ; x-ui restart): " reloadCmd
-                LOGI "Your reloadcmd is: ${reloadCmd}"
+                LOGD "$(t "It's recommended to put x-ui restart at the end, so it won't raise an error if other services fails")"
+                read -rp "$(t "Please enter your reloadcmd (example: systemctl reload nginx ; x-ui restart): ")" reloadCmd
+                LOGI "$(tf "Your reloadcmd is: %s" "${reloadCmd}")"
                 ;;
             *)
-                LOGI "Keep default reloadcmd"
+                LOGI "$(t "Keep default reloadcmd")"
                 ;;
         esac
     fi
@@ -2738,14 +3334,14 @@ ssl_cert_issue() {
     echo "${installOutput}"
 
     local installWroteFiles=0
-    if echo "${installOutput}" | grep -q "Installing key to:" && echo "${installOutput}" | grep -q "Installing full chain to:"; then
+    if echo "${installOutput}" | grep -q "$(t "Installing key to:")" && echo "${installOutput}" | grep -q "$(t "Installing full chain to:")"; then
         installWroteFiles=1
     fi
 
     if [[ -f "/root/cert/${domain}/privkey.pem" && -f "/root/cert/${domain}/fullchain.pem" && (${installRc} -eq 0 || ${installWroteFiles} -eq 1) ]]; then
-        LOGI "Installing certificate succeeded, enabling auto renew..."
+        LOGI "$(t "Installing certificate succeeded, enabling auto renew...")"
     else
-        LOGE "Installing certificate failed, exiting."
+        LOGE "$(t "Installing certificate failed, exiting.")"
         if [[ ${cert_exists} -eq 0 ]]; then
             rm -rf ~/.acme.sh/${domain} ~/.acme.sh/${domain}_ecc
         fi
@@ -2755,105 +3351,105 @@ ssl_cert_issue() {
     # enable auto-renew
     ~/.acme.sh/acme.sh --upgrade --auto-upgrade
     if [ $? -ne 0 ]; then
-        LOGE "Auto renew failed, certificate details:"
+        LOGE "$(t "Auto renew failed, certificate details:")"
         ls -lah cert/*
         chmod 600 $certPath/privkey.pem
         chmod 644 $certPath/fullchain.pem
         exit 1
     else
-        LOGI "Auto renew succeeded, certificate details:"
+        LOGI "$(t "Auto renew succeeded, certificate details:")"
         ls -lah cert/*
         chmod 600 $certPath/privkey.pem
         chmod 644 $certPath/fullchain.pem
     fi
 
     # Prompt user to set panel paths after successful certificate installation
-    read -rp "Would you like to set this certificate for the panel? (y/n): " setPanel
+    read -rp "$(t "Would you like to set this certificate for the panel? (y/n): ")" setPanel
     if [[ "$setPanel" == "y" || "$setPanel" == "Y" ]]; then
         local webCertFile="/root/cert/${domain}/fullchain.pem"
         local webKeyFile="/root/cert/${domain}/privkey.pem"
 
         if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
             ${xui_folder}/x-ui cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
-            LOGI "Panel paths set for domain: $domain"
-            LOGI "  - Certificate File: $webCertFile"
-            LOGI "  - Private Key File: $webKeyFile"
-            echo -e "${green}Access URL: https://${domain}:${existing_port}${existing_webBasePath}${plain}"
+            LOGI "$(tf "Panel paths set for domain: %s" "$domain")"
+            LOGI "$(tf "  - Certificate File: %s" "$webCertFile")"
+            LOGI "$(tf "  - Private Key File: %s" "$webKeyFile")"
+            echo -e "$(tf "${green}Access URL: https://%s:%s%s${plain}" "${domain}" "${existing_port}" "${existing_webBasePath}")"
             restart
         else
-            LOGE "Error: Certificate or private key file not found for domain: $domain."
+            LOGE "$(tf "Error: Certificate or private key file not found for domain: %s." "$domain")"
         fi
     else
-        LOGI "Skipping panel path setting."
+        LOGI "$(t "Skipping panel path setting.")"
     fi
 }
 
 ssl_cert_issue_CF() {
     local existing_webBasePath=$(${xui_folder}/x-ui setting -show | grep -Eo 'webBasePath: .+' | awk '{print $2}')
     local existing_port=$(${xui_folder}/x-ui setting -show | grep -Eo 'port: .+' | awk '{print $2}')
-    LOGI "****** Instructions for Use ******"
-    LOGI "Follow the steps below to complete the process:"
-    LOGI "1. A Cloudflare API Token (recommended, scoped to Zone:DNS:Edit) or the Global API Key + registered email."
-    LOGI "2. The Domain Name."
-    LOGI "3. Once the certificate is issued, you will be prompted to set the certificate for the panel (optional)."
-    LOGI "4. The script also supports automatic renewal of the SSL certificate after installation."
+    LOGI "$(t "****** Instructions for Use ******")"
+    LOGI "$(t "Follow the steps below to complete the process:")"
+    LOGI "$(t "1. A Cloudflare API Token (recommended, scoped to Zone:DNS:Edit) or the Global API Key + registered email.")"
+    LOGI "$(t "2. The Domain Name.")"
+    LOGI "$(t "3. Once the certificate is issued, you will be prompted to set the certificate for the panel (optional).")"
+    LOGI "$(t "4. The script also supports automatic renewal of the SSL certificate after installation.")"
 
-    confirm "Do you confirm the information and wish to proceed? [y/n]" "y"
+    confirm "$(t "Do you confirm the information and wish to proceed? [y/n]")" "y"
 
     if [ $? -eq 0 ]; then
         # Check for acme.sh first
         if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
-            echo "acme.sh could not be found. We will install it."
+            echo "$(t "acme.sh could not be found. We will install it.")"
             install_acme
             if [ $? -ne 0 ]; then
-                LOGE "Install acme failed, please check logs."
+                LOGE "$(t "Install acme failed, please check logs.")"
                 exit 1
             fi
         fi
 
         CF_Domain=""
 
-        LOGD "Please set a domain name:"
-        read -rp "Input your domain here: " CF_Domain
-        LOGD "Your domain name is set to: ${CF_Domain}"
+        LOGD "$(t "Please set a domain name:")"
+        read -rp "$(t "Input your domain here: ")" CF_Domain
+        LOGD "$(tf "Your domain name is set to: %s" "${CF_Domain}")"
 
         # Cloudflare API credentials: an API Token (recommended, scoped to a
         # single zone) or the account-wide Global API Key. acme.sh reads
         # CF_Token for tokens, or CF_Key + CF_Email for the Global Key.
         CF_KeyType=""
-        read -rp "Are you using a Cloudflare API Token or Global API Key? (t/g) [Default t]: " CF_KeyType
+        read -rp "$(t "Are you using a Cloudflare API Token or Global API Key? (t/g) [Default t]: ")" CF_KeyType
         CF_KeyType=${CF_KeyType:-t}
 
         if [[ "$CF_KeyType" == "g" || "$CF_KeyType" == "G" ]]; then
             CF_GlobalKey=""
             CF_AccountEmail=""
-            LOGD "Please set the Global API Key:"
-            read -rp "Input your key here: " CF_GlobalKey
-            LOGD "Please set up the registered email:"
-            read -rp "Input your email here: " CF_AccountEmail
+            LOGD "$(t "Please set the Global API Key:")"
+            read -rp "$(t "Input your key here: ")" CF_GlobalKey
+            LOGD "$(t "Please set up the registered email:")"
+            read -rp "$(t "Input your email here: ")" CF_AccountEmail
             export CF_Key="${CF_GlobalKey}"
             export CF_Email="${CF_AccountEmail}"
         else
             CF_ApiToken=""
-            LOGD "Please set the API Token:"
-            read -rp "Input your token here: " CF_ApiToken
+            LOGD "$(t "Please set the API Token:")"
+            read -rp "$(t "Input your token here: ")" CF_ApiToken
             export CF_Token="${CF_ApiToken}"
         fi
 
         # Set the default CA to Let's Encrypt
         ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt --force
         if [ $? -ne 0 ]; then
-            LOGE "Default CA, Let'sEncrypt fail, script exiting..."
+            LOGE "$(t "Default CA, Let'sEncrypt fail, script exiting...")"
             exit 1
         fi
 
         # Issue the certificate using Cloudflare DNS
         ~/.acme.sh/acme.sh --issue --dns dns_cf -d ${CF_Domain} -d *.${CF_Domain} --log --force
         if [ $? -ne 0 ]; then
-            LOGE "Certificate issuance failed, script exiting..."
+            LOGE "$(t "Certificate issuance failed, script exiting...")"
             exit 1
         else
-            LOGI "Certificate issued successfully, Installing..."
+            LOGI "$(t "Certificate issued successfully, Installing...")"
         fi
 
         # Install the certificate
@@ -2864,32 +3460,32 @@ ssl_cert_issue_CF() {
 
         mkdir -p ${certPath}
         if [ $? -ne 0 ]; then
-            LOGE "Failed to create directory: ${certPath}"
+            LOGE "$(tf "Failed to create directory: %s" "${certPath}")"
             exit 1
         fi
 
         reloadCmd="x-ui restart"
 
-        LOGI "Default --reloadcmd for ACME is: ${yellow}x-ui restart"
-        LOGI "This command will run on every certificate issue and renew."
-        read -rp "Would you like to modify --reloadcmd for ACME? (y/n): " setReloadcmd
+        LOGI "$(t "Default --reloadcmd for ACME is: ${yellow}x-ui restart")"
+        LOGI "$(t "This command will run on every certificate issue and renew.")"
+        read -rp "$(t "Would you like to modify --reloadcmd for ACME? (y/n): ")" setReloadcmd
         if [[ "$setReloadcmd" == "y" || "$setReloadcmd" == "Y" ]]; then
-            echo -e "\n${green}\t1.${plain} Preset: systemctl reload nginx ; x-ui restart"
-            echo -e "${green}\t2.${plain} Input your own command"
-            echo -e "${green}\t0.${plain} Keep default reloadcmd"
-            read -rp "Choose an option: " choice
+            echo -e "$(t "\\n${green}\\t1.${plain} Preset: systemctl reload nginx ; x-ui restart")"
+            echo -e "$(t "${green}\\t2.${plain} Input your own command")"
+            echo -e "$(t "${green}\\t0.${plain} Keep default reloadcmd")"
+            read -rp "$(t "Choose an option: ")" choice
             case "$choice" in
                 1)
-                    LOGI "Reloadcmd is: systemctl reload nginx ; x-ui restart"
+                    LOGI "$(t "Reloadcmd is: systemctl reload nginx ; x-ui restart")"
                     reloadCmd="systemctl reload nginx ; x-ui restart"
                     ;;
                 2)
-                    LOGD "It's recommended to put x-ui restart at the end, so it won't raise an error if other services fails"
-                    read -rp "Please enter your reloadcmd (example: systemctl reload nginx ; x-ui restart): " reloadCmd
-                    LOGI "Your reloadcmd is: ${reloadCmd}"
+                    LOGD "$(t "It's recommended to put x-ui restart at the end, so it won't raise an error if other services fails")"
+                    read -rp "$(t "Please enter your reloadcmd (example: systemctl reload nginx ; x-ui restart): ")" reloadCmd
+                    LOGI "$(tf "Your reloadcmd is: %s" "${reloadCmd}")"
                     ;;
                 *)
-                    LOGI "Keep default reloadcmd"
+                    LOGI "$(t "Keep default reloadcmd")"
                     ;;
             esac
         fi
@@ -2898,42 +3494,42 @@ ssl_cert_issue_CF() {
             --fullchain-file ${certPath}/fullchain.pem --reloadcmd "${reloadCmd}"
 
         if [ $? -ne 0 ]; then
-            LOGE "Certificate installation failed, script exiting..."
+            LOGE "$(t "Certificate installation failed, script exiting...")"
             exit 1
         else
-            LOGI "Certificate installed successfully, Turning on automatic updates..."
+            LOGI "$(t "Certificate installed successfully, Turning on automatic updates...")"
         fi
 
         # Enable auto-update
         ~/.acme.sh/acme.sh --upgrade --auto-upgrade
         if [ $? -ne 0 ]; then
-            LOGE "Auto update setup failed, script exiting..."
+            LOGE "$(t "Auto update setup failed, script exiting...")"
             exit 1
         else
-            LOGI "The certificate is installed and auto-renewal is turned on. Specific information is as follows:"
+            LOGI "$(t "The certificate is installed and auto-renewal is turned on. Specific information is as follows:")"
             ls -lah ${certPath}/*
             chmod 600 ${certPath}/privkey.pem
             chmod 644 ${certPath}/fullchain.pem
         fi
 
         # Prompt user to set panel paths after successful certificate installation
-        read -rp "Would you like to set this certificate for the panel? (y/n): " setPanel
+        read -rp "$(t "Would you like to set this certificate for the panel? (y/n): ")" setPanel
         if [[ "$setPanel" == "y" || "$setPanel" == "Y" ]]; then
             local webCertFile="${certPath}/fullchain.pem"
             local webKeyFile="${certPath}/privkey.pem"
 
             if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
                 ${xui_folder}/x-ui cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
-                LOGI "Panel paths set for domain: $CF_Domain"
-                LOGI "  - Certificate File: $webCertFile"
-                LOGI "  - Private Key File: $webKeyFile"
-                echo -e "${green}Access URL: https://${CF_Domain}:${existing_port}${existing_webBasePath}${plain}"
+                LOGI "$(tf "Panel paths set for domain: %s" "$CF_Domain")"
+                LOGI "$(tf "  - Certificate File: %s" "$webCertFile")"
+                LOGI "$(tf "  - Private Key File: %s" "$webKeyFile")"
+                echo -e "$(tf "${green}Access URL: https://%s:%s%s${plain}" "${CF_Domain}" "${existing_port}" "${existing_webBasePath}")"
                 restart
             else
-                LOGE "Error: Certificate or private key file not found for domain: $CF_Domain."
+                LOGE "$(tf "Error: Certificate or private key file not found for domain: %s." "$CF_Domain")"
             fi
         else
-            LOGI "Skipping panel path setting."
+            LOGI "$(t "Skipping panel path setting.")"
         fi
     else
         show_menu
@@ -2946,7 +3542,7 @@ run_speedtest() {
         # If not installed, determine installation method
         if command -v snap &> /dev/null; then
             # Use snap to install Speedtest
-            echo "Installing Speedtest using snap..."
+            echo "$(t "Installing Speedtest using snap...")"
             snap install speedtest
         else
             # Fallback to using package managers
@@ -2968,10 +3564,10 @@ run_speedtest() {
             fi
 
             if [[ -z $pkg_manager ]]; then
-                echo "Error: Package manager not found. You may need to install Speedtest manually."
+                echo "$(t "Error: Package manager not found. You may need to install Speedtest manually.")"
                 return 1
             else
-                echo "Installing Speedtest using $pkg_manager..."
+                echo "$(tf "Installing Speedtest using %s..." "$pkg_manager")"
                 curl -s $speedtest_install_script | bash
                 $pkg_manager install -y speedtest
             fi
@@ -2988,11 +3584,11 @@ run_librespeed() {
     local action launch=0
 
     if [ "$(id -u)" -ne 0 ]; then # block launch as root
-        echo -e "${red}Run as root (needed for install and user management).${nc}"
+        echo -e "$(t "${red}Run as root (needed for install and user management).${nc}")"
         return 1
     fi
 
-    echo -e "${yellow}What do you want to do?\n1) Use\n2) Install/Update\n3) Delete${nc}" # Menu section
+    echo -e "$(t "${yellow}What do you want to do?\\n1) Use\\n2) Install/Update\\n3) Delete${nc}")" # Menu section
     read -rp ": " action 
 
     case "$action" in #Launch
@@ -3000,13 +3596,13 @@ run_librespeed() {
             if [ -x "$ls_bin" ]; then
                 launch=1
             else
-                echo -e "${red}LibreSpeed is not installed!${nc}"
+                echo -e "$(t "${red}LibreSpeed is not installed!${nc}")"
                 return 1
             fi
             ;;
 
         2)
-            echo -e "${yellow}Installing/Updating LibreSpeed...${nc}"
+            echo -e "$(t "${yellow}Installing/Updating LibreSpeed...${nc}")"
             (
                 set -euo pipefail
 
@@ -3033,7 +3629,7 @@ run_librespeed() {
                 release_json=$(curl "${curl_opts[@]}" "https://api.github.com/repos/librespeed/speedtest-cli/releases/latest") || exit 1 # official github api
                 version=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release_json") || exit 1
                 if [[ -z "$version" || "$version" == "null" ]]; then
-                    echo -e "${red}Invalid LibreSpeed release metadata${nc}"
+                    echo -e "$(t "${red}Invalid LibreSpeed release metadata${nc}")"
                     exit 1
                 fi
                 asset="librespeed-cli_${version}_linux_${arch}.tar.gz"
@@ -3041,7 +3637,7 @@ run_librespeed() {
                 url=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .browser_download_url' <<<"$release_json") || exit 1
                 [ -n "$url" ] || { echo -e "${red}No release asset named $asset${nc}"; exit 1; }
 
-                echo -e "${yellow}Downloading $asset...${nc}"
+                echo -e "$(tf "${yellow}Downloading %s...${nc}" "$asset")"
                 curl "${curl_opts[@]}" -o "$tmp/$asset" "$url" || exit 1
 
                 # checking hashsum, but it'll stil empty for else function 
@@ -3057,10 +3653,10 @@ run_librespeed() {
 
                 actual=$(sha256sum "$tmp/$asset" | awk '{print $1}') || exit 1
                 if [ "$actual" != "$expected" ]; then
-                    echo -e "${red}Checksum mismatch!\n expected: $expected\n actual:   $actual${nc}" #something is wrong with hashsum
+                    echo -e "$(tf "${red}Checksum mismatch!\\n expected: %s\\n actual:   %s${nc}" "$expected" "$actual")" #something is wrong with hashsum
                     exit 1
                 fi
-                echo -e "${green}Checksum OK.${nc}" # all good with hashsum
+                echo -e "$(t "${green}Checksum OK.${nc}")" # all good with hashsum
 
                 # Extract only the binary; install root-owned so the service user can't modify it
                 tar -xzf "$tmp/$asset" -C "$tmp" librespeed-cli || exit 1
@@ -3073,11 +3669,11 @@ run_librespeed() {
         3)
             rm -f "$ls_bin" /usr/bin/librespeed-cli # Deleting librespeed-cli
             id -u "$ls_user" &>/dev/null && userdel "$ls_user"
-            echo -e "${green}LibreSpeed was deleted!${nc}" 
+            echo -e "$(t "${green}LibreSpeed was deleted!${nc}")" 
             ;;
 
         *)
-            echo -e "${red}Invalid option.${nc}"
+            echo -e "$(t "${red}Invalid option.${nc}")"
             return 1
             ;;
     esac
@@ -3089,7 +3685,7 @@ run_librespeed() {
                     --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$ls_user" \
                 || { echo -e "${red}Could not create user $ls_user${nc}"; return 1; }
         fi
-        echo -e "${green}Starting LibreSpeed...${nc}"
+        echo -e "$(t "${green}Starting LibreSpeed...${nc}")"
         runuser -u "$ls_user" -- env -i HOME=/nonexistent PATH=/usr/bin:/bin "$ls_bin"
     fi
 }
@@ -3100,25 +3696,25 @@ ip_validation() {
 }
 
 iplimit_main() {
-    echo -e "\n${green}\t1.${plain} Install Fail2ban and configure IP Limit"
-    echo -e "${green}\t2.${plain} Change Ban Duration"
-    echo -e "${green}\t3.${plain} Unban Everyone"
-    echo -e "${green}\t4.${plain} Ban Logs"
-    echo -e "${green}\t5.${plain} Ban an IP Address"
-    echo -e "${green}\t6.${plain} Unban an IP Address"
-    echo -e "${green}\t7.${plain} Real-Time Logs"
-    echo -e "${green}\t8.${plain} Service Status"
-    echo -e "${green}\t9.${plain} Service Restart"
-    echo -e "${green}\t10.${plain} Uninstall Fail2ban and IP Limit"
-    echo -e "${green}\t0.${plain} Back to Main Menu"
-    read -rp "Choose an option: " choice
+    echo -e "$(t "\\n${green}\\t1.${plain} Install Fail2ban and configure IP Limit")"
+    echo -e "$(t "${green}\\t2.${plain} Change Ban Duration")"
+    echo -e "$(t "${green}\\t3.${plain} Unban Everyone")"
+    echo -e "$(t "${green}\\t4.${plain} Ban Logs")"
+    echo -e "$(t "${green}\\t5.${plain} Ban an IP Address")"
+    echo -e "$(t "${green}\\t6.${plain} Unban an IP Address")"
+    echo -e "$(t "${green}\\t7.${plain} Real-Time Logs")"
+    echo -e "$(t "${green}\\t8.${plain} Service Status")"
+    echo -e "$(t "${green}\\t9.${plain} Service Restart")"
+    echo -e "$(t "${green}\\t10.${plain} Uninstall Fail2ban and IP Limit")"
+    echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
+    read -rp "$(t "Choose an option: ")" choice
     case "$choice" in
         0)
             show_menu
             ;;
         1)
-            echo "IP Limit bans apply host-wide and can interrupt other clients behind a shared relay."
-            confirm "Enable IP Limit and restart the running panel to apply the choice?" "n"
+            echo "$(t "IP Limit bans apply host-wide and can interrupt other clients behind a shared relay.")"
+            confirm "$(t "Enable IP Limit and restart the running panel to apply the choice?")" "n"
             if [[ $? == 0 ]]; then
                 install_iplimit
             else
@@ -3128,27 +3724,27 @@ iplimit_main() {
         2)
             local preference
             if ! preference=$(read_fail2ban_preference) || [[ "$preference" == "false" ]] || ! iplimit_jail_configured; then
-                LOGE "Enable IP Limit before changing its ban duration."
+                LOGE "$(t "Enable IP Limit before changing its ban duration.")"
                 iplimit_main
                 return
             fi
-            read -rp "Please enter new Ban Duration in Minutes [default 30]: " NUM
+            read -rp "$(t "Please enter new Ban Duration in Minutes [default 30]: ")" NUM
             if [[ $NUM =~ ^[0-9]+$ ]]; then
                 create_iplimit_jails "$NUM" && fail2ban-client reload 3x-ipl
             else
-                echo -e "${red}${NUM} is not a number! Please, try again.${plain}"
+                echo -e "$(tf "${red}%s is not a number! Please, try again.${plain}" "${NUM}")"
             fi
             iplimit_main
             ;;
         3)
-            confirm "Proceed with Unbanning everyone from IP Limit jail?" "y"
+            confirm "$(t "Proceed with Unbanning everyone from IP Limit jail?")" "y"
             if [[ $? == 0 ]]; then
                 fail2ban-client reload --restart --unban 3x-ipl
                 truncate -s 0 "${iplimit_banned_log_path}"
-                echo -e "${green}All users Unbanned successfully.${plain}"
+                echo -e "$(t "${green}All users Unbanned successfully.${plain}")"
                 iplimit_main
             else
-                echo -e "${yellow}Cancelled.${plain}"
+                echo -e "$(t "${yellow}Cancelled.${plain}")"
             fi
             iplimit_main
             ;;
@@ -3157,24 +3753,24 @@ iplimit_main() {
             iplimit_main
             ;;
         5)
-            read -rp "Enter the IP address you want to ban: " ban_ip
+            read -rp "$(t "Enter the IP address you want to ban: ")" ban_ip
             ip_validation
             if [[ $ban_ip =~ $ipv4_regex || $ban_ip =~ $ipv6_regex ]]; then
                 fail2ban-client set 3x-ipl banip "$ban_ip"
-                echo -e "${green}IP Address ${ban_ip} has been banned successfully.${plain}"
+                echo -e "$(tf "${green}IP Address %s has been banned successfully.${plain}" "${ban_ip}")"
             else
-                echo -e "${red}Invalid IP address format! Please try again.${plain}"
+                echo -e "$(t "${red}Invalid IP address format! Please try again.${plain}")"
             fi
             iplimit_main
             ;;
         6)
-            read -rp "Enter the IP address you want to unban: " unban_ip
+            read -rp "$(t "Enter the IP address you want to unban: ")" unban_ip
             ip_validation
             if [[ $unban_ip =~ $ipv4_regex || $unban_ip =~ $ipv6_regex ]]; then
                 fail2ban-client set 3x-ipl unbanip "$unban_ip"
-                echo -e "${green}IP Address ${unban_ip} has been unbanned successfully.${plain}"
+                echo -e "$(tf "${green}IP Address %s has been unbanned successfully.${plain}" "${unban_ip}")"
             else
-                echo -e "${red}Invalid IP address format! Please try again.${plain}"
+                echo -e "$(t "${red}Invalid IP address format! Please try again.${plain}")"
             fi
             iplimit_main
             ;;
@@ -3199,7 +3795,7 @@ iplimit_main() {
             iplimit_main
             ;;
         *)
-            echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+            echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
             iplimit_main
             ;;
     esac
@@ -3261,15 +3857,15 @@ setup_fail2ban_for_lifecycle() {
     if [[ -z "$choice" ]]; then
         choice=false
         if [[ "$mode" == "install" && "${NONINTERACTIVE:-1}" == "0" ]]; then
-            echo "IP Limit bans apply host-wide and can interrupt other clients behind a shared relay."
-            if confirm "Install Fail2ban and enable IP Limit?" "n"; then
+            echo "$(t "IP Limit bans apply host-wide and can interrupt other clients behind a shared relay.")"
+            if confirm "$(t "Install Fail2ban and enable IP Limit?")" "n"; then
                 choice=true
             fi
         fi
     fi
     persist_fail2ban_preference "$choice" || return 1
     if [[ "$choice" == "false" ]]; then
-        echo "IP Limit enforcement is opted out."
+        echo "$(t "IP Limit enforcement is opted out.")"
         return 0
     fi
     if command -v fail2ban-client > /dev/null 2>&1 && iplimit_jail_configured; then
@@ -3282,7 +3878,7 @@ setup_fail2ban_for_lifecycle() {
 
 setup_fail2ban_iplimit() {
     if ! command -v fail2ban-client &> /dev/null; then
-        echo -e "${green}Fail2ban is not installed. Installing now...!${plain}\n"
+        echo -e "$(t "${green}Fail2ban is not installed. Installing now...!${plain}\\n")"
 
         # Install fail2ban together with nftables. Recent fail2ban packages
         # default to `banaction = nftables-multiport` in /etc/fail2ban/jail.conf,
@@ -3318,7 +3914,7 @@ setup_fail2ban_iplimit() {
                 if [[ "${release}" != "fedora" ]] && ! dnf repolist enabled 2> /dev/null | grep -qiw epel; then
                     dnf install -y epel-release \
                         || dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm" \
-                        || echo -e "${yellow}Could not enable the EPEL repository; fail2ban is only available from EPEL on this distro.${plain}"
+                        || echo -e "$(t "${yellow}Could not enable the EPEL repository; fail2ban is only available from EPEL on this distro.${plain}")"
                 fi
                 dnf makecache -y && dnf -y install fail2ban nftables
                 ;;
@@ -3333,7 +3929,7 @@ setup_fail2ban_iplimit() {
                     yum -y install fail2ban nftables
                     if [[ "${had_firewalld}" == "0" ]] && rpm -q firewalld &> /dev/null; then
                         systemctl disable firewalld 2> /dev/null
-                        echo -e "${yellow}firewalld was pulled in by fail2ban and has been disabled so it does not block your ports after a reboot.${plain}
+                        echo -e "$(t "${yellow}firewalld was pulled in by fail2ban and has been disabled so it does not block your ports after a reboot.${plain}")
 "
                     fi
                 else
@@ -3347,22 +3943,22 @@ setup_fail2ban_iplimit() {
                 apk add fail2ban nftables
                 ;;
             *)
-                echo -e "${red}Unsupported operating system. Please check the script and install the necessary packages manually.${plain}\n"
+                echo -e "$(t "${red}Unsupported operating system. Please check the script and install the necessary packages manually.${plain}\\n")"
                 return 1
                 ;;
         esac
 
         if ! command -v fail2ban-client &> /dev/null; then
-            echo -e "${red}Fail2ban installation failed.${plain}\n"
+            echo -e "$(t "${red}Fail2ban installation failed.${plain}\\n")"
             return 1
         fi
 
-        echo -e "${green}Fail2ban installed successfully!${plain}\n"
+        echo -e "$(t "${green}Fail2ban installed successfully!${plain}\\n")"
     else
-        echo -e "${yellow}Fail2ban is already installed.${plain}\n"
+        echo -e "$(t "${yellow}Fail2ban is already installed.${plain}\\n")"
     fi
 
-    echo -e "${green}Configuring IP Limit...${plain}\n"
+    echo -e "$(t "${green}Configuring IP Limit...${plain}\\n")"
 
     # make sure there's no conflict for jail files
     iplimit_remove_conflicts || return 1
@@ -3383,7 +3979,7 @@ setup_fail2ban_iplimit() {
 
     start_iplimit_jail || return 1
 
-    echo -e "${green}IP Limit installed and configured successfully!${plain}\n"
+    echo -e "$(t "${green}IP Limit installed and configured successfully!${plain}\\n")"
     return 0
 }
 
@@ -3436,7 +4032,7 @@ start_iplimit_jail() {
 apply_iplimit_preference() {
     local choice="$1"
     persist_fail2ban_preference "$choice" || {
-        LOGE "Could not save the IP Limit preference."
+        LOGE "$(t "Could not save the IP Limit preference.")"
         return 1
     }
     export XUI_ENABLE_FAIL2BAN="$choice"
@@ -3446,7 +4042,7 @@ install_iplimit() {
     if apply_iplimit_preference true && setup_fail2ban_iplimit; then
         if check_status; then restart 0; fi
     else
-        LOGE "IP Limit setup did not finish."
+        LOGE "$(t "IP Limit setup did not finish.")"
     fi
     before_show_menu
 }
@@ -3471,18 +4067,18 @@ remove_iplimit_jail() {
 }
 
 remove_iplimit() {
-    echo -e "${green}\t1.${plain} Only remove IP Limit configurations"
-    echo -e "${green}\t2.${plain} Uninstall Fail2ban and IP Limit"
-    echo -e "${green}\t0.${plain} Back to Main Menu"
+    echo -e "$(t "${green}\\t1.${plain} Only remove IP Limit configurations")"
+    echo -e "$(t "${green}\\t2.${plain} Uninstall Fail2ban and IP Limit")"
+    echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
     local num uninstall_package=false
-    read -rp "Choose an option (a running panel will restart to apply the change): " num
+    read -rp "$(t "Choose an option (a running panel will restart to apply the change): ")" num
     case "$num" in
         1 | 2)
             if [[ "$num" == "2" ]] && iplimit_can_uninstall; then
                 uninstall_package=true
             fi
             if ! apply_iplimit_preference false || ! remove_iplimit_jail; then
-                LOGE "IP Limit removal did not finish."
+                LOGE "$(t "IP Limit removal did not finish.")"
                 return 1
             fi
             if [[ "$uninstall_package" == "true" ]]; then
@@ -3495,19 +4091,19 @@ remove_iplimit() {
                     arch | manjaro | parch) pacman -R --noconfirm fail2ban ;;
                     alpine) apk del fail2ban ;;
                     *) false ;;
-                esac || LOGE "Could not uninstall Fail2ban."
+                esac || LOGE "$(t "Could not uninstall Fail2ban.")"
             elif [[ "$num" == "2" ]]; then
-                echo "Keeping Fail2ban because other jails are present or its configuration could not be verified."
+                echo "$(t "Keeping Fail2ban because other jails are present or its configuration could not be verified.")"
             fi
             if check_status; then restart 0; fi
-            echo -e "${green}IP Limit removed. Future updates will respect this choice.${plain}\n"
+            echo -e "$(t "${green}IP Limit removed. Future updates will respect this choice.${plain}\\n")"
             before_show_menu
             ;;
         0)
             show_menu
             ;;
         *)
-            echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+            echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
             remove_iplimit
             ;;
     esac
@@ -3516,39 +4112,39 @@ remove_iplimit() {
 show_banlog() {
     local system_log="/var/log/fail2ban.log"
 
-    echo -e "${green}Checking ban logs...${plain}\n"
+    echo -e "$(t "${green}Checking ban logs...${plain}\\n")"
 
     if [[ $release == "alpine" ]]; then
         if [[ $(rc-service fail2ban status | grep -F 'status: started' -c) == 0 ]]; then
-            echo -e "${red}Fail2ban service is not running!${plain}\n"
+            echo -e "$(t "${red}Fail2ban service is not running!${plain}\\n")"
             return 1
         fi
     else
         if ! systemctl is-active --quiet fail2ban; then
-            echo -e "${red}Fail2ban service is not running!${plain}\n"
+            echo -e "$(t "${red}Fail2ban service is not running!${plain}\\n")"
             return 1
         fi
     fi
 
     if [[ -f "$system_log" ]]; then
-        echo -e "${green}Recent system ban activities from fail2ban.log:${plain}"
-        grep "3x-ipl" "$system_log" | grep -E "Ban|Unban" | tail -n 10 || echo -e "${yellow}No recent system ban activities found${plain}"
+        echo -e "$(t "${green}Recent system ban activities from fail2ban.log:${plain}")"
+        grep "3x-ipl" "$system_log" | grep -E "Ban|Unban" | tail -n 10 || echo -e "$(t "${yellow}No recent system ban activities found${plain}")"
         echo ""
     fi
 
     if [[ -f "${iplimit_banned_log_path}" ]]; then
-        echo -e "${green}3X-IPL ban log entries:${plain}"
+        echo -e "$(t "${green}3X-IPL ban log entries:${plain}")"
         if [[ -s "${iplimit_banned_log_path}" ]]; then
-            grep -v "INIT" "${iplimit_banned_log_path}" | tail -n 10 || echo -e "${yellow}No ban entries found${plain}"
+            grep -v "INIT" "${iplimit_banned_log_path}" | tail -n 10 || echo -e "$(t "${yellow}No ban entries found${plain}")"
         else
-            echo -e "${yellow}Ban log file is empty${plain}"
+            echo -e "$(t "${yellow}Ban log file is empty${plain}")"
         fi
     else
-        echo -e "${red}Ban log file not found at: ${iplimit_banned_log_path}${plain}"
+        echo -e "$(tf "${red}Ban log file not found at: %s${plain}" "${iplimit_banned_log_path}")"
     fi
 
-    echo -e "\n${green}Current jail status:${plain}"
-    fail2ban-client status 3x-ipl || echo -e "${yellow}Unable to get jail status${plain}"
+    echo -e "$(t "\\n${green}Current jail status:${plain}")"
+    fail2ban-client status 3x-ipl || echo -e "$(t "${yellow}Unable to get jail status${plain}")"
 }
 
 iplimit_ban_tools_present() {
@@ -3569,7 +4165,7 @@ ensure_iplimit_ban_tools() {
         alpine) apk add iptables ;;
     esac
     if ! iplimit_ban_tools_present; then
-        LOGE "IP Limit bans need iptables and ip6tables, which could not be installed."
+        LOGE "$(t "IP Limit bans need iptables and ip6tables, which could not be installed.")"
         return 1
     fi
     # Bans recorded while the tools were missing get their rules when the jail restarts.
@@ -3644,7 +4240,7 @@ chain = INPUT
 exemptports = ${exempt_ports}
 EOF
 
-    echo -e "${green}Ip Limit jail files created with a bantime of ${bantime} minutes.${plain}"
+    echo -e "$(tf "${green}Ip Limit jail files created with a bantime of %s minutes.${plain}" "${bantime}")"
 }
 
 iplimit_remove_conflicts() {
@@ -3692,7 +4288,7 @@ SSH_port_forwarding() {
     done
 
     if [[ -z "$server_ip" ]]; then
-        echo -e "${yellow}Could not auto-detect server IP from any provider.${plain}"
+        echo -e "$(t "${yellow}Could not auto-detect server IP from any provider.${plain}")"
         prompt_server_ipv4 || return 1
     fi
 
@@ -3706,61 +4302,61 @@ SSH_port_forwarding() {
     local listen_choice=""
 
     if [[ -n "$existing_cert" && -n "$existing_key" ]]; then
-        echo -e "${green}Panel is secure with SSL.${plain}"
+        echo -e "$(t "${green}Panel is secure with SSL.${plain}")"
         before_show_menu
     fi
     if [[ -z "$existing_cert" && -z "$existing_key" && (-z "$existing_listenIP" || "$existing_listenIP" == "0.0.0.0") ]]; then
-        echo -e "\n${red}Warning: No Cert and Key found! The panel is not secure.${plain}"
-        echo "Please obtain a certificate or set up SSH port forwarding."
+        echo -e "$(t "\\n${red}Warning: No Cert and Key found! The panel is not secure.${plain}")"
+        echo "$(t "Please obtain a certificate or set up SSH port forwarding.")"
     fi
 
     if [[ -n "$existing_listenIP" && "$existing_listenIP" != "0.0.0.0" && (-z "$existing_cert" && -z "$existing_key") ]]; then
-        echo -e "\n${green}Current SSH Port Forwarding Configuration:${plain}"
-        echo -e "Standard SSH command:"
+        echo -e "$(t "\\n${green}Current SSH Port Forwarding Configuration:${plain}")"
+        echo -e "$(t "Standard SSH command:")"
         echo -e "${yellow}ssh -L 2222:${existing_listenIP}:${existing_port} root@${server_ip}${plain}"
-        echo -e "\nIf using SSH key:"
+        echo -e "$(t "\\nIf using SSH key:")"
         echo -e "${yellow}ssh -i <sshkeypath> -L 2222:${existing_listenIP}:${existing_port} root@${server_ip}${plain}"
-        echo -e "\nAfter connecting, access the panel at:"
+        echo -e "$(t "\\nAfter connecting, access the panel at:")"
         echo -e "${yellow}http://localhost:2222${existing_webBasePath}${plain}"
     fi
 
-    echo -e "\nChoose an option:"
-    echo -e "${green}1.${plain} Set listen IP"
-    echo -e "${green}2.${plain} Clear listen IP"
-    echo -e "${green}0.${plain} Back to Main Menu"
-    read -rp "Choose an option: " num
+    echo -e "$(t "\\nChoose an option:")"
+    echo -e "$(t "${green}1.${plain} Set listen IP")"
+    echo -e "$(t "${green}2.${plain} Clear listen IP")"
+    echo -e "$(t "${green}0.${plain} Back to Main Menu")"
+    read -rp "$(t "Choose an option: ")" num
 
     case "$num" in
         1)
             if [[ -z "$existing_listenIP" || "$existing_listenIP" == "0.0.0.0" ]]; then
-                echo -e "\nNo listenIP configured. Choose an option:"
-                echo -e "1. Use default IP (127.0.0.1)"
-                echo -e "2. Set a custom IP"
-                read -rp "Select an option (1 or 2): " listen_choice
+                echo -e "$(t "\\nNo listenIP configured. Choose an option:")"
+                echo -e "$(t "1. Use default IP (127.0.0.1)")"
+                echo -e "$(t "2. Set a custom IP")"
+                read -rp "$(t "Select an option (1 or 2): ")" listen_choice
 
                 config_listenIP="127.0.0.1"
-                [[ "$listen_choice" == "2" ]] && read -rp "Enter custom IP to listen on: " config_listenIP
+                [[ "$listen_choice" == "2" ]] && read -rp "$(t "Enter custom IP to listen on: ")" config_listenIP
 
                 local set_output set_status=0
                 set_output=$(${xui_folder}/x-ui setting -listenIP "${config_listenIP}" 2>&1) || set_status=$?
                 # The CLI refuses an address this server does not have, or one an inbound holds.
                 if [[ "$set_status" != 0 ]] || ! grep -Fxq "listen ${config_listenIP} set successfully" <<< "${set_output}"; then
                     echo "${set_output}"
-                    LOGE "The listen IP was not set."
+                    LOGE "$(t "The listen IP was not set.")"
                     return 1
                 fi
-                echo -e "${green}listen IP has been set to ${config_listenIP}.${plain}"
-                echo -e "\n${green}SSH Port Forwarding Configuration:${plain}"
-                echo -e "Standard SSH command:"
+                echo -e "$(tf "${green}listen IP has been set to %s.${plain}" "${config_listenIP}")"
+                echo -e "$(t "\\n${green}SSH Port Forwarding Configuration:${plain}")"
+                echo -e "$(t "Standard SSH command:")"
                 echo -e "${yellow}ssh -L 2222:${config_listenIP}:${existing_port} root@${server_ip}${plain}"
-                echo -e "\nIf using SSH key:"
+                echo -e "$(t "\\nIf using SSH key:")"
                 echo -e "${yellow}ssh -i <sshkeypath> -L 2222:${config_listenIP}:${existing_port} root@${server_ip}${plain}"
-                echo -e "\nAfter connecting, access the panel at:"
+                echo -e "$(t "\\nAfter connecting, access the panel at:")"
                 echo -e "${yellow}http://localhost:2222${existing_webBasePath}${plain}"
                 restart
             else
                 config_listenIP="${existing_listenIP}"
-                echo -e "${green}Current listen IP is already set to ${config_listenIP}.${plain}"
+                echo -e "$(tf "${green}Current listen IP is already set to %s.${plain}" "${config_listenIP}")"
             fi
             ;;
         2)
@@ -3768,11 +4364,11 @@ SSH_port_forwarding() {
             cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1) || clear_status=$?
             # Listening on every address is refused when an inbound holds the panel's port on one.
             if [[ "$clear_status" == 0 ]] && grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
-                echo -e "${green}Listen IP has been cleared.${plain}"
+                echo -e "$(t "${green}Listen IP has been cleared.${plain}")"
                 restart
             else
                 echo "${cleared}"
-                LOGE "The listen IP was not cleared."
+                LOGE "$(t "The listen IP was not cleared.")"
                 return 1
             fi
             ;;
@@ -3780,7 +4376,7 @@ SSH_port_forwarding() {
             show_menu
             ;;
         *)
-            echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+            echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
             SSH_port_forwarding
             ;;
     esac
@@ -3816,7 +4412,7 @@ pg_systemd_unit() {
 
 postgresql_status() {
     if ! postgresql_installed; then
-        LOGE "PostgreSQL does not appear to be installed on this system."
+        LOGE "$(t "PostgreSQL does not appear to be installed on this system.")"
         return 1
     fi
     if command -v pg_lsclusters > /dev/null 2>&1; then
@@ -3829,10 +4425,10 @@ postgresql_status() {
         local listening
         listening=$(ss -ltnp 2> /dev/null | grep ':5432')
         if [[ -n "$listening" ]]; then
-            echo -e "${green}PostgreSQL is listening on port 5432:${plain}"
+            echo -e "$(t "${green}PostgreSQL is listening on port 5432:${plain}")"
             echo "$listening"
         else
-            echo -e "${red}Nothing is listening on port 5432 - the database is not running.${plain}"
+            echo -e "$(t "${red}Nothing is listening on port 5432 - the database is not running.${plain}")"
         fi
     fi
 }
@@ -3855,7 +4451,7 @@ postgresql_stop() {
     else
         systemctl stop "$(pg_systemd_unit)"
     fi
-    LOGI "PostgreSQL stop signal sent."
+    LOGI "$(t "PostgreSQL stop signal sent.")"
 }
 
 postgresql_restart() {
@@ -3877,9 +4473,9 @@ postgresql_enable() {
         systemctl enable "$(pg_systemd_unit)"
     fi
     if [[ $? == 0 ]]; then
-        LOGI "PostgreSQL set to start automatically on boot."
+        LOGI "$(t "PostgreSQL set to start automatically on boot.")"
     else
-        LOGE "Failed to enable PostgreSQL autostart."
+        LOGE "$(t "Failed to enable PostgreSQL autostart.")"
     fi
 }
 
@@ -3897,13 +4493,13 @@ postgresql_log() {
     elif command -v journalctl > /dev/null 2>&1; then
         journalctl -u "$(pg_systemd_unit)" -n 40 --no-pager
     else
-        LOGE "No PostgreSQL log found."
+        LOGE "$(t "No PostgreSQL log found.")"
     fi
 }
 
 pg_require_installed() {
     if ! postgresql_installed; then
-        LOGE "PostgreSQL is not installed. Use option 1 (Install PostgreSQL) in this menu first."
+        LOGE "$(t "PostgreSQL is not installed. Use option 1 (Install PostgreSQL) in this menu first.")"
         return 1
     fi
 }
@@ -3914,12 +4510,12 @@ pg_require_installed() {
 # package names used by pg_install_local() so the right packages are removed per distro.
 purge_postgresql() {
     echo ""
-    echo -e "${yellow}This panel was using PostgreSQL.${plain}"
-    echo -e "${red}WARNING:${plain} purging removes the PostgreSQL server and ${red}ALL${plain} of its databases on"
-    echo -e "this machine, including any used by other applications. This cannot be undone."
-    confirm "Also purge PostgreSQL and delete all of its data?" "n"
+    echo -e "$(t "${yellow}This panel was using PostgreSQL.${plain}")"
+    echo -e "$(t "${red}WARNING:${plain} purging removes the PostgreSQL server and ${red}ALL${plain} of its databases on")"
+    echo -e "$(t "this machine, including any used by other applications. This cannot be undone.")"
+    confirm "$(t "Also purge PostgreSQL and delete all of its data?")" "n"
     if [[ $? != 0 ]]; then
-        LOGI "Left PostgreSQL installed; its data was not removed."
+        LOGI "$(t "Left PostgreSQL installed; its data was not removed.")"
         return 0
     fi
 
@@ -3958,13 +4554,13 @@ purge_postgresql() {
             apk del postgresql postgresql-contrib postgresql-client
             ;;
         *)
-            LOGE "Unsupported distro for automatic PostgreSQL purge: ${release}. Remove it manually."
+            LOGE "$(tf "Unsupported distro for automatic PostgreSQL purge: %s. Remove it manually." "${release}")"
             return 1
             ;;
     esac
 
     rm -rf /var/lib/postgresql /var/lib/pgsql /var/lib/postgres /etc/postgresql
-    LOGI "PostgreSQL has been purged."
+    LOGI "$(t "PostgreSQL has been purged.")"
 }
 
 # RHEL-family initdb writes pg_hba.conf host rules with ident auth, which
@@ -4022,7 +4618,7 @@ pg_apt_install_pgdg_server() {
         rm -f "${list}"
     done
     apt-get update >&2 || true
-    echo -e "${yellow}PostgreSQL ${PG_TARGET_MAJOR} is not available for this system; installing the distribution's PostgreSQL instead.${plain}" >&2
+    echo -e "$(tf "${yellow}PostgreSQL %s is not available for this system; installing the distribution's PostgreSQL instead.${plain}" "${PG_TARGET_MAJOR}")" >&2
     return 1
 }
 
@@ -4048,7 +4644,7 @@ pg_el_install_pgdg_server() {
         dnf -qy module reset postgresql > /dev/null 2>&1 || true
         dnf remove -y -q pgdg-redhat-repo >&2 || true
     fi
-    echo -e "${yellow}PostgreSQL ${PG_TARGET_MAJOR} is not available for this system; installing the distribution's PostgreSQL instead.${plain}" >&2
+    echo -e "$(tf "${yellow}PostgreSQL %s is not available for this system; installing the distribution's PostgreSQL instead.${plain}" "${PG_TARGET_MAJOR}")" >&2
     return 1
 }
 
@@ -4107,7 +4703,7 @@ pg_install_local() {
             rc-service postgresql start >&2 || return 1
             ;;
         *)
-            echo -e "${red}Unsupported distro for automatic PostgreSQL install: ${release}${plain}" >&2
+            echo -e "$(tf "${red}Unsupported distro for automatic PostgreSQL install: %s${plain}" "${release}")" >&2
             return 1
             ;;
     esac
@@ -4143,7 +4739,7 @@ pg_install_local() {
     sudo -u postgres psql -c "ALTER USER \"${pg_user}\" WITH PASSWORD '${pg_pass}';" >&2 || return 1
 
     pg_ensure_hba_password_auth "${pg_db}" \
-        || echo -e "${yellow}Warning: could not update pg_hba.conf; PostgreSQL may reject the panel's TCP login (ident auth).${plain}" >&2
+        || echo -e "$(t "${yellow}Warning: could not update pg_hba.conf; PostgreSQL may reject the panel's TCP login (ident auth).${plain}")" >&2
 
     local pg_pass_enc
     pg_pass_enc=$(printf '%s' "${pg_pass}" | sed -e 's/%/%25/g' -e 's/:/%3A/g' -e 's/@/%40/g' -e 's|/|%2F|g' -e 's/?/%3F/g' -e 's/#/%23/g')
@@ -4157,7 +4753,7 @@ pg_ensure_client() {
     if command -v pg_dump > /dev/null 2>&1 && command -v pg_restore > /dev/null 2>&1; then
         return 0
     fi
-    echo -e "${yellow}Installing PostgreSQL client tools (pg_dump/pg_restore)...${plain}" >&2
+    echo -e "$(t "${yellow}Installing PostgreSQL client tools (pg_dump/pg_restore)...${plain}")" >&2
     case "${release}" in
         ubuntu | debian | armbian)
             apt-get update >&2 && apt-get install -y -q postgresql-client >&2 || return 1
@@ -4202,19 +4798,19 @@ pg_client_major() {
 pg_upgrade_client() {
     local want="$1" have
     if [[ -n "$want" && ! "$want" =~ ^[0-9]+$ ]]; then
-        LOGE "Invalid PostgreSQL major version '${want}' (expected a number like 17)."
+        LOGE "$(tf "Invalid PostgreSQL major version '%s' (expected a number like 17)." "${want}")"
         return 1
     fi
     have=$(pg_client_major)
     if [[ -n "$have" ]]; then
         if [[ -z "$want" || "$have" -ge "$want" ]]; then
-            LOGI "PostgreSQL client tools are already installed (version ${have})."
+            LOGI "$(tf "PostgreSQL client tools are already installed (version %s)." "${have}")"
             return 0
         fi
-        LOGI "Installed PostgreSQL client tools are version ${have}; version ${want} or newer is required."
+        LOGI "$(tf "Installed PostgreSQL client tools are version %s; version %s or newer is required." "${have}" "${want}")"
     fi
     if [[ "${running_in_docker}" == "true" ]]; then
-        LOGI "Note: packages installed inside the container are lost when the container is recreated."
+        LOGI "$(t "Note: packages installed inside the container are lost when the container is recreated.")"
     fi
     case "${release}" in
         ubuntu | debian | armbian)
@@ -4222,7 +4818,7 @@ pg_upgrade_client() {
             if [[ -z "$want" ]]; then
                 apt-get install -y -q postgresql-client >&2 || return 1
             elif ! apt-get install -y -q "postgresql-client-${want}" >&2; then
-                LOGI "postgresql-client-${want} is not in the distribution repositories; adding the official PostgreSQL apt repository..."
+                LOGI "$(tf "postgresql-client-%s is not in the distribution repositories; adding the official PostgreSQL apt repository..." "${want}")"
                 apt-get install -y -q postgresql-common ca-certificates gnupg >&2 || return 1
                 /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >&2 || return 1
                 apt-get install -y -q "postgresql-client-${want}" >&2 || return 1
@@ -4237,10 +4833,10 @@ pg_upgrade_client() {
                 local elver
                 elver=$(rpm -E %rhel 2> /dev/null)
                 if [[ ! "$elver" =~ ^[0-9]+$ ]]; then
-                    LOGE "Could not determine the Enterprise Linux release; install the PostgreSQL ${want} client tools manually."
+                    LOGE "$(tf "Could not determine the Enterprise Linux release; install the PostgreSQL %s client tools manually." "${want}")"
                     return 1
                 fi
-                LOGI "postgresql${want} is not in the enabled repositories; adding the official PostgreSQL yum repository..."
+                LOGI "$(tf "postgresql%s is not in the enabled repositories; adding the official PostgreSQL yum repository..." "${want}")"
                 "$pkg_mgr" install -y "https://download.postgresql.org/pub/repos/yum/reporpms/EL-${elver}-$(uname -m)/pgdg-redhat-repo-latest.noarch.rpm" >&2 || return 1
                 if [[ "$pkg_mgr" == "dnf" ]]; then
                     dnf -qy module disable postgresql >&2 || true
@@ -4262,7 +4858,7 @@ pg_upgrade_client() {
             fi
             ;;
         *)
-            LOGE "Unsupported OS '${release}'; install the PostgreSQL client tools manually."
+            LOGE "$(tf "Unsupported OS '%s'; install the PostgreSQL client tools manually." "${release}")"
             return 1
             ;;
     esac
@@ -4275,14 +4871,14 @@ pg_upgrade_client() {
         have=$(pg_client_major)
     fi
     if [[ -z "$have" ]]; then
-        LOGE "pg_dump/pg_restore are still unavailable after installation."
+        LOGE "$(t "pg_dump/pg_restore are still unavailable after installation.")"
         return 1
     fi
     if [[ -n "$want" && "$have" -lt "$want" ]]; then
-        LOGE "PostgreSQL client tools are version ${have} after installation but ${want} or newer is required; install them manually."
+        LOGE "$(tf "PostgreSQL client tools are version %s after installation but %s or newer is required; install them manually." "${have}" "${want}")"
         return 1
     fi
-    LOGI "PostgreSQL client tools are ready (version ${have})."
+    LOGI "$(tf "PostgreSQL client tools are ready (version %s)." "${have}")"
     return 0
 }
 
@@ -4302,97 +4898,97 @@ pg_write_env() {
 
 pg_install_server_action() {
     if postgresql_installed; then
-        LOGI "PostgreSQL already appears to be installed on this system."
-        confirm "Run setup anyway (ensures the xui database/user exist)?" "n" || return 0
+        LOGI "$(t "PostgreSQL already appears to be installed on this system.")"
+        confirm "$(t "Run setup anyway (ensures the xui database/user exist)?")" "n" || return 0
     fi
-    LOGI "Installing PostgreSQL server and creating a dedicated user/database..."
+    LOGI "$(t "Installing PostgreSQL server and creating a dedicated user/database...")"
     local dsn
     dsn=$(pg_install_local)
     if [[ $? -ne 0 || -z "$dsn" ]]; then
-        LOGE "PostgreSQL installation failed."
+        LOGE "$(t "PostgreSQL installation failed.")"
         return 1
     fi
     PG_LAST_DSN="$dsn"
-    pg_ensure_client || LOGE "Could not install pg_dump/pg_restore (panel DB backup may be unavailable)."
+    pg_ensure_client || LOGE "$(t "Could not install pg_dump/pg_restore (panel DB backup may be unavailable).")"
     echo ""
-    LOGI "PostgreSQL is installed and ready."
-    echo -e "${green}Connection DSN:${plain} ${dsn}"
-    echo -e "${yellow}Use option 2 to migrate your SQLite data and switch the panel to PostgreSQL.${plain}"
+    LOGI "$(t "PostgreSQL is installed and ready.")"
+    echo -e "$(tf "${green}Connection DSN:${plain} %s" "${dsn}")"
+    echo -e "$(t "${yellow}Use option 2 to migrate your SQLite data and switch the panel to PostgreSQL.${plain}")"
 }
 
 # Copies the current SQLite data into PostgreSQL, then switches the panel over.
 migrate_to_postgres() {
     if [[ ! -x "${xui_folder}/x-ui" ]]; then
-        LOGE "x-ui is not installed."
+        LOGE "$(t "x-ui is not installed.")"
         return 1
     fi
     echo ""
-    echo -e "${yellow}This copies your current SQLite data into a PostgreSQL database,${plain}"
-    echo -e "${yellow}then switches the panel to PostgreSQL and restarts it.${plain}"
-    echo -e "${red}Any existing panel tables in the destination will be cleared and overwritten.${plain}"
-    confirm "Continue?" "n" || return 0
+    echo -e "$(t "${yellow}This copies your current SQLite data into a PostgreSQL database,${plain}")"
+    echo -e "$(t "${yellow}then switches the panel to PostgreSQL and restarts it.${plain}")"
+    echo -e "$(t "${red}Any existing panel tables in the destination will be cleared and overwritten.${plain}")"
+    confirm "$(t "Continue?")" "n" || return 0
 
     local dsn="" pg_mode
     if [[ -n "$PG_LAST_DSN" ]]; then
-        echo -e "A PostgreSQL database was created in this session:"
+        echo -e "$(t "A PostgreSQL database was created in this session:")"
         echo -e "  ${green}${PG_LAST_DSN}${plain}"
-        confirm "Migrate into this database?" "y" && dsn="$PG_LAST_DSN"
+        confirm "$(t "Migrate into this database?")" "y" && dsn="$PG_LAST_DSN"
     fi
 
     if [[ -z "$dsn" ]]; then
         echo ""
-        echo -e "${green}\t1.${plain} Install PostgreSQL locally and create a dedicated user/db (recommended)"
-        echo -e "${green}\t2.${plain} Use an existing PostgreSQL server (enter DSN)"
-        read -rp "Choose [1]: " pg_mode
+        echo -e "$(t "${green}\\t1.${plain} Install PostgreSQL locally and create a dedicated user/db (recommended)")"
+        echo -e "$(t "${green}\\t2.${plain} Use an existing PostgreSQL server (enter DSN)")"
+        read -rp "$(t "Choose [1]: ")" pg_mode
         pg_mode="${pg_mode:-1}"
         if [[ "$pg_mode" == "2" ]]; then
             while [[ -z "$dsn" ]]; do
-                read -rp "Enter PostgreSQL DSN (postgres://user:pass@host:port/dbname?sslmode=disable): " dsn
+                read -rp "$(t "Enter PostgreSQL DSN (postgres://user:pass@host:port/dbname?sslmode=disable): ")" dsn
                 dsn="${dsn// /}"
             done
         else
-            LOGI "Installing PostgreSQL locally (this may take a moment)..."
+            LOGI "$(t "Installing PostgreSQL locally (this may take a moment)...")"
             dsn=$(pg_install_local)
             if [[ $? -ne 0 || -z "$dsn" ]]; then
-                LOGE "PostgreSQL installation failed. Aborting migration."
+                LOGE "$(t "PostgreSQL installation failed. Aborting migration.")"
                 return 1
             fi
             PG_LAST_DSN="$dsn"
         fi
     fi
 
-    pg_ensure_client || LOGE "Could not install pg_dump/pg_restore (in-panel DB backup/restore may be unavailable)."
+    pg_ensure_client || LOGE "$(t "Could not install pg_dump/pg_restore (in-panel DB backup/restore may be unavailable).")"
 
-    LOGI "Stopping panel to take a consistent snapshot..."
+    LOGI "$(t "Stopping panel to take a consistent snapshot...")"
     stop 0 > /dev/null 2>&1
 
     echo ""
-    LOGI "Migrating data into PostgreSQL..."
+    LOGI "$(t "Migrating data into PostgreSQL...")"
     if ! ${xui_folder}/x-ui migrate-db --dsn "$dsn"; then
-        LOGE "Migration failed. The panel was NOT switched to PostgreSQL."
+        LOGE "$(t "Migration failed. The panel was NOT switched to PostgreSQL.")"
         start 0 > /dev/null 2>&1
         return 1
     fi
 
     pg_write_env "$dsn"
-    LOGI "Wrote database settings to $(xui_env_file_path) (XUI_DB_TYPE=postgres)."
-    LOGI "Restarting panel on PostgreSQL..."
+    LOGI "$(tf "Wrote database settings to %s (XUI_DB_TYPE=postgres)." "$(xui_env_file_path)")"
+    LOGI "$(t "Restarting panel on PostgreSQL...")"
     restart 0
     sleep 1
     if check_status; then
-        LOGI "Migration complete. The panel is now running on PostgreSQL."
+        LOGI "$(t "Migration complete. The panel is now running on PostgreSQL.")"
     else
-        LOGE "Panel did not come up. Check logs (main menu option 17). Your SQLite data is left intact."
+        LOGE "$(t "Panel did not come up. Check logs (main menu option 17). Your SQLite data is left intact.")"
     fi
 }
 
 pg_setup_auto_maintenance() {
     if [[ $EUID -ne 0 ]]; then
-        LOGE "Run this option as root (sudo x-ui)."
+        LOGE "$(t "Run this option as root (sudo x-ui).")"
         return 1
     fi
     if [[ ! -x "${xui_folder}/x-ui" ]]; then
-        LOGE "x-ui is not installed at ${xui_folder}/x-ui."
+        LOGE "$(tf "x-ui is not installed at %s/x-ui." "${xui_folder}")"
         return 1
     fi
     local setup_script="${xui_folder}/scripts/install-postgres-maintenance.sh"
@@ -4402,50 +4998,50 @@ pg_setup_auto_maintenance() {
         if [[ -f "${self_dir}/scripts/install-postgres-maintenance.sh" ]]; then
             setup_script="${self_dir}/scripts/install-postgres-maintenance.sh"
         else
-            LOGE "Maintenance setup script not found at ${setup_script}. Update x-ui first."
+            LOGE "$(tf "Maintenance setup script not found at %s. Update x-ui first." "${setup_script}")"
             return 1
         fi
     fi
 
     echo ""
-    echo -e "${green}=== PostgreSQL Automatic Maintenance Setup ===${plain}"
+    echo -e "$(t "${green}=== PostgreSQL Automatic Maintenance Setup ===${plain}")"
     bash "$setup_script" --status || true
     echo ""
-    echo -e "${yellow}This prepares local PostgreSQL 16-18 (Debian/Ubuntu with systemd) for optional${plain}"
-    echo -e "${yellow}automatic public.clients compaction:${plain}"
-    echo "  - Verifies the active local PostgreSQL target and restricted owner role"
-    echo "  - Installs matching pg_repack (>=1.5.3) and pgstattuple from configured apt sources if missing"
-    echo "  - Applies restricted owner-mode grants, data-directory helper, and minimal --x traversal ACLs"
-    echo "  - Enrolls the unprivileged xui-pg-maintenance runner, enables the 1-minute systemd timer,"
-    echo "    verifies runner readiness, and enables automatic maintenance (preserving schedule, default 03:00)"
-    echo -e "${yellow}No compaction is forced during setup; scheduled compaction runs only when thresholds are met.${plain}"
+    echo -e "$(t "${yellow}This prepares local PostgreSQL 16-18 (Debian/Ubuntu with systemd) for optional${plain}")"
+    echo -e "$(t "${yellow}automatic public.clients compaction:${plain}")"
+    echo "$(t "  - Verifies the active local PostgreSQL target and restricted owner role")"
+    echo "$(t "  - Installs matching pg_repack (>=1.5.3) and pgstattuple from configured apt sources if missing")"
+    echo "$(t "  - Applies restricted owner-mode grants, data-directory helper, and minimal --x traversal ACLs")"
+    echo "$(t "  - Enrolls the unprivileged xui-pg-maintenance runner, enables the 1-minute systemd timer,")"
+    echo "$(t "    verifies runner readiness, and enables automatic maintenance (preserving schedule, default 03:00)")"
+    echo -e "$(t "${yellow}No compaction is forced during setup; scheduled compaction runs only when thresholds are met.${plain}")"
     echo ""
-    confirm "Continue with PostgreSQL automatic maintenance setup?" "n" || return 0
+    confirm "$(t "Continue with PostgreSQL automatic maintenance setup?")" "n" || return 0
 
     if bash "$setup_script" --provision --enable-timer --enable-setting; then
         echo ""
-        LOGI "PostgreSQL automatic maintenance is configured and enabled."
+        LOGI "$(t "PostgreSQL automatic maintenance is configured and enabled.")"
         return 0
     fi
     echo ""
-    LOGE "PostgreSQL automatic maintenance setup did not complete. Review the error above; no unsafe changes were forced."
+    LOGE "$(t "PostgreSQL automatic maintenance setup did not complete. Review the error above; no unsafe changes were forced.")"
     return 1
 }
 
 postgresql_menu() {
-    echo -e "${green}\t1.${plain} ${green}Install${plain} PostgreSQL (server + client + xui db)"
-    echo -e "${green}\t2.${plain} Migrate SQLite ${green}->${plain} PostgreSQL"
-    echo -e "${green}\t3.${plain} Status (clusters & port 5432)"
-    echo -e "${green}\t4.${plain} ${green}Start${plain} PostgreSQL"
-    echo -e "${green}\t5.${plain} ${red}Stop${plain} PostgreSQL"
-    echo -e "${green}\t6.${plain} Restart PostgreSQL"
-    echo -e "${green}\t7.${plain} ${green}Enable${plain} Autostart on boot"
-    echo -e "${green}\t8.${plain} View PostgreSQL Log"
-    echo -e "${green}\t9.${plain} Convert SQLite ${green}.db <-> .dump${plain}"
-    echo -e "${green}\t10.${plain} Install/Upgrade client tools (pg_dump/pg_restore)"
-    echo -e "${green}\t11.${plain} ${green}Setup & Enable${plain} Automatic Maintenance"
-    echo -e "${green}\t0.${plain} Back to Main Menu"
-    read -rp "Choose an option: " choice
+    echo -e "$(t "${green}\\t1.${plain} ${green}Install${plain} PostgreSQL (server + client + xui db)")"
+    echo -e "$(t "${green}\\t2.${plain} Migrate SQLite ${green}->${plain} PostgreSQL")"
+    echo -e "$(t "${green}\\t3.${plain} Status (clusters & port 5432)")"
+    echo -e "$(t "${green}\\t4.${plain} ${green}Start${plain} PostgreSQL")"
+    echo -e "$(t "${green}\\t5.${plain} ${red}Stop${plain} PostgreSQL")"
+    echo -e "$(t "${green}\\t6.${plain} Restart PostgreSQL")"
+    echo -e "$(t "${green}\\t7.${plain} ${green}Enable${plain} Autostart on boot")"
+    echo -e "$(t "${green}\\t8.${plain} View PostgreSQL Log")"
+    echo -e "$(t "${green}\\t9.${plain} Convert SQLite ${green}.db <-> .dump${plain}")"
+    echo -e "$(t "${green}\\t10.${plain} Install/Upgrade client tools (pg_dump/pg_restore)")"
+    echo -e "$(t "${green}\\t11.${plain} ${green}Setup & Enable${plain} Automatic Maintenance")"
+    echo -e "$(t "${green}\\t0.${plain} Back to Main Menu")"
+    read -rp "$(t "Choose an option: ")" choice
     case "$choice" in
         0)
             show_menu
@@ -4487,7 +5083,7 @@ postgresql_menu() {
             postgresql_menu
             ;;
         10)
-            read -rp "Required PostgreSQL major version (empty = any): " pg_client_ver
+            read -rp "$(t "Required PostgreSQL major version (empty = any): ")" pg_client_ver
             pg_upgrade_client "$pg_client_ver"
             postgresql_menu
             ;;
@@ -4496,7 +5092,7 @@ postgresql_menu() {
             postgresql_menu
             ;;
         *)
-            echo -e "${red}Invalid option. Please select a valid number.${plain}\n"
+            echo -e "$(t "${red}Invalid option. Please select a valid number.${plain}\\n")"
             postgresql_menu
             ;;
     esac
@@ -4514,19 +5110,19 @@ migrate_db() {
     [[ -z "$input" ]] && input="$default_db"
 
     if [[ ! -x "$bin" ]]; then
-        LOGE "x-ui binary not found at ${bin}. Is the panel installed?"
+        LOGE "$(tf "x-ui binary not found at %s. Is the panel installed?" "${bin}")"
         return 1
     fi
 
     if ! "$bin" migrate-db -h 2>&1 | grep -q -- '-dump'; then
-        LOGE "This x-ui build does not support .db <-> .dump conversion yet."
-        LOGE "Update the panel first (x-ui update) to a version with 'migrate-db --dump/--restore'."
+        LOGE "$(t "This x-ui build does not support .db <-> .dump conversion yet.")"
+        LOGE "$(t "Update the panel first (x-ui update) to a version with 'migrate-db --dump/--restore'.")"
         return 1
     fi
 
     if [[ ! -f "$input" ]]; then
-        LOGE "Input file not found: ${input}"
-        echo -e "Usage: ${green}x-ui migrateDB [file.db|file.dump] [output]${plain}"
+        LOGE "$(tf "Input file not found: %s" "${input}")"
+        echo -e "$(t "Usage: ${green}x-ui migrateDB [file.db|file.dump] [output]${plain}")"
         return 1
     fi
 
@@ -4550,33 +5146,33 @@ migrate_db() {
     if [[ "$mode" == "dump" ]]; then
         [[ -z "$output" ]] && output="${input%.*}.dump"
         if [[ -f "$output" ]]; then
-            confirm "Output ${output} already exists and will be overwritten. Continue?" "n" || return 0
+            confirm "$(tf "Output %s already exists and will be overwritten. Continue?" "${output}")" "n" || return 0
         fi
-        LOGI "Dumping SQLite database to SQL text:"
+        LOGI "$(t "Dumping SQLite database to SQL text:")"
         echo -e "  ${green}${input}${plain} -> ${green}${output}${plain}"
         if "$bin" migrate-db --src "$input" --dump "$output"; then
-            LOGI "Done. Wrote ${output}."
+            LOGI "$(tf "Done. Wrote %s." "${output}")"
         else
-            LOGE "Dump failed."
+            LOGE "$(t "Dump failed.")"
             return 1
         fi
     else
         [[ -z "$output" ]] && output="${input%.*}.db"
         if [[ "$output" == "$default_db" ]] && check_status > /dev/null 2>&1; then
-            LOGE "Refusing to restore into the live database (${default_db}) while x-ui is running."
-            LOGE "Stop the panel first (x-ui stop) or choose a different output path."
+            LOGE "$(tf "Refusing to restore into the live database (%s) while x-ui is running." "${default_db}")"
+            LOGE "$(t "Stop the panel first (x-ui stop) or choose a different output path.")"
             return 1
         fi
         if [[ -f "$output" ]]; then
-            confirm "Output ${output} already exists and will be overwritten. Continue?" "n" || return 0
+            confirm "$(tf "Output %s already exists and will be overwritten. Continue?" "${output}")" "n" || return 0
             rm -f "$output"
         fi
-        LOGI "Rebuilding SQLite database from SQL text:"
+        LOGI "$(t "Rebuilding SQLite database from SQL text:")"
         echo -e "  ${green}${input}${plain} -> ${green}${output}${plain}"
         if "$bin" migrate-db --restore "$input" --out "$output"; then
-            LOGI "Done. Created ${output}."
+            LOGI "$(tf "Done. Created %s." "${output}")"
         else
-            LOGE "Restore failed."
+            LOGE "$(t "Restore failed.")"
             rm -f "$output"
             return 1
         fi
@@ -4588,83 +5184,83 @@ migrate_db() {
 migrate_db_prompt() {
     local default_db="/etc/x-ui/x-ui.db"
     local input output
-    echo -e "Convert between a SQLite ${green}.db${plain} and a portable ${green}.dump${plain} (direction auto-detected)."
-    read -rp "Input file [${default_db}]: " input
+    echo -e "$(t "Convert between a SQLite ${green}.db${plain} and a portable ${green}.dump${plain} (direction auto-detected).")"
+    read -rp "$(tf "Input file [%s]: " "${default_db}")" input
     input="${input:-$default_db}"
-    read -rp "Output file (leave empty to auto-name next to input): " output
+    read -rp "$(t "Output file (leave empty to auto-name next to input): ")" output
     migrate_db "$input" "$output"
 }
 
 show_usage() {
     echo -e "┌────────────────────────────────────────────────────────────────┐
-│  ${blue}x-ui control menu usages (subcommands):${plain}                       │
+│  ${blue}$(t "x-ui control menu usages (subcommands):")${plain}                       │
 │                                                                │
-│  ${blue}x-ui${plain}                       - Admin Management Script          │
-│  ${blue}x-ui start${plain}                 - Start                            │
-│  ${blue}x-ui stop${plain}                  - Stop                             │
-│  ${blue}x-ui restart${plain}               - Restart                          │
-|  ${blue}x-ui restart-xray${plain}          - Restart Xray                     │
-│  ${blue}x-ui status${plain}                - Current Status                   │
-│  ${blue}x-ui settings${plain}              - Current Settings                 │
-│  ${blue}x-ui enable${plain}                - Enable Autostart on OS Startup   │
-│  ${blue}x-ui disable${plain}               - Disable Autostart on OS Startup  │
-│  ${blue}x-ui log${plain}                   - Check logs                       │
-│  ${blue}x-ui banlog${plain}                - Check Fail2ban ban logs          │
-│  ${blue}x-ui update${plain}                - Update                           │
-│  ${blue}x-ui update-dev${plain}            - Update to Dev channel (latest)   │
-│  ${blue}x-ui update-all-geofiles${plain}   - Update all geo files             │
-│  ${blue}x-ui migrateDB [file]${plain}      - Convert .db <-> .dump (SQLite)   │
-│  ${blue}x-ui pgclient [ver]${plain}        - Upgrade pg_dump/pg_restore tools │
-│  ${blue}x-ui legacy${plain}                - Legacy version                   │
-│  ${blue}x-ui install${plain}               - Install                          │
-│  ${blue}x-ui uninstall${plain}             - Uninstall                        │
+│  ${blue}x-ui${plain}                       - $(t "Admin Management Script")          │
+│  ${blue}x-ui start${plain}                 - $(t "Start")                            │
+│  ${blue}x-ui stop${plain}                  - $(t "Stop")                             │
+│  ${blue}x-ui restart${plain}               - $(t "Restart")                          │
+|  ${blue}x-ui restart-xray${plain}          - $(t "Restart Xray")                     │
+│  ${blue}x-ui status${plain}                - $(t "Current Status")                   │
+│  ${blue}x-ui settings${plain}              - $(t "Current Settings")                 │
+│  ${blue}x-ui enable${plain}                - $(t "Enable Autostart on OS Startup")   │
+│  ${blue}x-ui disable${plain}               - $(t "Disable Autostart on OS Startup")  │
+│  ${blue}x-ui log${plain}                   - $(t "Check logs")                       │
+│  ${blue}x-ui banlog${plain}                - $(t "Check Fail2ban ban logs")          │
+│  ${blue}x-ui update${plain}                - $(t "Update")                           │
+│  ${blue}x-ui update-dev${plain}            - $(t "Update to Dev channel (latest)")   │
+│  ${blue}x-ui update-all-geofiles${plain}   - $(t "Update all geo files")             │
+│  ${blue}x-ui migrateDB [file]${plain}      - $(t "Convert .db <-> .dump (SQLite)")   │
+│  ${blue}x-ui pgclient [ver]${plain}        - $(t "Upgrade pg_dump/pg_restore tools") │
+│  ${blue}x-ui legacy${plain}                - $(t "Legacy version")                   │
+│  ${blue}x-ui install${plain}               - $(t "Install")                          │
+│  ${blue}x-ui uninstall${plain}             - $(t "Uninstall")                        │
 └────────────────────────────────────────────────────────────────┘"
 }
 
 show_menu() {
-    echo -e "
-╔────────────────────────────────────────────────╗
-│  ${green}3X-UI Panel Management Script${plain}                │
-│  ${green}0.${plain} Exit Script                               │
-│────────────────────────────────────────────────│
-│  ${green}1.${plain} Install                                   │
-│  ${green}2.${plain} Update                                    │
-│  ${green}3.${plain} Update to Dev Channel (latest commit)     │
-│  ${green}4.${plain} Update Menu                               │
-│  ${green}5.${plain} Legacy Version                            │
-│  ${green}6.${plain} Uninstall                                 │
-│────────────────────────────────────────────────│
-│  ${green}7.${plain} Reset Username & Password                 │
-│  ${green}8.${plain} Reset Web Base Path                       │
-│  ${green}9.${plain} Reset Settings                            │
-│  ${green}10.${plain} Change Port                              │
-│  ${green}11.${plain} View Current Settings                    │
-│────────────────────────────────────────────────│
-│  ${green}12.${plain} Start                                    │
-│  ${green}13.${plain} Stop                                     │
-│  ${green}14.${plain} Restart                                  │
-|  ${green}15.${plain} Restart Xray                             │
-│  ${green}16.${plain} Check Status                             │
-│  ${green}17.${plain} Logs Management                          │
-│────────────────────────────────────────────────│
-│  ${green}18.${plain} Enable Autostart                         │
-│  ${green}19.${plain} Disable Autostart                        │
-│────────────────────────────────────────────────│
-│  ${green}20.${plain} SSL Certificate Management               │
-│  ${green}21.${plain} Cloudflare SSL Certificate               │
-│  ${green}22.${plain} IP Limit Management                      │
-│  ${green}23.${plain} Firewall Management                      │
-│  ${green}24.${plain} SSH Port Forwarding Management           │
-│  ${green}25.${plain} PostgreSQL Management                    │
-│────────────────────────────────────────────────│
-│  ${green}26.${plain} Enable BBR                               │
-│  ${green}27.${plain} Update Geo Files                         │
-│  ${green}28.${plain} Speedtest by Ookla                       │
-│  ${green}29.${plain} Librespeed                               │
-╚────────────────────────────────────────────────╝
-"
+    _mi() { printf "│  ${green}%s${plain} %s\n" "$1" "$(t "$2")"; }
+    echo -e "\n╔────────────────────────────────────────────────╗"
+    printf "│  ${green}%s${plain}\n" "$(t "3X-UI Panel Management Script")"
+    _mi "0." "Exit Script"
+    echo "│────────────────────────────────────────────────│"
+    _mi "1." "Install"
+    _mi "2." "Update"
+    _mi "3." "Update to Dev Channel (latest commit)"
+    _mi "4." "Update Menu"
+    _mi "5." "Legacy Version"
+    _mi "6." "Uninstall"
+    echo "│────────────────────────────────────────────────│"
+    _mi "7." "Reset Username & Password"
+    _mi "8." "Reset Web Base Path"
+    _mi "9." "Reset Settings"
+    _mi "10." "Change Port"
+    _mi "11." "View Current Settings"
+    echo "│────────────────────────────────────────────────│"
+    _mi "12." "Start"
+    _mi "13." "Stop"
+    _mi "14." "Restart"
+    _mi "15." "Restart Xray"
+    _mi "16." "Check Status"
+    _mi "17." "Logs Management"
+    echo "│────────────────────────────────────────────────│"
+    _mi "18." "Enable Autostart"
+    _mi "19." "Disable Autostart"
+    echo "│────────────────────────────────────────────────│"
+    _mi "20." "SSL Certificate Management"
+    _mi "21." "Cloudflare SSL Certificate"
+    _mi "22." "IP Limit Management"
+    _mi "23." "Firewall Management"
+    _mi "24." "SSH Port Forwarding Management"
+    _mi "25." "PostgreSQL Management"
+    echo "│────────────────────────────────────────────────│"
+    _mi "26." "Enable BBR"
+    _mi "27." "Update Geo Files"
+    _mi "28." "Speedtest by Ookla"
+    _mi "29." "Librespeed"
+    _mi "30." "Language / 语言"
+    echo "╚────────────────────────────────────────────────╝"
     show_status
-    echo && read -rp "Please enter your selection [0-29]: " num
+    echo && read -rp "$(t "Please enter your selection [0-30]: ")" num
 
     case "${num}" in
         0)
@@ -4757,8 +5353,11 @@ show_menu() {
         29)
             run_librespeed
             ;;
+        30)
+            select_language
+            ;;
         *)
-            LOGE "Please enter the correct number [0-29]"
+            LOGE "$(t "Please enter the correct number [0-30]")"
             ;;
     esac
 }
