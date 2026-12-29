@@ -71,6 +71,7 @@ export default function VlessFields({
           <NativeSelect
             id={`${uid}-authKind`}
             value={authKind}
+            disabled={saving}
             onChange={(v) => setAuthKind(v)}
             options={authOptions}
             style={{ width: 240 }}
@@ -79,6 +80,7 @@ export default function VlessFields({
             id={`${uid}-rttMode`}
             aria-label={t('pages.inbounds.vlessRttLabel')}
             value={rttMode}
+            disabled={saving}
             onChange={(v) => {
               setRttMode(v);
               onChangeVlessRttMode(v);

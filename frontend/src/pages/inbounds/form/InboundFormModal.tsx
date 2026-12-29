@@ -452,7 +452,7 @@ export default function InboundFormModal({
     return false;
   };
 
-  const getNewVlessEnc = async (authId: string, rttMode: VlessRttMode = '0rtt') => {
+  const getNewVlessEnc = async (authId: string, rttMode: VlessRttMode) => {
     if (!authId) return;
     setSaving(true);
     try {
