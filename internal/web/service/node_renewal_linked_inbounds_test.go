@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -476,6 +477,42 @@ func testNodeCutOffReachesLinkedInbounds(t *testing.T, db *gorm.DB) {
 	}
 }
 
+// The node renewed the client and cut it off again between two polls. The panel's core kept serving it, as only
+// clients that are still on are looked at for a spent quota.
+func TestClientRenewedAndSpentOnANodeIsOffEverywhere(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		used int64
+		on   bool
+	}{
+		{"spent", renewalQuota, false},
+		{"switched off without a reason", 5, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRenewalFixture(t, initTrafficTestDB(t))
+			f.cleanNodes(t)
+			f.merge(t, f.settings(f.renewed, false), xray.ClientTraffic{
+				Email: f.email, Total: renewalQuota, Up: tc.used, ExpiryTime: f.renewed, Reset: renewalPeriodDays, ResetMax: 1, ResetCount: 1,
+			})
+			f.maintain(t)
+			row := readTraffic(t, f.db, f.email)
+			if row.Enable != tc.on || row.Up != tc.used || row.ExpiryTime != f.renewed || row.ResetCount != 1 {
+				t.Errorf("counters on = %v, up %d, expiry %d, renewals %d; want %v, %d, %d, 1", row.Enable, row.Up, row.ExpiryTime, row.ResetCount, tc.on, tc.used, f.renewed)
+			}
+			if local, sibling, record := f.localClient(t).Enable, f.clientIn(t, f.sibling).Enable, f.recordEnabled(t); local != tc.on || sibling != tc.on || record != tc.on {
+				t.Errorf("on here = %v, on the second node = %v, record = %v; want %v", local, sibling, record, tc.on)
+			}
+			if removed := len(f.core.removeUsers) != 0; removed == tc.on {
+				t.Errorf("removed from the core = %v", f.core.removeUsers)
+			}
+			// Either the other node has to stop the client, or the reporting one to serve it again.
+			if owed := map[bool]int{true: f.nodeID, false: f.siblingNodeID}[tc.on]; !f.nodeDirty(t, owed) {
+				t.Errorf("node %d was not told", owed)
+			}
+		})
+	}
+}
+
 // The client list of a snapshot can be unreadable while its counters are fine. The verdict still counts,
 // and the client record may not stay on next to a shared row that is off.
 func TestNodeCutOffWithoutClientListSwitchesRecordOff(t *testing.T) {
@@ -789,7 +826,7 @@ func testClientCutOffByNodeUsageComesBack(t *testing.T, open func(*testing.T) *g
 func TestStaleNodeUsageDoesNotReviveHandDisabledClient(t *testing.T) {
 	for name, makeStale := range map[string]func(f renewalFixture) error{
 		"reset owed": func(f renewalFixture) error {
-			_, err := queueNodeResets(f.db, []string{f.email}, false)
+			_, err := queueNodeResets(f.db, []string{f.email}, ResetByHand)
 			return err
 		},
 		"client detached": func(f renewalFixture) error {
@@ -835,28 +872,172 @@ func (f renewalFixture) clientIn(t *testing.T, id int) model.Client {
 }
 
 // A move compares a digest of the settings it reserved, so a renewal may not change them.
-func TestNodeRenewalWaitsForInboundMove(t *testing.T) {
-	f := newRenewalFixture(t, initTrafficTestDB(t))
+// moveLocalInbound reserves the fixture's local inbound for a move and tells what the move compares later.
+func (f renewalFixture) moveLocalInbound(t *testing.T) (job model.InboundMoveJob, digest func() string) {
+	t.Helper()
 	destination := model.Node{Name: "destination", Address: "127.0.0.1", Port: 2097, Enable: true}
 	if err := f.db.Create(&destination).Error; err != nil {
 		t.Fatal(err)
 	}
+	digest = func() string {
+		t.Helper()
+		var row model.Inbound
+		if err := f.db.Take(&row, f.local).Error; err != nil {
+			t.Fatal(err)
+		}
+		clients, err := (&ClientService{}).ListForInbound(f.db, f.local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, sum, err := encodeDisabledMoveStage(row, clients)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
 	job, err := f.svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
-		OperationID: uuid.NewString(), InboundID: f.local, DestinationNodeID: destination.Id,
-		SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		OperationID: uuid.NewString(), InboundID: f.local, DestinationNodeID: destination.Id, SnapshotDigest: digest(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.renewOnNode(t)
-	if got := f.localClient(t).ExpiryTime; got != f.ended {
-		t.Errorf("reserved inbound expiry = %d, want it untouched at %d", got, f.ended)
-	}
-	if err := inboundmove.CancelBeforeExecution(t.Context(), f.db, job.OperationID, job.Epoch); err != nil {
+	return job, digest
+}
+
+// stickInboundMove lets the move hold its inbound for longer than one that goes well.
+func stickInboundMove(t *testing.T, db *gorm.DB, job model.InboundMoveJob) {
+	t.Helper()
+	since := time.Now().Add(-heldInboundIsStuckAfter - time.Second).UnixMilli()
+	if err := db.Model(&model.InboundMoveJob{}).Where("id = ?", job.Epoch).UpdateColumn("created_at", since).Error; err != nil {
 		t.Fatal(err)
 	}
-	saveUntouchedInbound(t, f.svc, f.local)
-	f.assertRenewedOnce(t)
+}
+
+// A move compares the clients it reserved with those it finds at each step. A renewal, a cut-off or a first use
+// in between made it fail for good; they wait for it now, unless it is stuck.
+func TestClientLifecycleWaitsForAnInboundMove(t *testing.T) {
+	usage := func(f renewalFixture, values map[string]any) error {
+		return f.db.Model(&xray.ClientTraffic{}).Where("email = ?", f.email).Updates(values).Error
+	}
+	unused := func(t *testing.T, f renewalFixture) error {
+		duration := -renewalPeriodDays * 24 * time.Hour.Milliseconds()
+		f.storeLocalSettings(t, f.settings(duration, true))
+		return errors.Join(usage(f, map[string]any{"expiry_time": duration}),
+			f.db.Model(&model.ClientRecord{}).Where("email = ?", f.email).UpdateColumn("expiry_time", duration).Error)
+	}
+	running := time.Now().Add(time.Hour).UnixMilli()
+	for _, tc := range []struct {
+		name string
+		// prepare runs before the move, tick is one pass of the traffic job.
+		prepare, tick func(t *testing.T, f renewalFixture) error
+		want          func(t *testing.T, f renewalFixture)
+	}{
+		{"renewed here", nil, func(t *testing.T, f renewalFixture) error { f.maintain(t); return nil }, func(t *testing.T, f renewalFixture) {
+			if local, row := f.localClient(t), readTraffic(t, f.db, f.email); local.ExpiryTime != row.ExpiryTime || row.ExpiryTime <= f.ended || row.ResetCount != 1 {
+				t.Errorf("local expiry %d, row expiry %d, renewals %d; want the period after %d once", local.ExpiryTime, row.ExpiryTime, row.ResetCount, f.ended)
+			}
+		}},
+		{"renewed on a node", nil, func(t *testing.T, f renewalFixture) error { f.renewOnNode(t); return nil }, func(t *testing.T, f renewalFixture) {
+			f.assertRenewedOnce(t)
+		}},
+		{"cut off here", func(_ *testing.T, f renewalFixture) error {
+			return usage(f, map[string]any{"up": renewalQuota, "expiry_time": running})
+		}, func(t *testing.T, f renewalFixture) error { f.maintain(t); return nil }, func(t *testing.T, f renewalFixture) {
+			if readTraffic(t, f.db, f.email).Enable || f.localClient(t).Enable || f.recordEnabled(t) {
+				t.Error("the client is still on")
+			}
+		}},
+		{"cut off on a node", func(t *testing.T, f renewalFixture) error {
+			if err := usage(f, map[string]any{"expiry_time": running}); err != nil {
+				return err
+			}
+			f.report(t, xray.ClientTraffic{Up: renewalQuota - 10, ExpiryTime: running})
+			return usage(f, map[string]any{"up": 1, "down": 0})
+		}, func(t *testing.T, f renewalFixture) error {
+			f.reportCutOff(t, xray.ClientTraffic{Up: renewalQuota, ExpiryTime: running})
+			return nil
+		}, func(t *testing.T, f renewalFixture) {
+			if readTraffic(t, f.db, f.email).Enable || f.localClient(t).Enable || f.recordEnabled(t) {
+				t.Error("the client is still on")
+			}
+		}},
+		{"first used here", unused, func(_ *testing.T, f renewalFixture) error {
+			return f.svc.addClientTraffic(f.db, []*xray.ClientTraffic{{Email: f.email, Up: 1}})
+		}, func(t *testing.T, f renewalFixture) {
+			if local, row := f.localClient(t), readTraffic(t, f.db, f.email); local.ExpiryTime <= 0 || local.ExpiryTime != row.ExpiryTime {
+				t.Errorf("local expiry %d, row expiry %d; want one deadline", local.ExpiryTime, row.ExpiryTime)
+			}
+		}},
+		{"first used on a node", unused, func(t *testing.T, f renewalFixture) error {
+			f.report(t, xray.ClientTraffic{Up: 101, Down: 100, ExpiryTime: running})
+			return nil
+		}, func(t *testing.T, f renewalFixture) {
+			if local, row := f.localClient(t), readTraffic(t, f.db, f.email); local.ExpiryTime != running || row.ExpiryTime != running {
+				t.Errorf("local expiry %d, row expiry %d; want the node's %d", local.ExpiryTime, row.ExpiryTime, running)
+			}
+		}},
+	} {
+		for _, over := range []string{"finished", "stuck"} {
+			t.Run(tc.name+", move "+over, func(t *testing.T) {
+				f := newRenewalFixture(t, initTrafficTestDB(t))
+				if tc.prepare != nil {
+					if err := tc.prepare(t, f); err != nil {
+						t.Fatal(err)
+					}
+				}
+				job, digest := f.moveLocalInbound(t)
+				if err := tc.tick(t, f); err != nil {
+					t.Fatal(err)
+				}
+				if digest() != job.SnapshotDigest {
+					t.Fatal("the move no longer finds what it reserved")
+				}
+				if over == "finished" {
+					if err := inboundmove.CancelBeforeExecution(t.Context(), f.db, job.OperationID, job.Epoch); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					stickInboundMove(t, f.db, job)
+				}
+				if err := tc.tick(t, f); err != nil {
+					t.Fatal(err)
+				}
+				tc.want(t, f)
+			})
+		}
+	}
+}
+
+func TestClientLifecycleWaitsForTheMoveOfAnotherPanel(t *testing.T) {
+	f := newRenewalFixture(t, initTrafficTestDB(t))
+	var row model.Inbound
+	if err := f.db.Take(&row, f.local).Error; err != nil {
+		t.Fatal(err)
+	}
+	p := inboundmove.ParticipantRequest{
+		OperationID: uuid.NewString(), CoordinatorGUID: uuid.NewString(), InboundID: 22, Epoch: 4, ExpectedLocalID: row.Id,
+		Role: inboundmove.Source, Resource: "tag:" + row.Tag, SnapshotDigest: strings.Repeat("a", 64), KeepDisabled: true,
+		Authority: model.InboundMoveAuthority{
+			CoordinatorIncarnation: strings.Repeat("b", 64), ParticipantIncarnation: inboundmove.CurrentIncarnation(), CredentialDigest: strings.Repeat("c", 64),
+		},
+	}
+	if err := inboundmove.EnrollPeer(t.Context(), f.db, p.CoordinatorGUID, p.Authority); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReserveInboundMoveParticipant(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	f.maintain(t)
+	if got := f.localClient(t).ExpiryTime; got != f.ended {
+		t.Errorf("expiry during the move = %d, want it untouched at %d", got, f.ended)
+	}
+	if err := inboundmove.ReleaseHeldElsewhere(t.Context(), f.db, p.OperationID, p.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	f.maintain(t)
+	if got := f.localClient(t).ExpiryTime; got <= f.ended {
+		t.Errorf("expiry after the move = %d, want the next period", got)
+	}
 }
 
 // Settings can still hold the older deadline: written by an earlier release, or skipped while a

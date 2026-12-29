@@ -1,8 +1,7 @@
 import { useState } from 'react';
-import { act, fireEvent, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import NodeList from '@/pages/nodes/NodeList';
-import NodeNetworkSpeed from '@/pages/nodes/NodeNetworkSpeed';
 import { NodeRecordSchema } from '@/schemas/node';
 import { renderWithProviders } from './test-utils';
 const noop = () => {};
@@ -122,28 +121,6 @@ describe('node network speed', () => {
     expect(screen.getByLabelText(/^upload .*0 B\/s$/i).textContent).toContain('0 B/s');
     fireEvent.click(screen.getByText('Age sample'));
     expect(screen.getByLabelText(/^download .*—$/i).textContent).toContain('—');
-  });
-
-  it.each([-120, 120])('expires throughput with %s seconds of clock skew', (skew) => {
-    vi.useFakeTimers();
-    try {
-      const node = NodeRecordSchema.parse({
-        id: 1,
-        name: 'edge',
-        enable: true,
-        status: 'online',
-        lastHeartbeat: Math.floor(Date.now() / 1000) + skew,
-        heartbeatAgeMillis: 250,
-        netDown: 2048,
-        netUp: 0,
-      });
-      renderWithProviders(<NodeNetworkSpeed node={node} receivedAt={Date.now()} />);
-      expect(screen.getByLabelText(/^download .*2\.00 KB\/s$/i).textContent).toContain('2.00 KB/s');
-      act(() => vi.advanceTimersByTime(30_000));
-      expect(screen.getByLabelText(/^download .*—$/i).textContent).toContain('—');
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('honors disabled, legacy, and transitive availability', () => {

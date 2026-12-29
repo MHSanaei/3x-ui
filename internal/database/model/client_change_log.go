@@ -9,5 +9,5 @@ type ClientChangeLog struct {
 	Field    string `json:"field" gorm:"size:32" example:"dataLimit"`
 	OldValue string `json:"oldValue" gorm:"type:text" example:"10737418240"`
 	NewValue string `json:"newValue" gorm:"type:text" example:"21474836480"`
-	Source   string `json:"source" gorm:"size:32" example:"panel"` // panel | tgbot | auto-renew
+	Source   string `json:"source" gorm:"size:32" example:"panel"` // panel | tgbot | auto-renew | node
 }

@@ -55,8 +55,8 @@ func TestUpdateHeartbeatStoresNetMetrics(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 
-	patch := HeartbeatPatch{Status: "online", LastHeartbeat: time.Now().Unix(), NetUp: 111, NetDown: 222}
-	if err := s.UpdateHeartbeat(n.Id, patch); err != nil {
+	patch := HeartbeatPatch{Status: "online", ProbedAt: time.Now().Unix(), NetUp: 111, NetDown: 222}
+	if err := beat(n.Id, patch); err != nil {
 		t.Fatalf("UpdateHeartbeat: %v", err)
 	}
 
@@ -143,7 +143,7 @@ func TestNodeHeartbeatSkipsUnavailableNetworkHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		patch.Status = "online"
-		if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+		if err := beat(n.Id, patch); err != nil {
 			t.Fatal(err)
 		}
 		for _, metric := range []string{"netUp", "netDown"} {
@@ -165,7 +165,7 @@ func TestUpdateHeartbeatKeepsUnavailableCPUOutOfHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch.Status = "online"
-	if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+	if err := beat(n.Id, patch); err != nil {
 		t.Fatal(err)
 	}
 	if points := nodeMetrics.aggregate(nodeMetricKey(n.Id, "cpu"), 2, 60); len(points) != 0 {
@@ -187,7 +187,7 @@ func TestUpdateHeartbeatKeepsUnavailableCPUOutOfHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch.Status = "online"
-	if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+	if err := beat(n.Id, patch); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.GetDB().First(&stored, n.Id).Error; err != nil {
@@ -249,6 +249,42 @@ func TestProbeDistinguishesMissingNetworkMetricsFromZero(t *testing.T) {
 	if err != nil || patch.NetDown != 250 || !slices.Equal(patch.UnavailableMetrics, []string{"netUp"}) {
 		t.Fatalf("one invalid rate should not hide the valid direction: %+v, %v", patch, err)
 	}
+	// What an older node reported once its counters had gone back: no database column holds it, nor a page.
+	setBody(`{"success":true,"obj":{"panelGuid":"legacy","netIO":{"up":18446744073709551000,"down":250}}}`)
+	if patch, err = svc.Probe(context.Background(), n); err != nil {
+		t.Fatal(err)
+	}
+	patch.Status = "online"
+	if err := beat(n.Id, patch); err != nil {
+		t.Fatalf("the heartbeat was lost with one speed: %v", err)
+	}
+	if stored := reloadNode(t, n.Id); stored.NetUp != 0 || stored.NetDown != 250 || !slices.Equal(stored.UnavailableMetrics, []string{"netUp"}) {
+		t.Fatalf("stored up=%d down=%d unavailable=%v, want only the valid direction", stored.NetUp, stored.NetDown, stored.UnavailableMetrics)
+	}
+}
+
+// A node that could not read its memory did not have it empty.
+func TestMemoryHistoryKeepsOnlyReadings(t *testing.T) {
+	svc, n, setBody := availabilityNodeFixture(t, `{"success":true,"obj":{"cpu":5,"mem":{"current":0,"total":0},"unavailableMetrics":["mem"]}}`)
+	points := func() int {
+		t.Helper()
+		patch, err := svc.Probe(context.Background(), n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch.Status = "online"
+		if err := beat(n.Id, patch); err != nil {
+			t.Fatal(err)
+		}
+		return len(svc.AggregateNodeMetric(n.Id, "mem", 2, 60))
+	}
+	if got := points(); got != 0 {
+		t.Fatalf("%d memory points without a reading", got)
+	}
+	setBody(`{"success":true,"obj":{"cpu":5,"mem":{"current":1,"total":2}}}`)
+	if got := points(); got != 1 {
+		t.Fatalf("%d memory points after a reading, want 1", got)
+	}
 }
 
 func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
@@ -289,7 +325,7 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 		if (err != nil) != wantErr {
 			t.Fatalf("probe = %v, want error=%t", err, wantErr)
 		}
-		patch.LastHeartbeat = at
+		patch.ProbedAt = at
 		if err == nil {
 			patch.Status = "online"
 		} else {
@@ -364,7 +400,7 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 	var change func() error
 	if err := db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
 		updates, _ := tx.Statement.Dest.(map[string]any)
-		if change != nil && tx.RowsAffected == 1 && updates["last_heartbeat"] != nil {
+		if change != nil && tx.RowsAffected == 1 && updates["last_probe_at"] != nil {
 			mutate := change
 			change = nil
 			_ = tx.AddError(mutate())
@@ -376,7 +412,7 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 
 	rotated := *node
 	rotated.ApiToken = "rotated-token"
-	change = func() error { return svc.Update(node.Id, &rotated) }
+	change = func() error { return saveNode(node.Id, &rotated) }
 	commit(node, probe(now+5, false), true)
 	check(false)
 	commit(node, probe(now+6, false), false)
@@ -430,7 +466,7 @@ func TestManualProbeDoesNotEnrollDisabledNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	if stored.Enable || stored.Status != "online" || stored.Guid != "disabled-peer" ||
-		stored.NetUp != 19 || stored.NetDown != 23 || stored.LastHeartbeat != patch.LastHeartbeat {
+		stored.NetUp != 19 || stored.NetDown != 23 || stored.LastHeartbeat != patch.ProbedAt {
 		t.Fatalf("manual heartbeat was not stored on the disabled node: enabled=%t status=%q guid=%q up=%d down=%d heartbeat=%d",
 			stored.Enable, stored.Status, stored.Guid, stored.NetUp, stored.NetDown, stored.LastHeartbeat)
 	}

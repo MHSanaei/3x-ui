@@ -1,6 +1,8 @@
 package database
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -37,7 +39,7 @@ func TestConfigSequenceCountsConfigChanges(t *testing.T) {
 	}
 	read := func() int64 {
 		t.Helper()
-		value, err := ConfigSequence(GetDB())
+		value, err := configSequence(GetDB())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,5 +63,68 @@ func TestConfigSequenceCountsConfigChanges(t *testing.T) {
 	}
 	if now := read(); now < last {
 		t.Fatalf("a restart took the sequence from %d back to %d", last, now)
+	}
+}
+
+func TestConfigMarkShowsOlderDataForGood(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x-ui.db")
+	open := func() {
+		t.Helper()
+		if err := InitDB(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := func() {
+		t.Helper()
+		if err := CloseDB(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clients := 0
+	changed := func(n int) model.ConfigMark {
+		t.Helper()
+		for range n {
+			clients++
+			if err := GetDB().Create(&model.ClientRecord{Email: fmt.Sprintf("c%d@x", clients), SubID: "s", Enable: true}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		mark, err := ConfigMark(GetDB())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mark
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+	open()
+	seen := changed(5)
+	closed()
+	backup, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open()
+	if now := changed(3); now.WentBackSince(seen) || now.Sequence != seen.Sequence+3 {
+		t.Fatalf("a restart went from %+v to %+v", seen, now)
+	}
+	seen = changed(0)
+	closed()
+
+	if err := os.WriteFile(path, backup, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	if now := changed(30); !now.WentBackSince(seen) || now.Sequence <= seen.Sequence {
+		t.Fatalf("an older file further on than before: %+v after %+v", now, seen)
+	}
+
+	seen = changed(0)
+	if err := RenameConfigData(GetDB()); err != nil {
+		t.Fatal(err)
+	}
+	closed()
+	open()
+	if now := changed(1); !now.WentBackSince(seen) {
+		t.Fatalf("a restore nobody asked about before the restart: %+v after %+v", now, seen)
 	}
 }

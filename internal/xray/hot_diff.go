@@ -28,6 +28,11 @@ type HotDiff struct {
 	RoutingConfig       []byte // full new routing section; nil when unchanged
 }
 
+// ChangesEgress reports that a new connection may leave through another outbound than one that is open.
+func (d *HotDiff) ChangesEgress() bool {
+	return d.RoutingConfig != nil || len(d.RemovedOutboundTags) > 0 || len(d.AddedOutbounds) > 0
+}
+
 // InboundReplacement is verified independently of ordinary hot changes.
 type InboundReplacement struct {
 	Previous *InboundConfig

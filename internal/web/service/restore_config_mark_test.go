@@ -10,10 +10,11 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-// changeConfigTimes saves n changes and returns the count a master has seen after them.
-func changeConfigTimes(t *testing.T, n int) int64 {
+// changeConfigTimes saves n changes and returns the mark a master has seen after them.
+func changeConfigTimes(t *testing.T, n int) model.ConfigMark {
 	t.Helper()
 	db := database.GetDB()
 	for i := range n {
@@ -21,16 +22,16 @@ func changeConfigTimes(t *testing.T, n int) int64 {
 			t.Fatal(err)
 		}
 	}
-	seen, err := database.ConfigSequence(db)
+	seen, err := database.ConfigMark(db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return seen
 }
 
-// The managing panel recognises a restored node by its count going back. Data that brings no count with
-// it, or a higher one from another panel, was read as the node's own edits: newer inbounds were deleted.
-func TestImportTakesTheConfigSequenceBack(t *testing.T) {
+// Unless the managing panel recognises the import, it reads older data as the node's own edits and deletes
+// newer inbounds. The backup here brings a higher count than the one that was seen.
+func TestImportIsSeenByTheManagingPanel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the isolated core executable fixture requires a POSIX environment")
 	}
@@ -83,12 +84,12 @@ func TestImportTakesTheConfigSequenceBack(t *testing.T) {
 			if err := (&ServerService{}).ImportDB(upload, false); err != nil {
 				t.Fatalf("ImportDB: %v", err)
 			}
-			after, err := database.ConfigSequence(database.GetDB())
+			after, err := database.ConfigMark(database.GetDB())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if after >= seen {
-				t.Fatalf("the restored panel reports %d after %d, want a lower count", after, seen)
+			if !after.WentBackSince(seen) || after.Sequence <= seen.Sequence {
+				t.Fatalf("the restored panel reports %+v after %+v, want a higher count that is known to be another's", after, seen)
 			}
 		})
 	}

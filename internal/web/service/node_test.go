@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -286,5 +287,19 @@ func TestFetchCertFingerprintLeavesNoIdleConnection(t *testing.T) {
 	}
 	if n := open.Load(); n != 0 {
 		t.Fatalf("%d connection(s) to the node still open after the probe", n)
+	}
+}
+
+// The base path is all that hides a panel, and this error is both logged and shown.
+func TestFetchCertFingerprintErrorKeepsTheBasePathSecret(t *testing.T) {
+	server := httptest.NewUnstartedServer(nil)
+	address := server.Listener.Addr().String()
+	server.Listener.Close()
+	node := certificateNode(t, "https://"+address)
+	node.BasePath = "/hidden-panel/"
+
+	_, err := (&NodeService{}).FetchCertFingerprint(t.Context(), node)
+	if err == nil || !strings.Contains(err.Error(), address) || strings.Contains(err.Error(), "hidden-panel") {
+		t.Fatalf("error = %v, want one that names %s and not the base path", err, address)
 	}
 }

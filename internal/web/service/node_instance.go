@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -13,6 +12,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+
+	"gorm.io/gorm"
 )
 
 // NodeConflictError refuses a server that answered but may not be used through this entry: clients
@@ -70,38 +71,99 @@ func (r *nodeInstanceRegistry) forget(nodeID int) {
 
 var warnedDuplicateNodes sync.Map
 
-// admitHeartbeat rejects a server that is this panel, or one an older entry holds and n has not used before:
-// its address leads elsewhere now. Two entries saved for one server before that was refused both go on.
-func (r *nodeInstanceRegistry) admitHeartbeat(n *model.Node, instance, guid string, now time.Time) error {
-	conflict := r.refuse(instance, now, func(other int) bool { return n.Id <= 0 || other < n.Id })
-	if conflict == nil || errors.Is(conflict, ErrNodeIsThisPanel) || !keepsItsServer(n.Id, model.ServerRef{Guid: guid}) {
-		return conflict
-	}
-	warnNodeOnce(&warnedDuplicateNodes, n, conflict)
-	return nil
-}
-
-// refuseAnyEntry rejects a server that is this panel or that any other entry holds: a save or a switch
-// must not take it away from an entry that is running.
-func (r *nodeInstanceRegistry) refuseAnyEntry(nodeID int, instance string, now time.Time) error {
-	return r.refuse(instance, now, func(other int) bool { return other != nodeID })
-}
-
-func (r *nodeInstanceRegistry) refuse(instance string, now time.Time, wins func(other int) bool) error {
+// holder is the oldest entry but nodeID that heard from this very process lately, or 0.
+func (r *nodeInstanceRegistry) holder(nodeID int, instance string, now time.Time) (other int) {
 	if instance == "" {
-		return nil
-	}
-	if instance == global.PanelInstance {
-		return ErrNodeIsThisPanel
+		return 0
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for other, seen := range r.seen {
-		if wins(other) && seen.id == instance && now.Sub(seen.at) < nodeInstanceTTL {
-			return &NodeConflictError{fmt.Sprintf("this server is already connected as node %d; two entries for one server would count its clients twice", other)}
+	for id, seen := range r.seen {
+		if id != nodeID && seen.id == instance && now.Sub(seen.at) < nodeInstanceTTL && (other == 0 || id < other) {
+			other = id
 		}
 	}
-	return nil
+	return other
+}
+
+func nodeHasServer(other int) error {
+	return &NodeConflictError{fmt.Sprintf("this server is already connected as node %d; two entries for one server would count its clients twice", other)}
+}
+
+// admitServer rejects a server that is this panel, or one that another entry has and n was not on before. Two
+// entries saved for one server before that was refused both go on. apart is what claimServer returns.
+func (s *NodeService) admitServer(ctx context.Context, n *model.Node, server model.ServerRef, proxyURL string) (apart []int, err error) {
+	if server.Instance == global.PanelInstance {
+		return nil, ErrNodeIsThisPanel
+	}
+	if !keepsItsServer(n.Id, model.ServerRef{Guid: server.Guid}) {
+		return s.claimServer(ctx, n, server, nil, proxyURL)
+	}
+	if other := nodeInstances.holder(n.Id, server.Instance, time.Now()); other != 0 && other < n.Id {
+		warnNodeOnce(&warnedDuplicateNodes, n, nodeHasServer(other))
+	}
+	return nil, nil
+}
+
+// claimServer refuses n a server that another enabled entry has. After a restart of either panel its process is
+// not known by that entry yet, which is asked then. apart are the entries that are known to have a clone of it.
+func (s *NodeService) claimServer(ctx context.Context, n *model.Node, server model.ServerRef, apart []int, proxyURL string) ([]int, error) {
+	if other := nodeInstances.holder(n.Id, server.Instance, time.Now()); other != 0 {
+		return nil, nodeHasServer(other)
+	}
+	holders, err := otherEntriesOf(database.GetDB().WithContext(ctx), n.Id, server, apart)
+	if err != nil || len(holders) == 0 {
+		return apart, err
+	}
+	for i := range holders {
+		holder := &holders[i]
+		there, err := s.serverAt(ctx, holder)
+		if err != nil {
+			return nil, mayBeTheServerOf(holder)
+		}
+		if there == server {
+			return nil, nodeHasServer(holder.Id)
+		}
+		apart = append(apart, holder.Id)
+	}
+	// The other entries were asked later: only if n's server is still the same process are theirs others.
+	again, err := s.askNode(ctx, n, proxyURL, false)
+	if err != nil {
+		return nil, err
+	}
+	if again.instance != server.Instance {
+		return nil, &NodeConflictError{"this server restarted while it was checked whether another entry has it; try again"}
+	}
+	return apart, nil
+}
+
+// otherEntriesOf lists the enabled entries but nodeID, and those in apart, that have a server with this GUID. A
+// server too old to name its process cannot be told from its clone, and is taken for one.
+func otherEntriesOf(db *gorm.DB, nodeID int, server model.ServerRef, apart []int) ([]model.Node, error) {
+	if server.Guid == "" || server.Instance == "" {
+		return nil, nil
+	}
+	return enabledEntriesOf(db, nodeID, server.Guid, apart)
+}
+
+func enabledEntriesOf(db *gorm.DB, nodeID int, guid string, apart []int) ([]model.Node, error) {
+	var holders []model.Node
+	err := db.Where("enable = ? AND guid = ? AND id NOT IN ?", true, guid, append([]int{nodeID}, apart...)).Order("id").Find(&holders).Error
+	return holders, err
+}
+
+func mayBeTheServerOf(holder *model.Node) error {
+	return &NodeConflictError{fmt.Sprintf("node %d (%s) has a server with the same panel ID, and as there is no answer this may be that server, whose clients would be counted twice; switch that entry off or delete it first", holder.Id, holder.Name)}
+}
+
+// serverAt asks which server answers for a saved entry now.
+func (s *NodeService) serverAt(ctx context.Context, n *model.Node) (model.ServerRef, error) {
+	proxyURL, err := nodeEgressProxy(n)
+	if err != nil {
+		return model.ServerRef{}, err
+	}
+	answer, err := s.askNode(ctx, n, proxyURL, false)
+	return model.ServerRef{Guid: answer.Guid, Instance: answer.instance}, err
 }
 
 // warnNodeOnce logs a conflict of a running node when it is new to seen, so a standing one is logged once.
@@ -114,7 +176,8 @@ func warnNodeOnce(seen *sync.Map, n *model.Node, conflict error) {
 // nodeConflict says why the server that answered patch may not be used through n. A node too old to
 // list its own nodes, or to name its process, is taken at its word.
 func (s *NodeService) nodeConflict(ctx context.Context, n *model.Node, patch HeartbeatPatch, proxyURL string) error {
-	if err := nodeInstances.refuseAnyEntry(n.Id, patch.instance, time.Now()); err != nil {
+	server := model.ServerRef{Guid: patch.Guid, Instance: patch.instance}
+	if _, err := s.claimServer(ctx, n, server, patch.apart, proxyURL); err != nil {
 		return err
 	}
 	var egress runtime.NodeEgressResolver
@@ -124,10 +187,13 @@ func (s *NodeService) nodeConflict(ctx context.Context, n *model.Node, patch Hea
 		egress = mgr
 	}
 	below, err := runtime.NewRemote(n, egress).GetDescendants(ctx)
-	if err != nil {
+	if runtime.NodeEndpointUnsupported(err) {
 		return nil
 	}
-	conflict, err := nodeLinkConflict(n, model.ServerRef{Guid: patch.Guid, Instance: patch.instance}, below)
+	if err != nil {
+		return &NodeConflictError{fmt.Sprintf("could not read which nodes that panel has, so whether its clients would be counted twice is not known; try again: %v", err)}
+	}
+	conflict, err := nodeLinkConflict(n, server, below)
 	if err != nil {
 		return err
 	}

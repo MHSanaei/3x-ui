@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fireEvent, waitFor, within } from 'storybook/test';
 import i18next from 'i18next';
+import esES from '../../../../internal/web/translation/es-ES.json';
 import ruRU from '../../../../internal/web/translation/ru-RU.json';
 import { ConfigProvider } from 'antd';
 import { useState } from 'react';
@@ -17,6 +18,17 @@ const counts = {
   onlineCount: 210,
 };
 const noop = () => {};
+// What the app leaves the list: the pinned sidebar, the content padding and a classic scrollbar.
+const APP_CHROME = 220 + 2 * 24 + 17;
+
+const inLanguage = (language: string, translation: object) => async () => {
+  const original = i18next.language;
+  i18next.addResourceBundle(language, 'translation', translation);
+  await i18next.changeLanguage(language);
+  return async () => {
+    await i18next.changeLanguage(original);
+  };
+};
 
 // Waits the list out: antd leaves its listbox unnamed, so a scan during the closing animation fails.
 async function chooseStatusFilter(doc: Document, label: string) {
@@ -175,11 +187,9 @@ export const Desktop: Story = {
     await userEvent.unhover(status);
     const input = canvas.getByRole('searchbox', { name: 'Search' });
     await userEvent.click(input);
-    // What the app leaves the list: the pinned sidebar, the content padding and a classic scrollbar.
-    const appChrome = 220 + 2 * 24 + 17;
     for (const viewport of [1280, 1440, 1664, 1920]) {
       const container = canvas.getByRole('region', { name: 'Nodes' });
-      container.style.width = `${viewport - appChrome}px`;
+      container.style.width = `${viewport - APP_CHROME}px`;
       await expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
       const table = container.querySelector('.ant-table-content') as HTMLElement;
       if (viewport >= 1920) {
@@ -264,14 +274,7 @@ export const HeldBackConfigWithPendingSync: Story = {
 };
 
 export const RussianDurations: Story = {
-  beforeEach: async () => {
-    const original = i18next.language;
-    i18next.addResourceBundle('ru-RU', 'translation', ruRU);
-    await i18next.changeLanguage('ru-RU');
-    return async () => {
-      await i18next.changeLanguage(original);
-    };
-  },
+  beforeEach: inLanguage('ru-RU', ruRU),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const edge = within(canvas.getByRole('row', { name: /Finland edge/ }));
@@ -291,6 +294,22 @@ export const RussianDurations: Story = {
     nodes.style.width = '1626px';
     const table = nodes.querySelector('.ant-table-content') as HTMLElement;
     await expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 1);
+    nodes.style.width = '';
+  },
+};
+
+// Spanish has the widest headers and Xray error label of the panel languages.
+export const WidestLanguageWithXrayError: Story = {
+  args: { heldBack: true },
+  beforeEach: inLanguage('es-ES', esES),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const nodes = canvas.getByRole('region', { name: i18next.t('menu.nodes') });
+    const table = nodes.querySelector('.ant-table-content') as HTMLElement;
+    nodes.style.width = `${1920 - APP_CHROME}px`;
+    await expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 1);
+    const load = within(nodes).getByText('0.25 / 0.15 / 0.10');
+    await expect(load.getClientRects()).toHaveLength(1);
     nodes.style.width = '';
   },
 };

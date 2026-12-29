@@ -103,8 +103,7 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundO
 		}
 	}()
 	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/catalog", nil)
-	var status *remoteHTTPError
-	legacy := errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
+	legacy := NodeEndpointUnsupported(err)
 	if legacy {
 		env, err = r.do(ctx, http.MethodGet, "panel/api/inbounds/list", nil)
 	}
@@ -161,6 +160,7 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundO
 		}
 		held[ib.Tag] = heldInbound{id: ib.Id, origin: ib.OriginNodeGuid}
 	}
+	r.catalogMark.Store(&env.configMark)
 	return list, held, nil
 }
 
@@ -179,6 +179,15 @@ func (r *Remote) installInboundCatalog(held map[string]heldInbound) {
 			delete(r.pushedFP, tag)
 		}
 	}
+}
+
+// CatalogConfigMark is where the node's config stood as of its last catalog, with a count of 0 from a node
+// that does not tell.
+func (r *Remote) CatalogConfigMark() model.ConfigMark {
+	if mark := r.catalogMark.Load(); mark != nil {
+		return *mark
+	}
+	return model.ConfigMark{}
 }
 
 // FetchInbounds reads the node's inbounds whole, by id. Only the full list serves this to node tokens.

@@ -81,6 +81,7 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 	svc := a.inboundService
 	svc.FromNodeSync = isMasterPush(c)
 	svc.MasterGuid = masterPushGuid(c)
+	svc.NamesSwitches = c.GetHeader(wirecodec.NamesSwitchesHeader) != ""
 	if !svc.FromNodeSync {
 		svc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
@@ -108,15 +109,20 @@ func writeInboundConfigFailure(c *gin.Context, fromNode bool, err error) {
 		return
 	}
 	reason := wirecodec.InboundConfigReason(err)
+	refused, named := errors.AsType[wirecodec.RefusedFallbacks](err)
 	if wantsProtobufResponse(c) {
-		writeProtoEnvelope(c, http.StatusOK, &nodepb.Envelope{
+		env := &nodepb.Envelope{
 			Success: false,
 			Msg:     reason.Error(),
 			Code:    string(reason),
-		})
+		}
+		if named {
+			env.Obj = &nodepb.Envelope_StringList{StringList: &nodepb.StringList{Values: refused}}
+		}
+		writeProtoEnvelope(c, http.StatusOK, env)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": false, "msg": reason.Error(), "obj": nil, "code": reason})
+	c.JSON(http.StatusOK, gin.H{"success": false, "msg": reason.Error(), "obj": refused, "code": reason})
 }
 
 func bindInboundConfig(c *gin.Context, inbound *model.Inbound, fromNode bool) bool {
@@ -305,11 +311,18 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 }
 
 func (a *InboundController) getInboundCatalog(c *gin.Context) {
+	mark, err := a.inboundService.ConfigMark()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
 	options, err := a.inboundService.GetInboundCatalog(session.GetLoginUser(c).Id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
+	c.Header(wirecodec.ConfigSequenceHeader, strconv.FormatInt(mark.Sequence, 10))
+	c.Header(wirecodec.ConfigRunHeader, mark.Run)
 	writeNodeObj(c, options, nil, func() *nodepb.Envelope {
 		return &nodepb.Envelope{
 			Obj: &nodepb.Envelope_InboundCatalog{
@@ -559,10 +572,13 @@ func (a *InboundController) setInboundEnable(c *gin.Context) {
 	websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 }
 
-// isScheduledReset reports a reset of the cycle that a master passes on: the nodes of this panel make it by
+// resetReason knows a reset of the cycle that a master passes on: the nodes of this panel make it by
 // themselves too, so one that was away must not have it repeated over what it counted since.
-func isScheduledReset(c *gin.Context) bool {
-	return c.GetHeader(wirecodec.ScheduledResetHeader) == "1"
+func resetReason(c *gin.Context) service.ResetReason {
+	if c.GetHeader(wirecodec.ScheduledResetHeader) == "1" {
+		return service.ResetOnSchedule
+	}
+	return service.ResetByHand
 }
 
 // resetInboundTraffic resets traffic counters for a specific inbound.
@@ -573,11 +589,7 @@ func (a *InboundController) resetInboundTraffic(c *gin.Context) {
 		return
 	}
 
-	reset := a.inboundService.ResetInboundTraffic
-	if isScheduledReset(c) {
-		reset = a.inboundService.ResetInboundTrafficOnSchedule
-	}
-	needRestart, err := reset(id)
+	needRestart, err := a.inboundService.ResetInboundTrafficFor(id, resetReason(c))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -704,16 +716,9 @@ func (a *InboundController) importInbound(c *gin.Context) {
 	user := session.GetLoginUser(c)
 	inbound.Id = 0
 	inbound.UserId = user.Id
-	// Node IDs are panel-local and not portable across panels. Drop a node
-	// reference that is zero or that points to a node which doesn't exist on
-	// this panel, so a cross-panel export imports as a local inbound instead of
-	// failing with "record not found" when nodePushPlan looks the node up.
-	if inbound.NodeID != nil {
-		if *inbound.NodeID == 0 {
-			inbound.NodeID = nil
-		} else if exists, err := (&service.NodeService{}).NodeExists(*inbound.NodeID); err == nil && !exists {
-			inbound.NodeID = nil
-		}
+	if inbound.NodeID, err = (&service.NodeService{}).NodeForImport(inbound); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
 	}
 
 	for index := range inbound.ClientStats {

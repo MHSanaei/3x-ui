@@ -25,14 +25,14 @@ func TestRecordRosterRemovalsAlwaysNumbersAboveEarlierRows(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = CloseDB() })
 
-	if err := RecordRosterRemovalsTx(db, 7, []string{" a ", "", "a"}); err != nil {
+	if err := RecordRosterRemovalsTx(db, 7, []RemovedClient{{Email: " a "}, {}, {Email: "a"}}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	first := rosterRemovals(t)
 	if len(first) != 1 || first[0].Email != "a" {
 		t.Fatalf("rows = %+v, want one for a", first)
 	}
-	if err := RecordRosterRemovalsTx(db, 7, []string{"a"}); err != nil {
+	if err := RecordRosterRemovalsTx(db, 7, []RemovedClient{{Email: "a"}}); err != nil {
 		t.Fatalf("record again: %v", err)
 	}
 	second := rosterRemovals(t)
@@ -47,7 +47,7 @@ func TestInboundMoveForgetsRosterRemovals(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = CloseDB() })
 	for _, id := range []int{7, 8} {
-		if err := RecordRosterRemovalsTx(db, id, []string{"a"}); err != nil {
+		if err := RecordRosterRemovalsTx(db, id, []RemovedClient{{Email: "a"}}); err != nil {
 			t.Fatalf("record: %v", err)
 		}
 	}

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -190,7 +189,7 @@ func (s *OutboundSubscriptionService) nextDefaultSubPrefix(excludeId int) (strin
 func (s *OutboundSubscriptionService) Create(remark, rawURL, tagPrefix, userAgent string, enabled bool, updateInterval int, allowPrivate, prepend, allowInsecure bool) (*model.OutboundSubscription, error) {
 	cleanURL, err := SanitizePublicHTTPURL(rawURL, allowPrivate)
 	if err != nil {
-		return nil, common.NewError("invalid subscription URL:", WithoutRequestURL(err))
+		return nil, common.NewError("invalid subscription URL:", netsafe.WithoutRequestURL(err))
 	}
 	if cleanURL == "" {
 		return nil, common.NewError("subscription URL is required")
@@ -255,7 +254,7 @@ func (s *OutboundSubscriptionService) Update(id int, remark, rawURL, tagPrefix, 
 	}
 	cleanURL, err := SanitizePublicHTTPURL(rawURL, allowPrivate)
 	if err != nil {
-		return common.NewError("invalid subscription URL:", WithoutRequestURL(err))
+		return common.NewError("invalid subscription URL:", netsafe.WithoutRequestURL(err))
 	}
 	if cleanURL == "" {
 		return common.NewError("subscription URL is required")
@@ -562,7 +561,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 	// subscription was explicitly created with AllowPrivate.
 	cleanURL, err := SanitizePublicHTTPURL(sub.Url, sub.AllowPrivate)
 	if err != nil {
-		return nil, WithoutRequestURL(err)
+		return nil, netsafe.WithoutRequestURL(err)
 	}
 	if cleanURL == "" {
 		return nil, common.NewError("subscription has no valid URL")
@@ -590,7 +589,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 	reqCtx := netsafe.ContextWithAllowPrivate(context.Background(), sub.AllowPrivate)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cleanURL, nil)
 	if err != nil {
-		return nil, WithoutRequestURL(err)
+		return nil, netsafe.WithoutRequestURL(err)
 	}
 	userAgent := strings.TrimSpace(sub.UserAgent)
 	if userAgent == "" {
@@ -604,7 +603,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, WithoutRequestURL(err)
+		return nil, netsafe.WithoutRequestURL(err)
 	}
 	defer resp.Body.Close()
 
@@ -718,19 +717,6 @@ func spendXMCBudget(outbound any, budget *int) bool {
 	}
 	*budget -= n
 	return true
-}
-
-// WithoutRequestURL keeps only the host of the URL net/url and net/http quote in their
-// errors: a subscription URL is a credential, and these errors are logged and stored.
-func WithoutRequestURL(err error) error {
-	var urlErr *url.Error
-	if !errors.As(err, &urlErr) {
-		return err
-	}
-	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil && u.Host != "" {
-		return fmt.Errorf("%s %s: %w", urlErr.Op, u.Host, urlErr.Err)
-	}
-	return fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
 }
 
 // forceUserspaceWireguard keeps a provider's wireguard fields off the host: the kernel

@@ -337,7 +337,7 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := queueNodeResets(db, []string{scheduledSharedEmail}, false); err != nil {
+			if _, err := queueNodeResets(db, []string{scheduledSharedEmail}, ResetByHand); err != nil {
 				t.Fatal(err)
 			}
 			if err := svc.DeliverNodeResets(t.Context(), node.Id, &resetRecordingRuntime{}); err != nil {

@@ -14,7 +14,7 @@ import (
 
 // queueNodeInboundResets records a reset for one node-hosted inbound (all of them for id 0) and
 // returns the nodes involved. It runs before the reset, while the inbound holds what the node counted.
-func queueNodeInboundResets(tx *gorm.DB, id int, onSchedule bool) ([]int, error) {
+func queueNodeInboundResets(tx *gorm.DB, id int, reason ResetReason) ([]int, error) {
 	query := tx.Model(&model.Inbound{}).Select("id AS inbound_id, node_id, up AS node_up, down AS node_down").Where("node_id IS NOT NULL")
 	if id > 0 {
 		query = query.Where("id = ?", id)
@@ -29,7 +29,7 @@ func queueNodeInboundResets(tx *gorm.DB, id int, onSchedule bool) ([]int, error)
 	seen := make(map[int]struct{})
 	var nodeIDs []int
 	for i := range rows {
-		rows[i].QueuedAt, rows[i].OnSchedule = now, onSchedule
+		rows[i].QueuedAt, rows[i].OnSchedule, rows[i].Missed = now, reason != ResetByHand, reason == ResetMissed
 		if _, dup := seen[rows[i].NodeId]; !dup {
 			seen[rows[i].NodeId] = struct{}{}
 			nodeIDs = append(nodeIDs, rows[i].NodeId)
@@ -38,7 +38,7 @@ func queueNodeInboundResets(tx *gorm.DB, id int, onSchedule bool) ([]int, error)
 	// A row that waits already keeps the node's counters: the panel's are its own since that reset.
 	return nodeIDs, tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "inbound_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"node_id", "queued_at", "on_schedule"}),
+		DoUpdates: clause.AssignmentColumns([]string{"node_id", "queued_at", "on_schedule", "missed"}),
 	}).CreateInBatches(rows, 200).Error
 }
 
@@ -101,6 +101,14 @@ func deliverNodeInboundResets(ctx context.Context, rt runtime.Runtime, rows []mo
 			}
 			if err != nil {
 				failed = err
+				// Behind the others, as a client's; a scheduled one keeps the stamp its window ends by.
+				if err := settle(func(db *gorm.DB) error {
+					return db.Model(&model.NodePendingInboundReset{}).
+						Where("inbound_id = ? AND queued_at = ? AND on_schedule = ?", row.InboundId, row.QueuedAt, false).
+						Update("queued_at", time.Now().UnixNano()).Error
+				}); err != nil {
+					return err
+				}
 				if ctx.Err() != nil {
 					return failed
 				}

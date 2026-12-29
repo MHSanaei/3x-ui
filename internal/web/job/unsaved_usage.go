@@ -3,6 +3,7 @@ package job
 import (
 	"sync"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -12,6 +13,8 @@ import (
 type unsavedUsage struct {
 	mu       sync.Mutex
 	inbounds map[string]xray.Traffic
+	// restores tells which data the usage was made on: a restore replaces it, and what it was charged to.
+	restores uint64
 	clients  map[unsavedClient]xray.ClientTraffic
 }
 
@@ -27,7 +30,8 @@ var unsavedMtprotoUsage, unsavedKernelUsage unsavedUsage
 func (u *unsavedUsage) submit(inboundService *service.InboundService, inbounds []*xray.Traffic, clients []*xray.ClientTraffic) (needRestart, clientsDisabled bool, err error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.inbounds == nil {
+	if restores := database.RestoreGeneration(); u.inbounds == nil || u.restores != restores {
+		u.restores = restores
 		u.inbounds, u.clients = make(map[string]xray.Traffic), make(map[unsavedClient]xray.ClientTraffic)
 	}
 	for _, traffic := range inbounds {

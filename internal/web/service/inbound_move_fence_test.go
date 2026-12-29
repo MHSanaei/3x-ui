@@ -238,8 +238,8 @@ func TestInboundMoveFenceProtectsNodeAdministration(t *testing.T) {
 		t.Fatalf("disable source while reserved = %v", err)
 	}
 	edit := destination
-	edit.Address = "192.0.2.4"
-	if err := svc.Update(destination.Id, &edit); !errors.Is(err, inboundmove.ErrReserved) {
+	edit.Address, edit.ApiToken = "192.0.2.4", "t"
+	if err := saveNode(destination.Id, &edit); !errors.Is(err, inboundmove.ErrReserved) {
 		t.Fatalf("edit destination transport while reserved = %v", err)
 	}
 	if err := svc.Delete(unrelated.Id); err != nil {

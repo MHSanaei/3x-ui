@@ -248,7 +248,7 @@ var trafficResets = []struct {
 		return err
 	}},
 	{"ResetAllClientTraffics", func(ib *model.Inbound, _ string) error {
-		_, err := (&ClientService{}).ResetAllClientTraffics(&InboundService{}, ib.Id)
+		_, err := (&ClientService{}).ResetAllClientTrafficsFor(&InboundService{}, ib.Id, ResetByHand)
 		return err
 	}},
 	{"ResetAllTraffics", func(*model.Inbound, string) error {

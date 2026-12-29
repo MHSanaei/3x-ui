@@ -93,6 +93,12 @@ func ServeInboundMovePeer(ctx context.Context, mode string, req runtime.InboundM
 	if req.Rebind != nil {
 		return echo, RebindInboundMoveParticipant(ctx, p, *req.Rebind)
 	}
+	if mode == MovePeerApply && req.Step == string(inboundmove.AbandonMove) {
+		receipt, err := releaseAbandonedMoveParticipant(ctx, p)
+		echo.Step, echo.RequestDigest, echo.EvidenceDigest = req.Step, req.RequestDigest, req.RequestDigest
+		echo.LocalInboundID = receipt.LocalInboundID
+		return echo, err
+	}
 	db := database.GetDB()
 	if mode == MovePeerEnroll {
 		err := inboundmove.EnrollPeer(ctx, db, req.CoordinatorGUID, p.Authority)
@@ -121,11 +127,7 @@ func ServeInboundMovePeer(ctx context.Context, mode string, req runtime.InboundM
 		echo.Step, echo.RequestDigest = req.Step, req.RequestDigest
 		return echo, CheckInboundMoveParticipant(ctx, p, payload, req.RequestDigest)
 	case MovePeerReserve:
-		if req.KeepDisabled {
-			receipt, err = ReserveInboundMoveParticipant(ctx, p)
-		} else {
-			receipt, err = inboundmove.ReserveParticipant(ctx, db, p)
-		}
+		receipt, err = ReserveInboundMoveParticipant(ctx, p)
 	case MovePeerApply:
 		receipt, action, err = ApplyInboundMoveParticipant(ctx, intent, payload, req.RecoverRuntime)
 	case MovePeerStatus:

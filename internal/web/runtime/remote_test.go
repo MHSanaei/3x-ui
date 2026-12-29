@@ -336,25 +336,6 @@ func TestWireInboundDefaultsShareAddressStrategy(t *testing.T) {
 	}
 }
 
-func TestStripNodeInboundTagPrefix(t *testing.T) {
-	cases := []struct {
-		nodeID int
-		tag    string
-		want   string
-	}{
-		{2, "n2-in-443-tcp", "in-443-tcp"},
-		{2, "in-443-tcp", "in-443-tcp"},
-		{2, "my-custom", "my-custom"},
-		{2, "n3-in-443-tcp", "n3-in-443-tcp"},
-		{0, "n2-in-443-tcp", "n2-in-443-tcp"},
-	}
-	for _, c := range cases {
-		if got := stripNodeInboundTagPrefix(c.nodeID, c.tag); got != c.want {
-			t.Fatalf("stripNodeInboundTagPrefix(%d, %q) = %q, want %q", c.nodeID, c.tag, got, c.want)
-		}
-	}
-}
-
 func TestWireInboundStripsNodeTagOnPush(t *testing.T) {
 	values := wireInbound(&model.Inbound{Tag: "n2-in-443-tcp"}, 2)
 	if got := values.Get("tag"); got != "in-443-tcp" {
@@ -683,10 +664,10 @@ func TestInboundReconcilePushUsesExtendedTimeoutBoundedByContext(t *testing.T) {
 
 	// Reconcile Add/Update get up to inboundReconcileHTTPTimeout (25s).
 	rRec, recRec := newRecordedRemote()
-	if _, err := rRec.ReconcileInbound(context.Background(), ibAdd, false); err != nil {
+	if _, err := rRec.ReconcileInbound(context.Background(), ibAdd, nil); err != nil {
 		t.Fatalf("ReconcileInbound add: %v", err)
 	}
-	if _, err := rRec.ReconcileInbound(context.Background(), ibUpd, true); err != nil {
+	if _, err := rRec.ReconcileInbound(context.Background(), ibUpd, holding(42, ibUpd.Tag)); err != nil {
 		t.Fatalf("ReconcileInbound update: %v", err)
 	}
 	for _, path := range []string{"/panel/api/inbounds/add", "/panel/api/inbounds/update/42"} {
@@ -700,7 +681,7 @@ func TestInboundReconcilePushUsesExtendedTimeoutBoundedByContext(t *testing.T) {
 	rBound, recBound := newRecordedRemote()
 	shortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := rBound.ReconcileInbound(shortCtx, ibUpd, true); err != nil {
+	if _, err := rBound.ReconcileInbound(shortCtx, ibUpd, holding(42, ibUpd.Tag)); err != nil {
 		t.Fatalf("bounded ReconcileInbound: %v", err)
 	}
 	if d, ok := recBound.recorded("/panel/api/inbounds/update/42"); !ok || d > 3*time.Second+500*time.Millisecond {

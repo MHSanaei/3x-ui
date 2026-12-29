@@ -282,7 +282,7 @@ func TestLocalBulkEnableRechecksFrozenClientIdentity(t *testing.T) {
 	var result BulkSetEnableResult
 	var enableErr error
 	operation.Go(func() {
-		result, _, enableErr = svc.bulkSetEnable(inboundSvc, []string{email}, scope, true)
+		result, _, enableErr = svc.bulkSetEnable(inboundSvc, []string{email}, scope, true, noteClientSwitch)
 	})
 	select {
 	case <-planned:

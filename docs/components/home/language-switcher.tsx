@@ -3,17 +3,8 @@ import { Languages } from 'lucide-react';
 import { i18n, locales } from '@/lib/i18n';
 import { cn } from '@/lib/cn';
 
-// Home-navbar language switcher.
-//
-// fumadocs' built-in popover switcher (`LanguageSelect`) has its item clicks
-// swallowed when it is nested inside HomeLayout's Radix `NavigationMenu` — the
-// dropdown opens but selecting a locale never fires `onChange`/`router.push`.
-// The docs sidebar isn't wrapped in a NavigationMenu, so the built-in one works
-// there and is kept. Here we use a native `<details>` toggle + real `<Link>`
-// anchors, which navigate reliably inside the navbar (like the other nav links).
-//
-// The home navbar only renders on the landing page, so the targets are simply
-// each locale's home (`/`, `/fa`, `/ru`, `/zh`).
+// Home-navbar switcher: a native `<details>` with real links to each locale's home.
+// Fumadocs 16's popover lost its clicks in this navbar; 17's works and could replace it.
 export function HomeLanguageSwitcher({ current }: { current: string }) {
   return (
     <details className="group relative [&>summary::-webkit-details-marker]:hidden">

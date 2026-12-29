@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -117,6 +118,12 @@ func setupNodeRuntime(t *testing.T) (int, *fakeNodeRuntime) {
 		t.Fatalf("create node: %v", err)
 	}
 	t.Cleanup(func() {
+		// Traffic of a depleted client is delivered in the background, and writes to the database of the test.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := WaitRemoteDepletionDispatch(ctx); err != nil {
+			t.Errorf("join remote depletion dispatch: %v", err)
+		}
 		_ = database.GetDB().Where("id = ?", node.Id).Delete(&model.Node{}).Error
 	})
 	fake := &fakeNodeRuntime{}
@@ -491,11 +498,8 @@ func TestNodeBulk_LargeDeleteFoldsToDirty(t *testing.T) {
 func TestDelInbound_NodeSelectedModeDeletesRemoteImmediately(t *testing.T) {
 	setupBulkDB(t)
 	nodeID, fake := setupNodeRuntime(t)
-	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", nodeID).
-		Updates(map[string]any{
-			"inbound_sync_mode": "selected",
-			"inbound_tags":      []string{"other-tag"},
-		}).Error; err != nil {
+	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", nodeID).Select("InboundSyncMode", "InboundTags").
+		Updates(&model.Node{InboundSyncMode: "selected", InboundTags: []string{"other-tag"}}).Error; err != nil {
 		t.Fatalf("set selected mode: %v", err)
 	}
 	ib := nodeInbound(t, nodeID, 30004, makeNodeClients(1))

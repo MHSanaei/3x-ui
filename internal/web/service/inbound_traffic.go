@@ -351,8 +351,11 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 		return nil
 	}
 
+	candidateEmails, err := withoutClientsOfMoves(tx, slices.Sorted(maps.Keys(candidateExpiryByEmail)), func(email string) string { return email })
+	if err != nil {
+		return err
+	}
 	// Resolve linked inbounds first so detached clients never start their period early.
-	candidateEmails := slices.Sorted(maps.Keys(candidateExpiryByEmail))
 	inboundsByEmail, inboundIDs, err := linkedInboundsByEmail(tx, candidateEmails)
 	if err != nil {
 		return err
@@ -580,7 +583,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	if err != nil {
 		return false, 0, err
 	}
-	// return if there is no client to renew
+	if traffics, err = withoutClientsOfMoves(tx, traffics, func(row *xray.ClientTraffic) string { return row.Email }); err != nil {
+		return false, 0, err
+	}
 	if len(traffics) == 0 {
 		return false, 0, nil
 	}
@@ -753,6 +758,16 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	return needRestart, int64(len(renewedEmails)), nil
 }
 
+// clientStatLimits puts the limits of a client that is added on the usage it has here already. inboundID is the
+// inbound the usage belongs to then.
+func clientStatLimits(inboundID clause.Expression) clause.OnConflict {
+	updates := clause.AssignmentColumns([]string{"total", "expiry_time", "enable", "reset", "reset_day", "reset_weekday", "reset_max"})
+	return clause.OnConflict{
+		Columns:   []clause.Column{{Name: "email"}},
+		DoUpdates: append(updates, clause.Assignment{Column: clause.Column{Name: "inbound_id"}, Value: inboundID}),
+	}
+}
+
 // AddClientStat inserts a per-client accounting row, or refreshes the
 // config-derived columns on an email conflict. Xray reports traffic per
 // email, so the surviving row also acts as the shared accumulator for
@@ -790,10 +805,7 @@ func (s *InboundService) AddClientStat(tx *gorm.DB, inboundId int, client *model
 		ResetWeekday: client.ResetWeekday,
 		ResetMax:     client.ResetMax,
 	}
-	return tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"inbound_id", "total", "expiry_time", "enable", "reset", "reset_day", "reset_weekday", "reset_max"}),
-	}).Create(&clientTraffic).Error
+	return tx.Clauses(clientStatLimits(gorm.Expr("excluded.inbound_id"))).Create(&clientTraffic).Error
 }
 
 func (s *InboundService) UpdateClientStat(tx *gorm.DB, email string, client *model.Client) error {
@@ -879,7 +891,7 @@ func (s *InboundService) DelClientStat(tx *gorm.DB, email string) error {
 	return tx.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error
 }
 
-// resetUnhostedClientTraffic zeroes a client no inbound holds, so there is no node or core to tell.
+// resetUnhostedClientTraffic zeroes a client no inbound holds. A node it was on is told once it is back there.
 func (s *InboundService) resetUnhostedClientTraffic(clientEmail string) error {
 	err := submitTrafficWrite(func() error {
 		return database.GetDB().Transaction(func(tx *gorm.DB) error {
@@ -896,6 +908,9 @@ func (s *InboundService) resetUnhostedClientTraffic(clientEmail string) error {
 			if err := clearGlobalTraffic(tx, clientEmail); err != nil {
 				return err
 			}
+			if _, err := queueNodeResets(tx, []string{clientEmail}, ResetByHand); err != nil {
+				return err
+			}
 			return tx.Where("email = ?", clientEmail).Delete(&model.NodeClientTraffic{}).Error
 		})
 	})
@@ -906,14 +921,14 @@ func (s *InboundService) resetUnhostedClientTraffic(clientEmail string) error {
 }
 
 func (s *InboundService) ResetClientTraffic(id int, clientEmail string) (needRestart bool, err error) {
-	return s.resetClientTraffic(id, clientEmail, false)
+	return s.resetClientTraffic(id, clientEmail, ResetByHand)
 }
 
-func (s *InboundService) resetClientTraffic(id int, clientEmail string, onSchedule bool) (needRestart bool, err error) {
+func (s *InboundService) resetClientTraffic(id int, clientEmail string, reason ResetReason) (needRestart bool, err error) {
 	var ownNode *int
 	err = submitTrafficWrite(func() error {
 		var inner error
-		needRestart, ownNode, inner = s.resetClientTrafficLocked(id, clientEmail, onSchedule)
+		needRestart, ownNode, inner = s.resetClientTrafficLocked(id, clientEmail, reason)
 		return inner
 	})
 	if err == nil {
@@ -926,7 +941,7 @@ func (s *InboundService) resetClientTraffic(id int, clientEmail string, onSchedu
 	return
 }
 
-func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string, onSchedule bool) (bool, *int, error) {
+func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string, reason ResetReason) (bool, *int, error) {
 	needRestart := false
 	var reenablePlan *trafficLocalApplyPlan
 	var reenableNodeID *int
@@ -1002,7 +1017,7 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string, on
 		if err := clearGlobalTraffic(tx, clientEmail); err != nil {
 			return err
 		}
-		if _, err := queueNodeResets(tx, []string{clientEmail}, onSchedule); err != nil {
+		if _, err := queueNodeResets(tx, []string{clientEmail}, reason); err != nil {
 			return err
 		}
 		if err := tx.Where("email = ?", clientEmail).Delete(&model.NodeClientTraffic{}).Error; err != nil {
@@ -1058,7 +1073,7 @@ func (s *InboundService) ResetAllTraffics() (bool, error) {
 		if restore, err = quotaDisabledInboundIDs(tx, time.Now().UnixMilli()); err != nil {
 			return err
 		}
-		if nodeIDs, err = queueNodeInboundResets(tx, 0, false); err != nil {
+		if nodeIDs, err = queueNodeInboundResets(tx, 0, ResetByHand); err != nil {
 			return err
 		}
 		return resetAllTrafficsTx(tx)
@@ -1096,15 +1111,10 @@ func resetAllTrafficsTx(tx *gorm.DB) error {
 // ResetInboundTraffic zeroes one inbound's counters and brings it back when
 // its own traffic cap was what switched it off.
 func (s *InboundService) ResetInboundTraffic(id int) (bool, error) {
-	return s.resetInboundTraffic(id, false)
+	return s.ResetInboundTrafficFor(id, ResetByHand)
 }
 
-// ResetInboundTrafficOnSchedule is ResetInboundTraffic for the inbound's reset cycle, which its node runs too.
-func (s *InboundService) ResetInboundTrafficOnSchedule(id int) (bool, error) {
-	return s.resetInboundTraffic(id, true)
-}
-
-func (s *InboundService) resetInboundTraffic(id int, onSchedule bool) (bool, error) {
+func (s *InboundService) ResetInboundTrafficFor(id int, reason ResetReason) (bool, error) {
 	var quotaOff bool
 	var nodeIDs []int
 	if err := runSerializedTx(func(tx *gorm.DB) error {
@@ -1113,7 +1123,7 @@ func (s *InboundService) resetInboundTraffic(id int, onSchedule bool) (bool, err
 		if quotaOff, err = quotaDisabledInbound(tx, id, now); err != nil {
 			return err
 		}
-		if nodeIDs, err = queueNodeInboundResets(tx, id, onSchedule); err != nil {
+		if nodeIDs, err = queueNodeInboundResets(tx, id, reason); err != nil {
 			return err
 		}
 		reset := tx.Model(model.Inbound{}).Where("id = ?", id).
@@ -1153,7 +1163,8 @@ func (s *InboundService) GetClientTrafficTgBot(tgId int64) ([]*xray.ClientTraffi
 		ClientSubID  string
 	}
 	var rows []row
-	err := database.GetDB().Table("clients").
+	db := database.GetDB()
+	err := db.Table("clients").
 		Select("client_traffics.*, clients.enable AS client_enable, clients.uuid AS client_uuid, clients.sub_id AS client_sub_id").
 		Joins("JOIN client_traffics ON client_traffics.email = clients.email").
 		Where("clients.tg_id = ?", tgId).
@@ -1171,6 +1182,7 @@ func (s *InboundService) GetClientTrafficTgBot(tgId int64) ([]*xray.ClientTraffi
 		traffic.SubId = rows[i].ClientSubID
 		traffics = append(traffics, traffic)
 	}
+	overlayGlobalTraffic(db, traffics)
 	return traffics, nil
 }
 
@@ -1300,20 +1312,4 @@ func (s *InboundService) GetClientTrafficByEmail(email string) (traffic *xray.Cl
 		return t2, nil
 	}
 	return nil, nil
-}
-
-func (s *InboundService) UpdateClientTrafficByEmail(email string, upload int64, download int64) error {
-	return submitTrafficWrite(func() error {
-		db := database.GetDB()
-		err := db.Model(xray.ClientTraffic{}).
-			Where("email = ?", email).
-			Updates(map[string]any{
-				"up":   upload,
-				"down": download,
-			}).Error
-		if err != nil {
-			logger.Warningf("Error updating ClientTraffic with email %s: %v", email, err)
-		}
-		return err
-	})
 }

@@ -14,15 +14,10 @@ import (
 )
 
 func (s *ClientService) ResetTrafficByEmail(inboundSvc *InboundService, email string) (bool, error) {
-	return s.resetTrafficByEmail(inboundSvc, email, false)
+	return s.ResetTrafficFor(inboundSvc, email, ResetByHand)
 }
 
-// ResetTrafficOnSchedule is ResetTrafficByEmail for the client's own reset cycle, which its nodes run too.
-func (s *ClientService) ResetTrafficOnSchedule(inboundSvc *InboundService, email string) (bool, error) {
-	return s.resetTrafficByEmail(inboundSvc, email, true)
-}
-
-func (s *ClientService) resetTrafficByEmail(inboundSvc *InboundService, email string, onSchedule bool) (bool, error) {
+func (s *ClientService) ResetTrafficFor(inboundSvc *InboundService, email string, reason ResetReason) (bool, error) {
 	if email == "" {
 		return false, common.NewError("client email is required")
 	}
@@ -49,7 +44,7 @@ func (s *ClientService) resetTrafficByEmail(inboundSvc *InboundService, email st
 		applies := make([]inboundApply, 0, len(inboundIds))
 		for _, ibId := range inboundIds {
 			applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-				return inboundSvc.resetClientTraffic(ibId, email, onSchedule)
+				return inboundSvc.resetClientTraffic(ibId, email, reason)
 			}})
 		}
 		nr, applyErr := fanoutInboundApplies(applies)
@@ -80,21 +75,63 @@ func (s *ClientService) resetTrafficByEmail(inboundSvc *InboundService, email st
 	return needRestart, nil
 }
 
+// SetTrafficByEmail sets the usage of a client by hand. Servers that counted more begin anew, or they would
+// go on cutting the client off by that.
+func (s *ClientService) SetTrafficByEmail(inboundSvc *InboundService, email string, up, down int64) (bool, error) {
+	var resetNodes []int
+	var lowered, restore bool
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var rows []xray.ClientTraffic
+		if err := tx.Where("email = ?", email).Find(&rows).Error; err != nil || len(rows) == 0 {
+			return err
+		}
+		off, err := quotaDisabledEmails(tx, []string{email})
+		if err != nil {
+			return err
+		}
+		if _, err := depletedByAnyServer(tx, rows); err != nil {
+			return err
+		}
+		if lowered = up < rows[0].Up || down < rows[0].Down; lowered {
+			if err := clearGlobalTraffic(tx, email); err != nil {
+				return err
+			}
+			if resetNodes, err = queueNodeResets(tx, []string{email}, ResetByHand); err != nil {
+				return err
+			}
+			if err := tx.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&xray.ClientTraffic{}).Where("email = ?", email).Updates(map[string]any{"up": up, "down": down}).Error; err != nil {
+			return err
+		}
+		still, err := depletedClientEmails(tx, []string{email}, false)
+		restore = len(off) > 0 && len(still) == 0
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if lowered {
+		inboundSvc.resetMtprotoClientQuota(email)
+		inboundSvc.deliverNodeResetsNow(resetNodes)
+	}
+	if !restore {
+		return false, nil
+	}
+	return s.restoreClients(inboundSvc, []string{email})
+}
+
 func (s *ClientService) BulkResetTraffic(inboundSvc *InboundService, emails []string) (int, error) {
 	affected, _, err := s.BulkResetTrafficWithRestart(inboundSvc, emails)
 	return affected, err
 }
 
 func (s *ClientService) BulkResetTrafficWithRestart(inboundSvc *InboundService, emails []string) (int, bool, error) {
-	return s.bulkResetTraffic(inboundSvc, emails, false)
+	return s.BulkResetTrafficFor(inboundSvc, emails, ResetByHand)
 }
 
-// BulkResetTrafficOnSchedule is BulkResetTrafficWithRestart for a reset cycle, which the clients' nodes run too.
-func (s *ClientService) BulkResetTrafficOnSchedule(inboundSvc *InboundService, emails []string) (int, bool, error) {
-	return s.bulkResetTraffic(inboundSvc, emails, true)
-}
-
-func (s *ClientService) bulkResetTraffic(inboundSvc *InboundService, emails []string, onSchedule bool) (int, bool, error) {
+func (s *ClientService) BulkResetTrafficFor(inboundSvc *InboundService, emails []string, reason ResetReason) (int, bool, error) {
 	if len(emails) == 0 {
 		return 0, false, nil
 	}
@@ -103,14 +140,10 @@ func (s *ClientService) bulkResetTraffic(inboundSvc *InboundService, emails []st
 		return 0, false, nil
 	}
 
-	recordsByEmail, err := clientRecordsByEmail(nil, cleanEmails)
-	if err != nil {
-		return 0, false, err
-	}
 	var affected int64
 	var restore []string
 	var resetNodes []int
-	err = submitTrafficWrite(func() error {
+	err := submitTrafficWrite(func() error {
 		db := database.GetDB()
 		return db.Transaction(func(tx *gorm.DB) error {
 			var err error
@@ -130,7 +163,7 @@ func (s *ClientService) bulkResetTraffic(inboundSvc *InboundService, emails []st
 			if err := clearGlobalTraffic(tx, cleanEmails...); err != nil {
 				return err
 			}
-			if resetNodes, err = queueNodeResets(tx, cleanEmails, onSchedule); err != nil {
+			if resetNodes, err = queueNodeResets(tx, cleanEmails, reason); err != nil {
 				return err
 			}
 			for _, batch := range chunkStrings(cleanEmails, sqlInChunk) {
@@ -149,41 +182,21 @@ func (s *ClientService) bulkResetTraffic(inboundSvc *InboundService, emails []st
 	needRestart := false
 	// After the zeroing, as in ResetTrafficByEmail: enabling a still-depleted
 	// client first lets the next traffic tick switch it off again.
-	for _, e := range restore {
-		rec := recordsByEmail[e]
-		if rec == nil || rec.Enable {
-			continue
-		}
-		updated := rec.ToClient()
-		updated.Enable = true
-		nr, uErr := s.Update(inboundSvc, rec.Id, *updated, rec.LimitHwid)
-		if uErr != nil {
-			logger.Warning("Failed to auto-enable client during bulk traffic reset:", uErr)
-			continue
-		}
-		if nr {
-			needRestart = true
+	if len(restore) > 0 {
+		var enableErr error
+		if needRestart, enableErr = s.restoreClients(inboundSvc, restore); enableErr != nil {
+			logger.Warning("Failed to re-enable depleted clients after a bulk traffic reset:", enableErr)
 		}
 	}
 	return int(affected), needRestart, nil
 }
 
-func (s *ClientService) ResetAllClientTraffics(inboundSvc *InboundService, id int) (bool, error) {
-	return s.resetAllClientTraffics(inboundSvc, id, false)
-}
-
-// ResetAllClientTrafficsOnSchedule is ResetAllClientTraffics for the inbound's reset cycle, which its node
-// runs too.
-func (s *ClientService) ResetAllClientTrafficsOnSchedule(inboundSvc *InboundService, id int) (bool, error) {
-	return s.resetAllClientTraffics(inboundSvc, id, true)
-}
-
-func (s *ClientService) resetAllClientTraffics(inboundSvc *InboundService, id int, onSchedule bool) (bool, error) {
+func (s *ClientService) ResetAllClientTrafficsFor(inboundSvc *InboundService, id int, reason ResetReason) (bool, error) {
 	var resetNodes []int
 	var resetEmails, restore []string
 	err := submitTrafficWrite(func() error {
 		var inner error
-		resetEmails, restore, resetNodes, inner = s.resetAllClientTrafficsLocked(id, onSchedule)
+		resetEmails, restore, resetNodes, inner = s.resetAllClientTrafficsLocked(id, reason)
 		return inner
 	})
 	if err != nil {
@@ -194,14 +207,14 @@ func (s *ClientService) resetAllClientTraffics(inboundSvc *InboundService, id in
 	needRestart := false
 	if len(restore) > 0 {
 		var enableErr error
-		if _, needRestart, enableErr = s.BulkSetEnable(inboundSvc, restore, true); enableErr != nil {
+		if needRestart, enableErr = s.restoreClients(inboundSvc, restore); enableErr != nil {
 			logger.Warning("Failed to re-enable depleted clients after resetting inbound traffic:", enableErr)
 		}
 	}
 	return needRestart, nil
 }
 
-func (s *ClientService) resetAllClientTrafficsLocked(id int, onSchedule bool) ([]string, []string, []int, error) {
+func (s *ClientService) resetAllClientTrafficsLocked(id int, reason ResetReason) ([]string, []string, []int, error) {
 	db := database.GetDB()
 	now := time.Now().Unix() * 1000
 	var resetNodes []int
@@ -251,7 +264,7 @@ func (s *ClientService) resetAllClientTrafficsLocked(id int, onSchedule bool) ([
 			return err
 		}
 
-		if resetNodes, qErr = queueNodeResets(tx, resetEmails, onSchedule); qErr != nil {
+		if resetNodes, qErr = queueNodeResets(tx, resetEmails, reason); qErr != nil {
 			return qErr
 		}
 		for _, batch := range chunkStrings(resetEmails, sqlInChunk) {
@@ -301,7 +314,7 @@ func (s *ClientService) ResetAllTraffics() (bool, error) {
 			if err := tx.Where("1 = 1").Delete(&model.ClientGlobalTraffic{}).Error; err != nil {
 				return err
 			}
-			if resetNodes, qErr = queueNodeResets(tx, nil, false); qErr != nil {
+			if resetNodes, qErr = queueNodeResets(tx, nil, ResetByHand); qErr != nil {
 				return qErr
 			}
 			return tx.Where("1 = 1").Delete(&model.NodeClientTraffic{}).Error
@@ -316,7 +329,7 @@ func (s *ClientService) ResetAllTraffics() (bool, error) {
 	needRestart := false
 	if len(restore) > 0 {
 		var enableErr error
-		if _, needRestart, enableErr = s.BulkSetEnable(inbounds, restore, true); enableErr != nil {
+		if needRestart, enableErr = s.restoreClients(inbounds, restore); enableErr != nil {
 			logger.Warning("Failed to re-enable depleted clients after resetting all traffic:", enableErr)
 		}
 	}

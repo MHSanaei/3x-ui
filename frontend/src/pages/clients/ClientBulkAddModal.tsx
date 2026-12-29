@@ -7,6 +7,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Row,
   Select,
   Space,
   Switch,
@@ -261,7 +262,12 @@ export default function ClientBulkAddModal({
         onCancel={() => onOpenChange(false)}
       >
         <FormProvider {...methods}>
-          <Form colon={false} labelCol={{ sm: { span: 8 } }} wrapperCol={{ sm: { span: 14 } }}>
+          <Form
+            className="compact-form"
+            colon={false}
+            labelCol={{ sm: { span: 8 } }}
+            wrapperCol={{ sm: { span: 14 } }}
+          >
             <Form.Item
               label={t('pages.clients.attachedInbounds')}
               required
@@ -445,13 +451,15 @@ export default function ClientBulkAddModal({
               </Form.Item>
             )}
 
-            <ClientRenewalFields
-              active={open}
-              delayedStart={delayedStart}
-              expiryTime={expiryTime}
-              bulk
-              setExpiry={(expiry) => methods.setValue('expiryTime', expiry)}
-            />
+            <Row gutter={16}>
+              <ClientRenewalFields
+                active={open}
+                delayedStart={delayedStart}
+                expiryTime={expiryTime}
+                bulk
+                setExpiry={(expiry) => methods.setValue('expiryTime', expiry)}
+              />
+            </Row>
 
             <FormField name="trafficReset" label={t('pages.inbounds.periodicTrafficResetTitle')}>
               <Select

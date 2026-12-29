@@ -158,7 +158,7 @@ export default function SubBalancerFormModal({
     >
       {messageContextHolder}
       <FormProvider {...methods}>
-        <Form layout="vertical">
+        <Form className="compact-form" layout="vertical">
           <FormField
             label={t('pages.settings.subBalancers.remark')}
             name="remark"

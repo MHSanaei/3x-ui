@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -123,10 +125,15 @@ func (p *cutOffPanel) tick() {
 
 func (p *cutOffPanel) resetOnSchedule() {
 	p.Helper()
-	if _, err := p.svc.ResetInboundTrafficOnSchedule(p.ib.Id); err != nil {
+	p.reset(ResetOnSchedule)
+}
+
+func (p *cutOffPanel) reset(reason ResetReason) {
+	p.Helper()
+	if _, err := p.svc.ResetInboundTrafficFor(p.ib.Id, reason); err != nil {
 		p.Fatal(err)
 	}
-	if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(p.svc, p.ib.Id); err != nil {
+	if _, err := (&ClientService{}).ResetAllClientTrafficsFor(p.svc, p.ib.Id, reason); err != nil {
 		p.Fatal(err)
 	}
 }
@@ -195,6 +202,113 @@ func TestScheduledResetOnANodeThatWasCutOff(t *testing.T) {
 	}
 }
 
+// The panel was the one that was down at that moment, and makes its own part when it is back.
+func TestResetThatThePanelMissed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tells bool
+		// up is a node that reset itself in time.
+		up         bool
+		since      int64
+		told       string
+		wants, has int64
+	}{
+		{"the node made it", true, true, 600, "", 650, 650},
+		{"the node made it and used more since than before", true, true, 1500, "", 1550, 1550},
+		{"the node was down too", true, false, 20, "a, inbound", 70, 50},
+		{"an old node made it", false, true, 600, "", 650, 650},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCutOffPanel(t, tc.tells, 900)
+			if tc.up {
+				p.rt.begin(0, 0)
+			}
+			p.rt.client, p.rt.inbound = p.rt.client+tc.since, p.rt.inbound+tc.since
+			p.reset(ResetMissed)
+			p.hoursLater()
+			p.tick()
+			p.tick()
+			p.rt.client, p.rt.inbound = p.rt.client+50, p.rt.inbound+50
+			p.tick()
+			if got := strings.Join(slices.Sorted(slices.Values(p.rt.told)), ", "); got != tc.told {
+				t.Fatalf("the node was told %q, want %q", got, tc.told)
+			}
+			p.wants(tc.wants, tc.wants)
+			if p.rt.client != tc.has || p.rt.inbound != tc.has {
+				t.Fatalf("the node counts %d and %d, want %d", p.rt.client, p.rt.inbound, tc.has)
+			}
+		})
+	}
+}
+
+// The resets made up for are queued one inbound after the other, while the first is already on its way.
+func TestMissedResetIsNotSentWithTheOneBeforeIt(t *testing.T) {
+	p := newCutOffPanel(t, true, 900)
+	db, hook := database.GetDB(), t.Name()
+	queued := false
+	if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if _, reads := tx.Statement.Model.(*[]model.NodePendingReset); !reads || queued {
+			return
+		}
+		queued = true
+		fresh := db.Session(&gorm.Session{NewDB: true})
+		if _, err := queueNodeResets(fresh, []string{"a"}, ResetMissed); err != nil {
+			t.Error(err)
+		}
+		if _, err := queueNodeInboundResets(fresh, p.ib.Id, ResetMissed); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(hook) })
+	if err := p.svc.DeliverNodeResets(t.Context(), p.node.Id, p.rt); err != nil {
+		t.Fatal(err)
+	}
+	if !queued || len(p.rt.told) != 0 {
+		t.Fatalf("queued in between: %v; the node was told %q, want nothing", queued, p.rt.told)
+	}
+}
+
+// Going back to 3.13.0 and forward again leaves the epochs of the first run behind, which that build neither
+// reads nor writes: a reset it saw was taken for a new one, and what it had counted was added once more.
+func TestUsageAfterAnOlderBuildRanInBetween(t *testing.T) {
+	p := newCutOffPanel(t, true, 900)
+	db := database.GetDB()
+	probed := time.Now().Unix()
+	if _, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), reloadNode(t, p.node.Id), HeartbeatPatch{Status: "online", ProbedAt: probed}); err != nil {
+		t.Fatal(err)
+	}
+	p.rt.begin(300, 300)
+	for _, stored := range []struct {
+		table  any
+		values map[string]any
+	}{
+		{&model.Inbound{}, map[string]any{"up": 300}},
+		{&model.NodeClientTraffic{}, map[string]any{"up": 300}},
+		{&xray.ClientTraffic{}, map[string]any{"up": 300}},
+		{&model.Node{}, map[string]any{"last_heartbeat": probed + 60}},
+	} {
+		if err := db.Model(stored.table).Where("1 = 1").UpdateColumns(stored.values).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := database.InitDB(filepath.Join(os.Getenv("XUI_DB_FOLDER"), "x-ui.db")); err != nil {
+		t.Fatal(err)
+	}
+	p.tick()
+	p.wants(300, 300)
+	p.rt.client, p.rt.inbound = 350, 350
+	p.tick()
+	p.wants(350, 350)
+	if err := database.InitDB(filepath.Join(os.Getenv("XUI_DB_FOLDER"), "x-ui.db")); err != nil {
+		t.Fatal(err)
+	}
+	p.rt.begin(20, 20)
+	p.tick()
+	p.wants(370, 370)
+}
+
 // The link can break between the calls of one scheduled reset. The node stamps its inbound with every reset
 // it takes, and that said nothing about the client whose call failed: its old period was charged again.
 func TestScheduledResetThatReachedOnlyPartOfTheNode(t *testing.T) {
@@ -248,7 +362,7 @@ func TestWaitingResetsKeepTheirKind(t *testing.T) {
 	if _, err := svc.ResetClientTraffic(one.Id, "one"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(svc, two.Id); err != nil {
+	if _, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, two.Id, ResetOnSchedule); err != nil {
 		t.Fatal(err)
 	}
 	rt.down = false
@@ -301,7 +415,7 @@ func TestRenewalAfterAResetInOneOutage(t *testing.T) {
 	if err := db.Where("node_id = ?", nodeID).Take(&ib).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&ClientService{}).ResetAllClientTraffics(svc, ib.Id); err != nil {
+	if _, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, ib.Id, ResetByHand); err != nil {
 		t.Fatal(err)
 	}
 	setDeadline(ended)
@@ -467,7 +581,7 @@ func TestNodeTellsWhenItsCountersBegin(t *testing.T) {
 			return err
 		}, 1, 0},
 		"clients of an inbound": {running, func(_ *testing.T, svc *InboundService, id int) error {
-			_, err := (&ClientService{}).ResetAllClientTraffics(svc, id)
+			_, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, id, ResetByHand)
 			return err
 		}, 1, 0},
 		"all clients": {running, func(*testing.T, *InboundService, int) error {

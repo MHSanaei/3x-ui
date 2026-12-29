@@ -1,8 +1,11 @@
 package service
 
 import (
+	"maps"
 	"reflect"
 	"strings"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -28,6 +31,41 @@ func (s *ClientService) effectiveWriteOrigin() ClientWriteOrigin {
 		return ClientWriteOriginMasterPush
 	}
 	return s.WriteOrigin
+}
+
+// pushingMaster is the panel the writes of s come from, empty for this one.
+func (s *ClientService) pushingMaster() string {
+	if !s.FromNodeSync {
+		return ""
+	}
+	return strings.TrimSpace(s.MasterGuid)
+}
+
+// loadUnattachedReplicas picks the records that only master ever put here and no inbound has any more.
+func loadUnattachedReplicas(tx *gorm.DB, master string, records map[string]*model.ClientRecord) (map[string]*model.ClientRecord, error) {
+	unattached := make(map[string]*model.ClientRecord)
+	ids := make([]int, 0, len(records))
+	for email, record := range records {
+		if master != "" && record.ReplicaOwnerGuid == master {
+			unattached[email] = record
+			ids = append(ids, record.Id)
+		}
+	}
+	attached := make(map[int]struct{})
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		var found []int
+		if err := tx.Model(&model.ClientInbound{}).Distinct("client_id").Where("client_id IN ?", batch).Pluck("client_id", &found).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range found {
+			attached[id] = struct{}{}
+		}
+	}
+	maps.DeleteFunc(unattached, func(_ string, record *model.ClientRecord) bool {
+		_, used := attached[record.Id]
+		return used
+	})
+	return unattached, nil
 }
 
 func stampNewClientProvenance(rec *model.ClientRecord, origin ClientWriteOrigin, masterGuid string, fromNodeSnapshot bool) {

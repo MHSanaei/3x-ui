@@ -333,6 +333,36 @@ func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
 	}
 }
 
+// A name or an error with < or & in it lost a part of itself in the mail, and took the text after it along.
+func TestSubscriberMailsNamesAndErrorsAsText(t *testing.T) {
+	const raw, shown = `edge<1> & "co"`, `edge&lt;1&gt; &amp; &#34;co&#34;`
+	for _, tc := range []struct {
+		kind  eventbus.EventType
+		data  any
+		lines []string
+	}{
+		{eventbus.EventNodeDown, &eventbus.NodeHealthData{ProbeError: raw}, []string{"Node " + shown + " is DOWN", "<b>Node:</b> " + shown, "<b>Error:</b> " + shown}},
+		{eventbus.EventNodeUp, nil, []string{"Node " + shown + " is UP", "<b>Node:</b> " + shown}},
+		{eventbus.EventOutboundDown, &eventbus.OutboundHealthData{Error: raw}, []string{"Outbound " + shown + " is DOWN", "<b>Outbound:</b> " + shown, "<b>Error:</b> " + shown}},
+		{eventbus.EventOutboundUp, nil, []string{"Outbound " + shown + " is UP", "<b>Outbound:</b> " + shown}},
+		{eventbus.EventXrayCrash, raw, []string{"<b>Error:</b> " + shown}},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			subscriber, recordedLines := alertSubscriber(t, string(tc.kind))
+			subscriber.HandleEvent(eventbus.Event{Type: tc.kind, Source: raw, Data: tc.data})
+			body := strings.Join(recordedLines(), "\n")
+			for _, line := range tc.lines {
+				if !strings.Contains(body, line) {
+					t.Errorf("mail has no %q\ngot:\n%s", line, body)
+				}
+			}
+			if !strings.Contains(body, `<span style="color:`) {
+				t.Errorf("the state lost its colour:\n%s", body)
+			}
+		})
+	}
+}
+
 // The bus paces these; dropped here as well, the outage that lasts would never be told.
 func TestASecondOutageIsNotDroppedAsARepeat(t *testing.T) {
 	subscriber, recordedLines := alertSubscriber(t, "node.down,node.up")
