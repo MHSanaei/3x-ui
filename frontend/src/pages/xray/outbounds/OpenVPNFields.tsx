@@ -13,6 +13,8 @@ import {
 } from '@/schemas/protocols/outbound/openvpn';
 import { HttpUtil } from '@/utils';
 
+const UNLABELLED_WRAPPER_COL = { md: { span: 14, offset: 8 } };
+
 export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
   const { t } = useTranslation();
   const form = useFormContext<OutboundFormValues>();
@@ -140,7 +142,7 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
         />
       </Form.Item>
       {mode === 'file' && (
-        <Form.Item>
+        <Form.Item wrapperCol={UNLABELLED_WRAPPER_COL}>
           <Upload.Dragger
             accept=".ovpn"
             maxCount={1}
@@ -182,45 +184,47 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
       <FormField name="settings.profile" label={t('pages.xray.openvpnProfile')}>
         <Input.TextArea rows={7} autoComplete="off" spellCheck={false} />
       </FormField>
-      <Form.Item>
+      <Form.Item wrapperCol={UNLABELLED_WRAPPER_COL}>
         <Button disabled={!enabled} loading={checking} onClick={() => void inspect()}>
           {t('pages.xray.openvpnImport.check')}
         </Button>
       </Form.Item>
       {report && (
-        <Alert
-          showIcon
-          type={report.validated ? (findings.length ? 'warning' : 'success') : 'error'}
-          title={t(
-            report.validated
-              ? 'pages.xray.openvpnImport.valid'
-              : 'pages.xray.openvpnImport.invalid',
-          )}
-          description={
-            terminal?.code === 'wireguard_profile_detected' ? (
-              t('pages.xray.openvpnImport.wireguardProfileDetected')
-            ) : (
-              <>
-                {t(
-                  report.inspected
-                    ? 'pages.xray.openvpnImport.inspected'
-                    : 'pages.xray.openvpnImport.incomplete',
-                )}
-                {report.truncated && <div>{t('pages.xray.openvpnImport.truncated')}</div>}
-                {(findings.length > 0 || showTerminal) && (
-                  <ul style={{ maxHeight: 240, overflow: 'auto', overflowWrap: 'anywhere' }}>
-                    {findings.map((entry, index) => (
-                      <li key={`${entry.line}-${entry.directive}-${entry.code}-${index}`}>
-                        {findingText(entry)}
-                      </li>
-                    ))}
-                    {showTerminal && <li>{findingText(terminal)}</li>}
-                  </ul>
-                )}
-              </>
-            )
-          }
-        />
+        <Form.Item wrapperCol={UNLABELLED_WRAPPER_COL}>
+          <Alert
+            showIcon
+            type={report.validated ? (findings.length ? 'warning' : 'success') : 'error'}
+            title={t(
+              report.validated
+                ? 'pages.xray.openvpnImport.valid'
+                : 'pages.xray.openvpnImport.invalid',
+            )}
+            description={
+              terminal?.code === 'wireguard_profile_detected' ? (
+                t('pages.xray.openvpnImport.wireguardProfileDetected')
+              ) : (
+                <>
+                  {t(
+                    report.inspected
+                      ? 'pages.xray.openvpnImport.inspected'
+                      : 'pages.xray.openvpnImport.incomplete',
+                  )}
+                  {report.truncated && <div>{t('pages.xray.openvpnImport.truncated')}</div>}
+                  {(findings.length > 0 || showTerminal) && (
+                    <ul style={{ maxHeight: 240, overflow: 'auto', overflowWrap: 'anywhere' }}>
+                      {findings.map((entry, index) => (
+                        <li key={`${entry.line}-${entry.directive}-${entry.code}-${index}`}>
+                          {findingText(entry)}
+                        </li>
+                      ))}
+                      {showTerminal && <li>{findingText(terminal)}</li>}
+                    </ul>
+                  )}
+                </>
+              )
+            }
+          />
+        </Form.Item>
       )}
       <FormField name="settings.username" label={t('username')}>
         <Input autoComplete="off" />
