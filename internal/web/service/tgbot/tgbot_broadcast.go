@@ -277,13 +277,15 @@ func (t *Tgbot) acceptBroadcastDraft(actor chatUser, ids []int) {
 	recipients := t.collectBroadcastRecipients()
 	token := t.randomLowerAndNum(12)
 	broadcastMu.Lock()
+	// Clear the input state before the confirmation draft becomes visible.
+	// A concurrent observer must not see a pending draft while still awaiting input.
+	userStateMgr.clear(actor)
 	broadcastComposes[actor] = &broadcastCompose{
 		messageIDs:      ids,
 		inputMessageIDs: ids,
 		token:           token,
 	}
 	broadcastMu.Unlock()
-	userStateMgr.clear(actor)
 	keyboard := tu.InlineKeyboard(tu.InlineKeyboardRow(
 		tu.InlineKeyboardButton(t.I18nBot("tgbot.buttons.broadcastSend")).WithCallbackData("broadcast_confirm "+token),
 		tu.InlineKeyboardButton(t.I18nBot("tgbot.buttons.cancel")).WithCallbackData("broadcast_cancel"),

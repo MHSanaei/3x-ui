@@ -56,14 +56,16 @@ _openapi:
         request that names another address or port, pins another certificate, or
         checks the certificate less strictly than before, has to bring the
         token. A certificate that stays pinned proves the server at any address.
-        With mtls the token may stay away, and the stored one is dropped then.
-        enable also keeps its value when omitted. Every other field left out is
-        reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode,
-        inboundTags and outboundTag included, so send back what nodes/get
-        returned. The panel selects and drops inbound tags of its own; with the
-        inboundTags you had read in knownInboundTags only your changes to them
-        are applied, without it inboundTags replaces the whole selection.'
-      url: '#replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection'
+        Where no certificate is checked, the address and port alone stand for
+        the server, whichever outbound leads there. With mtls the token may stay
+        away, and the stored one is dropped then. enable also keeps its value
+        when omitted. Every other field left out is reset to its default,
+        tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and
+        outboundTag included, so send back what nodes/get returned. The panel
+        selects and drops inbound tags of its own; with the inboundTags you had
+        read in knownInboundTags only your changes to them are applied, without
+        it inboundTags replaces the whole selection.'
+      url: '#replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-where-no-certificate-is-checked-the-address-and-port-alone-stand-for-the-server-whichever-outbound-leads-there-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection'
     - depth: 2
       title: Delete a node.
       url: '#delete-a-node'
@@ -183,15 +185,17 @@ _openapi:
           server it was entered for: a request that names another address or
           port, pins another certificate, or checks the certificate less
           strictly than before, has to bring the token. A certificate that stays
-          pinned proves the server at any address. With mtls the token may stay
-          away, and the stored one is dropped then. enable also keeps its value
-          when omitted. Every other field left out is reset to its default,
-          tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and
-          outboundTag included, so send back what nodes/get returned. The panel
-          selects and drops inbound tags of its own; with the inboundTags you
-          had read in knownInboundTags only your changes to them are applied,
-          without it inboundTags replaces the whole selection.'
-        id: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection
+          pinned proves the server at any address. Where no certificate is
+          checked, the address and port alone stand for the server, whichever
+          outbound leads there. With mtls the token may stay away, and the
+          stored one is dropped then. enable also keeps its value when omitted.
+          Every other field left out is reset to its default, tlsVerifyMode,
+          pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag
+          included, so send back what nodes/get returned. The panel selects and
+          drops inbound tags of its own; with the inboundTags you had read in
+          knownInboundTags only your changes to them are applied, without it
+          inboundTags replaces the whole selection.'
+        id: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-where-no-certificate-is-checked-the-address-and-port-alone-stand-for-the-server-whichever-outbound-leads-there-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection
       - content: Delete a node.
         id: delete-a-node
       - content: Switch a node on or off.
@@ -265,7 +269,7 @@ _openapi:
       - content: When the connection changes, or the node is switched on, the server is
           asked first and refused for the same reasons as in nodes/add; any
           other change is saved while the node is offline.
-        heading: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection
+        heading: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-where-no-certificate-is-checked-the-address-and-port-alone-stand-for-the-server-whichever-outbound-leads-there-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection
       - content: 'Refused while inbounds are assigned to it: delete or move them first.
           The shared routing rules of this panel are taken off the node if it
           can be reached.'

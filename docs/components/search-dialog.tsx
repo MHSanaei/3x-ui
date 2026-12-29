@@ -1,8 +1,6 @@
 'use client';
 
-import { create } from 'zbsearch';
-import { useDocsSearch } from 'fumadocs-core/search/client';
-import { staticClient } from 'fumadocs-core/search/client/orama-static';
+import { useStaticSearch } from 'fumadocs-core/search/client/orama-static';
 import {
   SearchDialog,
   SearchDialogClose,
@@ -14,30 +12,19 @@ import {
   SearchDialogOverlay,
 } from 'fumadocs-ui/components/dialog/search';
 import { useI18n } from 'fumadocs-ui/contexts/i18n';
-import { useMemo } from 'react';
 
 interface SharedProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
-// Fumadocs' default dialog passes the index's locale code as a tokenizer language,
-// and zbsearch throws on anything but a full name — so force "english" everywhere.
+// Fumadocs' default dialog queries a search server; ours searches the exported static index.
 export default function SearchDialogClient(props: SharedProps) {
   const { locale } = useI18n();
-  const client = useMemo(
-    () =>
-      staticClient({
-        from: '/api/search',
-        locale,
-        initDB: () => create({ schema: { _: 'string' }, language: 'english' }),
-      }),
-    [locale],
-  );
-  const { search, setSearch, query } = useDocsSearch({ client });
+  const search = useStaticSearch({ from: '/api/search', locale });
 
   return (
-    <SearchDialog search={search} onSearchChange={setSearch} isLoading={query.isLoading} {...props}>
+    <SearchDialog {...search} {...props}>
       <SearchDialogOverlay />
       <SearchDialogContent>
         <SearchDialogHeader>
@@ -45,7 +32,7 @@ export default function SearchDialogClient(props: SharedProps) {
           <SearchDialogInput />
           <SearchDialogClose />
         </SearchDialogHeader>
-        <SearchDialogList items={query.data !== 'empty' ? query.data : null} />
+        <SearchDialogList />
       </SearchDialogContent>
     </SearchDialog>
   );

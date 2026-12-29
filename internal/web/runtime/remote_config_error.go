@@ -84,6 +84,9 @@ func (e inboundConfigTransportError) Unwrap() error { return e.cause }
 // English detail. Only recognize the shape and return a static diagnostic.
 var legacyInboundPortConflict = regexp.MustCompile(`(?:^|\()(?:relay )?port [0-9]{1,5} \((?:tcp|udp|tcpudp|any)\) already (?:used by (?:inbound |this panel's own )|forwarded on inbound )`)
 
+// The guard of v3.12.0, before refusals had a code.
+const legacyFallbackRefusal = "a pushed inbound may not set fallback dest to "
+
 func inboundConfigAPIError(method, path string, env *envelope) error {
 	code, msg := env.Code, env.Msg
 	reason, known := wirecodec.ParseInboundConfigRejection(code)
@@ -97,6 +100,8 @@ func inboundConfigAPIError(method, path string, env *envelope) error {
 			switch {
 			case msg == "port already occupied" || legacyInboundPortConflict.MatchString(msg):
 				reason = wirecodec.InboundPortConflict
+			case strings.Contains(msg, legacyFallbackRefusal):
+				reason = wirecodec.InboundFallbackInvalid
 			case msg == "request body failed validation":
 				reason = wirecodec.InboundValidationFailed
 			}

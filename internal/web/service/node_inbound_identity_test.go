@@ -33,8 +33,8 @@ type inboundNode struct {
 	// knowsServing so is one to a port that no inbound which is on has.
 	idle         string
 	knowsServing bool
-	// namesNone is a build that does not tell which fallback it refused.
-	namesNone bool
+	// asV3130 refuses a fallback like v3.13.0, which says neither which one nor that it is one.
+	asV3130 bool
 	// guid is what the node calls itself in the inbounds it runs.
 	guid string
 	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
@@ -60,7 +60,7 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			msg = err.Error()
 		}
 		body := map[string]any{"success": err == nil, "msg": msg, "obj": obj}
-		if dests, named := errors.AsType[wirecodec.RefusedFallbacks](err); named && !n.namesNone {
+		if dests, named := errors.AsType[wirecodec.RefusedFallbacks](err); named {
 			body["obj"] = dests
 		}
 		if reason, typed := errors.AsType[wirecodec.InboundConfigRejection](err); typed {
@@ -94,6 +94,9 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			next.ExcludeFromSub, next.DisableFlow = false, false
 		}
 		if n.refuse != nil && n.refuse(next) {
+			if n.asV3130 {
+				return nil, wirecodec.InboundValidationFailed
+			}
 			return nil, fmt.Errorf("refused %s", next.Tag)
 		}
 		var refused wirecodec.RefusedFallbacks
@@ -106,6 +109,9 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			if local && !stored && !serves {
 				refused = append(refused, fmt.Sprint(rule["dest"]))
 			}
+		}
+		if len(refused) > 0 && n.asV3130 {
+			return nil, wirecodec.InboundValidationFailed
 		}
 		if len(refused) > 0 {
 			return nil, refused

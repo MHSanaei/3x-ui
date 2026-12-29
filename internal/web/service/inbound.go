@@ -3568,24 +3568,37 @@ func attachFallbacksToSettings(settings map[string]any, fallbacks []map[string]a
 // A node mirrors this payload into its own DB, so every client must survive:
 // filtering one out makes the node delete it, and the master then mirrors that.
 func (s *InboundService) buildInboundForNodePush(tx *gorm.DB, inbound *model.Inbound) (*model.Inbound, error) {
-	built, serving, err := s.buildInboundForNode(tx, inbound)
-	if err != nil || len(settingsFallbacks(built.Settings)) == len(serving) {
-		return built, err
+	built, _, err := s.prepareInboundForNode(tx, inbound)
+	return built, err
+}
+
+// prepareInboundForNode is buildInboundForNodePush. A rule to an inbound that is off leads nowhere there, but one the
+// node has stays: without it the host is set up anew. unsure are the dests of those the base does not tell about.
+func (s *InboundService) prepareInboundForNode(tx *gorm.DB, inbound *model.Inbound) (built *model.Inbound, unsure []string, err error) {
+	built, idle, err := s.buildInboundForNode(tx, inbound)
+	if err != nil || len(idle) == 0 {
+		return built, nil, err
 	}
 	nodeID := 0
 	if inbound.NodeID != nil {
 		nodeID = *inbound.NodeID
 	}
-	// A rule to an inbound that is off leads nowhere there. One the node has already stays: taking it away sets
-	// the host up anew, which drops its connections.
-	if changed, _, named := runtime.InboundChanges(built, nodeID); named && !slices.Contains(changed, runtime.InboundPartProtocol) {
-		return built, nil
+	onNode := func(ib *model.Inbound) bool {
+		changed, _, named := runtime.InboundChanges(ib, nodeID)
+		return named && !slices.Contains(changed, runtime.InboundPartProtocol)
 	}
-	return withFallbacks(built, serving)
+	if onNode(built) {
+		return built, nil, nil
+	}
+	without, err := withFallbacksWhere(built, func(rule map[string]any) bool { return !slices.Contains(idle, ruleDest(rule)) })
+	if err != nil || onNode(without) {
+		return without, nil, err
+	}
+	return built, idle, nil
 }
 
-// buildInboundForNode is inbound with all of its fallback rules, and those of them that lead to an inbound that is on.
-func (s *InboundService) buildInboundForNode(tx *gorm.DB, inbound *model.Inbound) (built *model.Inbound, serving []map[string]any, err error) {
+// buildInboundForNode is inbound with all of its fallback rules, and the dests of those that lead to an inbound that is off.
+func (s *InboundService) buildInboundForNode(tx *gorm.DB, inbound *model.Inbound) (built *model.Inbound, idle []string, err error) {
 	if inbound == nil {
 		return nil, nil, fmt.Errorf("inbound is nil")
 	}
@@ -3595,18 +3608,18 @@ func (s *InboundService) buildInboundForNode(tx *gorm.DB, inbound *model.Inbound
 		return nil, nil, err
 	}
 	if !hostsManagedFallbacks(built) {
-		return built, settingsFallbacks(built.Settings), nil
+		return built, nil, nil
 	}
-	rules, serving, err := s.fallbackService.buildFallbacks(tx, built.Id)
+	rules, idle, err := s.fallbackService.buildFallbacks(tx, built.Id)
 	if err != nil {
 		return nil, nil, err
 	}
 	rules, err = resolveInboundFallbacksForBuild(built, rules)
 	if err != nil || len(rules) == 0 {
-		return built, settingsFallbacks(built.Settings), err
+		return built, nil, err
 	}
 	built, err = withFallbacks(built, rules)
-	return built, serving, err
+	return built, idle, err
 }
 
 // withFallbacks is built with these fallback rules in place of its own.

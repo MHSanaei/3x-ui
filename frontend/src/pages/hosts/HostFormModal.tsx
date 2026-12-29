@@ -388,7 +388,7 @@ function HostFormSession({
     const capturedScope = hostCertPinScopeKey(methods.getValues(), inboundOptionsRef.current);
     const targetSource = plan.needsDefaultSettings
       ? async () => {
-          const defaults = await queryClient.fetchQuery(defaultSettingsQuery);
+          const defaults = await queryClient.query(defaultSettingsQuery);
           const fallback = publicHostOf(defaults).trim();
           const address = fallback
             ? resolveShareHost(plan.inbound, plan.inbound.nodeAddress ?? '', fallback)
