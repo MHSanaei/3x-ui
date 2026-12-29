@@ -88,7 +88,11 @@ While one of the client's nodes is offline, the master waits for it and leaves t
 If two panels each insist on their own version, both keep putting it back, but less and less often. Make
 the change on one panel only, and let the other follow.
 
-A password belongs to the inbound: one you change on a node's inbound is taken over for that inbound alone.
+Some values belong to the inbound, not to the client: its password, its WireGuard devices and their
+addresses, and its forwarded ports. One you change on a node's inbound is taken over for that inbound alone.
+
+When you attach a client on the master to one more inbound of a node where it already runs, the node
+adds it with the limits and the name the client has there. This can take a few seconds.
 
 ### Shared routing rules
 
