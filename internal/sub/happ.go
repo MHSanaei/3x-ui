@@ -30,6 +30,7 @@ type HappConfig struct {
 	ExcludeApns         bool
 	ColorProfile        string
 	PingType            string
+	ProxyPingMode       string
 	AutoConnect         bool
 	AutoConnectType     string
 	PerAppMode          string
@@ -116,6 +117,9 @@ func ApplyHappHeaders(c *gin.Context, cfg HappConfig, isHapp bool) {
 			ping = "proxy"
 		}
 		c.Writer.Header().Set("Ping-Type", ping)
+	}
+	if mode := strings.TrimSpace(cfg.ProxyPingMode); mode != "" {
+		c.Writer.Header().Set("Proxy-Ping-Mode", mode)
 	}
 	if cfg.AutoConnect {
 		c.Writer.Header().Set("Subscription-Autoconnect", "1")
