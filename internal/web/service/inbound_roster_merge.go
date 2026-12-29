@@ -1,13 +1,17 @@
 package service
 
 import (
+	"cmp"
 	"maps"
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 
 	"gorm.io/gorm"
 )
@@ -28,19 +32,138 @@ func rosterCredential(protocol model.Protocol, c model.Client) string {
 	}
 }
 
-// keepUnremovedClients adds back to a master's scoped push the stored clients of
-// other owners that it neither lists nor removed, and names them as retained.
+var errPushOutrun = common.NewError("the inbound changed on this node while the push was checked, send it again")
+
+// keepUnclaimedParts puts what a push does not name as changed back to what this node has. Clients that were
+// changed for one protocol are of no use in another, so they claim theirs.
+func keepUnclaimedParts(push, stored *model.Inbound) error {
+	if stored.Protocol != push.Protocol && len(push.ChangedClients) > 0 {
+		push.ChangedFields = append(slices.Clip(push.ChangedFields), runtime.InboundPartProtocol)
+	}
+	for part, keep := range map[string]func() error{
+		runtime.InboundPartProtocol: func() error {
+			settings, err := settingsWithClientsOf(stored.Settings, push.Settings)
+			push.Protocol, push.Settings = stored.Protocol, settings
+			push.StreamSettings, push.Sniffing = stored.StreamSettings, stored.Sniffing
+			return err
+		},
+		runtime.InboundPartAddress: func() error {
+			push.Tag, push.Listen, push.Port = stored.Tag, stored.Listen, stored.Port
+			return nil
+		},
+		runtime.InboundPartShare: func() error {
+			push.ShareAddrStrategy, push.ShareAddr = stored.ShareAddrStrategy, stored.ShareAddr
+			return nil
+		},
+		runtime.InboundPartReset: func() error {
+			push.TrafficReset, push.TrafficResetDay = stored.TrafficReset, stored.TrafficResetDay
+			push.TrafficResetZone, push.PreserveClientTraffic = stored.TrafficResetZone, stored.PreserveClientTraffic
+			return nil
+		},
+		runtime.InboundPartRemark:      func() error { push.Remark = stored.Remark; return nil },
+		runtime.InboundPartEnable:      func() error { push.Enable = stored.Enable; return nil },
+		runtime.InboundPartTotal:       func() error { push.Total = stored.Total; return nil },
+		runtime.InboundPartExpiry:      func() error { push.ExpiryTime = stored.ExpiryTime; return nil },
+		runtime.InboundPartSubSort:     func() error { push.SubSortIndex = stored.SubSortIndex; return nil },
+		runtime.InboundPartSubExclude:  func() error { push.ExcludeFromSub = stored.ExcludeFromSub; return nil },
+		runtime.InboundPartDisableFlow: func() error { push.DisableFlow = stored.DisableFlow; return nil },
+	} {
+		if !slices.Contains(push.ChangedFields, part) {
+			if err := keep(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func settingsWithClientsOf(settings, other string) (string, error) {
+	from, _ := settingsObject(other)
+	clients, listed := from["clients"]
+	fields, readable := settingsObject(settings)
+	if !readable && !listed {
+		return settings, nil
+	}
+	if !readable {
+		return "", common.NewError("the stored inbound settings cannot be read")
+	}
+	delete(fields, "clients")
+	if listed {
+		fields["clients"] = clients
+	}
+	return encodeSettings(fields)
+}
+
+// samePushedParts reports that nothing a push can leave as the node has it differs between two reads.
+func samePushedParts(a, b model.Inbound) (bool, error) {
+	if a.Settings == b.Settings {
+		a.Settings, b.Settings = "", ""
+	}
+	before, err := runtime.NewInboundBase(&a, 0, []model.Client{})
+	if err != nil {
+		return false, err
+	}
+	now, err := runtime.NewInboundBase(&b, 0, []model.Client{})
+	return err == nil && maps.Equal(before.Fields, now.Fields), err
+}
+
+// removalSlack makes up for the time a push is under way and for clocks that are a little apart.
+const removalSlack = time.Minute
+
+// clientsMadeSinceRemoval names the stored clients that a push calls removed but does not mean: they were made
+// under the email of a removed client after that one was removed.
+func clientsMadeSinceRemoval(inbound *model.Inbound, stored []model.Client, now time.Time) map[string]struct{} {
+	if len(inbound.RemovedStamps) != len(inbound.RemovedClients) || len(inbound.RemovedAgo) != len(inbound.RemovedClients) {
+		return nil
+	}
+	madeAt := make(map[string]int64, len(stored))
+	for _, c := range stored {
+		madeAt[strings.TrimSpace(c.Email)] = c.CreatedAt
+	}
+	since := make(map[string]struct{})
+	for i, email := range inbound.RemovedClients {
+		removedAt := now.UnixMilli() - inbound.RemovedAgo[i]
+		known, made := inbound.RemovedStamps[i], madeAt[email]
+		if known != 0 && made != known && made > removedAt-removalSlack.Milliseconds() {
+			since[email] = struct{}{}
+		}
+	}
+	return since
+}
+
+// keepUnremovedClients adds back to a master's scoped push the stored clients it neither changed nor
+// removed, and names them as retained. A push that does not name its changes claims every client it lists.
 func (s *InboundService) keepUnremovedClients(tx *gorm.DB, inbound, stored *model.Inbound, fields map[string]any,
 	storedClients, pushed []model.Client,
 ) ([]model.Client, map[string]struct{}, error) {
+	listing, _ := fields["clients"].([]any)
+	entries := listing
+	if inbound.NamesChanges {
+		changed := make(map[string]struct{}, len(inbound.ChangedClients))
+		for _, email := range inbound.ChangedClients {
+			changed[email] = struct{}{}
+		}
+		unclaimed := func(email string) bool {
+			_, ok := changed[strings.TrimSpace(email)]
+			return !ok
+		}
+		entries = slices.DeleteFunc(slices.Clone(entries), func(entry any) bool {
+			_, email := clientEntryEmail(entry)
+			return unclaimed(email)
+		})
+		pushed = slices.DeleteFunc(slices.Clone(pushed), func(c model.Client) bool { return unclaimed(c.Email) })
+	}
 	listed := make(map[string]struct{}, len(pushed)+len(inbound.RemovedClients))
 	credentials := make(map[string]struct{}, len(pushed))
 	for _, c := range pushed {
 		listed[strings.TrimSpace(c.Email)] = struct{}{}
 		credentials[rosterCredential(inbound.Protocol, c)] = struct{}{}
 	}
+	madeSince := clientsMadeSinceRemoval(inbound, storedClients, time.Now())
 	for _, email := range inbound.RemovedClients {
-		listed[email] = struct{}{}
+		if _, another := madeSince[email]; !another {
+			listed[email] = struct{}{}
+		}
 	}
 	delete(credentials, "")
 	retained := make(map[string]struct{})
@@ -53,11 +176,8 @@ func (s *InboundService) keepUnremovedClients(tx *gorm.DB, inbound, stored *mode
 			retained[email] = struct{}{}
 		}
 	}
-	if len(retained) == 0 {
-		return pushed, nil, nil
-	}
-
-	if guid := strings.TrimSpace(s.MasterGuid); guid != "" {
+	// A push with named changes and removals is complete; an older one can lack a removal of its own client.
+	if guid := strings.TrimSpace(s.MasterGuid); guid != "" && !inbound.NamesChanges {
 		for _, batch := range chunkStrings(slices.Collect(maps.Keys(retained)), sqlInChunk) {
 			var own []string
 			if err := tx.Model(&model.ClientRecord{}).Where("email IN ? AND replica_owner_guid = ?", batch, guid).
@@ -69,7 +189,7 @@ func (s *InboundService) keepUnremovedClients(tx *gorm.DB, inbound, stored *mode
 			}
 		}
 	}
-	if len(retained) == 0 {
+	if len(retained) == 0 && len(entries) == len(listing) {
 		return pushed, nil, nil
 	}
 
@@ -94,13 +214,12 @@ func (s *InboundService) keepUnremovedClients(tx *gorm.DB, inbound, stored *mode
 	if inbound.DisableFlow {
 		clearClientFlows(kept)
 	}
-	entries, _ := fields["clients"].([]any)
 	entries = dropOtherSpellings(inbound.Id, entries, retained)
 	entries, err := s.moveOffKeptAddresses(tx, inbound, entries, kept, storedClients)
 	if err != nil {
 		return nil, nil, err
 	}
-	fields["clients"] = append(slices.Clip(entries), kept...)
+	fields["clients"] = inOrderOf(listing, entries, kept)
 	settings, err := encodeSettings(fields)
 	if err != nil {
 		return nil, nil, err
@@ -108,6 +227,25 @@ func (s *InboundService) keepUnremovedClients(tx *gorm.DB, inbound, stored *mode
 	inbound.Settings = settings
 	merged, err := ParseInboundSettingsClients(settings)
 	return merged, retained, err
+}
+
+// inOrderOf lists changed and kept entries in the order the master has them, then the ones it does not have.
+func inOrderOf(listing, changed, kept []any) []any {
+	places := make(map[string]int, len(listing))
+	for i, entry := range listing {
+		_, email := clientEntryEmail(entry)
+		places[strings.TrimSpace(email)] = i
+	}
+	place := func(entry any) int {
+		_, email := clientEntryEmail(entry)
+		if at, ok := places[strings.TrimSpace(email)]; ok {
+			return at
+		}
+		return len(listing)
+	}
+	out := slices.Concat(changed, kept)
+	slices.SortStableFunc(out, func(a, b any) int { return cmp.Compare(place(a), place(b)) })
+	return out
 }
 
 // dropOtherSpellings leaves out pushed clients whose email a kept one holds in another case:

@@ -1479,6 +1479,9 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 		cmd.Stderr = p.logWriter
 		return p.startCommand(cmd)
 	}
+	if p.managed {
+		stopLeftoverCores()
+	}
 	if fence == nil {
 		err = launch()
 	} else {

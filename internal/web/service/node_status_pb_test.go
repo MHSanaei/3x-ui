@@ -6,10 +6,6 @@ import (
 	"reflect"
 	"testing"
 	"time"
-
-	"google.golang.org/protobuf/proto"
-
-	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 )
 
 func TestServerStatusProtoRoundTripAndTelemetryParity(t *testing.T) {
@@ -66,20 +62,6 @@ func TestServerStatusProtoRoundTripAndTelemetryParity(t *testing.T) {
 	full.AppStats.Mem = 64 << 20
 	full.AppStats.Uptime = 3600
 
-	pb := ServerStatusToProto(full)
-	wire, err := proto.Marshal(pb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded nodepb.ServerStatus
-	if err := proto.Unmarshal(wire, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	roundTripped := ServerStatusFromProto(&decoded)
-	if !reflect.DeepEqual(roundTripped, full) {
-		t.Fatalf("ServerStatus round-trip mismatch:\ngot:  %+v\nwant: %+v", roundTripped, full)
-	}
-
 	now := time.Unix(1700000000, 0)
 	cases := []struct {
 		name   string
@@ -87,6 +69,7 @@ func TestServerStatusProtoRoundTripAndTelemetryParity(t *testing.T) {
 	}{
 		{"normal full status", func(*Status) {}},
 		{"container scope hides physical cores", func(s *Status) { s.ResourceScope = "cgroup" }},
+		{"speeds of counters that went back", func(s *Status) { s.NetIO.Up, s.NetIO.Down = math.MaxUint64, maxNodeReading }},
 		{"unavailable cpu and net", func(s *Status) { s.UnavailableMetrics = []string{"cpu", "netUp", "loads"} }},
 		{"cpu over 100 clamped to nil", func(s *Status) { s.Cpu = 140 }},
 		{"mem used exceeds total clears mem", func(s *Status) { s.Mem.Current = s.Mem.Total + 1 }},

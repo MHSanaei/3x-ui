@@ -133,7 +133,7 @@ func RecordInboundMoveReplicaChangeTx(tx *gorm.DB, inboundID, sourceNodeID, dest
 	if inboundID <= 0 || (sourceNodeID <= 0 && destNodeID <= 0) {
 		return nil
 	}
-	if err := ClearInboundRosterRemovalsTx(tx, inboundID); err != nil {
+	if err := ClearInboundNodeStateTx(tx, inboundID); err != nil {
 		return err
 	}
 	var clientIDs []int

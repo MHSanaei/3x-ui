@@ -51,6 +51,55 @@ func TestResetSettingsRegeneratesSubscriptionPaths(t *testing.T) {
 	}
 }
 
+// Without them its nodes refuse this panel, its masters take it for another one, and the reset schedules on
+// its nodes follow a time zone nobody corrects any more.
+func TestResetSettingsKeepsWhatNodesKnowThePanelBy(t *testing.T) {
+	setupSettingTestDB(t)
+	s, db := &SettingService{}, database.GetDB()
+	if _, err := s.GetPanelGuid(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnsureMasterClientCert(); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"nodeMtlsClientCAPem": "a master's CA", "trafficResetZone": "Asia/Tehran", "webPort": "8443"} {
+		if err := s.saveSetting(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ranAt := time.UnixMilli(1_782_900_000_000)
+	if err := SaveTrafficResets(ranAt, OwedTrafficResets{Inbounds: []int{3}}); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() map[string]string {
+		var rows []model.Setting
+		if err := db.Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		values := map[string]string{}
+		for _, row := range rows {
+			values[row.Key] = row.Value
+		}
+		return values
+	}
+	before := stored()
+	if err := s.ResetSettings(); err != nil {
+		t.Fatal(err)
+	}
+	after := stored()
+	for _, key := range []string{
+		"nodeMtlsCaCertPem", "nodeMtlsCaKeyPem", "nodeMtlsClientCertPem", "nodeMtlsClientKeyPem", "nodeMtlsClientCertSha256",
+		"nodeMtlsClientCAPem", "panelGuid", "trafficResetZone", "trafficResetsRunAt", "trafficResetsOwed", "configDataId",
+	} {
+		if before[key] == "" || after[key] != before[key] {
+			t.Errorf("%s was not kept", key)
+		}
+	}
+	if _, kept := after["webPort"]; kept {
+		t.Error("the web port was not reset")
+	}
+}
+
 func setupSettingTestDB(t *testing.T) {
 	t.Helper()
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))

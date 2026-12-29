@@ -121,11 +121,11 @@ func TestHeartbeatsGoOnAfterTheClockIsSetBack(t *testing.T) {
 		{"a newer probe was stored meanwhile", now + 5, "offline"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			node := &model.Node{Name: tc.name, Address: "192.0.2.1", Port: 2053, ApiToken: "t", Enable: true, Status: "offline", LastHeartbeat: tc.stored}
+			node := &model.Node{Name: tc.name, Address: "192.0.2.1", Port: 2053, ApiToken: "t", Enable: true, Status: "offline", LastProbeAt: tc.stored}
 			if err := db.Create(node).Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), node, HeartbeatPatch{Status: "online", LastHeartbeat: now}); err != nil {
+			if _, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), node, HeartbeatPatch{Status: "online", ProbedAt: now}); err != nil {
 				t.Fatal(err)
 			}
 			if got := reloadNode(t, node.Id).Status; got != tc.want {
@@ -230,5 +230,27 @@ func TestScopeDropsThisPanelsOwnInbounds(t *testing.T) {
 				t.Fatalf("kept %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The time is shown as when the node was last heard of; one that was down for days looked like a moment ago.
+func TestAProbeWithoutAnAnswerIsNoHeartbeat(t *testing.T) {
+	setupConflictDB(t)
+	node := &model.Node{Name: "n", Address: "192.0.2.1", Port: 2053, ApiToken: "t", Enable: true, Status: "unknown"}
+	if err := database.GetDB().Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	heard := time.Now().Unix() - 600
+	for _, probe := range []HeartbeatPatch{
+		{Status: "online", ProbedAt: heard},
+		{Status: "offline", ProbedAt: heard + 300, LastError: "connection refused"},
+		{Status: "offline", ProbedAt: heard + 600, LastError: "connection refused"},
+	} {
+		if stored, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), node, probe); err != nil || !stored {
+			t.Fatalf("the result of %d was not stored: %v", probe.ProbedAt, err)
+		}
+	}
+	if got := reloadNode(t, node.Id); got.LastHeartbeat != heard || got.Status != "offline" {
+		t.Fatalf("last heartbeat %d of an %s node, want %d", got.LastHeartbeat, got.Status, heard)
 	}
 }

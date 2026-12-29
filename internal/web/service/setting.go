@@ -478,10 +478,19 @@ func getEnv(key, fallback string) string {
 	return val
 }
 
+// settingsNobodyChose are kept by a reset: what nodes and masters know this panel by, and how far its own
+// bookkeeping has come. None has a default to go back to.
+var settingsNobodyChose = []string{
+	"panelGuid",
+	settingNodeMtlsCaCert, settingNodeMtlsCaKey, settingNodeMtlsClientCert, settingNodeMtlsClientKey,
+	settingNodeMtlsClientPin, settingNodeMtlsClientCA,
+	database.ConfigDataSetting, resetZoneSetting, resetsRunSetting, resetsOwedSetting,
+}
+
 func (s *SettingService) ResetSettings() error {
 	db := database.GetDB()
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("1 = 1").Delete(model.Setting{}).Error; err != nil {
+		if err := tx.Where("key NOT IN ?", settingsNobodyChose).Delete(model.Setting{}).Error; err != nil {
 			return err
 		}
 		paths := []model.Setting{
@@ -780,21 +789,37 @@ func (s *SettingService) PanelEgressProxyURL() (string, error) {
 	if tag == "" {
 		return "", nil
 	}
-	return egressBridgeURL("panel outbound", PanelEgressInboundTag, tag)
+	proxyURL, err := egressBridgeURL(PanelEgressInboundTag, tag)
+	if err == nil && proxyURL == "" {
+		logger.Warning("panel outbound [", tag, "] is set but the running Xray does not lead there, using a direct connection")
+	}
+	return proxyURL, err
 }
 
-// NodeEgressProxyURL is PanelEgressProxyURL for the outbound a node is pinned to.
+// ErrNodeEgressDown means that this panel has no way to a node pinned to an outbound now. It is no word on the node.
+var ErrNodeEgressDown = errors.New("Xray on this panel is not running or has no such outbound")
+
+func refuseWithoutBridge(tag string) error {
+	return fmt.Errorf("the connection pinned to outbound %q is refused: %w", tag, ErrNodeEgressDown)
+}
+
+// NodeEgressProxyURL resolves the bridge to a node pinned to an outbound. Unlike the panel's own requests, it is
+// never dialed directly: that would show this server's address, and only the core here can be down.
 func (s *SettingService) NodeEgressProxyURL(nodeID int, outboundTag string) (string, error) {
-	return egressBridgeURL("node outbound", NodeEgressInboundTag(nodeID), outboundTag)
+	proxyURL, err := egressBridgeURL(NodeEgressInboundTag(nodeID), outboundTag)
+	if err == nil && proxyURL == "" {
+		err = refuseWithoutBridge(outboundTag)
+	}
+	return proxyURL, err
 }
 
-func egressBridgeURL(kind, bridge, tag string) (string, error) {
+// egressBridgeURL is empty while the running core does not have the bridge.
+func egressBridgeURL(bridge, tag string) (string, error) {
 	if err := refuseLostEgress(tag); err != nil {
 		return "", err
 	}
 	proc := XrayProcess()
 	if proc == nil || !proc.IsRunning() {
-		logger.Warning(kind, " [", tag, "] is set but Xray is not running, using a direct connection")
 		return "", nil
 	}
 	cfg := proc.GetConfig()
@@ -806,7 +831,6 @@ func egressBridgeURL(kind, bridge, tag string) (string, error) {
 			return fmt.Sprintf("socks5://127.0.0.1:%d", cfg.InboundConfigs[i].Port), nil
 		}
 	}
-	logger.Warning(kind, " [", tag, "] is set but the egress bridge is not in the running config, using a direct connection")
 	return "", nil
 }
 

@@ -117,10 +117,14 @@ func finalizeOwnership(tx *gorm.DB, job *model.InboundMoveJob, digest string) er
 			}
 		}
 	}
-	if err := tx.Model(&inbound).Updates(map[string]any{
+	owner := map[string]any{
 		"node_id": nodeID, "origin_node_guid": destination.Guid,
 		"node_counter_up": 0, "node_counter_down": 0, "node_counter_epoch": 1,
-	}).Error; err != nil {
+	}
+	if nodeID == nil {
+		owner["traffic_reset_zone"] = ""
+	}
+	if err := tx.Model(&inbound).Updates(owner).Error; err != nil {
 		return err
 	}
 	// Ownership changed; drop old-node delivery evidence via explicit SQL (field is read-only).

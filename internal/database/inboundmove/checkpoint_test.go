@@ -271,3 +271,37 @@ func TestDisabledMoveSafeAbortRequiresBothReceipts(t *testing.T) {
 		t.Fatalf("new reservation: %+v %v", next, err)
 	}
 }
+
+// Back on the panel an inbound follows its clock directly, also after the panel's time zone changes.
+func TestInboundMovedToThePanelLeavesItsResetZone(t *testing.T) {
+	openMoveDB(t)
+	plan := newPlan(t)
+	ctx, db := t.Context(), database.GetDB()
+	plan.SourceNodeID, plan.DestinationNodeID = plan.DestinationNodeID, 0
+	if err := db.Model(&model.Inbound{}).Where("id = ?", plan.InboundID).
+		Updates(map[string]any{"node_id": plan.SourceNodeID, "traffic_reset_zone": "Asia/Tehran"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	move, err := inboundmove.Reserve(ctx, db, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.BeginExecution(ctx, db, move.OperationID, move.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []inboundmove.Step{
+		inboundmove.ReserveSource, inboundmove.ReserveDestination, inboundmove.CaptureSource,
+		inboundmove.StageDestination, inboundmove.ValidateDestination, inboundmove.QuiesceSource,
+		inboundmove.AccountSource, inboundmove.ActivateDestination, inboundmove.VerifyDestination, inboundmove.FinalizeOwnership,
+	} {
+		if _, err := inboundmove.AcceptCheckpoint(ctx, db, inboundmove.CheckpointAck{
+			OperationID: move.OperationID, Epoch: move.Epoch, Step: step, EvidenceDigest: strings.Repeat("e", 64),
+		}); err != nil {
+			t.Fatalf("accept %s: %v", step, err)
+		}
+	}
+	var inbound model.Inbound
+	if err := db.First(&inbound, plan.InboundID).Error; err != nil || inbound.NodeID != nil || inbound.TrafficResetZone != "" {
+		t.Fatalf("on the panel (node %v) it is reset by %q (%v), want the panel's own clock", inbound.NodeID, inbound.TrafficResetZone, err)
+	}
+}

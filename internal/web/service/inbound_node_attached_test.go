@@ -136,7 +136,7 @@ func TestLegacyNodeReportsKeepValidAttachedEmails(t *testing.T) {
 	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "legacy-report.db"))
 	useOnlineTestProcess(t)
 	svc := &InboundService{}
-	node := &model.Node{Name: "legacy-report", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true, Guid: "report-guid"}
+	node := &model.Node{Name: "legacy-report", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true, Status: "online", Guid: "report-guid"}
 	seedNodeRow(t, db, node)
 	const email = "attached@x"
 	const phantom = "attached@x\x00"
@@ -196,7 +196,7 @@ func TestLegacyNodeReportsKeepValidAttachedEmails(t *testing.T) {
 	}
 	foreign[node.Guid] = map[string][]model.ClientIpEntry{email: entries, phantom: entries}
 	foreign[descendant] = map[string][]model.ClientIpEntry{email: entries, phantom: entries}
-	if err := svc.MergeClientIpsByGuid(node, foreign); err != nil {
+	if err := svc.MergePolledClientIpsByGuid(t.Context(), node, foreign); err != nil {
 		t.Fatal(err)
 	}
 	var rows []model.NodeClientIp

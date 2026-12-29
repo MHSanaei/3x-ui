@@ -286,8 +286,8 @@ func TestRemoteInboundCatalogRefreshDetectsRecreatedInbound(t *testing.T) {
 	if _, err := r.ListInboundOptions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if pushed, err := r.ReconcileInbound(ctx, ib, true); err != nil || !pushed || pushedID.Load() != 8 {
-		t.Fatalf("reconcile after recreation: pushed=%t, ID=%d, err=%v", pushed, pushedID.Load(), err)
+	if err := r.UpdateInbound(ctx, ib, ib); err != nil || pushedID.Load() != 8 {
+		t.Fatalf("update after recreation used ID %d, err=%v", pushedID.Load(), err)
 	}
 }
 

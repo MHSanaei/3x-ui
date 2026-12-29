@@ -356,6 +356,8 @@ func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
 	return affected, err
 }
 
+// applyClientGroup moves clients to a group: in their records, in the entries of their inbounds and,
+// through the next push, on the nodes that run those.
 func applyClientGroup(tx *gorm.DB, emails []string, group string) (int, error) {
 	var affectedEmails []string
 	var affected int64
@@ -508,94 +510,14 @@ func (s *ClientService) replaceGroupValue(oldName, newName string, hostGroupIDs 
 			}
 		}
 
-		var records []model.ClientRecord
-		if err := tx.Where("group_name = ?", oldName).Find(&records).Error; err != nil {
+		var members []string
+		if err := tx.Model(&model.ClientRecord{}).Where("group_name = ?", oldName).
+			Pluck("email", &members).Error; err != nil {
 			return err
 		}
-		affected = len(records)
-		if len(records) == 0 {
-			return nil
-		}
-		affectedEmails := make([]string, 0, len(records))
-		for _, r := range records {
-			affectedEmails = append(affectedEmails, r.Email)
-		}
-		if err := tx.Model(&model.ClientRecord{}).
-			Where("group_name = ?", oldName).
-			UpdateColumn("group_name", newName).Error; err != nil {
-			return err
-		}
-
-		var inboundIDs []int
-		inboundIDSeen := make(map[int]struct{})
-		for _, batch := range chunkStrings(affectedEmails, sqlInChunk) {
-			var ids []int
-			if err := tx.Table("client_inbounds").
-				Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-				Where("clients.email IN ?", batch).
-				Distinct("client_inbounds.inbound_id").
-				Pluck("inbound_id", &ids).Error; err != nil {
-				return err
-			}
-			for _, id := range ids {
-				if _, ok := inboundIDSeen[id]; !ok {
-					inboundIDSeen[id] = struct{}{}
-					inboundIDs = append(inboundIDs, id)
-				}
-			}
-		}
-
-		emailSet := make(map[string]struct{}, len(affectedEmails))
-		for _, email := range affectedEmails {
-			emailSet[email] = struct{}{}
-		}
-		for _, ibID := range inboundIDs {
-			var ib model.Inbound
-			if err := tx.First(&ib, ibID).Error; err != nil {
-				return err
-			}
-			var settings map[string]any
-			if err := json.Unmarshal([]byte(ib.Settings), &settings); err != nil {
-				continue
-			}
-			clients, ok := settings["clients"].([]any)
-			if !ok {
-				continue
-			}
-			modified := false
-			for i := range clients {
-				cm, ok := clients[i].(map[string]any)
-				if !ok {
-					continue
-				}
-				email, _ := cm["email"].(string)
-				if _, hit := emailSet[email]; !hit {
-					continue
-				}
-				// The clients row may have been canonicalized without rewriting the
-				// settings JSON, so match by member rather than by stored spelling.
-				if newName == "" {
-					delete(cm, "group")
-				} else {
-					cm["group"] = newName
-				}
-				clients[i] = cm
-				modified = true
-			}
-			if modified {
-				settings["clients"] = clients
-				newSettings, err := json.Marshal(settings)
-				if err != nil {
-					continue
-				}
-				ib.Settings = string(newSettings)
-				if err := tx.Save(&ib).Error; err != nil {
-					return err
-				}
-				serializedTxOf(tx).markSettingsDirty(ib.Id)
-			}
-		}
-		return nil
+		var err error
+		affected, err = applyClientGroup(tx, members, newName)
+		return err
 	})
 	if err != nil {
 		return 0, err

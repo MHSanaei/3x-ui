@@ -156,7 +156,7 @@ func TestUpdatePanelsReachesNodesConcurrently(t *testing.T) {
 	var results []NodeUpdateResult
 	go func() {
 		defer close(done)
-		results, _ = (&NodeService{}).UpdatePanels(ids, false)
+		results, _ = (&NodeService{}).UpdatePanelsWithOptions(ids, PanelUpdateOptions{Mode: PanelUpdateLegacy})
 	}()
 	t.Cleanup(func() { gate.open(); <-done })
 	gate.waitAll(t, 3, "UpdatePanels")
@@ -679,7 +679,11 @@ func TestUpdatePanelsReportsDockerNodeRefusalAlongsideHealthySibling(t *testing.
 			dockerNode, dockerCalls := makeNode("docker-node", true)
 			linuxNode, linuxCalls := makeNode("linux-node", false)
 
-			results, err := (&NodeService{}).UpdatePanels([]int{dockerNode.Id, linuxNode.Id}, tc.dev)
+			opts := PanelUpdateOptions{Mode: PanelUpdateLegacy}
+			if tc.dev {
+				opts = PanelUpdateOptions{Mode: PanelUpdateExplicitChannel, Dev: true}
+			}
+			results, err := (&NodeService{}).UpdatePanelsWithOptions([]int{dockerNode.Id, linuxNode.Id}, opts)
 			if err != nil {
 				t.Fatalf("UpdatePanels: %v", err)
 			}

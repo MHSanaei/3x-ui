@@ -251,7 +251,7 @@ func TestPanelLeavesInboundsBelowANodeToTheirServer(t *testing.T) {
 		return func(n *syncedNode) {
 			n.remote.restore(len(rows)+1, rows...)
 			n.remote.guid = "reinstalled-guid"
-			patch := HeartbeatPatch{Status: "online", LastHeartbeat: time.Now().Unix(), Guid: n.remote.guid}
+			patch := HeartbeatPatch{Status: "online", ProbedAt: time.Now().Unix(), Guid: n.remote.guid}
 			if updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(n.t.Context(), reloadNode(n.t, n.node.Id), patch); err != nil || !updated {
 				n.t.Fatalf("heartbeat of the reinstalled node: updated=%t %v", updated, err)
 			}

@@ -20,7 +20,12 @@ import { selectTagRender } from '@/components/form';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { RemoteInboundOption } from '@/api/queries/useNodeMutations';
 import type { Msg } from '@/utils';
-import { NodeFormSchema, type NodeFormValues, type ProbeResult } from '@/schemas/node';
+import {
+  NodeFormSchema,
+  provesSameServer,
+  type NodeFormValues,
+  type ProbeResult,
+} from '@/schemas/node';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { useOutboundTagGroups } from '@/api/queries/useOutboundTags';
 import './NodeFormModal.css';
@@ -147,6 +152,10 @@ function NodeFormSession({
   const [replacingToken, setReplacingToken] = useState(false);
   const scheme = useWatch({ control: methods.control, name: 'scheme' }) ?? 'https';
   const tlsVerifyMode = useWatch({ control: methods.control, name: 'tlsVerifyMode' }) ?? 'verify';
+  const [address, port, pinnedCertSha256] = useWatch({
+    control: methods.control,
+    name: ['address', 'port', 'pinnedCertSha256'],
+  });
   const inboundSyncMode = useWatch({ control: methods.control, name: 'inboundSyncMode' }) ?? 'all';
   const { data: outboundGroups } = useOutboundTagGroups({ excludeBlackhole: true });
 
@@ -177,8 +186,10 @@ function NodeFormSession({
     [mode, t],
   );
 
-  const editingWithToken = initialValues.hasStoredToken;
-  const canEnterToken = !editingWithToken || replacingToken;
+  const keepsStoredToken =
+    initialValues.hasStoredToken &&
+    provesSameServer(initialValues, { scheme, address, port, tlsVerifyMode, pinnedCertSha256 });
+  const canEnterToken = !keepsStoredToken || replacingToken;
 
   function buildPayload(values: NodeFormValues): Partial<NodeRecord> {
     const token = canEnterToken ? values.apiToken.trim() : '';
@@ -199,7 +210,17 @@ function NodeFormSession({
       outboundTag: values.outboundTag || '',
     };
     if (token) payload.apiToken = token;
+    // The panel selects and drops tags itself, also while this form is open.
+    if (mode === 'edit') payload.knownInboundTags = initialValues.inboundTags;
     return payload;
+  }
+
+  // A reply is about the server it was asked of, and the form may name another one by then.
+  function stillNames(asked: Partial<NodeRecord>) {
+    const now = buildPayload(methods.getValues());
+    return (['scheme', 'address', 'port', 'basePath', 'outboundTag'] as const).every(
+      (field) => now[field] === asked[field],
+    );
   }
 
   async function onTest() {
@@ -209,6 +230,7 @@ function NodeFormSession({
     try {
       const payload = buildPayload(methods.getValues());
       const msg = await testConnection(payload);
+      if (!stillNames(payload)) return;
       if (msg?.success && msg.obj) {
         setTestResult(msg.obj);
       } else {
@@ -225,6 +247,7 @@ function NodeFormSession({
     try {
       const payload = buildPayload(methods.getValues());
       const msg = await fetchFingerprint(payload);
+      if (!stillNames(payload)) return;
       if (msg?.success && msg.obj) {
         methods.setValue('pinnedCertSha256', msg.obj);
         messageApi.success(t('pages.nodes.pinFetched'));
@@ -240,7 +263,9 @@ function NodeFormSession({
     if (!(await methods.trigger(['name', 'address', 'port', 'apiToken']))) return;
     setFetchingInbounds(true);
     try {
-      const msg = await fetchInbounds(buildPayload(methods.getValues()));
+      const payload = buildPayload(methods.getValues());
+      const msg = await fetchInbounds(payload);
+      if (!stillNames(payload)) return;
       if (msg?.success && Array.isArray(msg.obj)) {
         setInboundOptions(msg.obj);
         messageApi.success(t('pages.nodes.inboundsLoaded', { count: msg.obj.length }));
@@ -253,7 +278,7 @@ function NodeFormSession({
   }
 
   async function onFinish(values: NodeFormValues) {
-    const result = NodeFormSchema.safeParse(values);
+    const result = NodeFormSchema.safeParse({ ...values, hasStoredToken: keepsStoredToken });
     if (!result.success) {
       messageApi.error(t(result.error.issues[0]?.message ?? 'pages.nodes.toasts.fillRequired'));
       return;
@@ -289,7 +314,7 @@ function NodeFormSession({
         onCancel={close}
       >
         <FormProvider {...methods}>
-          <Form layout="vertical">
+          <Form className="compact-form" layout="vertical">
             <Row gutter={16}>
               <Col xs={24} md={12}>
                 <FormField
@@ -415,7 +440,7 @@ function NodeFormSession({
               </FormField>
             )}
 
-            {editingWithToken && (
+            {keepsStoredToken && (
               <Form.Item extra={t('pages.nodes.apiTokenKeepHint')}>
                 <Checkbox
                   checked={replacingToken}
@@ -435,6 +460,11 @@ function NodeFormSession({
                 name="apiToken"
                 rules={{ validate: rhfZodValidate(NodeFormSchema.shape.apiToken) }}
                 tooltip={t('pages.nodes.apiTokenHint')}
+                extra={
+                  initialValues.hasStoredToken && !keepsStoredToken
+                    ? t('pages.nodes.apiTokenOtherServer')
+                    : undefined
+                }
               >
                 <NodeTokenInput placeholder={t('pages.nodes.apiTokenPlaceholder')} />
               </FormField>

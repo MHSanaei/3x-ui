@@ -22,14 +22,24 @@ type nodeBulkResetter interface {
 	ResetClientTraffics(ctx context.Context, emails []string) error
 }
 
-// scheduledResetWindow is how long after a scheduled reset its delivery is still that reset; a later one
+// ScheduledResetWindow is how long after a scheduled reset its delivery is still that reset; a later one
 // waits for the merge, as the node has made it by itself unless it was down.
-const scheduledResetWindow = 10 * time.Second
+const ScheduledResetWindow = 10 * time.Second
 
-// queueNodeResets records a reset for every node hosting one of emails (all node-hosted clients when
-// emails is nil) and returns the nodes involved. It runs before the reset drops the node baselines.
-func queueNodeResets(tx *gorm.DB, emails []string, onSchedule bool) ([]int, error) {
-	return queueNodeResetsOn(tx, emails, 0, model.NodePendingReset{OnSchedule: onSchedule})
+// ResetReason tells the nodes' queue whether a node makes the reset by itself too.
+type ResetReason int
+
+const (
+	ResetByHand ResetReason = iota
+	ResetOnSchedule
+	// ResetMissed makes up for one on schedule: sent now, it would wipe what a node that made it counted since.
+	ResetMissed
+)
+
+// queueNodeResets records a reset for every node that counts one of emails (every client when nil), and
+// returns the nodes involved. It runs before the reset drops the node baselines.
+func queueNodeResets(tx *gorm.DB, emails []string, reason ResetReason) ([]int, error) {
+	return queueNodeResetsOn(tx, emails, 0, model.NodePendingReset{QueuedAt: time.Now().UnixNano(), OnSchedule: reason != ResetByHand, Missed: reason == ResetMissed})
 }
 
 // closeNodePeriods has the nodes hosting a renewed client drop the counters of the period that just ended,
@@ -38,7 +48,7 @@ func closeNodePeriods(tx *gorm.DB, emails []string, renewedOn int) error {
 	if len(emails) == 0 {
 		return nil
 	}
-	_, err := queueNodeResetsOn(tx, emails, renewedOn, model.NodePendingReset{AfterRenewal: true})
+	_, err := queueNodeResetsOn(tx, emails, renewedOn, model.NodePendingReset{QueuedAt: time.Now().UnixNano(), AfterRenewal: true})
 	return err
 }
 
@@ -63,22 +73,36 @@ func settleNodePeriods(tx *gorm.DB, nodeID int, begun, pushed []string) error {
 }
 
 func queueNodeResetsOn(tx *gorm.DB, emails []string, except int, kind model.NodePendingReset) ([]int, error) {
-	base := func() *gorm.DB {
-		return tx.Table("clients").
-			Select("DISTINCT inbounds.node_id AS node_id, clients.email AS email, nct.id IS NOT NULL AS node_seen, "+
-				"COALESCE(nct.up, 0) AS node_up, COALESCE(nct.down, 0) AS node_down, COALESCE(nct.reset_count, 0) AS node_reset_count, "+
-				"COALESCE(nct.counter_epoch, 0) AS node_counter_epoch").
+	counters := func(nodeID string) string {
+		return "DISTINCT " + nodeID + " AS node_id, clients.email AS email, nct.id IS NOT NULL AS node_seen, " +
+			"COALESCE(nct.up, 0) AS node_up, COALESCE(nct.down, 0) AS node_down, COALESCE(nct.reset_count, 0) AS node_reset_count, " +
+			"COALESCE(nct.counter_epoch, 0) AS node_counter_epoch"
+	}
+	hosted := func() *gorm.DB {
+		return tx.Table("clients").Select(counters("inbounds.node_id")).
 			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 			Joins("LEFT JOIN node_client_traffics nct ON nct.node_id = inbounds.node_id AND nct.email = clients.email").
 			Where("inbounds.node_id IS NOT NULL AND inbounds.node_id <> ?", except)
 	}
+	// A node a client was taken off still has its counters, and goes on with them if the client comes back.
+	left := func() *gorm.DB {
+		return tx.Table("clients").Select(counters("nct.node_id")).
+			Joins("JOIN node_client_traffics nct ON nct.email = clients.email").
+			Where("nct.node_id <> ?", except).
+			Where("NOT EXISTS (SELECT 1 FROM client_inbounds JOIN inbounds ON inbounds.id = client_inbounds.inbound_id " +
+				"WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = nct.node_id)")
+	}
 	var rows []model.NodePendingReset
-	if emails == nil {
-		if err := base().Scan(&rows).Error; err != nil {
-			return nil, err
+	for _, base := range []func() *gorm.DB{hosted, left} {
+		if emails == nil {
+			var page []model.NodePendingReset
+			if err := base().Scan(&page).Error; err != nil {
+				return nil, err
+			}
+			rows = append(rows, page...)
+			continue
 		}
-	} else {
 		for _, batch := range chunkStrings(uniqueNonEmptyStrings(emails), sqlInChunk) {
 			var page []model.NodePendingReset
 			if err := base().Where("clients.email IN ?", batch).Scan(&page).Error; err != nil {
@@ -90,13 +114,13 @@ func queueNodeResetsOn(tx *gorm.DB, emails []string, except int, kind model.Node
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	now := time.Now().UnixNano()
 	nodes := make(map[int]struct{})
 	for i := range rows {
-		rows[i].QueuedAt, rows[i].AfterRenewal, rows[i].OnSchedule = now, kind.AfterRenewal, kind.OnSchedule
+		rows[i].QueuedAt, rows[i].AfterRenewal = kind.QueuedAt, kind.AfterRenewal
+		rows[i].OnSchedule, rows[i].Missed = kind.OnSchedule, kind.Missed
 		nodes[rows[i].NodeId] = struct{}{}
 	}
-	updates := clause.AssignmentColumns([]string{"queued_at", "after_renewal", "on_schedule"})
+	updates := clause.AssignmentColumns([]string{"queued_at", "after_renewal", "on_schedule", "missed"})
 	// An earlier reset of the same outage has dropped the baseline: what it kept is still the last count.
 	for _, column := range []string{"node_up", "node_down", "node_reset_count", "node_counter_epoch", "node_seen"} {
 		kept := fmt.Sprintf("CASE WHEN excluded.node_seen THEN excluded.%[1]s ELSE node_pending_resets.%[1]s END", column)
@@ -187,18 +211,18 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	defer func() { <-delivery.gate }()
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingReset
-	fresh := time.Now().Add(-scheduledResetWindow).UnixNano()
-	if err := db.Where("node_id = ? AND after_renewal = ? AND (on_schedule = ? OR node_seen = ? OR queued_at > ?)", nodeID, false, false, false, fresh).Order("queued_at, id").Find(&rows).Error; err != nil {
+	fresh := time.Now().Add(-ScheduledResetWindow).UnixNano()
+	if err := db.Where("node_id = ? AND after_renewal = ? AND (on_schedule = ? OR node_seen = ? OR (missed = ? AND queued_at > ?))", nodeID, false, false, false, false, fresh).Order("queued_at, id").Find(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) > 0 {
 		var err error
-		if rows, err = dropUnhostedNodeResets(db, nodeID, rows); err != nil {
+		if rows, err = deliverableNodeResets(db, nodeID, rows); err != nil {
 			return err
 		}
 	}
 	var inboundRows []model.NodePendingInboundReset
-	if err := db.Where("node_id = ? AND (on_schedule = ? OR queued_at > ?)", nodeID, false, fresh).Order("queued_at, inbound_id").Find(&inboundRows).Error; err != nil {
+	if err := db.Where("node_id = ? AND (on_schedule = ? OR (missed = ? AND queued_at > ?))", nodeID, false, false, fresh).Order("queued_at, inbound_id").Find(&inboundRows).Error; err != nil {
 		return err
 	}
 	if len(rows) == 0 && len(inboundRows) == 0 {
@@ -216,6 +240,17 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	settle := func(rows []model.NodePendingReset) error {
 		return settleWith(func(db *gorm.DB) error { return settleNodeResets(db, nodeID, rows) })
 	}
+	// To the back of the queue, so it cannot spend the next attempt's budget first. A scheduled one
+	// the node may have made by itself keeps the stamp, which says when its window ends.
+	postpone := func(rows []model.NodePendingReset) {
+		if err := settleWith(func(db *gorm.DB) error {
+			return matchingNodeResets(db.Model(&model.NodePendingReset{}), rows).
+				Where("on_schedule = ? OR node_seen = ?", false, false).
+				Update("queued_at", time.Now().UnixNano()).Error
+		}); err != nil {
+			logger.Warningf("node %d: move a failed reset behind the others: %v", nodeID, err)
+		}
+	}
 	failed := deliverNodeInboundResets(ctx, rt, inboundRows, settleWith)
 	if failed != nil && ctx.Err() != nil {
 		return failed
@@ -229,7 +264,12 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		}
 		if canBulk && len(batch) > nodeBulkPushThreshold {
 			if err := bulk.ResetClientTraffics(ctx, emails); err != nil {
-				return err
+				failed = err
+				postpone(batch)
+				if ctx.Err() != nil {
+					return failed
+				}
+				continue
 			}
 			if err := settle(batch); err != nil {
 				return err
@@ -241,10 +281,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		for i := range batch {
 			if err := rt.ResetClientTraffic(ctx, nil, batch[i].Email); err != nil {
 				failed = err
-				// To the back of the queue, so it cannot spend the next attempt's budget first. A scheduled one
-				// the node may have made by itself keeps the stamp, which says when its window ends.
-				db.Model(&model.NodePendingReset{}).Where("id = ? AND queued_at = ? AND (on_schedule = ? OR node_seen = ?)", batch[i].Id, batch[i].QueuedAt, false, false).
-					Update("queued_at", time.Now().UnixNano())
+				postpone(batch[i : i+1])
 				if ctx.Err() != nil {
 					return failed
 				}
@@ -278,11 +315,11 @@ func resetBatches(rows []model.NodePendingReset) [][]model.NodePendingReset {
 	return batches
 }
 
-// dropUnhostedNodeResets forgets resets of clients the node does not host: deleted or moved since, or on an
-// inbound it never took. It has nothing to reset for them and would refuse them on every sync.
-func dropUnhostedNodeResets(db *gorm.DB, nodeID int, rows []model.NodePendingReset) ([]model.NodePendingReset, error) {
+// deliverableNodeResets picks the resets of clients the node has now. One it counted for before waits until
+// the client is back there; one that was deleted, or that the node never took, it would refuse forever.
+func deliverableNodeResets(db *gorm.DB, nodeID int, rows []model.NodePendingReset) ([]model.NodePendingReset, error) {
 	// Whether the node took one of the client's inbounds there, by client.
-	taken := make(map[string]bool, len(rows))
+	taken, exists := make(map[string]bool, len(rows)), make(map[string]bool, len(rows))
 	emails := make([]string, len(rows))
 	for i := range rows {
 		emails[i] = rows[i].Email
@@ -299,15 +336,24 @@ func dropUnhostedNodeResets(db *gorm.DB, nodeID int, rows []model.NodePendingRes
 			Where("i.node_id = ? AND c.email IN ?", nodeID, batch).Scan(&found).Error; err != nil {
 			return nil, err
 		}
+		var known []string
+		if err := db.Model(&model.ClientRecord{}).Where("email IN ?", batch).Pluck("email", &known).Error; err != nil {
+			return nil, err
+		}
+		for _, email := range known {
+			exists[email] = true
+		}
 		for _, client := range found {
 			taken[client.Email] = taken[client.Email] || client.Taken
 		}
 	}
 	var owed, gone []model.NodePendingReset
 	for _, row := range rows {
-		if there, attached := taken[row.Email]; attached && (there || row.NodeSeen) {
+		there, attached := taken[row.Email]
+		switch {
+		case attached && (there || row.NodeSeen):
 			owed = append(owed, row)
-		} else {
+		case attached || !row.NodeSeen || !exists[row.Email]:
 			gone = append(gone, row)
 		}
 	}

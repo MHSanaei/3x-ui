@@ -14,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -103,7 +104,7 @@ func ApplyInboundMoveParticipant(ctx context.Context, intent inboundmove.Partici
 				return moveParticipantDatabaseStep(tx, current, intent, payload)
 			})
 		if err == nil {
-			withdrawClientTombstones(state.createdClientEmails...)
+			withdrawClientTombstones(state.takenClientEmails...)
 		}
 		return err
 	})
@@ -182,13 +183,14 @@ func moveParticipantDatabaseStep(tx *gorm.DB, receipt *model.InboundMoveParticip
 		if row.Enable {
 			return inboundmove.ErrInvalidPhase
 		}
-		return (&InboundService{}).deleteInboundRow(tx, row.Id)
+		_, err := (&InboundService{}).deleteInboundRow(tx, row.Id)
+		return err
 	case inboundmove.ValidateDestination, inboundmove.VerifyDestination, inboundmove.ReleaseDestination:
 		if row.Enable {
 			return inboundmove.ErrInvalidPhase
 		}
 		if step == inboundmove.ValidateDestination {
-			return checkMoveStageDestination(tx, &row, nil)
+			return checkMovedToNode(tx, &row)
 		}
 		return nil
 	default:
@@ -215,7 +217,10 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	}
 	row := payload.Inbound
 	row.Id = 0
-	if err := checkMoveStageDestination(tx, &row, payload.Clients); err != nil {
+	if err := checkMovedToNode(tx, &row); err != nil {
+		return err
+	}
+	if err := guardMoveClientIdentities(tx, receipt.CoordinatorGUID, payload.Clients); err != nil {
 		return err
 	}
 	row.Id, row.Up, row.Down = 0, 0, 0
@@ -226,6 +231,9 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(row.Settings), &fields); err != nil || fields == nil {
 		return inboundmove.ErrInvalidPlan
+	}
+	for i := range payload.Clients {
+		payload.Clients[i] = payload.Clients[i].ForOtherPanel()
 	}
 	if len(payload.Clients) > 0 {
 		clients, err := json.Marshal(payload.Clients)
@@ -256,7 +264,31 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	return tx.Model(receipt).Update("local_inbound_id", row.Id).Error
 }
 
-func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.Client) error {
+// checkMovedToNode takes from another panel's move only what a push of it could bring.
+func checkMovedToNode(tx *gorm.DB, row *model.Inbound) error {
+	if !nodeEligibleProtocols[row.Protocol] {
+		return inboundmove.ErrInvalidPlan
+	}
+	return checkMoveStageDestination(tx, row)
+}
+
+func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound) error {
+	// It was set up for another server: a path, socket or address of its own is another one here.
+	if err := validateInboundEnvRefs(row); err != nil {
+		return errors.Join(inboundmove.ErrHostBoundSetting, err)
+	}
+	err := validateHostReaches(tx, row, nil)
+	if _, refused := errors.AsType[wirecodec.InboundConfigRejection](err); refused {
+		return errors.Join(inboundmove.ErrHostBoundSetting, err)
+	}
+	if err != nil {
+		return err
+	}
+	return checkMoveFits(tx, row)
+}
+
+// checkMoveFits reports whether this panel can run row, and has its port free.
+func checkMoveFits(tx *gorm.DB, row *model.Inbound) error {
 	conflict, err := checkPortConflictTx(tx, row, row.Id)
 	if err != nil {
 		return err
@@ -270,10 +302,7 @@ func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.
 			return err
 		}
 	}
-	if err := validateInboundBuildInput(row); err != nil {
-		return err
-	}
-	return guardMoveClientIdentities(tx, clients)
+	return validateInboundBuildInput(row)
 }
 
 func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantRequest, payload *MoveStagePayload, sourceDigest string) error {
@@ -313,7 +342,10 @@ func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantR
 		if found != 0 {
 			return ErrMoveDestinationConflict
 		}
-		if err := checkMoveStageDestination(db, &payload.Inbound, payload.Clients); err != nil {
+		if err := checkMovedToNode(db, &payload.Inbound); err != nil {
+			return err
+		}
+		if err := guardMoveClientIdentities(db, p.CoordinatorGUID, payload.Clients); err != nil {
 			return err
 		}
 		return checkMoveSourceListener(ctx, tag, false)
@@ -322,7 +354,9 @@ func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantR
 	}
 }
 
-func guardMoveClientIdentities(tx *gorm.DB, clients []model.Client) error {
+// guardMoveClientIdentities refuses clients that are others here. The coordinator may change what it put here
+// itself; of the rest a client keeps its subscription, and the credentials it is served with.
+func guardMoveClientIdentities(tx *gorm.DB, coordinator string, clients []model.Client) error {
 	byEmail := make(map[string]model.Client, len(clients))
 	emails := make([]string, 0, len(clients))
 	for _, client := range clients {
@@ -335,24 +369,60 @@ func guardMoveClientIdentities(tx *gorm.DB, clients []model.Client) error {
 		byEmail[client.Email] = client
 		emails = append(emails, client.Email)
 	}
+	identities, err := loadExistingClientIdentities(tx, clients)
+	if err != nil {
+		return err
+	}
+	for _, held := range identities {
+		if _, same := byEmail[held.Email]; !same || held.Ambiguous {
+			return ErrMoveDestinationConflict
+		}
+	}
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var records []model.ClientRecord
 		if err := tx.Where("email IN ?", batch).Find(&records).Error; err != nil {
 			return err
 		}
-		for _, record := range records {
-			client := byEmail[record.Email]
-			incoming := client.ToRecord()
-			incoming.Id, incoming.CreatedAt, incoming.UpdatedAt = record.Id, record.CreatedAt, record.UpdatedAt
-			incoming.Flow, incoming.Comment = record.Flow, record.Comment
-			incoming.ReplicaOwnerGuid, incoming.ReplicaProvenance = record.ReplicaOwnerGuid, record.ReplicaProvenance
-			record.SnapshotRevision = ""
-			if !reflect.DeepEqual(*incoming, record) {
+		var clashing []int
+		for i := range records {
+			record, incoming := &records[i], byEmail[records[i].Email]
+			if coordinator != "" && record.ReplicaOwnerGuid == coordinator {
+				continue
+			}
+			if record.SubID != incoming.SubID {
 				return ErrMoveDestinationConflict
 			}
+			if credentialsClash(record, incoming.ToRecord()) {
+				clashing = append(clashing, record.Id)
+			}
+		}
+		var served int64
+		if err := tx.Model(&model.ClientInbound{}).Where("client_id IN ?", clashing).Count(&served).Error; err != nil {
+			return err
+		}
+		if served > 0 {
+			return ErrMoveDestinationConflict
 		}
 	}
 	return nil
+}
+
+// credentialsClash reports that both records name a credential, and not the same one. Each inbound has its
+// own password for a client, so two of those do not clash.
+func credentialsClash(a, b *model.ClientRecord) bool {
+	for _, pair := range [][2]string{
+		{a.UUID, b.UUID},
+		{a.Auth, b.Auth},
+		{a.Secret, b.Secret},
+		{a.PublicKey, b.PublicKey},
+		{a.PreSharedKey, b.PreSharedKey},
+		{a.AllowedIPs, b.AllowedIPs},
+	} {
+		if pair[0] != "" && pair[1] != "" && pair[0] != pair[1] {
+			return true
+		}
+	}
+	return len(a.WireguardDevices) > 0 && len(b.WireguardDevices) > 0 && !reflect.DeepEqual(a.WireguardDevices, b.WireguardDevices)
 }
 
 func createMoveClientStats(tx *gorm.DB, inboundID int, clients []model.Client) error {
@@ -367,6 +437,8 @@ func createMoveClientStats(tx *gorm.DB, inboundID int, clients []model.Client) e
 	if len(stats) == 0 {
 		return nil
 	}
-	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "email"}}, DoNothing: true}).
-		CreateInBatches(&stats, 100).Error
+	// The move can still be given up, so usage stays with the inbound that has it unless that is gone.
+	home := gorm.Expr("CASE WHEN EXISTS (SELECT 1 FROM inbounds WHERE inbounds.id = client_traffics.inbound_id) " +
+		"THEN client_traffics.inbound_id ELSE excluded.inbound_id END")
+	return tx.Clauses(clientStatLimits(home)).CreateInBatches(&stats, 100).Error
 }

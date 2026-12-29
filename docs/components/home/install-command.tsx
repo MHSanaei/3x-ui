@@ -28,15 +28,16 @@ export function InstallCommand({
   }
 
   return (
+    // Commands are always LTR, even on RTL pages.
     <div
+      dir="ltr"
       className={cn(
         'flex items-center gap-3 rounded-xl border bg-fd-card py-2.5 pe-2 ps-4 text-sm shadow-sm',
         className,
       )}
     >
       <span className="select-none font-mono text-fd-muted-foreground">$</span>
-      {/* Commands are always LTR, even on RTL pages. */}
-      <code dir="ltr" className="flex-1 overflow-x-auto whitespace-nowrap text-start font-mono">
+      <code className="flex-1 overflow-x-auto whitespace-nowrap text-start font-mono">
         {command}
       </code>
       <button

@@ -331,7 +331,7 @@ func trustedPresenceRevision(s string) bool {
 func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodePresenceInbound, fences nodeMoveFences, report *xray.NodeOnlineReport, sent time.Time) (preparedNodePresence, error) {
 	ids := make(map[string][]int)
 	tags := make(map[string]map[string]string)
-	prefix := nodeTagPrefix(&node.Id)
+	prefix := model.NodeTagPrefix(node.Id)
 	selection := nodeSelectionOf(node)
 	moving := false
 	var aliases map[string]string

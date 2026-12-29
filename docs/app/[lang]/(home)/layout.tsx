@@ -8,11 +8,9 @@ export default async function Layout({ params, children }: LayoutProps<'/[lang]'
   return (
     <HomeLayout
       {...options}
-      // Disable fumadocs' built-in popover language switcher here: nested in the
-      // home navbar's Radix NavigationMenu its item clicks don't fire. We inject
-      // an anchor-based one instead (see HomeLanguageSwitcher). Docs keep the
-      // built-in switcher (its sidebar isn't a NavigationMenu, so it works).
-      i18n={false}
+      // The home navbar has its own anchor-based switcher (HomeLanguageSwitcher), so the
+      // built-in popover would be a second one. The docs sidebar keeps the built-in.
+      slots={{ ...options.slots, languageSelect: false }}
       links={[
         ...(options.links ?? []),
         {

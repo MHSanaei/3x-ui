@@ -14,6 +14,9 @@ type NodePendingReset struct {
 	// OnSchedule marks a reset the node makes by itself too: once its first moments are over, the merge
 	// settles that as well, or a late delivery would wipe what was used since.
 	OnSchedule bool `json:"onSchedule" gorm:"not null;default:false"`
+	// Missed marks one on schedule that is made up for: the node had its turn already, so its first moments
+	// are over from the start.
+	Missed bool `json:"missed" gorm:"not null;default:false"`
 	// What the node had counted when the reset was queued, as the reset drops the baseline that held it.
 	NodeSeen       bool  `json:"nodeSeen" gorm:"not null;default:false"`
 	NodeUp         int64 `json:"nodeUp" gorm:"not null;default:0"`

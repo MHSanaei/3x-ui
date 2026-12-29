@@ -36,7 +36,7 @@ type nodeMetricNumber interface {
 
 func readNodeMetric[T nodeMetricNumber](raw json.RawMessage, unavailable []string, key string) *T {
 	var v *T
-	if slices.Contains(unavailable, key) || json.Unmarshal(raw, &v) != nil || v == nil || *v < 0 {
+	if slices.Contains(unavailable, key) || json.Unmarshal(raw, &v) != nil {
 		return nil
 	}
 	return v
@@ -79,6 +79,33 @@ func (m nodeStatusMetrics) telemetry(received time.Time) *model.NodeTelemetry {
 		UptimeSecs:        readNodeMetric[uint64](m.Uptime, unavailable, "uptime"),
 		NetUp:             readNodeMetric[uint64](network.Up, unavailable, "netUp"),
 		NetDown:           readNodeMetric[uint64](network.Down, unavailable, "netDown"),
+	}
+	return soundTelemetry(sample)
+}
+
+// maxNodeReading is the largest whole number a browser takes. A counter that went back made an older node
+// report a speed near 2^64, and the page refused the whole list for it.
+const maxNodeReading = 1<<53 - 1
+
+// soundTelemetry drops from sample what cannot have been measured. JSON has no NaN or infinity, so one of those
+// would empty the whole page too.
+func soundTelemetry(sample *model.NodeTelemetry) *model.NodeTelemetry {
+	for _, reading := range []**float64{&sample.CpuPct, &sample.Load1, &sample.Load5, &sample.Load15} {
+		if *reading != nil && !validNodeLoad(**reading) {
+			*reading = nil
+		}
+	}
+	for _, reading := range []**int{&sample.PhysicalCores, &sample.LogicalCores, &sample.TCPCount, &sample.UDPCount} {
+		if *reading != nil && (**reading < 0 || int64(**reading) > maxNodeReading) {
+			*reading = nil
+		}
+	}
+	for _, reading := range []**uint64{
+		&sample.MemUsedBytes, &sample.MemTotalBytes, &sample.MemAvailableBytes, &sample.UptimeSecs, &sample.NetUp, &sample.NetDown,
+	} {
+		if *reading != nil && **reading > maxNodeReading {
+			*reading = nil
+		}
 	}
 	if sample.CpuPct != nil && *sample.CpuPct > 100 {
 		sample.CpuPct = nil

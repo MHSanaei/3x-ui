@@ -70,8 +70,11 @@ Only standalone bundles (login/subpage) need a new `.html` + `src/entries/*` +
 - `npm run gen` = `gen:zod` (Go → `src/generated/`) + `gen:api`
   (`build-openapi.mjs` → `public/openapi.json`).
 - `npm run storybook` (workbench on :6006) / `npm run build-storybook` (CI
-  compile-checks every story). Reusable `src/components/` get a co-located
-  `<Component>.stories.tsx` with `tags: ['autodocs']`; document props via
-  `argTypes` / `parameters.docs` string metadata, never JSDoc.
+  compile-checks every story, `npm run test` runs each one in Chromium).
+- Write a story (co-located `<Component>.stories.tsx`) only for behaviour that
+  needs a real browser: layout/overflow, sticky/scroll, focus/keyboard, RTL,
+  mobile width. Assert it in a `play` function. Everything else gets a jsdom test
+  in `src/test/`; never add a story that only renders. Existing render-only
+  stories stay: do not delete one that is the component's only check.
 - After `npm run build`, RESTART `go run .` (see the XUI_DEBUG gotcha in root
   CLAUDE.md) before checking the panel.

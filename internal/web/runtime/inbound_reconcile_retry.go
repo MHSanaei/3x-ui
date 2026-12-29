@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -38,33 +40,51 @@ type inboundReconcileRetry struct {
 	inboundID   int
 	attempt     int
 	next        time.Time
+	// overFallback is the refusal of a fallback rule: the inbound is worth a push without it meanwhile.
+	overFallback error
 }
 
-func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, existsOnNode bool, now func() time.Time) (bool, error) {
-	return r.reconcileInboundFrom(ctx, ib, ib, existsOnNode, nil, false, now)
+func (r inboundReconcileRetry) samePayload(other inboundReconcileRetry) bool {
+	return r.fingerprint == other.fingerprint && r.inboundID == other.inboundID
 }
 
-// RenameInbound pushes ib over the node's inbound that still carries an older tag of it.
-func (r *Remote) RenameInbound(ctx context.Context, ib *model.Inbound, held RemoteInboundOption) (bool, error) {
-	return r.reconcileInboundFrom(ctx, ib, ib, true, &held, false, time.Now)
+// dropInboundRetries runs with mu held.
+func (r *Remote) dropInboundRetries(drop func(tag string, retry inboundReconcileRetry) bool) {
+	for tag, retries := range r.inboundRetries {
+		kept := slices.DeleteFunc(retries, func(retry inboundReconcileRetry) bool { return drop(tag, retry) })
+		if r.inboundRetries[tag] = kept; len(kept) == 0 {
+			delete(r.inboundRetries, tag)
+		}
+	}
+}
+
+func (r inboundReconcileRetry) coolingDown() error {
+	if r.overFallback != nil {
+		return fmt.Errorf("%w: %w", ErrInboundReconcileCoolingDown, r.overFallback)
+	}
+	return ErrInboundReconcileCoolingDown
+}
+
+func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, held *RemoteInboundOption, now func() time.Time) (bool, error) {
+	return r.reconcileInboundFrom(ctx, ib, ib, held, false, now)
 }
 
 // ReconcileAlias pushes ib over held, the node's copy of it under a name of its own. Its tag on the node can
 // be that of another inbound meanwhile, so it is not looked up by it.
 func (r *Remote) ReconcileAlias(ctx context.Context, ib *model.Inbound, held RemoteInboundOption) (bool, error) {
 	r.AdoptInboundAlias(ib, held)
-	return r.reconcileInboundFrom(ctx, ib, ib, true, &held, true, time.Now)
+	return r.reconcileInboundFrom(ctx, ib, ib, &held, true, time.Now)
 }
 
 // PlaceInbound pushes placed, ib with another tag or listener than its own, over the node's copy of ib. It
 // is one step on ib's way to its own place, so a refusal delays ib's next push like one of ib itself.
 func (r *Remote) PlaceInbound(ctx context.Context, ib, placed *model.Inbound, held RemoteInboundOption) error {
-	_, err := r.reconcileInboundFrom(ctx, ib, placed, true, &held, false, time.Now)
+	_, err := r.reconcileInboundFrom(ctx, ib, placed, &held, false, time.Now)
 	return err
 }
 
-// reconcileInboundFrom sends ib as sent to held, or to where its tag leads. An alias keeps its other tag.
-func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbound, existsOnNode bool, held *RemoteInboundOption, alias bool, now func() time.Time) (bool, error) {
+// reconcileInboundFrom sends ib as sent over held, or makes it when the node has none. An alias keeps its other tag.
+func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbound, held *RemoteInboundOption, alias bool, now func() time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -74,31 +94,30 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 	r.resetInboundRetriesForGeneration(generation)
 	identity := r.snapshotEpochs.identity
 	previous, pushed := r.pushedFP[sent.Tag]
-	retry := r.inboundRetries[ib.Tag]
-	r.mu.Unlock()
-	if retry.fingerprint != fp || retry.inboundID != ib.Id {
-		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
+	retry := inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
+	if i := slices.IndexFunc(r.inboundRetries[ib.Tag], retry.samePayload); i >= 0 {
+		retry = r.inboundRetries[ib.Tag][i]
 	}
+	r.mu.Unlock()
 	sentFp := fp
 	if sent != ib {
 		sentFp = wireFingerprint(wireInbound(sent, r.node.Id))
 	}
-	keepsTag := held == nil || alias || stripNodeInboundTagPrefix(r.node.Id, held.Tag) == stripNodeInboundTagPrefix(r.node.Id, sent.Tag)
-	if keepsTag && existsOnNode && pushed && previous.fingerprint == sentFp && previous.inboundID == ib.Id {
+	keepsTag := held != nil && (alias || r.node.TagThere(held.Tag) == r.node.TagThere(sent.Tag))
+	// The stored baseline follows what the node changed itself, this memory of the last push may not have.
+	stillThere := ib.NodeDeliveredFp == "" || ib.NodeDeliveredFp == sentFp
+	if keepsTag && pushed && stillThere && previous.fingerprint == sentFp && previous.inboundID == ib.Id {
 		return false, nil
 	}
 	if now().Before(retry.next) {
-		return false, ErrInboundReconcileCoolingDown
+		return false, retry.coolingDown()
 	}
 	var attempted bool
 	requestCtx := context.WithValue(ctx, inboundReconcileAttemptKey{}, &attempted)
 	var err error
-	switch {
-	case held != nil:
+	if held != nil {
 		err = r.updateInboundAt(requestCtx, held.Id, held.Tag, sent)
-	case existsOnNode:
-		err = r.UpdateInbound(requestCtx, sent, sent)
-	default:
+	} else {
 		r.forgetInbound(ib.Tag, false)
 		err = r.AddInbound(requestCtx, ib)
 	}
@@ -119,6 +138,10 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 		return false, context.Canceled
 	}
 
+	if errors.Is(err, wirecodec.InboundValidationFailed) && strings.Contains(sent.Settings, `"fallbacks"`) {
+		// v3.13.0 refuses a fallback like any other setting.
+		err = fmt.Errorf("%w: %w", wirecodec.InboundFallbackInvalid, err)
+	}
 	base := 5 * time.Second
 	var statusErr *remoteHTTPError
 	var rejection wirecodec.InboundConfigRejection
@@ -141,10 +164,14 @@ func (r *Remote) reconcileInboundFrom(ctx context.Context, ib, sent *model.Inbou
 		r.mu.Unlock()
 		return false, context.Canceled
 	}
-	if r.inboundRetries == nil {
-		r.inboundRetries = make(map[string]inboundReconcileRetry)
+	if retry.overFallback = nil; errors.Is(err, wirecodec.InboundFallbackInvalid) {
+		retry.overFallback = err
 	}
-	r.inboundRetries[ib.Tag] = retry
+	if r.inboundRetries == nil {
+		r.inboundRetries = make(map[string][]inboundReconcileRetry)
+	}
+	refused := append(slices.DeleteFunc(r.inboundRetries[ib.Tag], retry.samePayload), retry)
+	r.inboundRetries[ib.Tag] = refused[max(0, len(refused)-2):]
 	r.mu.Unlock()
 	return false, fmt.Errorf("revision %.12s attempt %d, next retry %s: %w", fp, retry.attempt, retry.next.UTC().Format(time.RFC3339), err)
 }
@@ -160,11 +187,10 @@ func (r *Remote) BeginInboundReconcile(inbounds []*model.Inbound) (int, func(int
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.resetInboundRetriesForGeneration(database.ConnectionGeneration())
-	for tag, retry := range r.inboundRetries {
-		if id, exists := live[tag]; !exists || id != retry.inboundID {
-			delete(r.inboundRetries, tag)
-		}
-	}
+	r.dropInboundRetries(func(tag string, retry inboundReconcileRetry) bool {
+		id, exists := live[tag]
+		return !exists || id != retry.inboundID
+	})
 	index := sort.Search(len(inbounds), func(i int) bool { return inbounds[i].Id >= r.nextInboundReconcileID })
 	if index == len(inbounds) {
 		index = 0

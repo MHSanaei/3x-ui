@@ -38,7 +38,7 @@ func storeNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound, settledAt int64) e
 	ib.RemoteId = link.RemoteId
 	listener := listenerOf(ib)
 	row := model.NodePendingInboundDelete{
-		NodeId: *ib.NodeID, RemoteId: link.RemoteId, RemoteTag: link.RemoteTag, Tag: ib.Tag,
+		NodeId: *ib.NodeID, RemoteId: link.RemoteId, RemoteTag: link.RemoteTag, IdHolds: link.IdHolds, Tag: ib.Tag,
 		Port: listener.port, Protocol: listener.protocol, Listen: listener.listen,
 		Identity: inboundIdentity(ib), Origin: ib.OriginNodeGuid, SettledAt: settledAt,
 	}
@@ -47,8 +47,15 @@ func storeNodeInboundDeleteTx(tx *gorm.DB, ib *model.Inbound, settledAt int64) e
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "remote_id"}, {Name: "tag"}},
-		DoUpdates: clause.AssignmentColumns([]string{"remote_tag", "port", "protocol", "listen", "identity", "origin", "settled_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"remote_tag", "id_holds", "port", "protocol", "listen", "identity", "origin", "settled_at"}),
 	}).Create(&row).Error
+}
+
+// reopenMovedInboundDeleteTx asks for what recordNodeInboundMovedTx noted, when the move that was to do it ended.
+func reopenMovedInboundDeleteTx(tx *gorm.DB, nodeID, remoteID int, tag string) error {
+	return tx.Model(&model.NodePendingInboundDelete{}).
+		Where("node_id = ? AND settled_at > 0 AND (tag = ? OR remote_id = ? AND remote_id > 0)", nodeID, tag, remoteID).
+		Update("settled_at", 0).Error
 }
 
 func loadNodeInboundDeletes(db *gorm.DB, nodeID int) ([]model.NodePendingInboundDelete, error) {
@@ -101,13 +108,13 @@ func carryNodeInboundDeletesTx(tx *gorm.DB, nodeID int, oldGuid string) error {
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, 50).Error
 }
 
-// isDeletedCopy reports that ref, an inbound of the node, is the one row deletes. The node's id says so
-// with the tag or the listener; with only one of the two its config has to, which held reads.
+// isDeletedCopy reports that ref, an inbound of the node, is the one row deletes. The node's id says so if it
+// holds, or with the tag or the listener; with only one of the two its config has to, which held reads.
 func (l nodeInboundLinks) isDeletedCopy(row *model.NodePendingInboundDelete, ref nodeInboundRef, held func() (*model.Inbound, error)) (bool, error) {
 	if _, inUse := l.byRemote[ref.id]; inUse || row.Tag == "" {
 		return false, nil
 	}
-	if names(model.NodeInboundLink{RemoteId: row.RemoteId, RemoteTag: row.RemoteTag}, ref.id, ref.tag) {
+	if names(model.NodeInboundLink{RemoteId: row.RemoteId, RemoteTag: row.RemoteTag, IdHolds: row.IdHolds}, ref.id, ref.tag) {
 		return true, nil
 	}
 	deleted := &model.Inbound{OriginNodeGuid: row.Origin}

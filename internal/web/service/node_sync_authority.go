@@ -24,6 +24,7 @@ var ErrNodeReconcileSuperseded = errors.New("node configuration changed during r
 type NodeConfigFence struct {
 	phase  atomic.Pointer[nodeConfigPhase]
 	legacy *legacyCounterObservation // guarded by nodeSnapshotMergeMu
+	lifts  nodeLifts                 // guarded by nodeSnapshotMergeMu
 }
 
 type nodeConfigPhase struct {

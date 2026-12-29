@@ -218,7 +218,7 @@ func TestNodeAddInboundClientReconcilesOrphanRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pushed, err := remote.ReconcileInbound(t.Context(), saved, true)
+	pushed, err := remote.ReconcileInbound(t.Context(), saved, &runtime.RemoteInboundOption{Id: 7, Tag: saved.Tag})
 	if err != nil {
 		t.Fatal(err)
 	}

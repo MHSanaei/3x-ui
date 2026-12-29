@@ -79,7 +79,7 @@ func runResetJobAgainstGate(t *testing.T, gate *resetGate, want int32) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		NewPeriodicTrafficResetJob("daily", time.UTC).Run()
+		runResetsAt(t, midnight(10))
 	}()
 	t.Cleanup(func() { gate.open(); <-done })
 	gate.waitAll(t, want)

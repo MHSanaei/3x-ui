@@ -40,7 +40,10 @@ export function useNodeMutations() {
 
   const updateMut = useMutation({
     mutationFn: ({ id, payload }: { id: number; payload: Partial<NodeRecord> }) =>
-      HttpUtil.post(`/panel/api/nodes/update/${id}`, payload),
+      // A url-encoded body leaves empty lists out, and no selection is not the same as an unknown one.
+      HttpUtil.post(`/panel/api/nodes/update/${id}`, payload, {
+        headers: { 'Content-Type': 'application/json' },
+      }),
     onSuccess: (msg) => {
       if (msg?.success) invalidate();
     },

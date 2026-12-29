@@ -9,6 +9,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -23,6 +24,10 @@ func (v *nodeInboundView) findObstacles(ctx context.Context, inbounds []*model.I
 	for _, ib := range inbounds {
 		m := matches[ib.Id]
 		if m.err != nil || m.blocked != nil {
+			continue
+		}
+		if m.at != nil && !runtime.InboundMovedSinceBase(ib, v.node.Id) {
+			// It stays where the node has it, whoever runs in the place this panel knows of.
 			continue
 		}
 		for i := range v.remote {
@@ -133,16 +138,18 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 		if err := refusal(m); err != nil {
 			return fmt.Errorf("reconcile inbound %d: %w", member.Id, err)
 		}
-		built, err := view.prepare(member)
+		built, err := view.prepare(ctx, member, m.at)
 		if err != nil {
 			return fmt.Errorf("prepare inbound %d: %w", member.Id, err)
 		}
-		here := *built
-		here.Tag, here.Port, here.Listen = m.at.Tag, m.at.Port, m.at.Listen
-		if known := view.links.nodeTag(member); view.links.sameTag(known, here.Tag) {
-			here.Tag = known
-		}
-		if err := rt.PlaceInbound(ctx, built, &here, *m.at); err != nil {
+		built, _, err = view.pushFallbacks(ctx, built, m.at, func(sent *model.Inbound) error {
+			here := view.where(sent, *m.at)
+			if err := loosenInboundBase(ctx, here, view.node.Id); err != nil {
+				return fmt.Errorf("record the push: %w", err)
+			}
+			return rt.PlaceInbound(ctx, sent, here, *m.at)
+		})
+		if err != nil {
 			return fmt.Errorf("reconcile inbound %d: %w", member.Id, err)
 		}
 		if member == step.ib {
@@ -152,10 +159,13 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 	at := *matches[step.ib.Id].at
 	moved := *aside
 	moved.Tag, moved.Port, moved.Enable = asideTag(at.Id), view.freePort(), false
+	if err := loosenInboundBase(ctx, &moved, view.node.Id); err != nil {
+		return fmt.Errorf("record the push of inbound %d: %w", step.ib.Id, err)
+	}
 	if err := rt.PlaceInbound(ctx, aside, &moved, at); err != nil {
 		return fmt.Errorf("set inbound %d aside: %w", step.ib.Id, err)
 	}
-	link := model.NodeInboundLink{InboundId: step.ib.Id, NodeId: view.node.Id, RemoteId: at.Id, RemoteTag: moved.Tag, Tag: moved.Tag}
+	link := view.links.to(step.ib.Id, at.Id, moved.Tag, moved.Tag, rt.CatalogConfigMark())
 	if err := persistInboundLink(ctx, deliveredFingerprintGuard{
 		inboundID: step.ib.Id, nodeID: view.node.Id, generation: dbGen, remote: rt, links: view.links, link: &link,
 	}); err != nil {
@@ -167,6 +177,81 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 	m.at = &at
 	matches[step.ib.Id] = m
 	return nil
+}
+
+// where is built with the tag and the listener that the node still has for it.
+func (v *nodeInboundView) where(built *model.Inbound, at runtime.RemoteInboundOption) *model.Inbound {
+	here := *built
+	here.Tag, here.Port, here.Listen = at.Tag, at.Port, at.Listen
+	if known := v.links.nodeTag(built); v.links.sameTag(known, here.Tag) {
+		here.Tag = known
+	}
+	return &here
+}
+
+// pushWhereItIs brings the node everything new about an inbound but the place it cannot take yet: a client
+// cut off here must not stay connected there because of a port.
+func (s *InboundService) pushWhereItIs(ctx context.Context, rt *runtime.Remote, view *nodeInboundView, built *model.Inbound,
+	at runtime.RemoteInboundOption, dbGen uint64,
+) error {
+	if at.Tag == asideTag(at.Id) {
+		// It is switched off there until its own place comes free.
+		return nil
+	}
+	here := view.where(built, at)
+	if len(here.RemovedClients) == 0 && !runtime.InboundChangedSinceBase(here, view.node.Id) {
+		return nil
+	}
+	built, _, err := view.pushFallbacks(ctx, built, &at, func(sent *model.Inbound) error {
+		here = view.where(sent, at)
+		return rt.PlaceInbound(ctx, sent, here, at)
+	})
+	if err != nil {
+		return errors.Join(err, loosenInboundBase(ctx, here, view.node.Id))
+	}
+	guard := deliveredFingerprintGuard{inboundID: built.Id, nodeID: view.node.Id, generation: dbGen, remote: rt, rosterMark: built.RosterRemovalMark}
+	return persistInboundDeliveredFingerprint(ctx, guard, here)
+}
+
+// pushFallbacks sends built. A node that takes no fallback to what does not serve there gets it again without the
+// rules it refused, as they must not keep the rest back; withheld is then why those are still owed.
+func (v *nodeInboundView) pushFallbacks(ctx context.Context, built *model.Inbound, at *runtime.RemoteInboundOption,
+	send func(*model.Inbound) error,
+) (sent *model.Inbound, withheld, err error) {
+	refused := send(built)
+	if !errors.Is(refused, wirecodec.InboundFallbackInvalid) {
+		return built, nil, refused
+	}
+	dests, named := errors.AsType[wirecodec.RefusedFallbacks](refused)
+	if !named {
+		// A build that does not tell takes any rule to where the inbound has one already.
+		for _, rule := range settingsFallbacks(built.Settings) {
+			dests = append(dests, ruleDest(rule))
+		}
+		if dests, err = v.notThere(ctx, dests, at); err != nil {
+			return built, nil, errors.Join(refused, err)
+		}
+	}
+	reduced, err := withFallbacksWhere(built, func(rule map[string]any) bool { return !slices.Contains(dests, ruleDest(rule)) })
+	if err != nil || reduced == built {
+		return built, nil, errors.Join(refused, err)
+	}
+	return reduced, refused, send(reduced)
+}
+
+// notThere picks the dests that the node's copy has no fallback to.
+func (v *nodeInboundView) notThere(ctx context.Context, dests []string, at *runtime.RemoteInboundOption) ([]string, error) {
+	if len(dests) == 0 || at == nil {
+		return dests, nil
+	}
+	copied, err := v.content(ctx, at.Id)
+	if err != nil || copied == nil {
+		return dests, err
+	}
+	there := settingsFallbacks(copied.Settings)
+	return slices.DeleteFunc(slices.Clone(dests), func(dest string) bool {
+		return slices.ContainsFunc(there, func(rule map[string]any) bool { return ruleDest(rule) == dest })
+	}), nil
 }
 
 func (v *nodeInboundView) freePort() int {

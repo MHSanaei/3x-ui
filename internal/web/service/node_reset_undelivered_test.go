@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -56,7 +57,7 @@ func TestNodeResetNotDeliveredDoesNotRedisableClient(t *testing.T) {
 			return err
 		}},
 		{"inbound", func(svc *InboundService, ib *model.Inbound) error {
-			_, err := (&ClientService{}).ResetAllClientTraffics(svc, ib.Id)
+			_, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, ib.Id, ResetByHand)
 			return err
 		}},
 		{"all", func(*InboundService, *model.Inbound) error {
@@ -146,7 +147,7 @@ func TestNodeResetDeliveredRightAway(t *testing.T) {
 			return err
 		}},
 		{"inbound", func(svc *InboundService, ib *model.Inbound) error {
-			_, err := (&ClientService{}).ResetAllClientTraffics(svc, ib.Id)
+			_, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, ib.Id, ResetByHand)
 			return err
 		}},
 		{"all", func(*InboundService, *model.Inbound) error {
@@ -296,7 +297,7 @@ func TestScheduledResetsOfClientsTheNodeNeverHad(t *testing.T) {
 			}
 			on := nodeInbound(t, node.Id, 41912, []model.Client{{Email: "served", ID: oursUUID, SubID: "s", Enable: true}})
 			svc := &InboundService{}
-			if _, err := (&ClientService{}).ResetAllClientTrafficsOnSchedule(svc, off.Id); err != nil {
+			if _, err := (&ClientService{}).ResetAllClientTrafficsFor(svc, off.Id, ResetOnSchedule); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := svc.ResetClientTraffic(on.Id, "served"); err != nil {
@@ -421,6 +422,102 @@ func TestNodeResetsSettleEachClientOnItsOwn(t *testing.T) {
 	}
 	if left := pendingResetEmails(t, nodeID); !slices.Equal(left, []string{"stuck"}) {
 		t.Fatalf("still queued: %v, want only the refused reset", left)
+	}
+}
+
+// neverAnswering lets every reset of a client called stuck run into the end of its context.
+type neverAnswering struct{ bulkResetRuntime }
+
+func (r *neverAnswering) ResetClientTraffic(ctx context.Context, ib *model.Inbound, email string) error {
+	if strings.HasPrefix(email, "stuck") {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return r.bulkResetRuntime.ResetClientTraffic(ctx, ib, email)
+}
+
+func (r *neverAnswering) ResetClientTraffics(ctx context.Context, emails []string) error {
+	if strings.HasPrefix(emails[0], "stuck") {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return r.bulkResetRuntime.ResetClientTraffics(ctx, emails)
+}
+
+// A reset that takes up the whole time of a delivery must not be first in line for the next one too.
+func TestAResetThatTimesOutLetsTheNextOnesPass(t *testing.T) {
+	for name, count := range map[string]int{"one by one": 1, "in bulk": nodeBulkPushThreshold + 1} {
+		t.Run(name, func(t *testing.T) {
+			nodeID, _, _ := setupRecordingNode(t, false)
+			var emails, waiting []string
+			var rows []model.NodePendingReset
+			// The two kinds go out in calls of their own.
+			for _, kind := range []string{"stuck", "waiting"} {
+				for i := range count {
+					email := fmt.Sprintf("%s-%02d", kind, i)
+					emails = append(emails, email)
+					rows = append(rows, model.NodePendingReset{NodeId: nodeID, Email: email, QueuedAt: int64(len(rows) + 1), OnSchedule: kind == "waiting"})
+				}
+			}
+			hostNodeClients(t, nodeID, 41916, emails...)
+			if err := database.GetDB().Create(&rows).Error; err != nil {
+				t.Fatal(err)
+			}
+			rt := &neverAnswering{}
+			for range 2 {
+				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				if err := (&InboundService{}).DeliverNodeResets(ctx, nodeID, rt); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("delivery ended with %v", err)
+				}
+				cancel()
+			}
+			waiting = emails[count:]
+			got := append(rt.delivered(), slices.Concat(rt.batches...)...)
+			if !slices.Equal(got, waiting) {
+				t.Fatalf("the node was sent %v, want %v once", got, waiting)
+			}
+			if left := pendingResetEmails(t, nodeID); len(left) != count || !strings.HasPrefix(left[0], "stuck") {
+				t.Fatalf("still queued: %v, want what the node never answered", left)
+			}
+		})
+	}
+}
+
+type neverAnsweringInbound struct {
+	fakeNodeRuntime
+	reset []string
+}
+
+func (r *neverAnsweringInbound) ResetInboundTraffic(ctx context.Context, ib *model.Inbound) error {
+	if ib.Tag == "stuck" {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	r.reset = append(r.reset, ib.Tag)
+	return nil
+}
+
+func TestAnInboundResetThatTimesOutLetsTheNextOnePass(t *testing.T) {
+	nodeID, _, _ := setupRecordingNode(t, false)
+	for i, tag := range []string{"stuck", "waiting"} {
+		ib := nodeInbound(t, nodeID, 41917+i, nil)
+		if err := database.GetDB().Model(ib).Update("tag", tag).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := database.GetDB().Create(&model.NodePendingInboundReset{InboundId: ib.Id, NodeId: nodeID, QueuedAt: int64(i + 1)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := &neverAnsweringInbound{}
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		if err := (&InboundService{}).DeliverNodeResets(ctx, nodeID, rt); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("delivery ended with %v", err)
+		}
+		cancel()
+	}
+	if !slices.Equal(rt.reset, []string{"waiting"}) {
+		t.Fatalf("the node reset %v, want the inbound behind the stuck one", rt.reset)
 	}
 }
 

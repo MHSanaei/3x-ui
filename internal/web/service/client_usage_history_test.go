@@ -80,7 +80,7 @@ func TestEveryResetPathArchivesTheWindowItCloses(t *testing.T) {
 			return err
 		}},
 		{"every client of an inbound", func(inbounds *InboundService, clients *ClientService, ib *model.Inbound) error {
-			_, err := clients.ResetAllClientTraffics(inbounds, ib.Id)
+			_, err := clients.ResetAllClientTrafficsFor(inbounds, ib.Id, ResetByHand)
 			return err
 		}},
 		{"every client", func(_ *InboundService, clients *ClientService, _ *model.Inbound) error {

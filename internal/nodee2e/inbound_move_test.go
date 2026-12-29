@@ -299,6 +299,49 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 			return
 		}
 	}
+	t.Run("give-up-while-the-destination-is-gone", func(t *testing.T) {
+		prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
+		op := reserveMoveForTest(t, master, prefix, firstID)
+		loseStageReply.Store(true)
+		master.call(http.MethodPost, op+"/start", nil)
+		eventually(t, 20*time.Second, "the move pauses with a staged copy", func() (bool, string) {
+			raw := master.call(http.MethodGet, prefix+"/status", nil)
+			return strings.Contains(string(raw), "recovery_required") && strings.Contains(string(raw), "stage_destination"), string(raw)
+		})
+		if _, found := first.inboundOnPort(port); !found {
+			t.Fatal("the destination has no staged copy to clean up")
+		}
+		first.stop()
+		if reply, err := master.try(http.MethodPost, op+"/cancel", nil); err == nil && reply.Success {
+			t.Fatal("the safe cancellation needed no answer from the lost server")
+		}
+		master.call(http.MethodPost, op+"/abandon", nil)
+		if raw := master.call(http.MethodGet, prefix+"/status", nil); !strings.Contains(string(raw), "cancelled") {
+			t.Fatalf("the move did not end: %s", raw)
+		}
+		waitMovePort(t, port, true)
+		first.start()
+		db, err := sql.Open("sqlite3", filepath.Join(first.dir, "db", "x-ui.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		eventually(t, settleTimeout, "the returning server drops its copy and lets go", func() (bool, string) {
+			_, staged := first.inboundOnPort(port)
+			var held int
+			err := db.QueryRow("SELECT COUNT(*) FROM inbound_move_participants WHERE active_resource IS NOT NULL").Scan(&held)
+			return err == nil && !staged && held == 0, fmt.Sprintf("staged=%t held=%d err=%v", staged, held, err)
+		})
+		if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
+			t.Fatalf("giving up changed usage: %d/%d", up, down)
+		}
+		moveCorePIDs(t, master, first, second)
+		// The node refuses a new authorization for as long as it holds a reservation.
+		master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/move/enroll/%d", firstID), nil)
+	})
+	if t.Failed() {
+		return
+	}
 	t.Run("local-recovery-after-coordinator-restart", func(t *testing.T) {
 		prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
 		input := map[string]any{"destinationId": firstID}

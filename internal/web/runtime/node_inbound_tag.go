@@ -42,7 +42,7 @@ func (l NodeInboundIndex) Find(node *model.Node, tag, origin string) (int, bool)
 // findHeld looks under the tag a push gives the inbound, then under the n<id>- form older builds left on
 // one side only.
 func findHeld(held map[string]heldInbound, node *model.Node, tag, origin string) (int, bool) {
-	prefix := nodeInboundTagPrefix(node.Id)
+	prefix := model.NodeTagPrefix(node.Id)
 	forms := []string{tag, prefix + tag}
 	if bare, prefixed := strings.CutPrefix(tag, prefix); prefixed {
 		forms = []string{bare, tag}
@@ -85,7 +85,7 @@ func (r *Remote) InboundID(ib *model.Inbound) (int, bool) {
 
 // noteHeld records that the node's inbound id now has the tag a push of tag gives it.
 func (r *Remote) noteHeld(tag string, id int) {
-	tag = stripNodeInboundTagPrefix(r.node.Id, tag)
+	tag = r.node.TagThere(tag)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	next := heldInbound{id: id, origin: r.node.Guid}

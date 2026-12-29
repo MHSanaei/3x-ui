@@ -18,7 +18,7 @@ type nodeInboundView struct {
 	remote []runtime.RemoteInboundOption
 	byTag  runtime.NodeInboundIndex
 	// prepare builds an inbound the way a push sends it; fetch reads the node's inbounds whole.
-	prepare func(*model.Inbound) (*model.Inbound, error)
+	prepare func(ctx context.Context, ib *model.Inbound, at *runtime.RemoteInboundOption) (*model.Inbound, error)
 	fetch   func(context.Context) (map[int]*model.Inbound, error)
 	fetched map[int]*model.Inbound
 }
@@ -90,7 +90,7 @@ func (v *nodeInboundView) shares(ctx context.Context, ib *model.Inbound, held *r
 	if sharesInboundIdentity(ib, copied) {
 		return true, nil
 	}
-	pushed, err := v.prepare(ib)
+	pushed, err := v.prepare(ctx, ib, held)
 	return err == nil && sharesInboundIdentity(pushed, copied), err
 }
 

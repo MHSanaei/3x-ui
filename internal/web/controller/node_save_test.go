@@ -28,7 +28,11 @@ import (
 // panelStub answers a node probe as the panel process instance with panelGuid guid.
 func panelStub(t *testing.T, instance, guid string, probes *atomic.Int32) (host string, port int) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/server/descendants") {
+			http.NotFound(w, r)
+			return
+		}
 		if probes != nil {
 			probes.Add(1)
 		}
@@ -141,15 +145,42 @@ func TestUpdateNodeProbesOnlyAChangedConnection(t *testing.T) {
 	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "renamed", "address": host, "port": port, "apiToken": ""}); !ok || probes.Load() != 0 {
 		t.Fatalf("rename: ok=%t %q after %d probes, want none", ok, msg, probes.Load())
 	}
-	if ok, _ := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": "127.0.0.1", "port": 1, "apiToken": ""}); ok {
+	// The form sends another mode for a node without TLS than the one stored for it.
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "renamed", "address": host, "port": port, "apiToken": "", "tlsVerifyMode": "skip"}); !ok || probes.Load() != 0 {
+		t.Fatalf("rename in the form: ok=%t %q after %d probes, want none", ok, msg, probes.Load())
+	}
+	if ok, _ := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": "127.0.0.1", "port": 1, "apiToken": "its-own"}); ok {
 		t.Fatal("an address that does not answer was accepted")
 	}
 	otherHost, otherPort := panelStub(t, "process-5", "guid-5", nil)
-	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": otherHost, "port": otherPort, "apiToken": ""}); !ok {
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": otherHost, "port": otherPort, "apiToken": "its-own"}); !ok {
 		t.Fatalf("move to another server: %s", msg)
 	}
 	if node := storedNodes(t)[0]; node.Name != "moved" || node.Guid != "guid-5" || node.Status != "online" || !node.ConfigDirty {
 		t.Fatalf("after the move: %s guid=%s status=%s pending=%t, want the new server identified and owed the config", node.Name, node.Guid, node.Status, node.ConfigDirty)
+	}
+}
+
+func TestNodeNameIsTakenOnce(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	add := func(name string, port int) (bool, string) {
+		return postNode(t, engine, "/add", map[string]any{"name": name, "address": "127.0.0.1", "port": port, "enable": false})
+	}
+	for i, name := range []string{"tokyo", "osaka"} {
+		if ok, msg := add(name, i+1); !ok {
+			t.Fatalf("add %s: %s", name, msg)
+		}
+	}
+	const refusal = `another node is already named "tokyo"`
+	if ok, msg := add("tokyo", 3); ok || !strings.Contains(msg, refusal) {
+		t.Errorf("a second tokyo: accepted=%t %q, want %q", ok, msg, refusal)
+	}
+	rename := map[string]any{"name": "tokyo", "address": "127.0.0.1", "port": 2, "enable": false, "apiToken": ""}
+	if ok, msg := postNode(t, engine, "/update/2", rename); ok || !strings.Contains(msg, refusal) {
+		t.Errorf("osaka renamed to tokyo: accepted=%t %q, want %q", ok, msg, refusal)
+	}
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "tokyo", "address": "127.0.0.1", "port": 9, "enable": false, "apiToken": "its-own"}); !ok {
+		t.Errorf("tokyo moved under its own name: %s", msg)
 	}
 }
 
@@ -241,6 +272,35 @@ func TestAddNodeRefusesAServerReachedOnASecondWay(t *testing.T) {
 	}
 }
 
+// A panel whose list of nodes could not be read passed for one that has none, a ring included.
+func TestAddNodeRefusesAPanelThatDoesNotSayWhatIsBelowIt(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	host, port := panelStub(t, "unread-1", "unread-guid", nil)
+	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
+	proxy, answer := httputil.NewSingleHostReverseProxy(target), http.StatusInternalServerError
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/server/descendants") && answer != http.StatusNotFound {
+			w.WriteHeader(answer)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	node := map[string]any{"name": "node", "address": "127.0.0.1", "port": srv.Listener.Addr().(*net.TCPAddr).Port}
+	if ok, msg := postNode(t, engine, "/add", node); ok || !strings.Contains(msg, "could not read which nodes that panel has") {
+		t.Fatalf("a panel that fails to list its nodes: accepted=%t %q", ok, msg)
+	}
+	answer = http.StatusNotFound
+	if ok, msg := postNode(t, engine, "/add", node); !ok {
+		t.Fatalf("a panel too old to list them: %s", msg)
+	}
+	answer = http.StatusInternalServerError
+	node["apiToken"] = "rotated"
+	if ok, msg := postNode(t, engine, "/update/1", node); !ok {
+		t.Fatalf("a new token for a node that is running: %s", msg)
+	}
+}
+
 // A node can be given the server after both were saved, which no save here sees.
 func TestAServerGivenToANodeLaterIsLoggedOnce(t *testing.T) {
 	engine := newNodeCredentialTestEngine(t)
@@ -291,7 +351,7 @@ func TestAServerInUseIsNotTakenOverByAnotherEntry(t *testing.T) {
 	if ok, msg := postNode(t, engine, "/setEnable/1", nil); ok || !strings.Contains(msg, inUse) {
 		t.Fatalf("switching on a second entry for the server: ok=%t %q", ok, msg)
 	}
-	if ok, msg := postNode(t, engine, "/update/2", map[string]any{"name": "older", "address": host, "port": port, "apiToken": ""}); ok || !strings.Contains(msg, inUse) {
+	if ok, msg := postNode(t, engine, "/update/2", map[string]any{"name": "older", "address": host, "port": port, "apiToken": "its-own"}); ok || !strings.Contains(msg, inUse) {
 		t.Fatalf("pointing an older entry at the server: ok=%t %q", ok, msg)
 	}
 	nodes := storedNodes(t)
@@ -391,5 +451,37 @@ func TestARunningEntryKeepsTheServerItShares(t *testing.T) {
 	}
 	if stored.Address != "localhost" || stored.Guid != "share-guid" || stored.Enable {
 		t.Fatalf("the entry is at %s, server %s, enabled=%t; want localhost, share-guid, false", stored.Address, stored.Guid, stored.Enable)
+	}
+}
+
+// While the server is down nothing tells whether two entries lead to one. The one that was off has its place
+// in line behind the one that is on.
+func TestSwitchingOnTheOldEntryOfAServerThatIsDown(t *testing.T) {
+	engine := newNodeCredentialTestEngine(t)
+	host, port := panelStub(t, "twin-1", "twin-guid", nil)
+	otherHost, otherPort := panelStub(t, "twin-2", "twin-guid", nil)
+	for _, body := range []map[string]any{{"name": "old", "address": host, "port": port}, {"name": "clone", "address": otherHost, "port": otherPort}} {
+		if ok, msg := postNode(t, engine, "/add", body); !ok {
+			t.Fatal(msg)
+		}
+	}
+	switchTo := func(on bool) (bool, string) { return postNode(t, engine, "/setEnable/1", map[string]any{"enable": on}) }
+	if ok, msg := switchTo(false); !ok {
+		t.Fatal(msg)
+	}
+	if ok, msg := switchTo(true); !ok {
+		t.Fatalf("a clone that answers was not switched on: %s", msg)
+	}
+	if ok, msg := switchTo(false); !ok {
+		t.Fatal(msg)
+	}
+	if err := database.GetDB().Model(&model.Node{}).Where("id = 1").Update("port", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, msg := switchTo(true); ok || !strings.Contains(msg, "node 2 (clone)") {
+		t.Fatalf("switched on without an answer: ok=%t %q, want a refusal that names node 2", ok, msg)
+	}
+	if storedNodes(t)[0].Enable {
+		t.Fatal("the refused entry is on")
 	}
 }

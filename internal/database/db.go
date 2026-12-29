@@ -23,6 +23,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
@@ -104,6 +105,8 @@ func allModels() []any {
 		&model.NodeClientReplica{},
 		&model.NodePendingReplicaRetirement{},
 		&model.NodeRosterRemoval{},
+		&model.NodeInboundBase{},
+		&model.NodeClientSwitch{},
 		&model.NodePendingInboundDelete{},
 		&model.NodeInboundLink{},
 		&model.NodePendingInboundReset{},
@@ -180,7 +183,8 @@ func migrateNodeCounterColumns(tx *gorm.DB) error {
 		fields []string
 	}{
 		{&model.NodeClientTraffic{}, []string{"ResetCount", "CounterEpoch"}},
-		{&model.NodePendingReset{}, []string{"AfterRenewal", "OnSchedule", "NodeSeen", "NodeUp", "NodeDown", "NodeResetCount", "NodeCounterEpoch"}},
+		{&model.NodePendingReset{}, []string{"AfterRenewal", "OnSchedule", "Missed", "NodeSeen", "NodeUp", "NodeDown", "NodeResetCount", "NodeCounterEpoch"}},
+		{&model.NodePendingInboundReset{}, []string{"Missed"}},
 		{&xray.ClientTraffic{}, []string{"CounterEpoch"}},
 		{&model.Inbound{}, []string{"CounterEpoch", "NodeCounterUp", "NodeCounterDown", "NodeCounterEpoch"}},
 	} {
@@ -206,6 +210,22 @@ func migrateNodeCounterColumns(tx *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// restartNodeCountersAfterAnOlderBuild has the usage of a node counted as after a first upgrade once a build
+// that keeps no counter epochs has counted it: from the epochs left here, what it added would be added again.
+func restartNodeCountersAfterAnOlderBuild(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		older := "last_heartbeat > last_probe_at"
+		polled := func() *gorm.DB { return tx.Model(&model.Node{}).Select("id").Where(older) }
+		if err := tx.Model(&model.NodeClientTraffic{}).Where("node_id IN (?)", polled()).UpdateColumn("counter_epoch", 0).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Inbound{}).Where("node_id IN (?)", polled()).UpdateColumn("node_counter_epoch", 0).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.Node{}).Where(older).UpdateColumn("last_probe_at", gorm.Expr("last_heartbeat")).Error
+	})
 }
 
 // Deletions queued before the column carry only the record identity.
@@ -322,6 +342,9 @@ func initModels() error {
 	if err := pruneOrphanedHosts(); err != nil {
 		return err
 	}
+	if err := pruneOrphanedFallbacks(); err != nil {
+		return err
+	}
 	if err := normalizeInboundSubSortIndex(); err != nil {
 		return err
 	}
@@ -382,6 +405,9 @@ func initModels() error {
 			return err
 		}
 	}
+	if err := restartNodeCountersAfterAnOlderBuild(db); err != nil {
+		return err
+	}
 	if err := migrateClientInboundIncarnationColumn(); err != nil {
 		return err
 	}
@@ -389,6 +415,9 @@ func initModels() error {
 		return err
 	}
 	if err := ensureClientInboundOwnerGuard(); err != nil {
+		return err
+	}
+	if err := fillInboundClientPasswords(db); err != nil {
 		return err
 	}
 	return migrateSnapshotRevisions(db)
@@ -1231,9 +1260,7 @@ func externalProxyEntryToHost(inboundId, index int, ep map[string]any) *model.Ho
 	if strings.TrimSpace(remark) == "" {
 		remark = "imported " + strconv.Itoa(index+1)
 	}
-	if len(remark) > 256 {
-		remark = remark[:256]
-	}
+	remark = common.CutText(remark, 256)
 	sni, _ := ep["sni"].(string)
 	fingerprint, _ := ep["fingerprint"].(string)
 	ech, _ := ep["echConfigList"].(string)
@@ -1314,6 +1341,23 @@ func DeleteHosts(tx *gorm.DB, query any, args ...any) (int64, error) {
 	}
 	res := tx.Where(query, args...).Delete(&model.Host{})
 	return res.RowsAffected, res.Error
+}
+
+func pruneOrphanedFallbacks() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		return ForgetFallbacksTx(tx, "NOT IN (SELECT id FROM inbounds)")
+	})
+}
+
+// ForgetFallbacksTx drops the rules that deleted inbounds host or that lead to them; gone completes a condition
+// on their id. A rule with a destination of its own only loses the link.
+func ForgetFallbacksTx(tx *gorm.DB, gone string, args ...any) error {
+	both := append(slices.Clone(args), args...)
+	if err := tx.Where("master_id "+gone+" OR child_id > 0 AND TRIM(dest) = '' AND child_id "+gone, both...).
+		Delete(&model.InboundFallback{}).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.InboundFallback{}).Where("child_id > 0 AND child_id "+gone, args...).Update("child_id", 0).Error
 }
 
 func pruneOrphanedClientInbounds() error {
@@ -1767,7 +1811,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved", "NodeSelectionOwnTags"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved", "NodeSelectionOwnTags", "NodeFallbacksOutOfSettings"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -2005,6 +2049,12 @@ func runSeeders(isUsersEmpty bool) error {
 		}
 	}
 
+	if !slices.Contains(seedersHistory, "NodeFallbacksOutOfSettings") {
+		if err := takeManagedFallbacksOutOfNodeSettings(); err != nil {
+			return err
+		}
+	}
+
 	if !slices.Contains(seedersHistory, "ClientGroupNameTrim") {
 		if err := trimClientGroupNames(); err != nil {
 			return err
@@ -2126,6 +2176,29 @@ func selectNodeInboundsByOwnTag() error {
 			}
 		}
 		return tx.Create(&model.HistoryOfSeeders{SeederName: "NodeSelectionOwnTags"}).Error
+	})
+}
+
+// takeManagedFallbacksOutOfNodeSettings drops the pushed list an older build adopted back from the node: the
+// rows are what the panel edits, and a copy in the settings outlives them.
+func takeManagedFallbacksOutOfNodeSettings() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var hosts []model.Inbound
+		if err := tx.Select("id", "settings").
+			Where("node_id IS NOT NULL AND id IN (?)", tx.Model(&model.InboundFallback{}).Select("master_id")).
+			Find(&hosts).Error; err != nil {
+			return err
+		}
+		for _, host := range hosts {
+			settings := model.SettingsWithoutFallbacks(host.Settings)
+			if settings == host.Settings {
+				continue
+			}
+			if err := tx.Model(&model.Inbound{}).Where("id = ?", host.Id).UpdateColumn("settings", settings).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(&model.HistoryOfSeeders{SeederName: "NodeFallbacksOutOfSettings"}).Error
 	})
 }
 
@@ -3933,6 +4006,9 @@ func seedClientsFromInboundJSON() error {
 					InboundId:    inbound.Id,
 					FlowOverride: c.Flow,
 				}
+				if inbound.Protocol.HasClientPassword() {
+					link.Password = c.Password
+				}
 				if err := tx.Where("client_id = ? AND inbound_id = ?", row.Id, inbound.Id).
 					FirstOrCreate(&link).Error; err != nil {
 					return err
@@ -4106,6 +4182,7 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 	if err := runInitHooks(db); err != nil {
 		return err
 	}
+	beginConfigRun(db)
 	if !initialize {
 		publishedDB.Store(db)
 		connectionGeneration.Add(1)
@@ -4135,6 +4212,9 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 			}
 		}
 		if err := runSeeders(isUsersEmpty); err != nil {
+			return err
+		}
+		if err := nameConfigData(conn); err != nil {
 			return err
 		}
 		if finish != nil {

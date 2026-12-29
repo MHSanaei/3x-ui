@@ -485,6 +485,31 @@ func (s *InboundService) GetClientInboundByEmail(email string) (traffic *xray.Cl
 	return traffic, inbound, err
 }
 
+// InboundRemarksByEmail names an inbound of each client: the one its usage is counted on if it is still
+// attached there, else the first it is attached to.
+func (s *InboundService) InboundRemarksByEmail(emails []string) (map[string]string, error) {
+	remarks := make(map[string]string, len(emails))
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []struct{ Email, Remark string }
+		if err := database.GetDB().Table("clients").
+			Select("clients.email, inbounds.remark").
+			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Joins("LEFT JOIN client_traffics ON client_traffics.email = clients.email AND client_traffics.inbound_id = inbounds.id").
+			Where("clients.email IN ?", batch).
+			Order("CASE WHEN client_traffics.id IS NULL THEN 1 ELSE 0 END, inbounds.id").
+			Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if _, named := remarks[row.Email]; !named {
+				remarks[row.Email] = row.Remark
+			}
+		}
+	}
+	return remarks, nil
+}
+
 func (s *InboundService) inboundHasClientEmail(inbound *model.Inbound, email string) bool {
 	clients, err := s.GetClients(inbound)
 	if err != nil {

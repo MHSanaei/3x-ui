@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { useQuery } from '@tanstack/react-query';
-import { Button, Col, Form, InputNumber, Row, Select, Space, Typography } from 'antd';
+import { Button, Col, Form, InputNumber, Select, Space, Typography } from 'antd';
 
 import { FormField } from '@/components/form/rhf';
 import { ClientRenewalPreviewSchema } from '@/generated/zod';
@@ -91,83 +91,81 @@ export default function ClientRenewalFields({
   }
   return (
     <>
-      <Row gutter={16}>
-        <Col xs={24} md={bulk ? 24 : 8}>
-          <Form.Item label={t('pages.clients.renewMode')} htmlFor={modeId}>
-            <Select
-              id={modeId}
-              value={mode}
-              onChange={changeMode}
-              options={[
-                { value: 'none', label: t('pages.clients.renewModeNone') },
-                { value: 'interval', label: t('pages.clients.renewModeInterval') },
-                { value: 'weekly', label: t('pages.clients.renewModeWeekly') },
-                { value: 'monthly', label: t('pages.clients.renewModeMonthly') },
-              ]}
+      <Col xs={24} md={bulk ? 24 : 12}>
+        <Form.Item label={t('pages.clients.renewMode')} htmlFor={modeId}>
+          <Select
+            id={modeId}
+            value={mode}
+            onChange={changeMode}
+            options={[
+              { value: 'none', label: t('pages.clients.renewModeNone') },
+              { value: 'interval', label: t('pages.clients.renewModeInterval') },
+              { value: 'weekly', label: t('pages.clients.renewModeWeekly') },
+              { value: 'monthly', label: t('pages.clients.renewModeMonthly') },
+            ]}
+          />
+        </Form.Item>
+      </Col>
+      {mode === 'interval' && (
+        <Col xs={24} md={bulk ? 24 : 12}>
+          <FormField
+            name="reset"
+            label={bulk ? t('pages.clients.renew') : t('pages.clients.renewDays')}
+            tooltip={t('pages.clients.renewDesc')}
+            transform={{ output: (v) => Number(v) || 1 }}
+          >
+            <InputNumber
+              id={'client-renewal-interval-' + formId}
+              min={1}
+              style={{ width: '100%' }}
             />
-          </Form.Item>
+          </FormField>
         </Col>
-        {mode === 'interval' && (
-          <Col xs={24} md={bulk ? 24 : 8}>
-            <FormField
-              name="reset"
-              label={bulk ? t('pages.clients.renew') : t('pages.clients.renewDays')}
-              tooltip={t('pages.clients.renewDesc')}
-              transform={{ output: (v) => Number(v) || 1 }}
-            >
-              <InputNumber
-                id={'client-renewal-interval-' + formId}
-                min={1}
-                style={{ width: '100%' }}
-              />
-            </FormField>
-          </Col>
-        )}
-        {mode === 'monthly' && (
-          <Col xs={24} md={bulk ? 24 : 8}>
-            <FormField
-              name="resetDay"
-              label={t('pages.clients.renewOnDay')}
-              tooltip={t('pages.clients.renewOnDayDesc')}
-              transform={{ output: (v) => Number(v) || 1 }}
-            >
-              <InputNumber
-                id={'client-renewal-day-' + formId}
-                min={1}
-                max={31}
-                style={{ width: '100%' }}
-              />
-            </FormField>
-          </Col>
-        )}
-        {mode === 'weekly' && (
-          <Col xs={24} md={bulk ? 24 : 8}>
-            <FormField name="resetWeekday" label={t('pages.clients.renewWeekday')}>
-              <Select
-                id={'client-renewal-weekday-' + formId}
-                options={Array.from({ length: 7 }, (_, i) => ({
-                  value: i + 1,
-                  label: weekdayFormatter.format(new Date(Date.UTC(2026, 0, i + 5))),
-                }))}
-              />
-            </FormField>
-          </Col>
-        )}
-        {mode !== 'none' && (
-          <Col xs={24} md={bulk ? 24 : 8}>
-            <FormField
-              name="resetMax"
-              label={t('pages.clients.renewMax')}
-              tooltip={t('pages.clients.renewMaxDesc')}
-              transform={{ output: (v) => Number(v) || 0 }}
-            >
-              <InputNumber min={0} style={{ width: '100%' }} />
-            </FormField>
-          </Col>
-        )}
-      </Row>
+      )}
+      {mode === 'monthly' && (
+        <Col xs={24} md={bulk ? 24 : 12}>
+          <FormField
+            name="resetDay"
+            label={t('pages.clients.renewOnDay')}
+            tooltip={t('pages.clients.renewOnDayDesc')}
+            transform={{ output: (v) => Number(v) || 1 }}
+          >
+            <InputNumber
+              id={'client-renewal-day-' + formId}
+              min={1}
+              max={31}
+              style={{ width: '100%' }}
+            />
+          </FormField>
+        </Col>
+      )}
+      {mode === 'weekly' && (
+        <Col xs={24} md={bulk ? 24 : 12}>
+          <FormField name="resetWeekday" label={t('pages.clients.renewWeekday')}>
+            <Select
+              id={'client-renewal-weekday-' + formId}
+              options={Array.from({ length: 7 }, (_, i) => ({
+                value: i + 1,
+                label: weekdayFormatter.format(new Date(Date.UTC(2026, 0, i + 5))),
+              }))}
+            />
+          </FormField>
+        </Col>
+      )}
       {mode !== 'none' && (
-        <>
+        <Col xs={24} md={bulk ? 24 : 12}>
+          <FormField
+            name="resetMax"
+            label={t('pages.clients.renewMax')}
+            tooltip={t('pages.clients.renewMaxDesc')}
+            transform={{ output: (v) => Number(v) || 0 }}
+          >
+            <InputNumber min={0} style={{ width: '100%' }} />
+          </FormField>
+        </Col>
+      )}
+      {mode !== 'none' && (
+        <Col span={24}>
           <Typography.Paragraph type="secondary">
             {mode === 'interval'
               ? t('pages.clients.renewIntervalDesc')
@@ -241,7 +239,7 @@ export default function ClientRenewalFields({
               )}
             </Space>
           )}
-        </>
+        </Col>
       )}
     </>
   );

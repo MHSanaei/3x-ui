@@ -194,7 +194,7 @@ func TestNodeControllerProbeRejectsStaleOrDeletedBindingAndAllowsDisabled(t *tes
 			name: "concurrent_newer_heartbeat",
 			mutate: func(t *testing.T, db *gorm.DB, node *model.Node) {
 				if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
-					"last_heartbeat": time.Now().Unix() + 60, "guid": "newer-guid", "uptime_secs": uint64(999),
+					"last_probe_at": time.Now().Unix() + 60, "guid": "newer-guid", "uptime_secs": uint64(999),
 				}).Error; err != nil {
 					t.Fatal(err)
 				}

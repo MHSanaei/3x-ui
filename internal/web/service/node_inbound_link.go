@@ -31,7 +31,7 @@ func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
 	links := nodeInboundLinks{
 		db:        db,
 		node:      model.Node{Id: nodeID},
-		prefix:    nodeTagPrefix(&nodeID),
+		prefix:    model.NodeTagPrefix(nodeID),
 		byInbound: make(map[int]model.NodeInboundLink, len(rows)),
 		byRemote:  make(map[int]model.NodeInboundLink, len(rows)),
 	}
@@ -51,6 +51,14 @@ func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
 	var err error
 	links.ownKey, err = effectiveNodeKeyWithDB(db, &links.node, panelGuid)
 	return links, err
+}
+
+// to is the link to a copy the node has under remoteID, 0 while it is not known, as of mark. tag is the panel's.
+func (l nodeInboundLinks) to(inboundID, remoteID int, remoteTag, tag string, mark model.ConfigMark) model.NodeInboundLink {
+	return model.NodeInboundLink{
+		InboundId: inboundID, NodeId: l.node.Id, RemoteId: remoteID, RemoteTag: remoteTag, Tag: tag,
+		IdHolds: remoteID > 0 && mark.KeepsIDs(),
+	}
 }
 
 // nodeTag is the panel's tag the node has for ib; an edit it has not taken leaves it behind ib's own.
@@ -78,14 +86,14 @@ func (l nodeInboundLinks) elsewhere(ib *model.Inbound, origin string) bool {
 	return origin != "" && !possible
 }
 
-// names reports that the node still lists the copy of link's inbound as it did: whatever changed about it,
-// the server it runs on included, it is the same one.
+// names reports that the node lists the copy of link's inbound under id: whatever changed about it, the server
+// it runs on included, it is the same one.
 func names(link model.NodeInboundLink, id int, tag string) bool {
-	return link.RemoteId > 0 && link.RemoteId == id && link.RemoteTag == tag
+	return link.RemoteId > 0 && link.RemoteId == id && (link.IdHolds || link.RemoteTag == tag)
 }
 
-// vouches reports that the node's inbound under ib's linked id is still its copy. The id alone is no
-// proof: a node that went back to a backup gives the same ids out again.
+// vouches reports that the node's inbound under ib's linked id is still its copy. Unless the id holds it is no
+// proof alone: a node that went back to a backup gives the same ids out again.
 func (l nodeInboundLinks) vouches(ib *model.Inbound, remote nodeInboundRef) bool {
 	link, ok := l.byInbound[ib.Id]
 	if ok && names(link, remote.id, remote.tag) {
@@ -204,8 +212,8 @@ func saveNodeInboundLinks(tx *gorm.DB, nodeID int, known nodeInboundLinks, repor
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "inbound_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"node_id", "remote_id", "remote_tag", "tag"}),
-	}).CreateInBatches(changed, sqliteMaxVars/5).Error
+		DoUpdates: clause.AssignmentColumns([]string{"node_id", "remote_id", "remote_tag", "tag", "id_holds"}),
+	}).CreateInBatches(changed, sqliteMaxVars/6).Error
 }
 
 // keepNodeInboundTagTx notes the tag an edit is about to take from ib, unless an older one is still
@@ -216,6 +224,44 @@ func keepNodeInboundTagTx(tx *gorm.DB, ib *model.Inbound) error {
 	}
 	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "inbound_id"}}, DoNothing: true}).
 		Create(&model.NodeInboundLink{InboundId: ib.Id, NodeId: *ib.NodeID, Tag: ib.Tag}).Error
+}
+
+// unselectUntakenTagTx takes the tag ib gives up out of its node's selection again if the node never had an
+// inbound of the panel under it: an inbound of the node's own with that tag would be taken over otherwise.
+func unselectUntakenTagTx(tx *gorm.DB, ib *model.Inbound) error {
+	if ib.NodeID == nil {
+		return nil
+	}
+	// Older builds deleted a node and left its inbounds; one that is gone has nothing selected.
+	var node model.Node
+	if err := tx.Select("id", "guid", "inbound_sync_mode", "inbound_tags").Limit(1).Find(&node, *ib.NodeID).Error; err != nil {
+		return err
+	}
+	tag := node.TagThere(ib.Tag)
+	if node.InboundSyncMode != "selected" || !slices.Contains(node.InboundTags, tag) {
+		return nil
+	}
+	links, err := loadNodeInboundLinks(tx, node.Id)
+	if err != nil {
+		return err
+	}
+	_, linked := links.byInbound[ib.Id]
+	inUse := !linked && ib.KnownToNode()
+	for _, link := range links.byInbound {
+		// The link of one the node never confirmed only says what the panel called it.
+		called := node.TagThere(link.Tag) == tag && (link.InboundId != ib.Id || ib.KnownToNode())
+		inUse = inUse || called || link.RemoteTag == tag
+	}
+	var others int64
+	if err := tx.Model(&model.Inbound{}).Where("node_id = ? AND id <> ? AND tag IN ?", node.Id, ib.Id, []string{tag, links.prefix + tag}).
+		Count(&others).Error; err != nil {
+		return err
+	}
+	if inUse || others > 0 {
+		return nil
+	}
+	node.InboundTags = slices.DeleteFunc(node.InboundTags, func(selected string) bool { return selected == tag })
+	return tx.Model(&node).Select("InboundTags").Updates(&node).Error
 }
 
 // nodeHoldsTag reports that the inbound's tag names its copy on the node. Before that a push resolved by
@@ -271,7 +317,7 @@ func (l nodeInboundLinks) misnames(c, reported *model.Inbound, reportedTags map[
 // followNodeRename gives a panel inbound the tag its node now uses, keeping the n<id>- form it had.
 // A taken tag leaves the row as it is: the listener still pairs the two.
 func followNodeRename(tx *gorm.DB, nodeID int, c *model.Inbound, reportedTag string) (oldTag string, err error) {
-	prefix := nodeTagPrefix(&nodeID)
+	prefix := model.NodeTagPrefix(nodeID)
 	tag := reportedTag
 	if strings.HasPrefix(c.Tag, prefix) || strings.HasPrefix(tag, prefix) {
 		tag = prefix + tag

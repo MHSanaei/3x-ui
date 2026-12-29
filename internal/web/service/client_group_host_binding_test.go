@@ -350,7 +350,7 @@ func TestClientGroup_StaleBindingAfterInboundDelete(t *testing.T) {
 		t.Fatalf("SetGroupHostGroups: %v", err)
 	}
 
-	if err := (&InboundService{}).deleteInboundRow(db, inbound.Id); err != nil {
+	if _, err := (&InboundService{}).deleteInboundRow(db, inbound.Id); err != nil {
 		t.Fatalf("deleteInboundRow: %v", err)
 	}
 	groups, err := svc.ListGroups()

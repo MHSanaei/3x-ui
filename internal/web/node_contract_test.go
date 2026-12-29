@@ -28,6 +28,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
@@ -46,8 +47,10 @@ import (
 type nodeUnderContract struct {
 	srv           *httptest.Server
 	stripProtobuf atomic.Bool
-	mu            sync.Mutex
-	refused       []string
+	// oldMaster drops what the pushes of a build without named switches lack.
+	oldMaster atomic.Bool
+	mu        sync.Mutex
+	refused   []string
 }
 
 func startContractNode(t *testing.T) *nodeUnderContract {
@@ -74,6 +77,9 @@ func startContractNode(t *testing.T) *nodeUnderContract {
 	n := &nodeUnderContract{}
 	n.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, stripProtobuf: n.stripProtobuf.Load()}
+		if n.oldMaster.Load() {
+			r.Header.Del(wirecodec.NamesSwitchesHeader)
+		}
 		engine.ServeHTTP(rec, r)
 		if rec.status == http.StatusUnauthorized || rec.status == http.StatusForbidden {
 			n.mu.Lock()
@@ -344,7 +350,8 @@ func TestMasterNodeContract(t *testing.T) {
 					if err := master.RemoveUser(ctx, ib, ""); err != nil {
 						return err
 					}
-					if _, err := master.ReconcileInbound(ctx, ib, true); err != nil {
+					row, _ := nodeRow(t, contractTag)
+					if _, err := master.ReconcileInbound(ctx, ib, &runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag}); err != nil {
 						return err
 					}
 					return master.UpdateInbound(ctx, ib, ib)
@@ -357,15 +364,59 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c0,c1,c2", got)
 					}
 				}},
-				{"RenameInbound moves the node's inbound in place", []string{"RenameInbound", "FetchInbounds", "InboundID"}, func() error {
+				{"a refused push names the fallbacks that lead nowhere on the node", []string{"AddInbound"}, func() error {
+					ib := masterInbound("falls back", true)
+					ib.Tag, ib.Port = contractTag+"-host", ib.Port+9
+					ib.Settings = `{"clients":[],"decryption":"none","fallbacks":[{"dest":"www.example.com:443"},{"dest":9},{"dest":"/run/none.sock"}]}`
+					err := master.AddInbound(ctx, ib)
+					if refused, _ := errors.AsType[wirecodec.RefusedFallbacks](err); !slices.Equal(refused, []string{"9", "/run/none.sock"}) {
+						return fmt.Errorf("the refusal names %q: %w", []string(refused), err)
+					}
+					return nil
+				}, nil},
+				{"a push that names its changes leaves the rest, and the catalog tells of it", []string{"UpdateInbound", "ListInboundOptions", "CatalogConfigMark"}, func() error {
+					mark := func() (model.ConfigMark, error) {
+						_, err := master.ListInboundOptions(ctx)
+						return master.CatalogConfigMark(), err
+					}
+					before, err := mark()
+					if err != nil {
+						return err
+					}
+					ib := masterInbound("not a change", false, "c0", "c1")
+					ib.Total, ib.RosterScoped = 5, true
+					if ib.NodeBase, err = runtime.NewInboundBase(ib, 0, nil); err != nil {
+						return err
+					}
+					ib.ExpiryTime, ib.TrafficReset, ib.TrafficResetZone = 1893456000000, "daily", "Asia/Tehran"
+					if err := master.UpdateInbound(ctx, ib, ib); err != nil {
+						return err
+					}
+					if after, err := mark(); err != nil || before.Sequence == 0 || after.Sequence <= before.Sequence || before.Run == "" || after.Run != before.Run {
+						return fmt.Errorf("config mark went from %+v to %+v (%w)", before, after, err)
+					}
+					return nil
+				}, func(t *testing.T) {
+					ib, _ := nodeRow(t, contractTag)
+					if ib.Remark != "updated" || ib.Total != 0 || ib.ExpiryTime != 1893456000000 {
+						t.Fatalf("node remark=%q total=%d expiry=%d, want only the expiry changed", ib.Remark, ib.Total, ib.ExpiryTime)
+					}
+					if ib.TrafficReset != "daily" || ib.TrafficResetZone != "Asia/Tehran" {
+						t.Fatalf("node resets it %q in the zone %q", ib.TrafficReset, ib.TrafficResetZone)
+					}
+					if got := nodeEmails(t); strings.Join(got, ",") != "c0,c1,c2" {
+						t.Fatalf("node clients = %v, want c0,c1,c2", got)
+					}
+				}},
+				{"ReconcileInbound moves the node's inbound in place", []string{"ReconcileInbound", "FetchInbounds", "InboundID"}, func() error {
 					row, ok := nodeRow(t, contractTag)
 					if !ok {
 						return fmt.Errorf("inbound %q is missing", contractTag)
 					}
-					held := runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag}
+					held := &runtime.RemoteInboundOption{Id: row.Id, Tag: row.Tag}
 					renamed := masterInbound("updated", false, "c0", "c1", "c2")
 					renamed.Tag, renamed.Port = contractTag+"-moved", renamed.Port+1
-					if pushed, err := master.RenameInbound(ctx, renamed, held); err != nil || !pushed {
+					if pushed, err := master.ReconcileInbound(ctx, renamed, held); err != nil || !pushed {
 						return fmt.Errorf("rename pushed=%t: %w", pushed, err)
 					}
 					if id, _ := master.InboundID(renamed); id != row.Id {
@@ -379,8 +430,8 @@ func TestMasterNodeContract(t *testing.T) {
 					if moved == nil || moved.Tag != renamed.Tag || moved.Port != renamed.Port || !strings.Contains(moved.Settings, "c2") {
 						return fmt.Errorf("node inbound %d after the rename = %+v", row.Id, moved)
 					}
-					back := runtime.RemoteInboundOption{Id: row.Id, Tag: renamed.Tag}
-					_, err = master.RenameInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), back)
+					back := &runtime.RemoteInboundOption{Id: row.Id, Tag: renamed.Tag}
+					_, err = master.ReconcileInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), back)
 					return err
 				}, func(t *testing.T) {
 					if _, stale := nodeRow(t, contractTag+"-moved"); stale {
@@ -401,7 +452,7 @@ func TestMasterNodeContract(t *testing.T) {
 					if held, _ := nodeRow(t, ib.Tag); held.Id != row.Id || held.Remark != "aliased" {
 						return fmt.Errorf("node inbound %d is %q, want %d changed", held.Id, held.Remark, row.Id)
 					}
-					_, err = master.RenameInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), runtime.RemoteInboundOption{Id: row.Id, Tag: ib.Tag})
+					_, err = master.ReconcileInbound(ctx, masterInbound("updated", false, "c0", "c1", "c2"), &runtime.RemoteInboundOption{Id: row.Id, Tag: ib.Tag})
 					return err
 				}, func(t *testing.T) {
 					if ib, _ := nodeRow(t, contractTag); ib.Remark != "updated" {
@@ -423,7 +474,7 @@ func TestMasterNodeContract(t *testing.T) {
 					if moved, _ := nodeRow(t, aside.Tag); moved.Id != row.Id || moved.Port != aside.Port || moved.Enable {
 						return fmt.Errorf("the inbound set aside = %d on port %d, enabled %t", moved.Id, moved.Port, moved.Enable)
 					}
-					if _, err := master.RenameInbound(ctx, ib, runtime.RemoteInboundOption{Id: row.Id, Tag: aside.Tag}); err != nil {
+					if _, err := master.ReconcileInbound(ctx, ib, &runtime.RemoteInboundOption{Id: row.Id, Tag: aside.Tag}); err != nil {
 						return err
 					}
 					if back, _ := nodeRow(t, contractTag); back.Id != row.Id || back.Port != ib.Port || !back.Enable {
@@ -442,14 +493,7 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node subSortIndex = %d, want 7", ib.SubSortIndex)
 					}
 				}},
-				{"Guarded remark preserves clients and enable", []string{"SupportsScopedInboundRemark", "ReconcileInboundRemark"}, func() error {
-					supported, err := master.SupportsScopedInboundRemark(ctx)
-					if err != nil {
-						return fmt.Errorf("check scoped remark capability: %w", err)
-					}
-					if !supported {
-						return fmt.Errorf("receiver did not advertise scoped remarks")
-					}
+				{"Guarded remark preserves clients and enable", []string{"ReconcileInboundRemark"}, func() error {
 					ib, ok := nodeRow(t, contractTag)
 					if !ok {
 						return fmt.Errorf("inbound %q is missing", contractTag)
@@ -549,6 +593,12 @@ func TestMasterNodeContract(t *testing.T) {
 						if i > 0 && snapshot.StructuralRevision == "" {
 							return fmt.Errorf("node did not negotiate compact snapshots")
 						}
+						if !snapshot.RunsResetZones {
+							return fmt.Errorf("node does not say that it runs reset schedules by the zone it is given")
+						}
+						if slices.ContainsFunc(snapshot.Inbounds, func(ib *model.Inbound) bool { return ib.LacksFlags }) {
+							return fmt.Errorf("node is taken for a build without the switches of an inbound")
+						}
 					}
 					return nil
 				}, nil},
@@ -600,7 +650,7 @@ func TestMasterNodeContract(t *testing.T) {
 					_, err = master.FetchClientIpsByGuid(ctx)
 					return err
 				}, nil},
-				{"host groups, descendants and web cert files are readable", []string{"FetchHostGroups", "GetDescendants", "GetWebCertFiles", "ListInboundOptions", "ListRemoteTags"}, func() error {
+				{"host groups, descendants and web cert files are readable", []string{"FetchHostGroups", "GetDescendants", "GetWebCertFiles", "ListInboundOptions"}, func() error {
 					if _, err := master.FetchHostGroups(ctx); err != nil {
 						return err
 					}
@@ -610,15 +660,12 @@ func TestMasterNodeContract(t *testing.T) {
 					if _, err := master.GetWebCertFiles(ctx); err != nil {
 						return err
 					}
-					if _, err := master.ListInboundOptions(ctx); err != nil {
-						return err
-					}
-					_, err := master.ListRemoteTags(ctx)
+					_, err := master.ListInboundOptions(ctx)
 					return err
 				}, nil},
 				{"inbound move requires enrollment and stores a disabled copy", []string{
 					"IdentifyInboundMovePeer", "CheckInboundMovePeer", "EnrollInboundMovePeer", "ReserveInboundMovePeer",
-					"ApplyInboundMovePeer", "LookupInboundMovePeer", "ReadInboundMoveRecovery", "ResolveInboundMoveSource",
+					"ApplyInboundMovePeer", "LookupInboundMovePeer", "ReadInboundMoveRecovery", "ResolveInboundMoveSource", "ReleaseInboundMovePeer",
 				}, func() error {
 					srv := httptest.NewTLSServer(node.srv.Config.Handler)
 					defer srv.Close()
@@ -656,10 +703,24 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					req.OperationID, req.Epoch, req.InboundID = uuid.NewString(), 8, 8
 					req.Role, req.Resource, req.KeepDisabled = "destination", "tag:move-contract", true
-					payload, err := json.Marshal(service.MoveStagePayload{Inbound: model.Inbound{
+					draft := model.Inbound{
 						Tag: "move-contract", Port: 51012, Protocol: model.VLESS,
 						Settings: "{\"clients\":[]}", StreamSettings: "{}", Sniffing: "{}",
-					}})
+					}
+					bound := draft
+					bound.StreamSettings = `{"security":"reality","realitySettings":{"target":"127.0.0.1:2053"}}`
+					stage, err := json.Marshal(service.MoveStagePayload{Inbound: bound})
+					if err != nil {
+						return err
+					}
+					sum := sha256.Sum256(stage)
+					check := req
+					check.Step, check.Stage, check.RequestDigest = "stage_destination", stage, hex.EncodeToString(sum[:])
+					check.SnapshotDigest = check.RequestDigest
+					if err := remote.CheckInboundMovePeer(ctx, check); !errors.Is(err, inboundmove.ErrHostBoundSetting) {
+						return fmt.Errorf("the answer to an inbound with a target on its own server: %w", err)
+					}
+					payload, err := json.Marshal(service.MoveStagePayload{Inbound: draft})
 					if err != nil {
 						return err
 					}
@@ -699,7 +760,16 @@ func TestMasterNodeContract(t *testing.T) {
 					if state.Evidence.HighWaterEpoch != req.Epoch {
 						return errors.New("recovery evidence lost the move epoch")
 					}
-					return nil
+					fenced := func() error { return inboundmove.CheckInboundFence(ctx, database.GetDB(), got.LocalInboundID) }
+					if err := fenced(); !errors.Is(err, inboundmove.ErrReserved) {
+						return fmt.Errorf("the staged copy is not reserved: %w", err)
+					}
+					// Another generation of the master gives the move up.
+					req.Step, req.CoordinatorIncarnation = string(inboundmove.AbandonMove), strings.Repeat("c", 64)
+					if err := remote.ReleaseInboundMovePeer(ctx, req); err != nil {
+						return err
+					}
+					return fenced()
 				}, nil},
 				{"Depletion cutoff uses the advertised capability and validates receiver identity", []string{"SupportsDepletionCutoff", "ConfirmDepletionCutoff"}, func() error {
 					if supported, err := master.SupportsDepletionCutoff(ctx, false); err != nil || !supported {

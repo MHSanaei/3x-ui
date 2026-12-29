@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -27,10 +29,20 @@ type inboundNode struct {
 	log    []string
 	// refuse and lose fail a write: before the node stores it, or after, as when the answer is lost.
 	refuse, lose func(*model.Inbound) bool
+	// idle is a port nothing serves on: a fallback there is refused, unless the inbound has it already. With
+	// knowsServing so is one to a port that no inbound which is on has.
+	idle         string
+	knowsServing bool
+	// asV3130 refuses a fallback like v3.13.0, which says neither which one nor that it is one.
+	asV3130 bool
 	// guid is what the node calls itself in the inbounds it runs.
 	guid string
 	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
 	oldCatalog bool
+	// oldSchedules is a build that runs every reset schedule by its own clock.
+	oldSchedules bool
+	// oldFlags is a build without the switches for the subscription and the flow.
+	oldFlags bool
 }
 
 func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httptest.Server) {
@@ -47,19 +59,62 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		if err != nil {
 			msg = err.Error()
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": err == nil, "msg": msg, "obj": obj})
+		body := map[string]any{"success": err == nil, "msg": msg, "obj": obj}
+		if dests, named := errors.AsType[wirecodec.RefusedFallbacks](err); named {
+			body["obj"] = dests
+		}
+		if reason, typed := errors.AsType[wirecodec.InboundConfigRejection](err); typed {
+			body["code"] = reason
+		}
+		_ = json.NewEncoder(w).Encode(body)
 	}
 	store := func(r *http.Request, id int) (*model.Inbound, error) {
 		if err := r.ParseForm(); err != nil {
 			return nil, err
 		}
 		port, _ := strconv.Atoi(r.Form.Get("port"))
+		total, _ := strconv.ParseInt(r.Form.Get("total"), 10, 64)
 		next := &model.Inbound{
 			Id: id, Tag: r.Form.Get("tag"), Port: port, Protocol: model.Protocol(r.Form.Get("protocol")), Listen: r.Form.Get("listen"),
 			Remark: r.Form.Get("remark"), Settings: r.Form.Get("settings"), StreamSettings: r.Form.Get("streamSettings"), Enable: r.Form.Get("enable") == "true",
+			Total: total, TrafficReset: r.Form.Get("trafficReset"), TrafficResetZone: r.Form.Get("trafficResetZone"),
+			ExcludeFromSub: r.Form.Get("excludeFromSub") == "true", DisableFlow: r.Form.Get("disableFlow") == "true",
+		}
+		if old := n.rows[id]; old != nil && r.Form.Get("namesChanges") == "true" {
+			next.NamesChanges, next.ChangedFields, next.ChangedClients = true, r.Form["changedFields"], r.Form["changedClients"]
+			next.RemovedClients = r.Form["removedClients"]
+			if err := mergeNamedPush(next, old); err != nil {
+				return nil, err
+			}
+		}
+		if n.oldSchedules {
+			next.TrafficResetZone = ""
+		}
+		if n.oldFlags {
+			next.ExcludeFromSub, next.DisableFlow = false, false
 		}
 		if n.refuse != nil && n.refuse(next) {
+			if n.asV3130 {
+				return nil, wirecodec.InboundValidationFailed
+			}
 			return nil, fmt.Errorf("refused %s", next.Tag)
+		}
+		var refused wirecodec.RefusedFallbacks
+		for _, rule := range settingsFallbacks(next.Settings) {
+			_, to, local := strings.Cut(fmt.Sprint(rule["dest"]), "127.0.0.1:")
+			stored := n.rows[id] != nil && slices.ContainsFunc(settingsFallbacks(n.rows[id].Settings), func(r map[string]any) bool { return r["dest"] == rule["dest"] })
+			serves := to != n.idle && (!n.knowsServing || slices.ContainsFunc(slices.Collect(maps.Values(n.rows)), func(ib *model.Inbound) bool {
+				return ib.Enable && strconv.Itoa(ib.Port) == to
+			}))
+			if local && !stored && !serves {
+				refused = append(refused, fmt.Sprint(rule["dest"]))
+			}
+		}
+		if len(refused) > 0 && n.asV3130 {
+			return nil, wirecodec.InboundValidationFailed
+		}
+		if len(refused) > 0 {
+			return nil, refused
 		}
 		for _, other := range n.rows {
 			sameHost := (other.NodeID == nil) == (n.rows[id] == nil || n.rows[id].NodeID == nil)
@@ -80,6 +135,7 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		}
 		if old := n.rows[id]; old != nil {
 			next.Up, next.Down, next.NodeID, next.OriginNodeGuid = old.Up, old.Down, old.NodeID, old.OriginNodeGuid
+			next.TrafficResetZone = cmp.Or(next.TrafficResetZone, old.TrafficResetZone)
 		}
 		n.rows[id], n.nextID = next, max(n.nextID, id+1)
 		if n.lose != nil && n.lose(next) {
@@ -127,6 +183,24 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 	return n, srv
 }
 
+// mergeNamedPush is what UpdateInbound does on a node with a push that names its changes.
+func mergeNamedPush(push, stored *model.Inbound) error {
+	if err := keepUnclaimedParts(push, stored); err != nil || push.Protocol != stored.Protocol {
+		return err
+	}
+	fields, _ := settingsObject(push.Settings)
+	listed, err := ParseInboundSettingsClients(push.Settings)
+	if err != nil {
+		return err
+	}
+	held, err := ParseInboundSettingsClients(stored.Settings)
+	if err != nil {
+		return err
+	}
+	_, _, err = (&InboundService{}).keepUnremovedClients(database.GetDB(), push, stored, fields, held, listed)
+	return err
+}
+
 // report is row as the node shows it, with the server it runs on.
 func (n *inboundNode) report(row *model.Inbound) *model.Inbound {
 	shown := *row
@@ -134,6 +208,16 @@ func (n *inboundNode) report(row *model.Inbound) *model.Inbound {
 		shown.OriginNodeGuid = cmp.Or(shown.OriginNodeGuid, n.guid)
 	}
 	return &shown
+}
+
+// writes forgets the requests until now, or lists those that wrote an inbound since.
+func (n *inboundNode) writes(forget bool) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if forget {
+		n.log = nil
+	}
+	return slices.DeleteFunc(slices.Clone(n.log), func(path string) bool { return !strings.HasPrefix(path, "update/") && path != "add" })
 }
 
 // state renders "id:tag:port:remark:up" per inbound, in id order, with ":off" behind a disabled one.

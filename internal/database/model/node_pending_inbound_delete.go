@@ -8,6 +8,8 @@ type NodePendingInboundDelete struct {
 	RemoteId int `gorm:"not null;default:0;uniqueIndex:idx_node_pending_inbound_delete,priority:2"`
 	// RemoteTag is what the node itself last called the copy.
 	RemoteTag string `gorm:"not null;default:''"`
+	// IdHolds is that of the NodeInboundLink the inbound had.
+	IdHolds bool `gorm:"not null;default:false"`
 	// Tag is empty on the one row that stands for deletions made before they were recorded.
 	Tag      string   `gorm:"not null;default:'';uniqueIndex:idx_node_pending_inbound_delete,priority:3"`
 	Port     int      `gorm:"not null;default:0"`
