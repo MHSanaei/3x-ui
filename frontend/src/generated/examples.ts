@@ -1689,6 +1689,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "inboundTags": [
       ""
     ],
+    "knownInboundTags": [
+      ""
+    ],
     "name": "",
     "outboundTag": "",
     "pinnedCertSha256": "",

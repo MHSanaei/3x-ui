@@ -6227,6 +6227,13 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "knownInboundTags": {
+        "description": "KnownInboundTags is the inboundTags an edit started from. What the panel itself selected or dropped since then\nstays that way; without it, inboundTags replaces the whole selection.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "name": {
         "type": "string"
       },

@@ -2899,11 +2899,11 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/update/:id',
         summary:
-          'Replace a node\u2019s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned.',
+          'Replace a node\u2019s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned. The panel selects and drops inbound tags of its own; with the inboundTags you had read in knownInboundTags only your changes to them are applied, without it inboundTags replaces the whole selection.',
         description:
           'When the connection changes, or the node is switched on, the server is asked first and refused for the same reasons as in nodes/add; any other change is saved while the node is offline.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
-        body: '{\n  "name": "de-fra-1",\n  "remark": "",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "",\n  "clearApiToken": false,\n  "enable": true,\n  "allowPrivateAddress": false,\n  "tlsVerifyMode": "verify",\n  "pinnedCertSha256": "",\n  "inboundSyncMode": "all",\n  "inboundTags": [],\n  "outboundTag": ""\n}',
+        body: '{\n  "name": "de-fra-1",\n  "remark": "",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "",\n  "clearApiToken": false,\n  "enable": true,\n  "allowPrivateAddress": false,\n  "tlsVerifyMode": "verify",\n  "pinnedCertSha256": "",\n  "inboundSyncMode": "selected",\n  "inboundTags": ["in-443-tcp"],\n  "knownInboundTags": ["in-443-tcp"],\n  "outboundTag": ""\n}',
       },
       {
         method: 'POST',

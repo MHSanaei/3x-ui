@@ -199,6 +199,8 @@ function NodeFormSession({
       outboundTag: values.outboundTag || '',
     };
     if (token) payload.apiToken = token;
+    // The panel selects and drops tags itself, also while this form is open.
+    if (mode === 'edit') payload.knownInboundTags = initialValues.inboundTags;
     return payload;
   }
 

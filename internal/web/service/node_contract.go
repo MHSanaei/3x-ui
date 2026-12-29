@@ -153,7 +153,10 @@ type NodeMutationRequest struct {
 	PinnedCertSha256    string   `json:"pinnedCertSha256" form:"pinnedCertSha256"`
 	InboundSyncMode     string   `json:"inboundSyncMode" form:"inboundSyncMode" validate:"omitempty,oneof=all selected"`
 	InboundTags         []string `json:"inboundTags" form:"inboundTags"`
-	OutboundTag         string   `json:"outboundTag" form:"outboundTag"`
+	// KnownInboundTags is the inboundTags an edit started from. What the panel itself selected or dropped since then
+	// stays that way; without it, inboundTags replaces the whole selection.
+	KnownInboundTags []string `json:"knownInboundTags,omitempty" form:"knownInboundTags"`
+	OutboundTag      string   `json:"outboundTag" form:"outboundTag"`
 }
 
 func (r *NodeMutationRequest) validateCredentials(create bool) error {

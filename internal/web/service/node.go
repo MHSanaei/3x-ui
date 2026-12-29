@@ -496,10 +496,6 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	if err := s.normalize(in); err != nil {
 		return err
 	}
-	inboundTagsJSON, err := json.Marshal(in.InboundTags)
-	if err != nil {
-		return err
-	}
 	updates := map[string]any{
 		"name":                  in.Name,
 		"remark":                in.Remark,
@@ -512,10 +508,9 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		"tls_verify_mode":       in.TlsVerifyMode,
 		"pinned_cert_sha256":    in.PinnedCertSha256,
 		"inbound_sync_mode":     in.InboundSyncMode,
-		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
 	}
-	nothingToPush, err := s.saveNodeUpdate(db, id, in, updates)
+	nothingToPush, err := s.saveNodeUpdate(db, id, in, req.KnownInboundTags, updates)
 	if err != nil {
 		return err
 	}
@@ -532,9 +527,22 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	return nil
 }
 
+// editedSelection applies to current what an edit that started from known made of it.
+func editedSelection(current, known, edited []string) []string {
+	selection := slices.DeleteFunc(slices.Clone(current), func(tag string) bool {
+		return slices.Contains(known, tag) && !slices.Contains(edited, tag)
+	})
+	for _, tag := range edited {
+		if !slices.Contains(known, tag) && !slices.Contains(selection, tag) {
+			selection = append(selection, tag)
+		}
+	}
+	return selection
+}
+
 // saveNodeUpdate reports whether the save left the node nothing to push. The caller then keeps the
 // node's runtime: only a reconcile finds the tags it has learned for adopted inbounds again.
-func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, updates map[string]any) (nothingToPush bool, err error) {
+func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, knownTags []string, updates map[string]any) (nothingToPush bool, err error) {
 	var enabledChanged bool
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
@@ -549,6 +557,14 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, update
 		}
 		next := *in
 		next.Id, next.CreatedAt, next.ApiToken = current.Id, current.CreatedAt, updates["api_token"].(string)
+		if knownTags != nil && next.InboundSyncMode == "selected" {
+			next.InboundTags = editedSelection(current.InboundTags, knownTags, next.InboundTags)
+		}
+		inboundTagsJSON, err := json.Marshal(next.InboundTags)
+		if err != nil {
+			return err
+		}
+		updates["inbound_tags"] = string(inboundTagsJSON)
 		if nodeSelectionGrew(current, &next) {
 			updates["inbounds_adopted_at"] = 0
 		}

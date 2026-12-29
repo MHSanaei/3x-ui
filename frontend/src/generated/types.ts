@@ -1441,6 +1441,7 @@ export interface NodeMutationRequest {
   id: number;
   inboundSyncMode: string;
   inboundTags: string[];
+  knownInboundTags?: string[];
   name: string;
   outboundTag: string;
   pinnedCertSha256: string;

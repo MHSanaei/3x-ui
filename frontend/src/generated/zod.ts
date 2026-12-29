@@ -1563,6 +1563,7 @@ export const NodeMutationRequestSchema = z.object({
   id: z.number().int(),
   inboundSyncMode: z.enum(['all', 'selected']),
   inboundTags: z.array(z.string()),
+  knownInboundTags: z.array(z.string()).optional(),
   name: z.string(),
   outboundTag: z.string(),
   pinnedCertSha256: z.string(),
