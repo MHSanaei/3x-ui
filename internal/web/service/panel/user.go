@@ -50,6 +50,10 @@ func (s *UserService) HasDefaultCredential() (bool, error) {
 	return user.Username == "admin" && crypto.CheckPasswordHash(user.Password, "admin"), nil
 }
 
+// dummyCredentialHash is a bcrypt.DefaultCost hash of a discarded random
+// preimage, compared on the unknown-username path to equalize login timing.
+const dummyCredentialHash = "$2a$10$oqYgWXtZr3s8tiOjCr3YZ.DP6fA7OHxg7sVeDsy3djwDtdJI7L3wy"
+
 func (s *UserService) CheckUser(username string, password string, twoFactorCode string) (*model.User, error) {
 	db := database.GetDB()
 
@@ -60,6 +64,7 @@ func (s *UserService) CheckUser(username string, password string, twoFactorCode 
 		First(user).
 		Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		_ = crypto.CheckPasswordHash(dummyCredentialHash, password)
 		return nil, errors.New("invalid credentials")
 	} else if err != nil {
 		logger.Warning("check user err:", err)
