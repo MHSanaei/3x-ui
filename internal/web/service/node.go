@@ -613,12 +613,14 @@ func keptNodeToken(stored, next *model.Node) (string, error) {
 	}
 }
 
-// provesSameServer reports that whoever answers next is as surely the server of stored as before the edit.
+// provesSameServer reports that whoever answers next is as surely the server of stored as before the edit. A pin
+// names its server at any address, so a new one is taken only along with the token.
 func provesSameServer(stored, next *model.Node) bool {
-	if stored.Scheme == "https" && next.Scheme == "https" && stored.TlsVerifyMode == "pin" && next.TlsVerifyMode == "pin" {
+	isPinned := func(n *model.Node) bool { return n.Scheme == "https" && n.TlsVerifyMode == "pin" }
+	if isPinned(next) {
 		pinned, err := runtime.DecodeCertPin(stored.PinnedCertSha256)
 		given, givenErr := runtime.DecodeCertPin(next.PinnedCertSha256)
-		return err == nil && givenErr == nil && bytes.Equal(pinned, given)
+		return isPinned(stored) && err == nil && givenErr == nil && bytes.Equal(pinned, given)
 	}
 	if !strings.EqualFold(stored.Address, next.Address) || stored.Port != next.Port {
 		return false

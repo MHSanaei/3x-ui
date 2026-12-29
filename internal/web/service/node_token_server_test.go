@@ -41,7 +41,9 @@ func TestStoredNodeTokenStaysWithItsServer(t *testing.T) {
 		}, want: token},
 		{name: "another pin", stored: pinned, edit: func(r *NodeMutationRequest) { r.PinnedCertSha256 = otherPin }, needed: true},
 		{name: "TLS for a server without it", stored: plain, edit: func(r *NodeMutationRequest) { r.Scheme = "https" }, want: token},
-		{name: "a pin for a server nobody checked", stored: unchecked, edit: func(r *NodeMutationRequest) { r.TlsVerifyMode, r.PinnedCertSha256 = "pin", pin }, want: token},
+		// Saved, a pin lets the token follow it anywhere, so whoever sets one has to know the token.
+		{name: "a pin for a server nobody checked", stored: unchecked, edit: func(r *NodeMutationRequest) { r.TlsVerifyMode, r.PinnedCertSha256 = "pin", pin }, needed: true},
+		{name: "a pin for a server without TLS", stored: plain, edit: func(r *NodeMutationRequest) { r.Scheme, r.TlsVerifyMode, r.PinnedCertSha256 = "https", "pin", pin }, needed: true},
 		{name: "another address nobody checks", stored: unchecked, edit: func(r *NodeMutationRequest) { r.Address = "192.0.2.9" }, needed: true},
 		{name: "the certificate of the panel instead", edit: func(r *NodeMutationRequest) { r.TlsVerifyMode = "mtls" }, want: token},
 		{name: "another address with the certificate of the panel", edit: func(r *NodeMutationRequest) { r.Address, r.TlsVerifyMode = "other.example.com", "mtls" }},

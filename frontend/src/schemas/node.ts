@@ -150,8 +150,10 @@ function certPinHex(pin: string): string {
 // As provesSameServer in internal/web/service/node.go: the panel sends a stored token to no other server.
 export function provesSameServer(stored: NodeServer, next: NodeServer): boolean {
   const isPinned = (n: NodeServer) => n.scheme === 'https' && n.tlsVerifyMode === 'pin';
-  if (isPinned(stored) && isPinned(next)) {
-    return certPinHex(stored.pinnedCertSha256) === certPinHex(next.pinnedCertSha256);
+  if (isPinned(next)) {
+    return (
+      isPinned(stored) && certPinHex(stored.pinnedCertSha256) === certPinHex(next.pinnedCertSha256)
+    );
   }
   const host = (n: NodeServer) => n.address.trim().toLowerCase();
   if (host(stored) !== host(next) || stored.port !== next.port) return false;

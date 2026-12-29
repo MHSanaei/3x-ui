@@ -237,7 +237,7 @@ it.each<{ edit: Partial<NodeServer>; from?: Partial<NodeServer>; stays: boolean 
   {
     from: { tlsVerifyMode: 'skip' },
     edit: { tlsVerifyMode: 'pin', pinnedCertSha256: 'a' },
-    stays: true,
+    stays: false,
   },
   { from: { scheme: 'http', tlsVerifyMode: 'skip' }, edit: { scheme: 'https' }, stays: true },
   { edit: { scheme: 'http' }, stays: false },
