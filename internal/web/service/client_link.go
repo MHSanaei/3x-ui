@@ -561,7 +561,9 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	}
 
 	// A failed validation can roll back the row while the outer transaction commits.
-	liftTombstonesOnCommit(tx, toCreate)
+	for _, rec := range toCreate {
+		liftTombstonesOnCommit(tx, rec.Email)
+	}
 	if node != nil {
 		node.detached = detached
 	}

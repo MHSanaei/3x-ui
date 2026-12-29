@@ -103,7 +103,7 @@ func ApplyInboundMoveParticipant(ctx context.Context, intent inboundmove.Partici
 				return moveParticipantDatabaseStep(tx, current, intent, payload)
 			})
 		if err == nil {
-			withdrawClientTombstones(state.createdClientEmails...)
+			withdrawClientTombstones(state.takenClientEmails...)
 		}
 		return err
 	})

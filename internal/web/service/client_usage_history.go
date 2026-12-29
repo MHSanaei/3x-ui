@@ -330,6 +330,7 @@ func renameClientHistoryTx(tx *gorm.DB, oldEmail, newEmail, source string, inclu
 	if err := tx.Model(&model.ClientTrafficWindow{}).Where("email = ?", oldEmail).Update("email", newEmail).Error; err != nil {
 		return err
 	}
+	liftTombstonesOnCommit(tx, newEmail)
 	return logClientChangesTx(tx, []model.ClientChangeLog{{
 		Email: newEmail, Field: "name", OldValue: oldEmail, NewValue: newEmail, Source: source,
 	}})
