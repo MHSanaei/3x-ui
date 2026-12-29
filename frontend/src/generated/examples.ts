@@ -1641,6 +1641,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "resetDay": 0,
     "resetMax": 0,
     "resetWeekday": 0,
+    "switchedAt": 1735680000000,
+    "switchedOff": false,
     "total": 10737418240,
     "up": 1048576
   },
@@ -1840,6 +1842,8 @@ export const EXAMPLES: Record<string, unknown> = {
         "resetDay": 0,
         "resetMax": 0,
         "resetWeekday": 0,
+        "switchedAt": 1735680000000,
+        "switchedOff": false,
         "total": 10737418240,
         "up": 1048576
       }

@@ -119,8 +119,7 @@ func (s *ClientService) SetTrafficByEmail(inboundSvc *InboundService, email stri
 	if !restore {
 		return false, nil
 	}
-	_, needRestart, err := s.BulkSetEnable(inboundSvc, []string{email}, true)
-	return needRestart, err
+	return s.restoreClients(inboundSvc, []string{email})
 }
 
 func (s *ClientService) BulkResetTraffic(inboundSvc *InboundService, emails []string) (int, error) {
@@ -185,7 +184,7 @@ func (s *ClientService) BulkResetTrafficFor(inboundSvc *InboundService, emails [
 	// client first lets the next traffic tick switch it off again.
 	if len(restore) > 0 {
 		var enableErr error
-		if _, needRestart, enableErr = s.BulkSetEnable(inboundSvc, restore, true); enableErr != nil {
+		if needRestart, enableErr = s.restoreClients(inboundSvc, restore); enableErr != nil {
 			logger.Warning("Failed to re-enable depleted clients after a bulk traffic reset:", enableErr)
 		}
 	}
@@ -208,7 +207,7 @@ func (s *ClientService) ResetAllClientTrafficsFor(inboundSvc *InboundService, id
 	needRestart := false
 	if len(restore) > 0 {
 		var enableErr error
-		if _, needRestart, enableErr = s.BulkSetEnable(inboundSvc, restore, true); enableErr != nil {
+		if needRestart, enableErr = s.restoreClients(inboundSvc, restore); enableErr != nil {
 			logger.Warning("Failed to re-enable depleted clients after resetting inbound traffic:", enableErr)
 		}
 	}
@@ -330,7 +329,7 @@ func (s *ClientService) ResetAllTraffics() (bool, error) {
 	needRestart := false
 	if len(restore) > 0 {
 		var enableErr error
-		if _, needRestart, enableErr = s.BulkSetEnable(inbounds, restore, true); enableErr != nil {
+		if needRestart, enableErr = s.restoreClients(inbounds, restore); enableErr != nil {
 			logger.Warning("Failed to re-enable depleted clients after resetting all traffic:", enableErr)
 		}
 	}

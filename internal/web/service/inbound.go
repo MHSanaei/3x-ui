@@ -50,6 +50,8 @@ type InboundService struct {
 	ClearIncompatibleFallbacks bool
 	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
 	MasterGuid string
+	// NamesSwitches is a push that says which switches by this panel's own admin it knows of.
+	NamesSwitches bool
 	// WriteOrigin specifies who initiated an inbound write for provenance transitions.
 	WriteOrigin ClientWriteOrigin
 	// ArmRestart, when set by an HTTP handler, arms pending Xray restart before a pending receipt releases waiters.
@@ -1903,6 +1905,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		txClients := slices.Clone(baseClients)
 		txStats := slices.Clone(baseStats)
 		inbound.ClientStats = txStats
+		var undone []string
 		if !s.FromNodeSync {
 			var canonicalByOriginal, canonicalByLower map[string]string
 			var changed bool
@@ -1923,6 +1926,20 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				}
 				inbound.Settings = updatedSettings
 			}
+		} else if fields, readable := settingsObject(baseSettings); readable {
+			entries, _ := fields["clients"].([]any)
+			judged, switched, err := judgePushedSwitches(tx, strings.TrimSpace(s.MasterGuid),
+				pushedSwitchStamps(s.NamesSwitches, inbound), entries, txClients, nil)
+			if err != nil {
+				return err
+			}
+			if len(switched.kept) > 0 {
+				txClients = judged
+				if inbound.Settings, err = encodeSettings(fields); err != nil {
+					return err
+				}
+			}
+			undone = switched.undone
 		}
 		clientEmails := clientEmailsFromClients(txClients)
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
@@ -2009,6 +2026,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			}
 		}
 		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, txClients); err != nil {
+			return err
+		}
+		if err := noteClientSwitch(tx, undone, true); err != nil {
 			return err
 		}
 		if _, err := database.CreateHostsFromExternalProxy(tx, inbound.Id, inbound.StreamSettings); err != nil {
@@ -2808,8 +2828,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	var runningBefore model.Inbound
 	var storedClientsSnapshot, newClientsSnapshot []model.Client
 	var committedState [32]byte
-	var switchedOff []string
-	var keptOff bool
+	var switched pushedSwitches
 	var postCommitApply func()
 	var publishedReceipt, matchedReceipt *inboundPushReceipt
 
@@ -2882,7 +2901,8 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		}
 		if s.FromNodeSync {
 			entries, _ := fields["clients"].([]any)
-			if newClients, switchedOff, keptOff, err = judgePushedSwitches(tx, strings.TrimSpace(s.MasterGuid), entries, newClients, storedClients); err != nil {
+			if newClients, switched, err = judgePushedSwitches(tx, strings.TrimSpace(s.MasterGuid),
+				pushedSwitchStamps(s.NamesSwitches, inbound), entries, newClients, storedClients); err != nil {
 				return err
 			}
 		}
@@ -2954,7 +2974,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				changed = true
 			}
 
-			if changed || kept || periodsMoved || keptOff {
+			if changed || kept || periodsMoved || len(switched.kept) > 0 {
 				if inbound.Settings, err = encodeSettings(fields); err != nil {
 					return err
 				}
@@ -3197,6 +3217,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if err := clientSync.SyncInbound(tx, oldInbound.Id, newClients); err != nil {
 			return err
 		}
+		if err := noteClientSwitch(tx, switched.undone, true); err != nil {
+			return err
+		}
 		if oldInbound.NodeID != nil {
 			if err := (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID); err != nil {
 				return err
@@ -3215,7 +3238,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			newClientsSnapshot = newClients
 		}
 		// A client kept off is judged again when the same push comes back.
-		if s.FromNodeSync && !keptOff && !mtprotoRoutesThroughXray(oldInbound) {
+		if s.FromNodeSync && len(switched.kept) == 0 && !mtprotoRoutesThroughXray(oldInbound) {
 			committedState = inboundPushStateSum(tx, oldInbound.Id)
 		}
 		return nil
@@ -3223,7 +3246,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if matchedReceipt != nil {
 			return
 		}
-		notePushedSwitchOffs(strings.TrimSpace(s.MasterGuid), switchedOff)
+		notePushedSwitchOffs(strings.TrimSpace(s.MasterGuid), switched.off)
 		if committedState != ([32]byte{}) {
 			publishedReceipt = &inboundPushReceipt{
 				pushSum:        pushSum,

@@ -57,6 +57,18 @@ also present an explicit `node-admin` bearer token. Update older nodes before
 using `node-admin` for panel restart. The master-side node actions retain the
 normal Nodes API permissions.
 
+### Switch a client off on a node
+
+A client you switch off in the node's own panel stays off there:
+
+- If it runs only on that node, the master takes the change over and shows the client as off. Switch it
+  on again on either panel.
+- If it also runs elsewhere, the master and the other nodes keep it on, and only this node keeps it off.
+  Switch it on again on the node, or switch it off and on again on the master.
+
+A client you switch off on the master stays off on every node until you switch it on again on the master.
+This needs the release after v3.13.0 on both panels; with an older one the master switches the client on again.
+
 ### Shared routing rules
 
 One list of Xray routing rules can run on several nodes. Open **Nodes → Shared

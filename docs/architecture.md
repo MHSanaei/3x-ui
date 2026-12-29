@@ -390,6 +390,14 @@ push the parts and clients that differ from it (`runtime/inbound_base.go`). The 
 keeps its own version of the rest (`service/inbound_roster_merge.go`). A push without names, from an
 older master or without a base that holds (never delivered, node restored, moved), claims everything.
 
+**Clients switched off on the node.** A node reports a client as off for two reasons, and the master has to
+treat them differently. A cut-off by the limits is lifted when the master's own limits allow the client. A
+switch by the node's admin is an edit: the node stamps it (`client_traffics.switched_at` / `switched_off`,
+also in the snapshot), and the master takes it over when the client runs only there, else it leaves the client
+off on that node. What the master knows of these switches is in `node_client_switches`; its pushes name them,
+and the node switches a client on again only for a push that knows of its last switch
+(`service/node_client_switches.go`, `service/node_client_holds.go`).
+
 **Where to look for node bugs:**
 
 - Operation not reaching a node → `runtime/remote.go` + `runtime/manager.go`.

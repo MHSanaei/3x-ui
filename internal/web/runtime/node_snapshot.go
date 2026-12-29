@@ -79,10 +79,13 @@ type NodeClientTraffic struct {
 	// CounterEpoch changes when the counters start again from zero.
 	CounterEpoch int64 `json:"counterEpoch,omitempty" example:"1"`
 	LastOnline   int64 `json:"lastOnline" example:"1735680000000"`
+	// SwitchedAt stamps the last time the node's own admin switched the client, SwitchedOff which way.
+	SwitchedAt  int64 `json:"switchedAt,omitempty" example:"1735680000000"`
+	SwitchedOff bool  `json:"switchedOff,omitempty"`
 }
 
 func (c NodeClientTraffic) traffic() xray.ClientTraffic {
-	return xray.ClientTraffic{Id: c.ID, InboundId: c.InboundID, Email: c.Email, Enable: c.Enable, Up: c.Up, Down: c.Down, Total: c.Total, ExpiryTime: c.ExpiryTime, Reset: c.Reset, ResetDay: c.ResetDay, ResetWeekday: c.ResetWeekday, ResetMax: c.ResetMax, ResetCount: c.ResetCount, CounterEpoch: c.CounterEpoch, LastOnline: c.LastOnline}
+	return xray.ClientTraffic{Id: c.ID, InboundId: c.InboundID, Email: c.Email, Enable: c.Enable, Up: c.Up, Down: c.Down, Total: c.Total, ExpiryTime: c.ExpiryTime, Reset: c.Reset, ResetDay: c.ResetDay, ResetWeekday: c.ResetWeekday, ResetMax: c.ResetMax, ResetCount: c.ResetCount, CounterEpoch: c.CounterEpoch, LastOnline: c.LastOnline, SwitchedAt: c.SwitchedAt, SwitchedOff: c.SwitchedOff}
 }
 
 // NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.

@@ -311,6 +311,7 @@ func (a *ClientController) create(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.SwitchesKnown = switchesKnown(c)
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
@@ -337,6 +338,18 @@ func (a *ClientController) create(c *gin.Context) {
 	})
 }
 
+// switchesKnown reads the switch by this panel's own admin that a master's push of one client knows of.
+func switchesKnown(c *gin.Context) map[string]int64 {
+	if c.GetHeader(wirecodec.NamesSwitchesHeader) == "" {
+		return nil
+	}
+	known := map[string]int64{}
+	if stamp, err := strconv.ParseInt(c.Query(runtime.KnownSwitchParam), 10, 64); err == nil {
+		known[strings.TrimSpace(c.Param("email"))] = stamp
+	}
+	return known
+}
+
 func (a *ClientController) update(c *gin.Context) {
 	email, ok := clientEmailParam(c)
 	if !ok {
@@ -346,6 +359,7 @@ func (a *ClientController) update(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.SwitchesKnown = switchesKnown(c)
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
@@ -604,6 +618,7 @@ func (a *ClientController) attach(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.SwitchesKnown = switchesKnown(c)
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}

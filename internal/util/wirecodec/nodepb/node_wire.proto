@@ -179,6 +179,9 @@ message NodeClientTraffic {
   int32 reset_count = 13;
   int64 last_online = 14;
   int64 counter_epoch = 15;
+  // When the node's own admin last switched the client, and whether that was off.
+  int64 switched_at = 16;
+  bool switched_off = 17;
 }
 
 message NodeTrafficSnapshotV1 {
@@ -232,6 +235,9 @@ message InboundConfigPushRequest {
   // One per removed_clients: the created_at its panel knew, and the milliseconds since the removal.
   repeated int64 removed_stamps = 26;
   repeated int64 removed_ago = 27;
+  // The switches made by hand on the node that the panel knows of.
+  repeated string switch_emails = 28;
+  repeated int64 switch_stamps = 29;
 }
 
 message SubSortIndexRequest {

@@ -41,6 +41,10 @@ type syncedNode struct {
 	clientCalls []string
 	// claims are what the updates named as changed: the parts, then the clients.
 	claims []string
+	// switches are what the admin of the node did to the client of an inbound, by remark; known is what the last
+	// update of an inbound or a client said of them.
+	switches map[string]xray.ClientTraffic
+	known    string
 	// later is how far the clock of the polls is ahead.
 	later time.Duration
 	// releaseAnswer is the status the node refuses to let go of a given-up move with; 0 is that it does.
@@ -66,6 +70,7 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/clients/") {
 			n.clientCalls = append(n.clientCalls, r.URL.Path)
+			n.known = r.URL.Query().Get(runtime.KnownSwitchParam)
 			fmt.Fprint(w, `{"success":true}`)
 			return
 		}
@@ -81,6 +86,8 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 				claim = strings.Join(form["changedFields"], ",") + "|" + strings.Join(form["changedClients"], ",")
 			}
 			n.claims = append(n.claims, claim)
+			form, _ := url.ParseQuery(string(body))
+			n.known = strings.Join(form["switchEmails"], ",") + "@" + strings.Join(form["switchStamps"], ",")
 		}
 		proxy.ServeHTTP(w, r)
 		wrote := strings.Contains(r.URL.Path, "/inbounds/update/") || strings.HasSuffix(r.URL.Path, "/inbounds/add")
@@ -122,7 +129,8 @@ func (n *syncedNode) tick() {
 				n.t.Fatal(err)
 			}
 			on := !slices.ContainsFunc(clients, func(c model.Client) bool { return c.Email == ib.Remark && !c.Enable })
-			stats[ib.Remark] = xray.ClientTraffic{Enable: on, Up: ib.Up, Down: ib.Down}
+			by := n.switches[ib.Remark]
+			stats[ib.Remark] = xray.ClientTraffic{Enable: on, Up: ib.Up, Down: ib.Down, SwitchedAt: by.SwitchedAt, SwitchedOff: by.SwitchedOff}
 		}
 		snap := n.remote.snapshot(stats)
 		snap.ConfigMark = model.ConfigMark{Sequence: n.sequence, Run: n.run}

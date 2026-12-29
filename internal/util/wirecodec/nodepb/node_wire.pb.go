@@ -1648,22 +1648,25 @@ func (x *NodeInboundTraffic) GetCounterEpoch() int64 {
 }
 
 type NodeClientTraffic struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	InboundId     int64                  `protobuf:"varint,2,opt,name=inbound_id,json=inboundId,proto3" json:"inbound_id,omitempty"`
-	Email         string                 `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty"`
-	Enable        bool                   `protobuf:"varint,4,opt,name=enable,proto3" json:"enable,omitempty"`
-	Up            int64                  `protobuf:"varint,5,opt,name=up,proto3" json:"up,omitempty"`
-	Down          int64                  `protobuf:"varint,6,opt,name=down,proto3" json:"down,omitempty"`
-	Total         int64                  `protobuf:"varint,7,opt,name=total,proto3" json:"total,omitempty"`
-	ExpiryTime    int64                  `protobuf:"varint,8,opt,name=expiry_time,json=expiryTime,proto3" json:"expiry_time,omitempty"`
-	Reset_        int32                  `protobuf:"varint,9,opt,name=reset,proto3" json:"reset,omitempty"`
-	ResetDay      int32                  `protobuf:"varint,10,opt,name=reset_day,json=resetDay,proto3" json:"reset_day,omitempty"`
-	ResetWeekday  int32                  `protobuf:"varint,11,opt,name=reset_weekday,json=resetWeekday,proto3" json:"reset_weekday,omitempty"`
-	ResetMax      int32                  `protobuf:"varint,12,opt,name=reset_max,json=resetMax,proto3" json:"reset_max,omitempty"`
-	ResetCount    int32                  `protobuf:"varint,13,opt,name=reset_count,json=resetCount,proto3" json:"reset_count,omitempty"`
-	LastOnline    int64                  `protobuf:"varint,14,opt,name=last_online,json=lastOnline,proto3" json:"last_online,omitempty"`
-	CounterEpoch  int64                  `protobuf:"varint,15,opt,name=counter_epoch,json=counterEpoch,proto3" json:"counter_epoch,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Id           int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	InboundId    int64                  `protobuf:"varint,2,opt,name=inbound_id,json=inboundId,proto3" json:"inbound_id,omitempty"`
+	Email        string                 `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty"`
+	Enable       bool                   `protobuf:"varint,4,opt,name=enable,proto3" json:"enable,omitempty"`
+	Up           int64                  `protobuf:"varint,5,opt,name=up,proto3" json:"up,omitempty"`
+	Down         int64                  `protobuf:"varint,6,opt,name=down,proto3" json:"down,omitempty"`
+	Total        int64                  `protobuf:"varint,7,opt,name=total,proto3" json:"total,omitempty"`
+	ExpiryTime   int64                  `protobuf:"varint,8,opt,name=expiry_time,json=expiryTime,proto3" json:"expiry_time,omitempty"`
+	Reset_       int32                  `protobuf:"varint,9,opt,name=reset,proto3" json:"reset,omitempty"`
+	ResetDay     int32                  `protobuf:"varint,10,opt,name=reset_day,json=resetDay,proto3" json:"reset_day,omitempty"`
+	ResetWeekday int32                  `protobuf:"varint,11,opt,name=reset_weekday,json=resetWeekday,proto3" json:"reset_weekday,omitempty"`
+	ResetMax     int32                  `protobuf:"varint,12,opt,name=reset_max,json=resetMax,proto3" json:"reset_max,omitempty"`
+	ResetCount   int32                  `protobuf:"varint,13,opt,name=reset_count,json=resetCount,proto3" json:"reset_count,omitempty"`
+	LastOnline   int64                  `protobuf:"varint,14,opt,name=last_online,json=lastOnline,proto3" json:"last_online,omitempty"`
+	CounterEpoch int64                  `protobuf:"varint,15,opt,name=counter_epoch,json=counterEpoch,proto3" json:"counter_epoch,omitempty"`
+	// When the node's own admin last switched the client, and whether that was off.
+	SwitchedAt    int64 `protobuf:"varint,16,opt,name=switched_at,json=switchedAt,proto3" json:"switched_at,omitempty"`
+	SwitchedOff   bool  `protobuf:"varint,17,opt,name=switched_off,json=switchedOff,proto3" json:"switched_off,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1801,6 +1804,20 @@ func (x *NodeClientTraffic) GetCounterEpoch() int64 {
 		return x.CounterEpoch
 	}
 	return 0
+}
+
+func (x *NodeClientTraffic) GetSwitchedAt() int64 {
+	if x != nil {
+		return x.SwitchedAt
+	}
+	return 0
+}
+
+func (x *NodeClientTraffic) GetSwitchedOff() bool {
+	if x != nil {
+		return x.SwitchedOff
+	}
+	return false
 }
 
 type NodeTrafficSnapshotV1 struct {
@@ -1986,6 +2003,9 @@ type InboundConfigPushRequest struct {
 	// One per removed_clients: the created_at its panel knew, and the milliseconds since the removal.
 	RemovedStamps []int64 `protobuf:"varint,26,rep,packed,name=removed_stamps,json=removedStamps,proto3" json:"removed_stamps,omitempty"`
 	RemovedAgo    []int64 `protobuf:"varint,27,rep,packed,name=removed_ago,json=removedAgo,proto3" json:"removed_ago,omitempty"`
+	// The switches made by hand on the node that the panel knows of.
+	SwitchEmails  []string `protobuf:"bytes,28,rep,name=switch_emails,json=switchEmails,proto3" json:"switch_emails,omitempty"`
+	SwitchStamps  []int64  `protobuf:"varint,29,rep,packed,name=switch_stamps,json=switchStamps,proto3" json:"switch_stamps,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2205,6 +2225,20 @@ func (x *InboundConfigPushRequest) GetRemovedStamps() []int64 {
 func (x *InboundConfigPushRequest) GetRemovedAgo() []int64 {
 	if x != nil {
 		return x.RemovedAgo
+	}
+	return nil
+}
+
+func (x *InboundConfigPushRequest) GetSwitchEmails() []string {
+	if x != nil {
+		return x.SwitchEmails
+	}
+	return nil
+}
+
+func (x *InboundConfigPushRequest) GetSwitchStamps() []int64 {
+	if x != nil {
+		return x.SwitchStamps
 	}
 	return nil
 }
@@ -6612,7 +6646,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x0e\n" +
 	"\x02up\x18\x02 \x01(\x03R\x02up\x12\x12\n" +
 	"\x04down\x18\x03 \x01(\x03R\x04down\x12#\n" +
-	"\rcounter_epoch\x18\x04 \x01(\x03R\fcounterEpoch\"\xa7\x03\n" +
+	"\rcounter_epoch\x18\x04 \x01(\x03R\fcounterEpoch\"\xeb\x03\n" +
 	"\x11NodeClientTraffic\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1d\n" +
 	"\n" +
@@ -6633,7 +6667,10 @@ const file_node_wire_proto_rawDesc = "" +
 	"resetCount\x12\x1f\n" +
 	"\vlast_online\x18\x0e \x01(\x03R\n" +
 	"lastOnline\x12#\n" +
-	"\rcounter_epoch\x18\x0f \x01(\x03R\fcounterEpoch\"\xa3\a\n" +
+	"\rcounter_epoch\x18\x0f \x01(\x03R\fcounterEpoch\x12\x1f\n" +
+	"\vswitched_at\x18\x10 \x01(\x03R\n" +
+	"switchedAt\x12!\n" +
+	"\fswitched_off\x18\x11 \x01(\bR\vswitchedOff\"\xa3\a\n" +
 	"\x15NodeTrafficSnapshotV1\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\tR\brevision\x12-\n" +
@@ -6657,7 +6694,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x0e_online_emailsB\x0e\n" +
 	"\f_online_treeB\x16\n" +
 	"\x14_active_inbound_treeB\x12\n" +
-	"\x10_last_online_map\"\x93\b\n" +
+	"\x10_last_online_map\"\xdd\b\n" +
 	"\x18InboundConfigPushRequest\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12$\n" +
@@ -6689,7 +6726,9 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x12traffic_reset_zone\x18\x19 \x01(\tR\x10trafficResetZone\x12%\n" +
 	"\x0eremoved_stamps\x18\x1a \x03(\x03R\rremovedStamps\x12\x1f\n" +
 	"\vremoved_ago\x18\x1b \x03(\x03R\n" +
-	"removedAgoB\x10\n" +
+	"removedAgo\x12#\n" +
+	"\rswitch_emails\x18\x1c \x03(\tR\fswitchEmails\x12#\n" +
+	"\rswitch_stamps\x18\x1d \x03(\x03R\fswitchStampsB\x10\n" +
 	"\x0e_traffic_resetB\x14\n" +
 	"\x12_traffic_reset_dayB\x1a\n" +
 	"\x18_preserve_client_traffic\";\n" +

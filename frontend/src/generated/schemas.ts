@@ -6039,6 +6039,15 @@ export const SCHEMAS: Record<string, unknown> = {
       "resetWeekday": {
         "type": "integer"
       },
+      "switchedAt": {
+        "description": "SwitchedAt stamps the last time the node's own admin switched the client, SwitchedOff which way.",
+        "example": 1735680000000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "switchedOff": {
+        "type": "boolean"
+      },
       "total": {
         "example": 10737418240,
         "format": "int64",

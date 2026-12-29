@@ -1492,7 +1492,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 		} else if push {
 			mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
-				if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])) {
+				if !batch.acknowledge(updateUserOn(ctx, rt, oldInbound, oldEmail, clients[0])) {
 					return false
 				}
 				return advancePushedInbound(ctx, rt, prevSettings, string(newSettings), oldInbound, batch)
@@ -1808,6 +1808,9 @@ func (s *ClientService) ToggleClientEnableByEmail(inboundSvc *InboundService, cl
 	needRestart, err := s.applyClientFieldByEmail(inboundSvc, clientEmail, func(c map[string]any) {
 		c["enable"] = target
 	})
+	if err == nil {
+		err = noteClientSwitch(database.GetDB(), []string{clientEmail}, target)
+	}
 	if err != nil {
 		return false, needRestart, err
 	}
@@ -1825,6 +1828,9 @@ func (s *ClientService) SetClientEnableByEmail(inboundSvc *InboundService, clien
 	needRestart, err := s.applyClientFieldByEmail(inboundSvc, clientEmail, func(c map[string]any) {
 		c["enable"] = enable
 	})
+	if err == nil {
+		err = noteClientSwitch(database.GetDB(), []string{clientEmail}, enable)
+	}
 	if err != nil {
 		return false, needRestart, err
 	}

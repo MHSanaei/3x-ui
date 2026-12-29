@@ -266,6 +266,7 @@ func InboundConfigPushFromProto(pb *nodepb.InboundConfigPushRequest, dst *model.
 	dst.NamesChanges = pb.NamesChanges
 	dst.ChangedFields = pb.ChangedFields
 	dst.ChangedClients = pb.ChangedClients
+	dst.SwitchEmails, dst.SwitchStamps = pb.SwitchEmails, pb.SwitchStamps
 	dst.TrafficResetZone = pb.TrafficResetZone
 	if pb.TrafficReset != nil {
 		dst.TrafficReset = *pb.TrafficReset
@@ -469,6 +470,8 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 				ResetCount:   int32(c.ResetCount),
 				CounterEpoch: c.CounterEpoch,
 				LastOnline:   c.LastOnline,
+				SwitchedAt:   c.SwitchedAt,
+				SwitchedOff:  c.SwitchedOff,
 			}
 			out.Clients[i] = &backing[i]
 		}
@@ -554,6 +557,8 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 					ResetCount:   int(c.ResetCount),
 					CounterEpoch: c.CounterEpoch,
 					LastOnline:   c.LastOnline,
+					SwitchedAt:   c.SwitchedAt,
+					SwitchedOff:  c.SwitchedOff,
 				}
 			}
 		}

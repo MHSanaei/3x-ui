@@ -616,8 +616,13 @@ func panelOwnedPlans(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot, mas
 			}
 		}
 	}
+	return hostedElsewhere(tx, nodeID, differing)
+}
+
+// hostedElsewhere picks the clients that also run on this panel itself or on another node of it.
+func hostedElsewhere(tx *gorm.DB, nodeID int, clients map[string]struct{}) (map[string]struct{}, error) {
 	owned := make(map[string]struct{})
-	for _, batch := range chunkStrings(slices.Sorted(maps.Keys(differing)), sqlInChunk) {
+	for _, batch := range chunkStrings(slices.Sorted(maps.Keys(clients)), sqlInChunk) {
 		var emails []string
 		if err := tx.Table("client_inbounds ci").
 			Joins("JOIN clients c ON c.id = ci.client_id").
@@ -2267,6 +2272,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err != nil {
 		return false, err
 	}
+	switches, err := loadNodeSwitches(tx, nodeID, snap)
+	if err != nil {
+		return false, err
+	}
 	for _, snapIb := range snap.Inbounds {
 		if snapIb == nil {
 			continue
@@ -2407,6 +2416,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				centralCS[csKey{c.Id, cs.Email}] = row
 				centralCSByEmail[cs.Email] = row
 				statByEmail[cs.Email] = row
+				switches.adopt(&cs)
 				if row.ExpiryTime > 0 {
 					activatedEmails[row.Email] = struct{}{}
 				}
@@ -2426,6 +2436,17 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				if enableChanged || metaChanged || expiryChanged {
 					structuralChange = true
 				}
+			}
+
+			// A switch by the node's own admin is an edit, unlike a cut-off by the limits it runs with.
+			enable, switched := false, false
+			if existing != nil && !clientFrozen {
+				planned := *existing
+				planned.ExpiryTime = mergeActivationExpiry(existing.ExpiryTime, cs.ExpiryTime)
+				copyTrafficPlan(&planned, &cs)
+				enable, switched = switches.judge(&cs, existing.Enable, masterLimitsAllowClient(existing, now, 0, 0),
+					masterLimitsAllowClient(&planned, now, deltaUp, deltaDown))
+				structuralChange = structuralChange || switched
 			}
 
 			unjudged := clientFrozen && !sameRenewal
@@ -2471,6 +2492,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				case !cs.Enable:
 					cutOffHere = append(cutOffHere, cs.Email)
 				}
+				if switched {
+					cs.Enable = enable
+				}
 				renewals[cs.Email] = renewal
 				// A renewal starts a fresh quota window: adopt the node's counters
 				// and enable state, drop stale pushes (mirrors autoRenewClients).
@@ -2498,6 +2522,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					}
 					next.ExpiryTime = mergeActivationExpiry(row.ExpiryTime, cs.ExpiryTime)
 					copyTrafficPlan(&next, &cs)
+				}
+				if switched {
+					next.Enable = enable
 				}
 				// A multi-attached client is reported once per inbound and an idle one
 				// every tick: rewriting an unchanged row only holds its lock longer.
@@ -2690,6 +2717,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				if lifted, changed := liftClientLifecycleInSettingsCached(p.wireSettings, judged, &settingsCache); changed {
 					adoptedSettings, liftChanged = lifted, true
 					off, mayWait = clientsOnlyKeptOff(p.wireSettings, judged, &settingsCache)
+					off = switches.notHeld(off)
 				}
 			}
 			updates := p.config
@@ -2811,6 +2839,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err := applyNodeTrafficWrites(tx, trafficWrites, now); err != nil {
 		return false, err
 	}
+	if err := switches.save(tx); err != nil {
+		return false, err
+	}
 	activated := slices.Sorted(maps.Keys(activatedEmails))
 	for _, emails := range chunkStrings(activated, sqlInChunk) {
 		if err := liftActivatedClientRecordExpiries(tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)); err != nil {
@@ -2898,6 +2929,14 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			logger.Warningf("setRemoteTraffic: follow the rename of %q in the routing rules: %v", before, err)
 		} else if routingChanged {
 			(&XrayService{}).SetToNeedRestart()
+		}
+	}
+	for _, taken := range []struct {
+		emails []string
+		state  string
+	}{{switches.off, "off"}, {switches.on, "on"}} {
+		if len(taken.emails) > 0 {
+			logger.Infof("setRemoteTraffic: the admin of node %d switched %d client(s) %s, so they are here too", nodeID, len(taken.emails), taken.state)
 		}
 	}
 	for before, after := range renamedClients {

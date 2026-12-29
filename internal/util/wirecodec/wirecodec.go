@@ -45,6 +45,8 @@ const (
 	ConfigRunHeader = "X-3x-Config-Run"
 	// MasterGuidHeader identifies the pushing master panel's stable panelGuid.
 	MasterGuidHeader = "X-3x-Master-Guid"
+	// NamesSwitchesHeader marks the push of a panel that says which switches made by hand on the node it knows of.
+	NamesSwitchesHeader = "X-3x-Names-Switches"
 	// ScheduledResetHeader marks a traffic reset as the one of the reset cycle, which every server below the
 	// node makes by itself too.
 	ScheduledResetHeader = "X-3x-Scheduled-Reset"

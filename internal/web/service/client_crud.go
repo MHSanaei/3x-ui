@@ -316,6 +316,20 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	requestedCreatedAt := client.CreatedAt
 	now := time.Now().UnixMilli()
 	client.UpdatedAt = now
+	if s.FromNodeSync {
+		// A client that is off here does not come back on because a panel adds it to another inbound.
+		off, err := clientsOffHere(database.GetDB(), []model.Client{client})
+		if err != nil {
+			return false, err
+		}
+		if len(off) > 0 {
+			kept, _, err := clientsKeptOff(database.GetDB(), strings.TrimSpace(s.MasterGuid), s.SwitchesKnown, off)
+			if err != nil {
+				return false, err
+			}
+			client.Enable = len(kept) == 0
+		}
+	}
 
 	if allLocalNonTunnelInbounds(payload.InboundIds) {
 		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, requestedCreatedAt, nil); handled {
@@ -1470,19 +1484,28 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 
 	// A client the quota loop switched off comes back on when this update
 	// restores a usable window, as BulkAdjust already does on a renewal (#5619).
+	noteSwitch := clientSwitchNote(noteClientSwitch)
 	if !updated.Enable && s.renewalReenables(existing.Email, updated.TotalGB, updated.ExpiryTime) {
 		updated.Enable = true
+		noteSwitch = stampClientSwitch
+	}
+	if updated.Enable == existing.Enable {
+		noteSwitch = nil
 	}
 
 	if s.FromNodeSync && updated.Enable != existing.Enable {
+		noteSwitch = nil
 		if updated.Enable {
 			judged := updated
 			judged.Email = existing.Email
-			kept, err := clientsKeptOff(database.GetDB(), strings.TrimSpace(s.MasterGuid), []model.Client{judged})
+			kept, undone, err := clientsKeptOff(database.GetDB(), strings.TrimSpace(s.MasterGuid), s.SwitchesKnown, []model.Client{judged})
 			if err != nil {
 				return false, err
 			}
 			updated.Enable = len(kept) == 0
+			if len(undone) > 0 {
+				noteSwitch = noteClientSwitch
+			}
 		} else {
 			defer notePushedSwitchOffs(strings.TrimSpace(s.MasterGuid), []string{updated.Email})
 		}
@@ -1526,7 +1549,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	}
 
 	if tunnelCount == 0 && len(inboundIds) > 0 && existing.Email != "" && updated.Email == existing.Email {
-		if nr, handled, bErr := s.updateBatchedNonTunnel(inboundSvc, id, existing, updated, limitHwid, keepInboundFlows, inboundFlows, inboundIds, attachedIds); handled {
+		if nr, handled, bErr := s.updateBatchedNonTunnel(inboundSvc, id, existing, updated, limitHwid, keepInboundFlows, inboundFlows, inboundIds, attachedIds, noteSwitch); handled {
 			return nr, bErr
 		}
 	}
@@ -1756,6 +1779,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		UpdateColumn("enable", updated.Enable).Error; err != nil {
 		return needRestart, err
 	}
+	if noteSwitch != nil {
+		if err := noteSwitch(database.GetDB(), []string{updated.Email}, updated.Enable); err != nil {
+			return needRestart, err
+		}
+	}
 
 	if err := s.setClientLimitHwidByEmail(updated.Email, limitHwid); err != nil {
 		return needRestart, err
@@ -1805,6 +1833,7 @@ func (s *ClientService) updateBatchedNonTunnel(
 	inboundFlows map[int]string,
 	inboundIds []int,
 	attachedIds []int,
+	noteSwitch clientSwitchNote,
 ) (bool, bool, error) {
 	if !allLocalNonTunnelInbounds(inboundIds) {
 		return false, false, nil
@@ -2011,6 +2040,11 @@ func (s *ClientService) updateBatchedNonTunnel(
 		}
 		if err := tx.Model(&model.ClientRecord{}).Where("id = ?", id).Updates(recCols).Error; err != nil {
 			return err
+		}
+		if noteSwitch != nil {
+			if err := noteSwitch(tx, []string{updated.Email}, updated.Enable); err != nil {
+				return err
+			}
 		}
 		if limitHwid > 0 || existing.LimitHwid != limitHwid {
 			if err := s.setClientLimitHwidByEmailTx(tx, updated.Email, limitHwid); err != nil {

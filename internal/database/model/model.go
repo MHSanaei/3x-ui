@@ -109,6 +109,9 @@ type Inbound struct {
 	NamesChanges   bool     `json:"-" form:"namesChanges" gorm:"-"`
 	ChangedFields  []string `json:"-" form:"changedFields" gorm:"-"`
 	ChangedClients []string `json:"-" form:"changedClients" gorm:"-"`
+	// Transport only: the switches made by hand on the node that this panel knows of, one stamp per email.
+	SwitchEmails []string `json:"-" form:"switchEmails" gorm:"-"`
+	SwitchStamps []int64  `json:"-" form:"switchStamps" gorm:"-"`
 	// NodeBase is what a push is compared with to name its changes; without one it claims everything.
 	NodeBase *NodeInboundBase `json:"-" form:"-" gorm:"-"`
 	// LacksFlags marks a report of a build without ExcludeFromSub and DisableFlow, which says nothing of them.
@@ -1111,6 +1114,8 @@ type ClientReverse struct {
 
 // Client represents a client configuration for Xray inbounds with traffic limits and settings.
 type Client struct {
+	// KnownSwitch is transport only: the switch by the admin of the node the client is sent to that is known here.
+	KnownSwitch      int64             `json:"-"`
 	ID               string            `json:"id,omitempty"`       // Unique client identifier
 	Security         string            `json:"security"`           // Security method (e.g., "auto", "aes-128-gcm")
 	Password         string            `json:"password,omitempty"` // Client password

@@ -1517,6 +1517,8 @@ export const NodeClientTrafficSchema = z.object({
   resetDay: z.number().int(),
   resetMax: z.number().int(),
   resetWeekday: z.number().int(),
+  switchedAt: z.number().int().optional(),
+  switchedOff: z.boolean().optional(),
   total: z.number().int(),
   up: z.number().int(),
 });

@@ -1103,7 +1103,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 			}
 		}
 		if len(reEnable) > 0 {
-			reenabled, nr, err := s.bulkSetEnable(inboundSvc, reEnable, scope, true)
+			reenabled, nr, err := s.bulkSetEnable(inboundSvc, reEnable, scope, true, stampClientSwitch)
 			for _, skip := range reenabled.Skipped {
 				if scope != nil {
 					result.Skipped = append(result.Skipped, BulkAdjustReport(skip))
@@ -1395,7 +1395,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 							updated.AdTag = wantAdTag
 						}
 						updated.UpdatedAt = nowMs
-						if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, email, updated)) {
+						if !batch.acknowledge(updateUserOn(ctx, rt, oldInbound, email, updated)) {
 							return false
 						}
 					}
@@ -2503,11 +2503,20 @@ type BulkSetEnableReport struct {
 	Reason string `json:"reason"`
 }
 
+// BulkSetEnable switches clients as this panel's own admin does.
 func (s *ClientService) BulkSetEnable(inboundSvc *InboundService, emails []string, enable bool) (BulkSetEnableResult, bool, error) {
-	return s.bulkSetEnable(inboundSvc, emails, nil, enable)
+	return s.bulkSetEnable(inboundSvc, emails, nil, enable, noteClientSwitch)
 }
 
-func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []string, scope *GroupBulkScope, enable bool) (BulkSetEnableResult, bool, error) {
+// restoreClients switches clients on again that only their limits had cut off.
+func (s *ClientService) restoreClients(inboundSvc *InboundService, emails []string) (bool, error) {
+	_, needRestart, err := s.bulkSetEnable(inboundSvc, emails, nil, true, stampClientSwitch)
+	return needRestart, err
+}
+
+func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []string, scope *GroupBulkScope, enable bool,
+	noteSwitch clientSwitchNote,
+) (BulkSetEnableResult, bool, error) {
 	result := BulkSetEnableResult{}
 
 	cleanEmails := trimmedUniqueEmails(emails)
@@ -2573,7 +2582,7 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 	}
 	// Frozen group operations recheck both client identity and links as they write.
 	if scope == nil && !hasRemoteEnable {
-		if nr, handled, bErr := s.bulkSetEnableBatchedLocal(inboundSvc, enableIds, emailsByInbound, recordsByEmail, skippedReasons, enable, &result); handled {
+		if nr, handled, bErr := s.bulkSetEnableBatchedLocal(inboundSvc, enableIds, emailsByInbound, recordsByEmail, skippedReasons, enable, noteSwitch, &result); handled {
 			return result, nr, bErr
 		}
 	}
@@ -2636,7 +2645,7 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 					return e
 				}
 			}
-			return nil
+			return noteSwitch(tx, successEmails, enable)
 		})
 	}
 	// Sidecars serve by the traffic rows, so push them only after the rows flip;
@@ -2664,6 +2673,7 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 	recordsByEmail map[string]*model.ClientRecord,
 	skippedReasons map[string]string,
 	enable bool,
+	noteSwitch clientSwitchNote,
 	result *BulkSetEnableResult,
 ) (bool, bool, error) {
 	defer InvalidateSubData()
@@ -2932,7 +2942,7 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 				}
 			}
 		}
-		return nil
+		return noteSwitch(tx, successEmails, enable)
 	})
 	if errors.Is(txErr, errFallbackSlowPath) {
 		return false, false, nil
@@ -3227,7 +3237,7 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 			for _, ch := range changed {
 				updated := ch.client
 				updated.UpdatedAt = nowMs
-				if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, ch.email, updated)) {
+				if !batch.acknowledge(updateUserOn(ctx, rt, oldInbound, ch.email, updated)) {
 					return false
 				}
 			}

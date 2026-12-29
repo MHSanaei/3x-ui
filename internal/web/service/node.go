@@ -915,8 +915,10 @@ func (s *NodeService) Delete(id int) error {
 			return err
 		}
 		hadEgress = n.Enable && n.OutboundTag != ""
-		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientTraffic{}).Error; err != nil {
-			return err
+		for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}} {
+			if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingReset{}).Error; err != nil {
 			return err
@@ -1572,7 +1574,7 @@ func (s *NodeService) forgetNodeServerTx(tx *gorm.DB, id int, oldGuid string) er
 	if err := carryNodeInboundDeletesTx(tx, id, oldGuid); err != nil {
 		return err
 	}
-	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeInboundLink{}, &model.NodePendingInboundReset{}} {
+	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}, &model.NodeInboundLink{}, &model.NodePendingInboundReset{}} {
 		if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
 			return err
 		}

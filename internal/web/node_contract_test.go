@@ -47,8 +47,10 @@ import (
 type nodeUnderContract struct {
 	srv           *httptest.Server
 	stripProtobuf atomic.Bool
-	mu            sync.Mutex
-	refused       []string
+	// oldMaster drops what the pushes of a build without named switches lack.
+	oldMaster atomic.Bool
+	mu        sync.Mutex
+	refused   []string
 }
 
 func startContractNode(t *testing.T) *nodeUnderContract {
@@ -75,6 +77,9 @@ func startContractNode(t *testing.T) *nodeUnderContract {
 	n := &nodeUnderContract{}
 	n.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, stripProtobuf: n.stripProtobuf.Load()}
+		if n.oldMaster.Load() {
+			r.Header.Del(wirecodec.NamesSwitchesHeader)
+		}
 		engine.ServeHTTP(rec, r)
 		if rec.status == http.StatusUnauthorized || rec.status == http.StatusForbidden {
 			n.mu.Lock()

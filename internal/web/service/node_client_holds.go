@@ -2,6 +2,7 @@ package service
 
 import (
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -108,10 +109,10 @@ func switchedOffByAnother(master, email string) bool {
 	return ok && off.master != master && time.Since(off.at) <= globalTrafficFreshWindow
 }
 
-// clientsKeptOff picks, out of switched-off clients a panel pushes as on, those that stay off: within the pushed
-// limits this panel would cut them off at its next tick, or another panel switched them off.
-func clientsKeptOff(tx *gorm.DB, master string, clients []model.Client) (map[string]struct{}, error) {
-	kept := make(map[string]struct{})
+// clientsKeptOff picks, out of switched-off clients pushed as on, those that stay off: the pushed limits cut them
+// off, or another panel or this one's admin did unknown to the push. undone had been switched off by that admin.
+func clientsKeptOff(tx *gorm.DB, master string, known map[string]int64, clients []model.Client) (kept map[string]struct{}, undone []string, err error) {
+	kept = make(map[string]struct{})
 	emails := make([]string, 0, len(clients))
 	for i := range clients {
 		emails = append(emails, clients[i].Email)
@@ -122,8 +123,8 @@ func clientsKeptOff(tx *gorm.DB, master string, clients []model.Client) (map[str
 	used := make(map[string]xray.ClientTraffic, len(clients))
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var rows []xray.ClientTraffic
-		if err := tx.Select("email", "up", "down").Where("email IN ?", batch).Find(&rows).Error; err != nil {
-			return nil, err
+		if err := tx.Select("email", "up", "down", "switched_at", "switched_off").Where("email IN ?", batch).Find(&rows).Error; err != nil {
+			return nil, nil, err
 		}
 		for _, row := range rows {
 			used[row.Email] = row
@@ -132,6 +133,9 @@ func clientsKeptOff(tx *gorm.DB, master string, clients []model.Client) (map[str
 	rows := make([]xray.ClientTraffic, 0, len(clients))
 	for i := range clients {
 		row := used[clients[i].Email]
+		if row.SwitchedOff && known != nil && known[row.Email] < row.SwitchedAt {
+			kept[row.Email] = struct{}{}
+		}
 		row.Email, row.Total, row.ExpiryTime = clients[i].Email, clients[i].TotalGB, clients[i].ExpiryTime
 		rows = append(rows, row)
 	}
@@ -139,44 +143,64 @@ func clientsKeptOff(tx *gorm.DB, master string, clients []model.Client) (map[str
 	for _, email := range depleted {
 		kept[email] = struct{}{}
 	}
-	return kept, err
+	for email, row := range used {
+		if _, off := kept[email]; !off && row.SwitchedOff {
+			undone = append(undone, email)
+		}
+	}
+	return kept, undone, err
 }
 
-// judgePushedSwitches keeps clients off, in entries and in the returned list, that a push may not switch on. It
-// also names the ones the push switched off.
-func judgePushedSwitches(tx *gorm.DB, master string, entries []any, pushed, stored []model.Client) (clients []model.Client, switchedOff []string, changed bool, err error) {
+// pushedSwitches is what a push does to the switches of clients here.
+type pushedSwitches struct {
+	// off are the clients it switches off, undone those it switches on that this panel's own admin had off.
+	off, undone []string
+	// kept are the ones it lists as on that stay off.
+	kept map[string]struct{}
+}
+
+// judgePushedSwitches keeps clients off, in entries and in the returned list, that a push may not switch on.
+func judgePushedSwitches(tx *gorm.DB, master string, known map[string]int64, entries []any, pushed, stored []model.Client) ([]model.Client, pushedSwitches, error) {
+	var judged pushedSwitches
 	wasOn := make(map[string]bool, len(stored))
 	for i := range stored {
 		wasOn[stored[i].Email] = stored[i].Enable
 	}
-	var switchedOn []model.Client
+	var switchedOn, added []model.Client
 	for i := range pushed {
-		switch on, known := wasOn[pushed[i].Email]; {
-		case !known || on == pushed[i].Enable || pushed[i].Email == "":
+		switch on, listed := wasOn[pushed[i].Email]; {
+		case pushed[i].Email == "":
+		case !listed:
+			added = append(added, pushed[i])
+		case on == pushed[i].Enable:
 		case on:
-			switchedOff = append(switchedOff, pushed[i].Email)
+			judged.off = append(judged.off, pushed[i].Email)
 		default:
 			switchedOn = append(switchedOn, pushed[i])
 		}
 	}
+	offHere, err := clientsOffHere(tx, added)
+	if err != nil {
+		return pushed, judged, err
+	}
+	switchedOn = append(switchedOn, offHere...)
 	if len(switchedOn) == 0 {
-		return pushed, switchedOff, false, nil
+		return pushed, judged, nil
 	}
-	kept, err := clientsKeptOff(tx, master, switchedOn)
-	if err != nil || len(kept) == 0 {
-		return pushed, switchedOff, false, err
+	if judged.kept, judged.undone, err = clientsKeptOff(tx, master, known, switchedOn); err != nil || len(judged.kept) == 0 {
+		return pushed, judged, err
 	}
-	clients = append(clients, pushed...)
+	clients := slices.Clone(pushed)
 	for i := range clients {
-		if _, off := kept[clients[i].Email]; off {
+		if _, off := judged.kept[clients[i].Email]; off {
 			clients[i].Enable = false
 		}
 	}
 	for _, entry := range entries {
 		m, email := clientEntryEmail(entry)
-		if _, off := kept[email]; off {
+		if _, off := judged.kept[email]; off {
 			m["enable"] = false
 		}
 	}
-	return clients, switchedOff, true, nil
+	return clients, judged, nil
 }

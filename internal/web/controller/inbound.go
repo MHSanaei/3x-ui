@@ -81,6 +81,7 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 	svc := a.inboundService
 	svc.FromNodeSync = isMasterPush(c)
 	svc.MasterGuid = masterPushGuid(c)
+	svc.NamesSwitches = c.GetHeader(wirecodec.NamesSwitchesHeader) != ""
 	if !svc.FromNodeSync {
 		svc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}

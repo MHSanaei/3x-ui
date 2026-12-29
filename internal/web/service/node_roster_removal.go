@@ -91,6 +91,9 @@ func scopeRosterTx(tx *gorm.DB, inbounds ...*model.Inbound) error {
 			ib.RosterScoped, ib.RemovedClients, ib.RemovedStamps, ib.RemovedAt = false, nil, nil, nil
 		}
 	}
+	if err := loadKnownSwitchesTx(tx, inbounds); err != nil {
+		return err
+	}
 	return loadInboundBasesTx(tx, inbounds)
 }
 

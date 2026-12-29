@@ -594,6 +594,7 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 		req.Header.Set("Accept", "application/json")
 	}
 	req.Header.Set(wirecodec.MasterPushHeader, "1")
+	req.Header.Set(wirecodec.NamesSwitchesHeader, "1")
 	if guid := currentMasterGuid(); guid != "" {
 		req.Header.Set(wirecodec.MasterGuidHeader, guid)
 	}
@@ -896,9 +897,13 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	}
 	var payload any
 	if r.nodeSupportsProtobuf() {
-		payload = InboundConfigPushToProto(ib, r.node.Id)
+		req := InboundConfigPushToProto(ib, r.node.Id)
+		req.SwitchEmails, req.SwitchStamps = ib.SwitchEmails, ib.SwitchStamps
+		payload = req
 	} else {
-		payload = wireInbound(ib, r.node.Id)
+		form := wireInbound(ib, r.node.Id)
+		form["switchEmails"], form["switchStamps"] = ib.SwitchEmails, decimals(ib.SwitchStamps)
+		payload = form
 	}
 	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/add", payload, inboundPushTimeout(ctx))
 	if err != nil {
@@ -981,6 +986,7 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 		req.RosterScoped, req.RemovedClients = newIb.RosterScoped, newIb.RemovedClients
 		req.RemovedStamps, req.RemovedAgo = newIb.RemovedStamps, millisSince(newIb.RemovedAt, time.Now())
 		req.ChangedFields, req.ChangedClients, req.NamesChanges = InboundChanges(newIb, r.node.Id)
+		req.SwitchEmails, req.SwitchStamps = newIb.SwitchEmails, newIb.SwitchStamps
 		payload = req
 	} else {
 		form := wireInbound(newIb, r.node.Id)
@@ -995,6 +1001,7 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 			form.Set("namesChanges", "true")
 			form["changedFields"], form["changedClients"] = fields, clients
 		}
+		form["switchEmails"], form["switchStamps"] = newIb.SwitchEmails, decimals(newIb.SwitchStamps)
 		payload = form
 	}
 	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {
@@ -1560,6 +1567,9 @@ func pushedClientToProto(c model.Client) *nodepb.Client {
 	return out
 }
 
+// KnownSwitchParam names, in the update of one client, the switch by the node's own admin the panel knows of.
+const KnownSwitchParam = "knownSwitch"
+
 func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {
 	if oldEmail == "" {
 		oldEmail = payload.Email
@@ -1570,6 +1580,9 @@ func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail str
 	}
 	path := "panel/api/clients/update/" + url.PathEscape(oldEmail) +
 		"?inboundIds=" + strconv.Itoa(id)
+	if payload.KnownSwitch > 0 {
+		path += "&" + KnownSwitchParam + "=" + strconv.FormatInt(payload.KnownSwitch, 10)
+	}
 	payload = payload.ForOtherPanel()
 	var body any = pushedClient{payload, payload.Flow, payload.Reverse, payload.Group, payload.AdTag}
 	if r.nodeSupportsProtobuf() {

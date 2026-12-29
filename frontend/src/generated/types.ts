@@ -1399,6 +1399,8 @@ export interface NodeClientTraffic {
   resetDay: number;
   resetMax: number;
   resetWeekday: number;
+  switchedAt?: number;
+  switchedOff?: boolean;
   total: number;
   up: number;
 }
