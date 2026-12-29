@@ -21,7 +21,7 @@ func menuBasePathFunction(source, name string) string {
 	if !ok {
 		return ""
 	}
-	return name + "() {\n" + body + "\n}\n"
+	return i18nStub + name + "() {\n" + body + "\n}\n"
 }
 
 const menuBasePathCLI = `#!/usr/bin/env bash

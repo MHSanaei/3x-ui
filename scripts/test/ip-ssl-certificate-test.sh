@@ -440,6 +440,10 @@ printf 'PASS: invalid SAN never reaches ACME or a shell command\n'
 source_function() {
     source /dev/stdin < <(awk -v name="$2" '$0==name"() {" {body=1} body {print} body && /^}/ {exit}' "$1")
 }
+# Menu functions extracted from x-ui.sh call the i18n helpers t/tf; English
+# is the default language, so they return the source string unchanged.
+t() { printf '%s' "${1:-}"; }
+tf() { local _f="${1:-}"; shift; printf "$_f" "$@"; }
 export HOME="$TEMP/home"
 mkdir -p "$HOME/.acme.sh" "$TEMP/panel" "$TEMP/mockbin"
 cp "$acme" "$HOME/.acme.sh/acme.sh"

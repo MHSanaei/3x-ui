@@ -9,14 +9,20 @@ nc='\033[0m'
 
 # --- i18n: menu language (en / zh) -------------------------------------------
 # Language is chosen from the main menu (option 30) and persisted to a small
-# file; $XUI_LANG overrides it. The main menu, submenus and prompts are
-# translated for now; t() falls back to English for untranslated strings, so
-# adding a language is just adding another dictionary below.
+# file. Lookup order: $XUI_LANG, then /etc/x-ui/.menu-lang, then the
+# ~/.x-ui-menu-lang fallback written when /etc/x-ui is not writable.
+# The main menu, all submenus, prompts and status lines are translated
+# through t()/tf() dictionary lookups that fall back to the English source
+# string, so adding a language is just adding another dictionary below.
+# Note: phrases matched against external command / panel binary output
+# (grep/awk/case patterns) intentionally stay in English.
 XUI_LANG_FILE="${XUI_LANG_FILE:-/etc/x-ui/.menu-lang}"
 if [[ -n "${XUI_LANG:-}" ]]; then
     xui_lang="${XUI_LANG}"
 elif [[ -r "${XUI_LANG_FILE}" ]]; then
     xui_lang="$(cat "${XUI_LANG_FILE}" 2>/dev/null)"
+elif [[ -n "${HOME:-}" && -r "${HOME}/.x-ui-menu-lang" ]]; then
+    xui_lang="$(cat "${HOME}/.x-ui-menu-lang" 2>/dev/null)"
 else
     xui_lang="en"
 fi
@@ -1542,9 +1548,9 @@ replace_xui_script() {
 
     rm -f "$temp_file"
     if [[ "$use_if_modified_since" == "true" ]]; then
-        curl -fsLRo "$temp_file" -z /usr/bin/x-ui "$url"
+        curl -fLRo "$temp_file" -z /usr/bin/x-ui "$url"
     else
-        curl -fsLRo "$temp_file" "$url"
+        curl -fLRo "$temp_file" "$url"
     fi
     if [[ $? != 0 ]]; then
         rm -f "$temp_file"
@@ -2934,7 +2940,7 @@ update_geofiles() {
         rm -f "$temp_file"
         # -z (against the live file, not the temp file) skips the download
         # (server answers 304) when the local copy is already current.
-        http_code=$(curl -sfLRo "$temp_file" -z "$dest" -w '%{http_code}' \
+        http_code=$(curl -sSfLRo "$temp_file" -z "$dest" -w '%{http_code}' \
             https://github.com/${dat_source}/releases/latest/download/${remote_file}.dat)
         if [[ $? -ne 0 ]]; then
             echo -e "$(tf "${red}%s.dat: download failed${plain}" "${dat}")"
@@ -3824,6 +3830,7 @@ run_speedtest() {
 }
 
 run_librespeed() {
+    local nc='\033[0m'
     local ls_user="librespeed" # username
     local ls_bin="/usr/local/bin/librespeed-cli" # path to binary file
     local action launch=0
@@ -3867,7 +3874,7 @@ run_librespeed() {
                 esac
 
                 local tmp release_json version asset url sums_url expected actual
-                local curl_opts=(--proto '=https' --tlsv1.2 -fsL)
+                local curl_opts=(--proto '=https' --tlsv1.2 -fsSL)
                 tmp=$(mktemp -d) || exit 1
                 trap 'rm -rf "$tmp"' EXIT
 
@@ -5484,35 +5491,38 @@ migrate_db_prompt() {
 }
 
 show_usage() {
-    echo -e "┌────────────────────────────────────────────────────────────────┐
-│  ${blue}$(t "x-ui control menu usages (subcommands):")${plain}                       │
-│                                                                │
-│  ${blue}x-ui${plain}                       - $(t "Admin Management Script")          │
-│  ${blue}x-ui start${plain}                 - $(t "Start")                            │
-│  ${blue}x-ui stop${plain}                  - $(t "Stop")                             │
-│  ${blue}x-ui restart${plain}               - $(t "Restart")                          │
-|  ${blue}x-ui restart-xray${plain}          - $(t "Restart Xray")                     │
-│  ${blue}x-ui status${plain}                - $(t "Current Status")                   │
-│  ${blue}x-ui settings${plain}              - $(t "Current Settings")                 │
-│  ${blue}x-ui enable${plain}                - $(t "Enable Autostart on OS Startup")   │
-│  ${blue}x-ui disable${plain}               - $(t "Disable Autostart on OS Startup")  │
-│  ${blue}x-ui log${plain}                   - $(t "Check logs")                       │
-│  ${blue}x-ui banlog${plain}                - $(t "Check Fail2ban ban logs")          │
-│  ${blue}x-ui update${plain}                - $(t "Update")                           │
-│  ${blue}x-ui update-dev${plain}            - $(t "Update to Dev channel (latest)")   │
-│  ${blue}x-ui update-all-geofiles${plain}   - $(t "Update all geo files")             │
-│  ${blue}x-ui migrateDB [file]${plain}      - $(t "Convert .db <-> .dump (SQLite)")   │
-│  ${blue}x-ui pgclient [ver]${plain}        - $(t "Upgrade pg_dump/pg_restore tools") │
-│  ${blue}x-ui legacy${plain}                - $(t "Legacy version")                   │
-│  ${blue}x-ui install${plain}               - $(t "Install")                          │
-│  ${blue}x-ui uninstall${plain}             - $(t "Uninstall")                        │
-└────────────────────────────────────────────────────────────────┘"
+    _uw() { local LC_ALL=C _s="$1" _w=0 _i=0 _b; while (( _i < ${#_s} )); do printf -v _b '%d' "'${_s:_i:1}"; if (( _b >= 240 )); then _w=$((_w+2)); _i=$((_i+4)); elif (( _b >= 224 )); then _w=$((_w+2)); _i=$((_i+3)); elif (( _b >= 192 )); then _w=$((_w+1)); _i=$((_i+2)); else _w=$((_w+1)); _i=$((_i+1)); fi; done; printf '%s' "$_w"; }
+    _ui() { local _d; _d="$(t "$2")"; printf '%s  %b%s%b%-*s - %s%*s│\n' "$3" "${blue}" "$1" "${plain}" $((26 - $(_uw "$1"))) '' "${_d}" $((33 - $(_uw "${_d}"))) ''; }
+    echo "┌────────────────────────────────────────────────────────────────┐"
+    printf '│  %b%s%b%*s│\n' "${blue}" "$(t "x-ui control menu usages (subcommands):")" "${plain}" $((62 - $(_uw "$(t "x-ui control menu usages (subcommands):")"))) ''
+    echo "│                                                                │"
+    _ui "x-ui" "Admin Management Script" "│"
+    _ui "x-ui start" "Start" "│"
+    _ui "x-ui stop" "Stop" "│"
+    _ui "x-ui restart" "Restart" "│"
+    _ui "x-ui restart-xray" "Restart Xray" "|"
+    _ui "x-ui status" "Current Status" "│"
+    _ui "x-ui settings" "Current Settings" "│"
+    _ui "x-ui enable" "Enable Autostart on OS Startup" "│"
+    _ui "x-ui disable" "Disable Autostart on OS Startup" "│"
+    _ui "x-ui log" "Check logs" "│"
+    _ui "x-ui banlog" "Check Fail2ban ban logs" "│"
+    _ui "x-ui update" "Update" "│"
+    _ui "x-ui update-dev" "Update to Dev channel (latest)" "│"
+    _ui "x-ui update-all-geofiles" "Update all geo files" "│"
+    _ui "x-ui migrateDB [file]" "Convert .db <-> .dump (SQLite)" "│"
+    _ui "x-ui pgclient [ver]" "Upgrade pg_dump/pg_restore tools" "│"
+    _ui "x-ui legacy" "Legacy version" "│"
+    _ui "x-ui install" "Install" "│"
+    _ui "x-ui uninstall" "Uninstall" "│"
+    echo "└────────────────────────────────────────────────────────────────┘"
 }
 
 show_menu() {
-    _mi() { printf "│  ${green}%s${plain} %s\n" "$1" "$(t "$2")"; }
+    _mw() { local LC_ALL=C _s="$1" _w=0 _i=0 _b; while (( _i < ${#_s} )); do printf -v _b '%d' "'${_s:_i:1}"; if (( _b >= 240 )); then _w=$((_w+2)); _i=$((_i+4)); elif (( _b >= 224 )); then _w=$((_w+2)); _i=$((_i+3)); elif (( _b >= 192 )); then _w=$((_w+1)); _i=$((_i+2)); else _w=$((_w+1)); _i=$((_i+1)); fi; done; printf '%s' "$_w"; }
+    _mi() { local _l _c="│"; _l="$(t "$2")"; [[ "$1" == "15." ]] && _c="|"; printf '%s  %b%s%b %s%*s│\n' "${_c}" "${green}" "$1" "${plain}" "${_l}" $((44 - $(_mw "$1") - $(_mw "${_l}"))) ''; }
     echo -e "\n╔────────────────────────────────────────────────╗"
-    printf "│  ${green}%s${plain}\n" "$(t "3X-UI Panel Management Script")"
+    printf '│  %b%s%b%*s│\n' "${green}" "$(t "3X-UI Panel Management Script")" "${plain}" $((45 - $(_mw "$(t "3X-UI Panel Management Script")"))) '' 
     _mi "0." "Exit Script"
     echo "│────────────────────────────────────────────────│"
     _mi "1." "Install"
