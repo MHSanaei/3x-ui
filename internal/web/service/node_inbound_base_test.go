@@ -134,6 +134,12 @@ func TestInboundDeletedOnTheNodeIsMadeAgainOnlyWithAnEdit(t *testing.T) {
 		{"its client was edited", nil, func(n *syncedNode) {
 			n.editClient("a", func(c *model.Client) { c.LimitIP = 3 })
 		}, "443:a:0 444:b:5"},
+		{"its client was deleted", nil, func(n *syncedNode) {
+			n.t.Cleanup(func() { withdrawClientTombstones("a") })
+			if _, err := (&ClientService{}).DeleteByEmail(n.svc, "a", false); err != nil {
+				n.t.Fatal(err)
+			}
+		}, "444:b:5"},
 		{"another master had switched its client off", func(n *syncedNode) {
 			switchOff := func() {
 				n.remote.change(1, func(ib *model.Inbound) {

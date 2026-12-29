@@ -54,13 +54,13 @@ func NewInboundBase(ib *model.Inbound, nodeID int, clients []model.Client) (*mod
 	if err != nil {
 		return nil, err
 	}
-	base.Own, err = digestOwnInbound(ib, settings, nodeID, own)
+	base.OwnParts, err = digestOwnInbound(ib, settings, nodeID, own)
 	return base, err
 }
 
 // digestOwnInbound leaves out what changes without an edit: quotas and deadlines switch an inbound and its
 // clients off and on, renewals move deadlines, and schedules follow the time zone of the panel.
-func digestOwnInbound(ib *model.Inbound, settings string, nodeID int, own []model.Client) (string, error) {
+func digestOwnInbound(ib *model.Inbound, settings string, nodeID int, own []model.Client) (map[string]string, error) {
 	bare := *ib
 	bare.Settings = settings
 	wire := wireInbound(&bare, nodeID)
@@ -69,16 +69,17 @@ func digestOwnInbound(ib *model.Inbound, settings string, nodeID int, own []mode
 	for _, key := range []string{"streamSettings", "sniffing"} {
 		wire.Set(key, canonicalJSON(wire.Get(key)))
 	}
-	clients := slices.Clone(own)
-	for i := range clients {
-		clients[i].Enable, clients[i].ExpiryTime, clients[i].CreatedAt, clients[i].UpdatedAt = false, 0, 0, 0
+	parts := make(map[string]string, len(own)+1)
+	for _, client := range own {
+		client.Enable, client.ExpiryTime, client.CreatedAt, client.UpdatedAt = false, 0, 0, 0
+		raw, err := json.Marshal(&client)
+		if err != nil {
+			return nil, err
+		}
+		parts[strings.TrimSpace(client.Email)] = shortDigest(raw)
 	}
-	slices.SortFunc(clients, func(a, b model.Client) int { return strings.Compare(a.Email, b.Email) })
-	raw, err := json.Marshal(clients)
-	if err != nil {
-		return "", err
-	}
-	return shortDigest(append([]byte(wire.Encode()+"\n"), raw...)), nil
+	parts[""] = shortDigest([]byte(wire.Encode()))
+	return parts, nil
 }
 
 // digestInbound marks each client with the time of its entry here. Every edit gives it another one, so an edit
@@ -170,10 +171,10 @@ func InboundChangedSinceBase(ib *model.Inbound, nodeID int) bool {
 	return !named || len(fields)+len(clients) > 0
 }
 
-// InboundEditedSinceBase reports whether ib was edited here since its base. Unlike InboundChangedSinceBase it does
-// not count what this panel only keeps in another version than the node, or changed without an edit.
+// InboundEditedSinceBase reports whether ib was edited here since its base, other than by taking clients off it.
+// Nor does it count what this panel changed without an edit, or only keeps in another version than the node.
 func InboundEditedSinceBase(ib *model.Inbound, nodeID int) bool {
-	if ib.NodeBase == nil || ib.NodeBase.Own == "" || !ib.RosterScoped {
+	if ib.NodeBase == nil || len(ib.NodeBase.OwnParts) == 0 || !ib.RosterScoped {
 		return true
 	}
 	settings, own, err := splitInboundSettings(ib.Settings)
@@ -181,7 +182,7 @@ func InboundEditedSinceBase(ib *model.Inbound, nodeID int) bool {
 		return true
 	}
 	now, err := digestOwnInbound(ib, settings, nodeID, own)
-	return err != nil || now != ib.NodeBase.Own
+	return err != nil || len(changedDigests(ib.NodeBase.OwnParts, now)) > 0
 }
 
 func changedDigests(before, now map[string]string) []string {
