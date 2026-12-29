@@ -106,6 +106,10 @@ func testUpdateUserEpoch(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	key := model.Passkey{UserID: before.Id, CredentialID: "test-epoch"}
+	if err := database.GetDB().Create(&key).Error; err != nil {
+		t.Fatal(err)
+	}
 	const secret = "JBSWY3DPEHPK3PXP"
 	if err := settings.settingService.SetTwoFactorToken(secret); err != nil {
 		t.Fatal(err)
@@ -153,12 +157,19 @@ func testUpdateUserEpoch(t *testing.T, mode string) {
 	update := `{"oldUsername":"epoch-admin","oldPassword":"old-password","newUsername":"updated-admin","newPassword":"new-password","twoFactorCode":"` +
 		gotp.NewDefaultTOTP(secret).AtTime(time.Now()) + `"}`
 	res := request(http.MethodPost, "/panel/api/setting/updateUser", update, actor, csrf.Body.String())
+	keys, err := auth.userService.Passkeys(before.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var response struct {
 		Success bool `json:"success"`
 	}
 	if mode == "stale" {
 		if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil || res.Code != http.StatusConflict || response.Success {
 			t.Fatalf("stale epoch accepted: %d %s (decode: %v)", res.Code, res.Body, err)
+		}
+		if len(keys) != 1 || keys[0] != key {
+			t.Fatal("stale update changed passkeys")
 		}
 		if cookies := res.Result().Cookies(); len(cookies) != 0 {
 			t.Fatal("stale update minted a session cookie")
@@ -185,6 +196,9 @@ func testUpdateUserEpoch(t *testing.T, mode string) {
 	}
 	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil || res.Code != http.StatusOK || !response.Success {
 		t.Fatalf("credential update failed: %d %s (decode: %v)", res.Code, res.Body, err)
+	}
+	if len(keys) != 0 {
+		t.Fatal("credential update left passkeys active")
 	}
 	cookies := res.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "3x-ui" {

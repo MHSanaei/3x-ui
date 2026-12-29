@@ -112,3 +112,23 @@
   font-size: 12px;
   opacity: 0.65;
 }
+
+.account-passkeys {
+  margin: 4px 20px 14px;
+  padding: 16px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.account-key-icon {
+  padding: 11px;
+  font-size: 20px;
+  border-radius: 12px;
+  color: var(--ant-color-primary);
+  background: var(--ant-color-primary-bg);
+}
+.account-key-row {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+}

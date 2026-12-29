@@ -5,6 +5,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
@@ -26,6 +27,7 @@ type LoginForm struct {
 // IndexController handles the main index and login-related routes.
 type IndexController struct {
 	BaseController
+	challenges panel.PasskeyChallenges
 
 	settingService service.SettingService
 	userService    panel.UserService
@@ -42,6 +44,7 @@ func NewIndexController(g *gin.RouterGroup) *IndexController {
 
 // initRouter sets up the routes for index, login, logout, and two-factor authentication.
 func (a *IndexController) initRouter(g *gin.RouterGroup) {
+	a.passkeyRoutes(g)
 	g.GET("/", a.index)
 	g.GET("/csrf-token", a.csrfToken)
 	g.GET("/sponsors", a.sponsors)
@@ -146,7 +149,14 @@ func (a *IndexController) login(c *gin.Context) {
 	}
 
 	defaultLoginLimiter.registerSuccess(remoteIP, form.Username)
-	logger.Infof("logged in successfully: username=%q, IP=%q", form.Username, remoteIP)
+	a.completeLogin(c, user)
+}
+
+func (a *IndexController) completeLogin(c *gin.Context, user *model.User) {
+	remoteIP := getRemoteIp(c)
+	safeUser := template.HTMLEscapeString(user.Username)
+	timeStr := time.Now().Format("2006-01-02 15:04:05")
+	logger.Infof("logged in successfully: username=%q, IP=%q", user.Username, remoteIP)
 	a.tgbot.UserLoginNotify(tgbot.LoginAttempt{
 		Username: safeUser,
 		IP:       remoteIP,

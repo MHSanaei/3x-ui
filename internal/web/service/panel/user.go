@@ -160,6 +160,9 @@ func (s *UserService) UpdateUserWithEpoch(id int, expectedEpoch int64, username,
 		if result.RowsAffected != 1 {
 			return ErrUserEpochConflict
 		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.Passkey{}).Error; err != nil {
+			return err
+		}
 		return s.settingService.ResetTwoFactorOnCredentialUpdate(tx)
 	})
 	if err != nil {
@@ -194,10 +197,22 @@ func (s *UserService) UpdateFirstUser(username string, password string) error {
 	} else if err != nil {
 		return err
 	}
-	user.Username = username
-	user.Password = hashedPassword
-	user.LoginEpoch++
-	return db.Save(user).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Serialize against pending enrollment on the user row before revoking keys.
+		result := tx.Model(model.User{}).Where("id = ?", user.Id).
+			Updates(map[string]any{
+				"username":    username,
+				"password":    hashedPassword,
+				"login_epoch": gorm.Expr("login_epoch + 1"),
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Where("user_id = ?", user.Id).Delete(&model.Passkey{}).Error
+	})
 }
 
 // MaxUsernameLength bounds a panel username: the login route refuses longer names before

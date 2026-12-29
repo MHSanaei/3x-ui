@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import enUS from '../../../internal/web/translation/en-US.json';
 import faIR from '../../../internal/web/translation/fa-IR.json';
 import ruRU from '../../../internal/web/translation/ru-RU.json';
+import * as passkeys from '@/api/passkeys';
 import LoginPage from '@/pages/login/LoginPage';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
@@ -146,6 +147,22 @@ describe('LoginPage', () => {
 
     await renderLoginPage(true);
     expect(screen.getByPlaceholderText(enUS.twoFactorCode)).not.toBeNull();
+  });
+
+  it('starts device verification without submitting the password form when TOTP is enabled', async () => {
+    const support = vi.spyOn(passkeys, 'supportsPasskeys', 'get').mockReturnValue(true);
+    const signIn = vi.spyOn(passkeys, 'signInWithPasskey').mockResolvedValue(false);
+    try {
+      const user = userEvent.setup();
+      const { postSpy } = await renderLoginPage(true);
+      expect((screen.getByPlaceholderText(enUS.twoFactorCode) as HTMLInputElement).value).toBe('');
+      await user.click(screen.getByRole('button', { name: enUS.passkeys.login }));
+      expect(signIn).toHaveBeenCalledExactlyOnceWith();
+      expect(postSpy.mock.calls.map(([url]) => url)).not.toContain('/login');
+    } finally {
+      signIn.mockRestore();
+      support.mockRestore();
+    }
   });
 
   it('submits the existing login payload with and without 2FA', async () => {

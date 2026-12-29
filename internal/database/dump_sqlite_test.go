@@ -30,6 +30,9 @@ func TestCopyAllModelsIntoSQLite(t *testing.T) {
 	}
 	defer closeGorm(src)
 	for _, m := range migrationModels() {
+		if _, ok := m.(*model.Passkey); ok {
+			continue // Legacy backups predate passkey enrollment.
+		}
 		if err := src.AutoMigrate(m); err != nil {
 			t.Fatalf("automigrate src %T: %v", m, err)
 		}
@@ -60,6 +63,7 @@ func TestCopyAllModelsIntoSQLite(t *testing.T) {
 		want  int64
 	}{
 		{&model.User{}, 1},
+		{&model.Passkey{}, 0},
 		{&model.Inbound{}, 1},
 		{&xray.ClientTraffic{}, 1},
 	} {
