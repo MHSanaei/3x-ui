@@ -7,6 +7,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Row,
   Select,
   Space,
   Switch,
@@ -450,13 +451,15 @@ export default function ClientBulkAddModal({
               </Form.Item>
             )}
 
-            <ClientRenewalFields
-              active={open}
-              delayedStart={delayedStart}
-              expiryTime={expiryTime}
-              bulk
-              setExpiry={(expiry) => methods.setValue('expiryTime', expiry)}
-            />
+            <Row gutter={16}>
+              <ClientRenewalFields
+                active={open}
+                delayedStart={delayedStart}
+                expiryTime={expiryTime}
+                bulk
+                setExpiry={(expiry) => methods.setValue('expiryTime', expiry)}
+              />
+            </Row>
 
             <FormField name="trafficReset" label={t('pages.inbounds.periodicTrafficResetTitle')}>
               <Select

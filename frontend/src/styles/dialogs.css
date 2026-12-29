@@ -1,0 +1,31 @@
+/* A dialog opens 100px from the top. When the window is too low for it, the 80px spacer shrinks
+   first; only then does the body scroll between the title and the buttons. */
+.ant-modal-wrap:not(.ant-modal-centered) {
+  display: flex;
+  flex-direction: column;
+  padding-block: 20px 24px;
+}
+
+.ant-modal-wrap:not(.ant-modal-centered)::before {
+  content: '';
+  flex: 0 1 var(--dialog-gap, 80px);
+}
+
+.ant-modal-wrap:not(.ant-modal-centered) .ant-modal {
+  top: 0;
+  flex-shrink: 0;
+  margin-block: 0;
+}
+
+.ant-modal-wrap .ant-modal .ant-modal-container {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 44px);
+}
+
+/* The padding leaves room for focus rings and the negative margins of a Row, which would be cut. */
+.ant-modal-wrap .ant-modal .ant-modal-body {
+  margin: -4px -8px;
+  padding: 4px 8px;
+  overflow: hidden auto;
+}
