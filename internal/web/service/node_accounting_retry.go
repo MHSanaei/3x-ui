@@ -20,7 +20,7 @@ type nodeAccountingReplay struct {
 	master, lifecycle string
 	dirty             bool
 	dirtyAt           int64
-	owedResets        map[string]bool
+	owedResets        map[string]model.NodePendingReset
 	renewedEmails     []string
 }
 

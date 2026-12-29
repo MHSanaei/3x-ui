@@ -15,15 +15,19 @@ import type { Metadata } from 'next';
 import type { ComponentProps } from 'react';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
 import { gitConfig } from '@/lib/shared';
+import { localeDirection } from '@/lib/i18n';
 
 export default async function Page(props: PageProps<'/[lang]/docs/[[...slug]]'>) {
   const { lang, slug } = await props.params;
   const page = source.getPage(slug, lang);
   if (!page) notFound();
 
-  const MDX = page.data.body;
+  const { body: MDX, toc } = await page.data.load();
   const markdownUrl = getPageMarkdownUrl(page).url;
   const editUrl = `https://github.com/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/${gitConfig.docsDir}/${page.path}`;
+
+  // An untranslated page falls back to the English file and keeps English direction.
+  const contentLang = page.path.split('/', 1)[0];
 
   // Generated API reference pages carry `_openapi` metadata. Preload the spec
   // on the server (highlighting included) so the client OpenAPIPage doesn't have
@@ -39,22 +43,24 @@ export default async function Page(props: PageProps<'/[lang]/docs/[[...slug]]'>)
   }
 
   return (
-    <DocsPage toc={page.data.toc} full={page.data.full}>
-      <DocsTitle>{page.data.title}</DocsTitle>
-      <DocsDescription className="mb-0">{page.data.description}</DocsDescription>
-      <div className="flex flex-row items-center gap-2 border-b pb-6">
-        <MarkdownCopyButton markdownUrl={markdownUrl} />
-        <ViewOptionsPopover markdownUrl={markdownUrl} githubUrl={editUrl} />
+    <DocsPage toc={toc} full={page.data.full}>
+      <div lang={contentLang} dir={localeDirection(contentLang)} className="contents">
+        <DocsTitle>{page.data.title}</DocsTitle>
+        <DocsDescription className="mb-0">{page.data.description}</DocsDescription>
+        <div className="flex flex-row items-center gap-2 border-b pb-6">
+          <MarkdownCopyButton markdownUrl={markdownUrl} />
+          <ViewOptionsPopover markdownUrl={markdownUrl} githubUrl={editUrl} />
+        </div>
+        <DocsBody>
+          <MDX
+            components={getMDXComponents({
+              // allows linking to other pages with relative file paths
+              a: createRelativeLink(source, page),
+              ...extraComponents,
+            })}
+          />
+        </DocsBody>
       </div>
-      <DocsBody>
-        <MDX
-          components={getMDXComponents({
-            // allows linking to other pages with relative file paths
-            a: createRelativeLink(source, page),
-            ...extraComponents,
-          })}
-        />
-      </DocsBody>
     </DocsPage>
   );
 }

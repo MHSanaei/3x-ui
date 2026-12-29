@@ -16,7 +16,7 @@ import (
 func recordedRemovals(t *testing.T, inboundID int) []string {
 	t.Helper()
 	emails := []string{}
-	if err := database.GetDB().Model(&model.NodeRosterRemoval{}).Where("inbound_id = ?", inboundID).
+	if err := database.GetDB().Model(&model.NodeRosterRemoval{}).Where("inbound_id = ? AND settled_at = 0", inboundID).
 		Order("email").Pluck("email", &emails).Error; err != nil {
 		t.Fatalf("recorded removals: %v", err)
 	}
@@ -173,11 +173,31 @@ func TestReconcilePushSendsRemovalsAndAcknowledgesThem(t *testing.T) {
 	wantRemovals(t, ib.Id)
 }
 
+// The node of the backup serves the client again, and keeps one it made itself unless the push names it.
+func TestRestoredNodeIsToldOfTheRemovalsItHadTaken(t *testing.T) {
+	f, ib := setupRosterMaster(t)
+	detachGone(t, ib)
+	reconcileRosterNode(t, ib)
+	wantRemovals(t, ib.Id)
+	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", *ib.NodeID).Update("config_sequence", 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&NodeService{}).NoteConfigMark(t.Context(), reloadNode(t, *ib.NodeID), model.ConfigMark{Sequence: 50}); err != nil {
+		t.Fatal(err)
+	}
+	wantRemovals(t, ib.Id, "gone@x")
+
+	reconcileRosterNode(t, ib)
+
+	wantScope(t, lastUpdate(t, f), "gone@x")
+	wantRemovals(t, ib.Id)
+}
+
 func TestRemovalRecordedDuringAPushSurvivesItsAcknowledgement(t *testing.T) {
 	f, ib := setupRosterMaster(t)
 	detachGone(t, ib)
 	f.onUpdate = func() {
-		if err := database.RecordRosterRemovalsTx(database.GetDB(), ib.Id, []string{"gone@x", "late@x"}); err != nil {
+		if err := database.RecordRosterRemovalsTx(database.GetDB(), ib.Id, []database.RemovedClient{{Email: "gone@x"}, {Email: "late@x"}}); err != nil {
 			t.Errorf("record during push: %v", err)
 		}
 	}
@@ -269,7 +289,7 @@ func TestCleanAdoptionConfirmsOnlyRemovalsTheNodeShows(t *testing.T) {
 			_, ib := setupRosterMaster(t)
 			keep, gone := rosterRecord(t, "keep@x"), rosterRecord(t, "gone@x")
 			detachGone(t, ib)
-			if err := database.RecordRosterRemovalsTx(database.GetDB(), ib.Id, []string{"delivered@x"}); err != nil {
+			if err := database.RecordRosterRemovalsTx(database.GetDB(), ib.Id, []database.RemovedClient{{Email: "delivered@x"}}); err != nil {
 				t.Fatalf("record: %v", err)
 			}
 			tombstoneClientEmail("gone@x")

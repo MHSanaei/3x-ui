@@ -118,7 +118,8 @@ func TestHeartbeatKeepsSingleNodeDownEvent(t *testing.T) {
 	if len(got) != 1 || got[0].Source != "node-00" {
 		t.Fatalf("events = %+v, want the node's own node.down", got)
 	}
-	if _, ok := got[0].Data.(*eventbus.NodeHealthData); !ok {
-		t.Fatalf("single node.down lost its health data: %#v", got[0].Data)
+	data, ok := got[0].Data.(*eventbus.NodeHealthData)
+	if !ok || !strings.Contains(data.DownReason(), "connection refused") {
+		t.Fatalf("single node.down does not say why: %#v", got[0].Data)
 	}
 }

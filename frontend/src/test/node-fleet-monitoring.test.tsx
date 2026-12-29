@@ -124,13 +124,15 @@ it('selects every update-eligible node with one button, and clears with the same
       enable: true,
       status: 'online',
       guid: 'b',
+      key: 'b',
       panelVersion: 'dev+abcdef12',
     },
     {
       id: 0,
       name: 'child',
       guid: 'c',
-      parentGuid: 'b',
+      key: 'c',
+      parentKey: 'b',
       transitive: true,
       status: 'online',
       panelVersion: 'v3.13.0',
@@ -188,6 +190,7 @@ it('offers no selection for a single node: its own update action is enough', () 
     enable: true,
     status: 'online',
     guid: 'a',
+    key: 'a',
     panelVersion: 'v3.13.0',
   };
   const view = renderWithProviders(
@@ -197,7 +200,8 @@ it('offers no selection for a single node: its own update action is enough', () 
         id: 0,
         name: 'child',
         guid: 'c',
-        parentGuid: 'a',
+        key: 'c',
+        parentKey: 'a',
         transitive: true,
         panelVersion: 'v3.13.0',
       },
@@ -245,5 +249,24 @@ it('excludes missing, unknown, and ambiguous 3.4.0 versions from selection, badg
       name: /Managed channel updates require panel v3\.4\.1\+/,
     }) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
+  }
+});
+
+it('finds a disabled node under the status its row shows and under Disabled', async () => {
+  const nodes: NodeRecord[] = [
+    { id: 1, name: 'up', enable: true, status: 'online' },
+    { id: 2, name: 'off-and-down', enable: false, status: 'offline' },
+  ];
+  renderWithProviders(
+    <NodeList {...actions} nodes={nodes} selectedIds={[]} onSelectionChange={noop} />,
+  );
+  expect(
+    within(screen.getByRole('row', { name: /off-and-down/ })).getByText('Offline'),
+  ).toBeTruthy();
+  for (const status of ['Offline', 'Disabled']) {
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Status' }));
+    fireEvent.click(await screen.findByTitle(status));
+    expect(screen.queryByRole('row', { name: /off-and-down/ })).toBeTruthy();
+    expect(screen.queryByRole('row', { name: /^up/ })).toBeNull();
   }
 });

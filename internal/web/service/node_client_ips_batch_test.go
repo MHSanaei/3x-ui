@@ -36,7 +36,7 @@ func TestNodeClientIpRefreshBatchesWrites(t *testing.T) {
 	for _, entries := range report {
 		entries[0], entries[1] = entries[1], entries[0]
 	}
-	if err := svc.MergeClientIpsByGuid(nil, map[string]map[string][]model.ClientIpEntry{guid: report}); err != nil {
+	if err := svc.RecordLocalClientIps(guid, report); err != nil {
 		t.Fatal(err)
 	}
 	if got := counts.creates.Load(); got != 0 {
@@ -49,7 +49,7 @@ func TestNodeClientIpRefreshBatchesWrites(t *testing.T) {
 		}
 	}
 	report["new@x"] = slices.Clone(report["client-0001"])
-	if err := svc.MergeClientIpsByGuid(nil, map[string]map[string][]model.ClientIpEntry{guid: report}); err != nil {
+	if err := svc.RecordLocalClientIps(guid, report); err != nil {
 		t.Fatal(err)
 	}
 	if got := counts.creates.Load(); got != 3 || counts.affected.Load() != clients {

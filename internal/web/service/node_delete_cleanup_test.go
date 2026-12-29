@@ -18,8 +18,8 @@ func TestDeleteNodeDropsEveryMetricSeries(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 	ns := NodeService{}
-	if err := ns.UpdateHeartbeat(node.Id, HeartbeatPatch{
-		Status: "online", LastHeartbeat: time.Now().Unix(), CpuPct: 1, MemPct: 2, NetUp: 3, NetDown: 4,
+	if err := beat(node.Id, HeartbeatPatch{
+		Status: "online", ProbedAt: time.Now().Unix(), CpuPct: 1, MemPct: 2, NetUp: 3, NetDown: 4,
 	}); err != nil {
 		t.Fatalf("UpdateHeartbeat: %v", err)
 	}

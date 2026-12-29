@@ -9,6 +9,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -18,6 +19,17 @@ func initResetJobDB(t *testing.T) {
 	t.Setenv("XUI_DB_FOLDER", dbDir)
 	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
 }
+
+// runResetsAt runs the job at now on a panel that was up a step before.
+func runResetsAt(t *testing.T, now time.Time) {
+	t.Helper()
+	if err := service.SaveTrafficResets(now.Add(-TrafficResetStep), service.OwedTrafficResets{}); err != nil {
+		t.Fatal(err)
+	}
+	NewPeriodicTrafficResetJob(time.UTC).runAt(now)
+}
+
+func midnight(day int) time.Time { return time.Date(2026, time.March, day, 0, 0, 0, 0, time.UTC) }
 
 type seededClient struct {
 	email        string
@@ -105,9 +117,8 @@ func recordFor(t *testing.T, email string) model.ClientRecord {
 func TestPeriodicInboundResetPreservesSharedClientTraffic(t *testing.T) {
 	initResetJobDB(t)
 	const email = "shared@example.com"
-	now := time.Now().UTC()
 	seedClientOnCycle(t, 41120, seededClient{
-		email: email, cycle: "monthly", day: now.Day()%28 + 1,
+		email: email, cycle: "monthly", day: 11,
 		recordEnable: true, quotaEnable: true, inboundCycle: "monthly",
 	})
 
@@ -115,7 +126,7 @@ func TestPeriodicInboundResetPreservesSharedClientTraffic(t *testing.T) {
 	rec := recordFor(t, email)
 	inboundID := trafficFor(t, email).InboundId
 	if err := db.Model(&model.Inbound{}).Where("id = ?", inboundID).Updates(map[string]any{
-		"traffic_reset_day": now.Day(), "preserve_client_traffic": true, "up": 100, "down": 300,
+		"traffic_reset_day": 10, "preserve_client_traffic": true, "up": 100, "down": 300,
 	}).Error; err != nil {
 		t.Fatalf("configure inbound reset: %v", err)
 	}
@@ -130,8 +141,7 @@ func TestPeriodicInboundResetPreservesSharedClientTraffic(t *testing.T) {
 		t.Fatalf("attach client to sibling inbound: %v", err)
 	}
 
-	job := NewPeriodicTrafficResetJob("monthly", time.UTC)
-	job.Run()
+	runResetsAt(t, midnight(10))
 	var reset model.Inbound
 	if err := db.First(&reset, inboundID).Error; err != nil {
 		t.Fatalf("read scheduled inbound: %v", err)
@@ -143,10 +153,7 @@ func TestPeriodicInboundResetPreservesSharedClientTraffic(t *testing.T) {
 		t.Fatalf("shared client usage = %d/%d, want 500/700", row.Up, row.Down)
 	}
 
-	if err := db.Model(&rec).Update("traffic_reset_day", now.Day()).Error; err != nil {
-		t.Fatalf("make client reset due: %v", err)
-	}
-	job.Run()
+	runResetsAt(t, midnight(11))
 	if row := trafficFor(t, email); row.Up != 0 || row.Down != 0 {
 		t.Fatalf("client usage after its own reset = %d/%d, want 0/0", row.Up, row.Down)
 	}
@@ -158,7 +165,8 @@ func TestPeriodicTrafficResetClients(t *testing.T) {
 		seedClientOnCycle(t, 41001, seededClient{email: "weekly@example.com", cycle: "weekly", day: 1, recordEnable: true, quotaEnable: true})
 		seedClientOnCycle(t, 41002, seededClient{email: "monthly@example.com", cycle: "monthly", day: 1, recordEnable: true, quotaEnable: true})
 
-		NewPeriodicTrafficResetJob("weekly", time.UTC).Run()
+		sunday := midnight(8)
+		runResetsAt(t, sunday)
 
 		if row := trafficFor(t, "weekly@example.com"); row.Up != 0 || row.Down != 0 {
 			t.Fatalf("weekly client not reset by the weekly run: up=%d down=%d", row.Up, row.Down)
@@ -172,9 +180,8 @@ func TestPeriodicTrafficResetClients(t *testing.T) {
 		initResetJobDB(t)
 		seedClientOnCycle(t, 41003, seededClient{email: "none@example.com", cycle: "never", day: 1, recordEnable: true, quotaEnable: true})
 
-		for _, period := range []Period{"hourly", "daily", "weekly", "monthly"} {
-			NewPeriodicTrafficResetJob(period, time.UTC).Run()
-		}
+		sundayTheFirst := midnight(1)
+		runResetsAt(t, sundayTheFirst)
 
 		if row := trafficFor(t, "none@example.com"); row.Up != 500 || row.Down != 700 {
 			t.Fatalf("client with trafficReset=never was reset: up=%d down=%d", row.Up, row.Down)
@@ -183,12 +190,10 @@ func TestPeriodicTrafficResetClients(t *testing.T) {
 
 	t.Run("monthly client waits for its own day", func(t *testing.T) {
 		initResetJobDB(t)
-		today := time.Now().In(time.UTC).Day()
-		otherDay := today%28 + 1
-		seedClientOnCycle(t, 41004, seededClient{email: "due@example.com", cycle: "monthly", day: today, recordEnable: true, quotaEnable: true})
-		seedClientOnCycle(t, 41005, seededClient{email: "notdue@example.com", cycle: "monthly", day: otherDay, recordEnable: true, quotaEnable: true})
+		seedClientOnCycle(t, 41004, seededClient{email: "due@example.com", cycle: "monthly", day: 10, recordEnable: true, quotaEnable: true})
+		seedClientOnCycle(t, 41005, seededClient{email: "notdue@example.com", cycle: "monthly", day: 11, recordEnable: true, quotaEnable: true})
 
-		NewPeriodicTrafficResetJob("monthly", time.UTC).Run()
+		runResetsAt(t, midnight(10))
 
 		if row := trafficFor(t, "due@example.com"); row.Up != 0 || row.Down != 0 {
 			t.Fatalf("client due today was not reset: up=%d down=%d", row.Up, row.Down)
@@ -208,7 +213,7 @@ func TestPeriodicTrafficResetClients(t *testing.T) {
 			recordEnable: false, quotaEnable: false, total: 1000,
 		})
 
-		NewPeriodicTrafficResetJob("daily", time.UTC).Run()
+		runResetsAt(t, midnight(10))
 
 		if row := trafficFor(t, "depleted@example.com"); !row.Enable {
 			t.Fatal("quota gate not lifted: the client cannot use its new allowance")
@@ -229,7 +234,7 @@ func TestPeriodicTrafficResetClients(t *testing.T) {
 			recordEnable: false, quotaEnable: true, total: 100000,
 		})
 
-		NewPeriodicTrafficResetJob("daily", time.UTC).Run()
+		runResetsAt(t, midnight(10))
 
 		if rec := recordFor(t, "banned@example.com"); rec.Enable {
 			t.Fatal("an operator-disabled client was switched back on by a cron job")
@@ -248,7 +253,7 @@ func TestPeriodicTrafficResetInboundRestoresClients(t *testing.T) {
 			recordEnable: false, quotaEnable: false, total: 1000, inboundCycle: "daily",
 		})
 
-		NewPeriodicTrafficResetJob("daily", time.UTC).Run()
+		runResetsAt(t, midnight(10))
 
 		row := trafficFor(t, "depleted-ib@example.com")
 		if row.Up != 0 || row.Down != 0 || !row.Enable {
@@ -269,7 +274,7 @@ func TestPeriodicTrafficResetInboundRestoresClients(t *testing.T) {
 			recordEnable: false, quotaEnable: true, total: 100000, inboundCycle: "daily",
 		})
 
-		NewPeriodicTrafficResetJob("daily", time.UTC).Run()
+		runResetsAt(t, midnight(10))
 
 		if rec := recordFor(t, "banned-ib@example.com"); rec.Enable {
 			t.Fatal("an operator-disabled client was switched back on by the inbound's reset")

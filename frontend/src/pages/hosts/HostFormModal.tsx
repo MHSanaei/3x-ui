@@ -326,13 +326,14 @@ function HostFormSession({
     [inboundOptions],
   );
 
-  const nodeSelectOptions = useMemo(
-    () =>
-      nodes
-        .filter((n) => n.guid)
-        .map((n) => ({ value: n.guid as string, label: n.name || n.remark || (n.guid as string) })),
-    [nodes],
-  );
+  // Copies of one server share its GUID, so one option stands for all of them.
+  const nodeSelectOptions = useMemo(() => {
+    const names = new Map<string, string[]>();
+    for (const n of nodes) {
+      if (n.guid) names.set(n.guid, [...(names.get(n.guid) ?? []), n.name || n.remark || n.guid]);
+    }
+    return Array.from(names, ([value, labels]) => ({ value, label: labels.join(', ') }));
+  }, [nodes]);
 
   const alpnOptions = useMemo(
     () => Object.values(ALPN_OPTION).map((v) => ({ value: v, label: v })),
@@ -387,7 +388,7 @@ function HostFormSession({
     const capturedScope = hostCertPinScopeKey(methods.getValues(), inboundOptionsRef.current);
     const targetSource = plan.needsDefaultSettings
       ? async () => {
-          const defaults = await queryClient.fetchQuery(defaultSettingsQuery);
+          const defaults = await queryClient.query(defaultSettingsQuery);
           const fallback = publicHostOf(defaults).trim();
           const address = fallback
             ? resolveShareHost(plan.inbound, plan.inbound.nodeAddress ?? '', fallback)
@@ -465,12 +466,12 @@ function HostFormSession({
       cancelText={t('cancel')}
       destroyOnHidden
       width={isMobile ? '95vw' : 760}
-      styles={{ body: { maxHeight: '70vh', overflowY: 'auto', overflowX: 'hidden' } }}
     >
       {messageContextHolder}
       {modalContextHolder}
       <FormProvider {...methods}>
         <Form
+          className="compact-form"
           colon={false}
           labelCol={{ sm: { span: 8 } }}
           wrapperCol={{ sm: { span: 14 } }}

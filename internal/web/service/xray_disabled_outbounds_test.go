@@ -479,7 +479,7 @@ func TestSaveRefusesToTakeAPinnedTargetAway(t *testing.T) {
 	}
 }
 
-// A pin that already named nothing keeps its old behaviour and must not block unrelated edits.
+// A pin that already named nothing must not block unrelated edits. The panel then goes out directly, but to no node.
 func TestSaveIgnoresAPinThatAlreadyNamedNothing(t *testing.T) {
 	initDisabledOutboundsDB(t)
 	target, hits := egressTarget(t)
@@ -505,7 +505,9 @@ func TestSaveIgnoresAPinThatAlreadyNamedNothing(t *testing.T) {
 	if err := (&XraySettingService{}).SaveXraySetting(string(edited)); err != nil {
 		t.Fatalf("deleting an unpinned outbound is refused: %v", err)
 	}
-	wantArrives(t, "pin to a tag that never existed", requests, hits)
+	wantArrives(t, "pin to a tag that never existed", map[string]func() error{"panel request": requests["panel request"]}, hits)
+	delete(requests, "panel request")
+	wantRefused(t, "pin to a tag that never existed", requests, hits)
 }
 
 func TestRunningReverseTagsSkipsWhatTheLocalCoreDoesNotServe(t *testing.T) {

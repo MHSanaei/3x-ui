@@ -42,7 +42,7 @@ func TestNodeClaimOwnershipAcrossSpellingBatches(t *testing.T) {
 	if err := db.CreateInBatches(links, 200).Error; err != nil {
 		t.Fatal(err)
 	}
-	claims, err := loadNodeClientClaims(db, 1, inputs)
+	claims, err := loadNodeClientClaims(db, 1, inputs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +525,7 @@ func TestNodeOversizeInboundIsNotTakenIn(t *testing.T) {
 	}
 	stream := `{"network":"tcp","externalProxy":[` + strings.Join(proxies, ",") + `]}`
 	snap := &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{
-		{Tag: "n1-in", Enable: true, Port: 41001, Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: stream},
+		{Tag: "n1-in", Enable: true, Port: 41001, Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: stream, Up: 700},
 		{Tag: "n1-new", Enable: true, Port: 41002, Protocol: model.VLESS, Settings: `{"clients":[]}`, Remark: strings.Repeat("r", maxNodeRemarkBytes+1)},
 	}}
 	if _, err := svc.setRemoteTrafficLocked(1, snap, false, false); err != nil {
@@ -538,6 +538,10 @@ func TestNodeOversizeInboundIsNotTakenIn(t *testing.T) {
 	}
 	if strings.Contains(stored.StreamSettings, "externalProxy") {
 		t.Fatal("an inbound with too many external proxies was taken in")
+	}
+	// Only its config is refused: the panel's own inbound may be this large, and its usage still counts.
+	if stored.Up != 700 {
+		t.Fatalf("usage of the refused inbound = %d, want 700", stored.Up)
 	}
 	var created int64
 	db.Model(&model.Inbound{}).Where("tag = ?", "n1-new").Count(&created)

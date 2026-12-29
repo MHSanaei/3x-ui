@@ -344,6 +344,7 @@ func TestAddInboundCaseVariantImportPreservesStatsAndRejectsConflicts(t *testing
 	if dup := checkEmailsExistAgainstIdentities(
 		[]model.Client{{Email: "importalice", SubID: "s-recreated-new"}},
 		map[string]existingClientIdentity{"importalice": {Email: "ImportAlice", SubID: "s-recreated-new", Ambiguous: true}},
+		"",
 	); dup == "" {
 		t.Fatal("checkEmailsExistAgainstIdentities accepted ambiguous identity map entry")
 	}

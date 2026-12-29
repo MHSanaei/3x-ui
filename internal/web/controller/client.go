@@ -311,6 +311,7 @@ func (a *ClientController) create(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.SwitchesKnown = switchesKnown(c)
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
@@ -337,6 +338,18 @@ func (a *ClientController) create(c *gin.Context) {
 	})
 }
 
+// switchesKnown reads the switch by this panel's own admin that a master's push of one client knows of.
+func switchesKnown(c *gin.Context) map[string]int64 {
+	if c.GetHeader(wirecodec.NamesSwitchesHeader) == "" {
+		return nil
+	}
+	known := map[string]int64{}
+	if stamp, err := strconv.ParseInt(c.Query(runtime.KnownSwitchParam), 10, 64); err == nil {
+		known[strings.TrimSpace(c.Param("email"))] = stamp
+	}
+	return known
+}
+
 func (a *ClientController) update(c *gin.Context) {
 	email, ok := clientEmailParam(c)
 	if !ok {
@@ -346,6 +359,7 @@ func (a *ClientController) update(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.SwitchesKnown = switchesKnown(c)
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
@@ -604,6 +618,7 @@ func (a *ClientController) attach(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.SwitchesKnown = switchesKnown(c)
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
@@ -991,7 +1006,7 @@ func (a *ClientController) unattachedAudit(c *gin.Context) {
 
 func (a *ClientController) resetTrafficByEmail(c *gin.Context) {
 	email := c.Param("email")
-	needRestart, err := a.clientService.ResetTrafficByEmail(&a.inboundService, email)
+	needRestart, err := a.clientService.ResetTrafficFor(&a.inboundService, email, resetReason(c))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -1015,11 +1030,15 @@ func (a *ClientController) updateTrafficByEmail(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	if err := a.inboundService.UpdateClientTrafficByEmail(email, req.Upload, req.Download); err != nil {
+	needRestart, err := a.clientService.SetTrafficByEmail(&a.inboundService, email, req.Upload, req.Download)
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientUpdateSuccess"), nil)
+	if needRestart {
+		a.xrayService.SetToNeedRestart()
+	}
 	notifyClientsChanged()
 }
 
@@ -1253,7 +1272,7 @@ func (a *ClientController) bulkResetTraffic(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	affected, needRestart, err := a.clientService.BulkResetTrafficWithRestart(&a.inboundService, req.Emails)
+	affected, needRestart, err := a.clientService.BulkResetTrafficFor(&a.inboundService, req.Emails, resetReason(c))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return

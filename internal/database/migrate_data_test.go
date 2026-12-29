@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -959,5 +960,48 @@ func TestCopyMigrationDataMarksRemovalsAnOldSourceNeverRecorded(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].InboundId != inboundID || rows[0].Email != "" {
 		t.Fatalf("removal rows = %+v, want one unnamed row for inbound %d", rows, inboundID)
+	}
+}
+
+var tablesOfV3130 = []string{
+	"users", "settings", "history_of_seeders", "nodes", "api_tokens", "inbounds", "client_traffics", "outbound_traffics",
+	"inbound_client_ips", "clients", "client_inbounds", "client_hwids", "client_external_links", "client_groups",
+	"host_group_client_groups", "inbound_fallbacks", "hosts", "host_tombstones", "node_client_traffics", "node_client_ips",
+	"client_global_traffics", "node_pending_resets", "node_pending_client_deletes", "node_client_replicas",
+	"node_pending_replica_retirements", "node_pending_depletions", "outbound_subscriptions", "sub_balancers",
+	"tuic_traffic_receipts", "xray_traffic_receipts", "client_traffic_windows", "client_change_logs", "inbound_move_jobs",
+	"inbound_move_checkpoints", "inbound_move_participants", "inbound_move_participant_actions", "inbound_move_peers",
+	"master_routings",
+}
+
+// `x-ui migrate-db` reads a backup as it is, before any upgrade gave it the tables of this release.
+func TestCopyAcceptsASourceWithoutTheTablesAddedSince(t *testing.T) {
+	src := openCopyTestDB(t, t.TempDir()+"/source.db")
+	dst := openCopyTestDB(t, t.TempDir()+"/destination.db")
+	for _, m := range migrationModels() {
+		if err := src.AutoMigrate(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tables, err := src.Migrator().GetTables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		if !slices.Contains(tablesOfV3130, table) && !strings.HasPrefix(table, "sqlite_") {
+			if err := src.Migrator().DropTable(table); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := src.Create(&model.User{Username: "admin", Password: "pw"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := copyAllModels(src, dst); err != nil {
+		t.Fatalf("copy a v3.13.0 database: %v", err)
+	}
+	var user model.User
+	if err := dst.Take(&user).Error; err != nil || user.Username != "admin" {
+		t.Fatalf("copied user = %+v (%v), want admin", user, err)
 	}
 }

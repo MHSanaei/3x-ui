@@ -15,7 +15,7 @@ func seedVersionedNode(t *testing.T, panelVersion string) *model.Node {
 	t.Helper()
 	node := &model.Node{
 		Name: "n-" + panelVersion, Address: "127.0.0.1", Port: 2096, Scheme: "https",
-		Enable: true, Status: "online", PanelVersion: panelVersion,
+		Enable: true, Status: "online", PanelVersion: panelVersion, Guid: "versioned-node-guid",
 	}
 	seedNodeRow(t, database.GetDB(), node)
 	return node
@@ -133,10 +133,12 @@ func TestAddInbound_NodeAmneziaWGForwardedPortsCheckTheNodesHost(t *testing.T) {
 	cases := []struct {
 		name    string
 		onNode  bool
+		origin  string
 		wantErr bool
 	}{
-		{"port of a master-local inbound", false, false},
-		{"port of an inbound on the same node", true, true},
+		{"port of a master-local inbound", false, "", false},
+		{"port of an inbound on the same node", true, "", true},
+		{"port of an inbound below the node", true, "below-guid", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,13 +149,18 @@ func TestAddInbound_NodeAmneziaWGForwardedPortsCheckTheNodesHost(t *testing.T) {
 				owner = &node.Id
 			}
 			seedInboundConflictNode(t, "holder", "0.0.0.0", 8443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, owner)
+			if tc.origin != "" {
+				if err := database.GetDB().Model(&model.Inbound{}).Where("tag = ?", "holder").Update("origin_node_guid", tc.origin).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			ib := sidecarNodeInbound(t, model.AmneziaWG, "awg-fwd", node.Id)
 			ib.Settings = awgRelayWindowSettingsWithForward(t, "awg-fwd", "8443")
 			_, _, err := (&InboundService{}).AddInbound(ib)
 			if !tc.wantErr {
 				if err != nil {
-					t.Fatalf("8443 is bound on the master, not on the node; the create must be allowed: %v", err)
+					t.Fatalf("8443 is not bound on the node; the create must be allowed: %v", err)
 				}
 				return
 			}
@@ -240,5 +247,34 @@ func TestAddInbound_NodeAmneziaWGForwardIgnoresMasterDerivedRelayPorts(t *testin
 	ib.Settings = awgRelayWindowSettingsWithForward(t, "awg-fwd", fmt.Sprintf("%d", amneziawgnet.SOCKSPortForInbound(row.Id)))
 	if _, _, err := (&InboundService{}).AddInbound(ib); err != nil {
 		t.Fatalf("the master's id for a node row derives no port on the node; the create must be allowed: %v", err)
+	}
+}
+
+// The other way round: a port that a peer already forwards is taken on that peer's server only.
+func TestAddInbound_NodePortForwardedByAPeerCountsOnItsServer(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, wantErr string
+	}{
+		{"the node", "", "forwarded on inbound 'awg-fwd'"},
+		{"a server below the node", "below-guid", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			node := seedVersionedNode(t, "v3.8.0")
+			awg := sidecarNodeInbound(t, model.AmneziaWG, "awg-fwd", node.Id)
+			awg.Settings = awgRelayWindowSettingsWithForward(t, "awg-fwd", "8443")
+			if _, _, err := (&InboundService{}).AddInbound(awg); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", awg.Id).Update("origin_node_guid", tc.origin).Error; err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+				UserId: 1, NodeID: &node.Id, Port: 8443, Protocol: model.VLESS, Enable: true, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
+			})
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }

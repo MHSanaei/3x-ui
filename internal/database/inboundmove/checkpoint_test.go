@@ -79,6 +79,11 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 	if err := db.Model(&destination).Update("inbound_sync_mode", "selected").Error; err != nil {
 		t.Fatal(err)
 	}
+	// The panel's tag for an inbound can carry the prefix of its node, which the node itself never sees.
+	panelTag := model.NodeTagPrefix(plan.DestinationNodeID) + "move-source"
+	if err := db.Model(&model.Inbound{}).Where("id = ?", plan.InboundID).Update("tag", panelTag).Error; err != nil {
+		t.Fatal(err)
+	}
 	move, err := inboundmove.Reserve(ctx, db, plan)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +125,7 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 	if err := db.Model(&destination).Update("guid", move.DestinationNodeGUID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("UPDATE inbounds SET node_delivered_fp = ? WHERE id = ?", strings.Repeat("d", 64), plan.InboundID).Error; err != nil {
+	if err := db.Exec("UPDATE inbounds SET node_delivered_fp = ?, node_counter_up = 500, node_counter_epoch = 7 WHERE id = ?", strings.Repeat("d", 64), plan.InboundID).Error; err != nil {
 		t.Fatal(err)
 	}
 	failed := failMoveUpdate(t, db, "inbound_move_jobs")
@@ -138,10 +143,14 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 		t.Fatalf("ownership checkpoint = %+v, want cleanup pending with reservation intact", got)
 	}
 	if err := db.First(&inbound, plan.InboundID).Error; err != nil || inbound.NodeID == nil ||
-		*inbound.NodeID != plan.DestinationNodeID || inbound.Tag != "move-source" || inbound.OriginNodeGuid != move.DestinationNodeGUID || inbound.NodeDeliveredFp != "" {
+		*inbound.NodeID != plan.DestinationNodeID || inbound.Tag != panelTag || inbound.OriginNodeGuid != move.DestinationNodeGUID || inbound.NodeDeliveredFp != "" {
 		t.Fatalf("finalized inbound = %+v, %v", inbound, err)
 	}
-	if err := db.First(&destination, plan.DestinationNodeID).Error; err != nil || len(destination.InboundTags) != 1 || destination.InboundTags[0] != inbound.Tag {
+	// The new copy counts from zero in its first epoch: held against the old node's count, its usage went missing.
+	if inbound.NodeCounterUp != 0 || inbound.NodeCounterDown != 0 || inbound.NodeCounterEpoch != 1 {
+		t.Fatalf("counting on the destination goes on from %d/%d of epoch %d, want 0/0 of epoch 1", inbound.NodeCounterUp, inbound.NodeCounterDown, inbound.NodeCounterEpoch)
+	}
+	if err := db.First(&destination, plan.DestinationNodeID).Error; err != nil || len(destination.InboundTags) != 1 || destination.InboundTags[0] != "move-source" {
 		t.Fatalf("selected destination tags = %v, %v", destination.InboundTags, err)
 	}
 	if _, err := inboundmove.BeginPostMoveRestart(ctx, db, move.OperationID, move.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {
@@ -260,5 +269,39 @@ func TestDisabledMoveSafeAbortRequiresBothReceipts(t *testing.T) {
 	plan.OperationID = uuid.NewString()
 	if next, err := inboundmove.Reserve(ctx, db, plan); err != nil || next.Epoch <= job.Epoch {
 		t.Fatalf("new reservation: %+v %v", next, err)
+	}
+}
+
+// Back on the panel an inbound follows its clock directly, also after the panel's time zone changes.
+func TestInboundMovedToThePanelLeavesItsResetZone(t *testing.T) {
+	openMoveDB(t)
+	plan := newPlan(t)
+	ctx, db := t.Context(), database.GetDB()
+	plan.SourceNodeID, plan.DestinationNodeID = plan.DestinationNodeID, 0
+	if err := db.Model(&model.Inbound{}).Where("id = ?", plan.InboundID).
+		Updates(map[string]any{"node_id": plan.SourceNodeID, "traffic_reset_zone": "Asia/Tehran"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	move, err := inboundmove.Reserve(ctx, db, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.BeginExecution(ctx, db, move.OperationID, move.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []inboundmove.Step{
+		inboundmove.ReserveSource, inboundmove.ReserveDestination, inboundmove.CaptureSource,
+		inboundmove.StageDestination, inboundmove.ValidateDestination, inboundmove.QuiesceSource,
+		inboundmove.AccountSource, inboundmove.ActivateDestination, inboundmove.VerifyDestination, inboundmove.FinalizeOwnership,
+	} {
+		if _, err := inboundmove.AcceptCheckpoint(ctx, db, inboundmove.CheckpointAck{
+			OperationID: move.OperationID, Epoch: move.Epoch, Step: step, EvidenceDigest: strings.Repeat("e", 64),
+		}); err != nil {
+			t.Fatalf("accept %s: %v", step, err)
+		}
+	}
+	var inbound model.Inbound
+	if err := db.First(&inbound, plan.InboundID).Error; err != nil || inbound.NodeID != nil || inbound.TrafficResetZone != "" {
+		t.Fatalf("on the panel (node %v) it is reset by %q (%v), want the panel's own clock", inbound.NodeID, inbound.TrafficResetZone, err)
 	}
 }

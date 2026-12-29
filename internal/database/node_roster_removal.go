@@ -3,11 +3,18 @@ package database
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+// RemovedClient is a client taken off an inbound: its email and its created_at, 0 when that is not known.
+type RemovedClient struct {
+	Email  string
+	MadeAt int64
+}
 
 func rosterEmails(emails []string) []string {
 	out := make([]string, 0, len(emails))
@@ -19,10 +26,17 @@ func rosterEmails(emails []string) []string {
 	return uniqueSortedStrings(out)
 }
 
-// RecordRosterRemovalsTx notes emails removed from a node inbound. Rows are
+// RecordRosterRemovalsTx notes clients removed from a node inbound. Rows are
 // replaced, so a repeated removal outnumbers the mark of a push already in flight.
-func RecordRosterRemovalsTx(tx *gorm.DB, inboundID int, emails []string) error {
-	emails = rosterEmails(emails)
+func RecordRosterRemovalsTx(tx *gorm.DB, inboundID int, removed []RemovedClient) error {
+	names := make([]string, 0, len(removed))
+	madeAt := make(map[string]int64, len(removed))
+	for _, client := range removed {
+		names = append(names, client.Email)
+		email := strings.TrimSpace(client.Email)
+		madeAt[email] = max(madeAt[email], client.MadeAt)
+	}
+	emails := rosterEmails(names)
 	if inboundID <= 0 || len(emails) == 0 {
 		return nil
 	}
@@ -30,8 +44,9 @@ func RecordRosterRemovalsTx(tx *gorm.DB, inboundID int, emails []string) error {
 		return err
 	}
 	rows := make([]model.NodeRosterRemoval, 0, len(emails))
+	now := time.Now().UnixMilli()
 	for _, email := range emails {
-		rows = append(rows, model.NodeRosterRemoval{InboundId: inboundID, Email: email})
+		rows = append(rows, model.NodeRosterRemoval{InboundId: inboundID, Email: email, ClientMadeAt: madeAt[email], RemovedAt: now})
 	}
 	return tx.CreateInBatches(rows, 200).Error
 }
@@ -47,18 +62,33 @@ func ClearRosterRemovalsTx(tx *gorm.DB, inboundID int, emails []string) error {
 	return nil
 }
 
-// AckRosterRemovalsTx drops the rows a delivered push carried.
+// AckRosterRemovalsTx settles the rows a delivered push carried.
 func AckRosterRemovalsTx(tx *gorm.DB, inboundID int, mark int64) error {
 	if mark <= 0 {
 		return nil
 	}
-	return tx.Where("inbound_id = ? AND id <= ?", inboundID, mark).Delete(&model.NodeRosterRemoval{}).Error
+	return settleRosterRemovals(tx, "inbound_id = ? AND id <= ?", inboundID, mark)
 }
 
-// ConfirmRosterRemovalsTx drops the rows whose email the node no longer lists.
+func settleRosterRemovals(tx *gorm.DB, which string, args ...any) error {
+	if err := tx.Where("email = ''").Where(which, args...).Delete(&model.NodeRosterRemoval{}).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.NodeRosterRemoval{}).Where("settled_at = 0").Where(which, args...).
+		UpdateColumn("settled_at", time.Now().UnixMilli()).Error
+}
+
+// ReopenRosterRemovalsTx asks again for every removal the node had taken before it went back in time.
+func ReopenRosterRemovalsTx(tx *gorm.DB, nodeID int) error {
+	return tx.Model(&model.NodeRosterRemoval{}).Where("settled_at > 0").
+		Where("inbound_id IN (?)", tx.Model(&model.Inbound{}).Select("id").Where("node_id = ?", nodeID)).
+		UpdateColumn("settled_at", 0).Error
+}
+
+// ConfirmRosterRemovalsTx settles the rows whose email the node no longer lists.
 func ConfirmRosterRemovalsTx(tx *gorm.DB, inboundID int, listed map[string]struct{}) error {
 	var rows []model.NodeRosterRemoval
-	if err := tx.Where("inbound_id = ?", inboundID).Find(&rows).Error; err != nil {
+	if err := tx.Where("inbound_id = ? AND settled_at = 0", inboundID).Find(&rows).Error; err != nil {
 		return err
 	}
 	ids := make([]int64, 0, len(rows))
@@ -68,38 +98,32 @@ func ConfirmRosterRemovalsTx(tx *gorm.DB, inboundID int, listed map[string]struc
 		}
 	}
 	for batch := range slices.Chunk(ids, replicaBatchChunk) {
-		if err := tx.Where("id IN ?", batch).Delete(&model.NodeRosterRemoval{}).Error; err != nil {
+		if err := settleRosterRemovals(tx, "id IN ?", batch); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ClearInboundRosterRemovalsTx drops the rows of an inbound that left its node.
-func ClearInboundRosterRemovalsTx(tx *gorm.DB, inboundID int) error {
+// ClearInboundNodeStateTx drops what is kept about an inbound's copy on the node it left.
+func ClearInboundNodeStateTx(tx *gorm.DB, inboundID int) error {
+	if err := tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeInboundBase{}).Error; err != nil {
+		return err
+	}
 	return tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeRosterRemoval{}).Error
 }
 
-// predatesRosterRemovals reports a panel database written before removals were recorded.
-func predatesRosterRemovals(tx *gorm.DB) bool {
-	return tx.Migrator().HasTable(&model.Node{}) && !tx.Migrator().HasTable(&model.NodeRosterRemoval{})
-}
+// nodeRemovalKeptFor is how old a backup may be for a node to be told of the removals it forgot.
+const nodeRemovalKeptFor = 180 * 24 * time.Hour
 
-// Nodes still owed a push may be owed removals nobody recorded before the table existed.
-func markUnrecordedRosterRemovals(tx *gorm.DB) error {
-	var ids []int
-	if err := tx.Model(&model.Inbound{}).
-		Where("node_id IN (?)", tx.Model(&model.Node{}).Select("id").Where("config_dirty = ?", true)).
-		Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+func pruneNodeRemovals() error {
+	oldest := time.Now().Add(-nodeRemovalKeptFor).UnixMilli()
+	if err := db.Exec("DELETE FROM node_pending_inbound_deletes WHERE settled_at > 0 AND settled_at < ?", oldest).Error; err != nil {
 		return err
 	}
-	rows := make([]model.NodeRosterRemoval, 0, len(ids))
-	for _, id := range ids {
-		rows = append(rows, model.NodeRosterRemoval{InboundId: id})
+	if err := db.Exec("DELETE FROM node_inbound_bases WHERE inbound_id NOT IN (SELECT id FROM inbounds)").Error; err != nil {
+		return err
 	}
-	return tx.CreateInBatches(rows, 200).Error
-}
-
-func pruneOrphanedRosterRemovals() error {
-	return db.Exec("DELETE FROM node_roster_removals WHERE inbound_id NOT IN (SELECT id FROM inbounds)").Error
+	return db.Exec("DELETE FROM node_roster_removals WHERE inbound_id NOT IN (SELECT id FROM inbounds) OR settled_at > 0 AND settled_at < ?",
+		oldest).Error
 }

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"unicode/utf8"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 )
 
@@ -63,9 +63,5 @@ func truncateNodeMessage(msg string) string {
 	if len(msg) <= errBodyDiagBytes {
 		return msg
 	}
-	cut := errBodyDiagBytes
-	for cut > 0 && !utf8.RuneStart(msg[cut]) {
-		cut--
-	}
-	return msg[:cut] + "... (truncated)"
+	return common.CutText(msg, errBodyDiagBytes) + "... (truncated)"
 }

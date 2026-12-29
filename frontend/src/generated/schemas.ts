@@ -2746,7 +2746,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "source": {
-        "description": "panel | tgbot | auto-renew",
+        "description": "panel | tgbot | auto-renew | node",
         "example": "panel",
         "type": "string"
       }
@@ -4043,6 +4043,46 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "HeldInbound": {
+    "description": "HeldInbound is an inbound of this panel that another panel's move keeps from being changed.",
+    "properties": {
+      "inboundId": {
+        "description": "InboundID is 0 while this panel only keeps the tag free for the inbound to come.",
+        "example": 42,
+        "type": "integer"
+      },
+      "operationId": {
+        "example": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10",
+        "type": "string"
+      },
+      "remark": {
+        "example": "Edge",
+        "type": "string"
+      },
+      "role": {
+        "example": "source",
+        "type": "string"
+      },
+      "since": {
+        "example": 1767225600000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "tag": {
+        "example": "in-443-tcp",
+        "type": "string"
+      }
+    },
+    "required": [
+      "inboundId",
+      "operationId",
+      "remark",
+      "role",
+      "since",
+      "tag"
+    ],
+    "type": "object"
+  },
   "HistoryOfSeeders": {
     "description": "HistoryOfSeeders tracks which database seeders have been executed to prevent re-running.",
     "properties": {
@@ -4363,6 +4403,13 @@ export const SCHEMAS: Record<string, unknown> = {
         "maxLength": 256,
         "type": "string"
       },
+      "rows": {
+        "description": "Rows are the ids behind Hosts on each inbound, which the host bindings of clients name.",
+        "items": {
+          "$ref": "#/components/schemas/HostRowRef"
+        },
+        "type": "array"
+      },
       "security": {
         "enum": [
           "same",
@@ -4446,6 +4493,29 @@ export const SCHEMAS: Record<string, unknown> = {
       "tags",
       "verifyPeerCertByName",
       "vlessRoute"
+    ],
+    "type": "object"
+  },
+  "HostRowRef": {
+    "description": "HostRowRef is one address of a host group on one inbound.",
+    "properties": {
+      "host": {
+        "example": "cdn.example.com:443",
+        "type": "string"
+      },
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "inboundId": {
+        "example": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "host",
+      "id",
+      "inboundId"
     ],
     "type": "object"
   },
@@ -4634,6 +4704,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "maximum": 31,
         "minimum": 1,
         "type": "integer"
+      },
+      "trafficResetZone": {
+        "description": "TrafficResetZone is the time zone of the panel that manages this inbound; empty is this panel's own.",
+        "example": "Europe/Berlin",
+        "maxLength": 64,
+        "type": "string"
       },
       "up": {
         "description": "Upload traffic in bytes",
@@ -5715,6 +5791,10 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "key": {
+        "description": "Key tells the nodes of a tree apart, as copies of a server share its GUID. It is what an inbound of\nthe node names as its origin.",
+        "type": "string"
+      },
       "lastError": {
         "type": "string"
       },
@@ -5766,6 +5846,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "description": "ParentGuid + Transitive are set only when a node is surfaced as part of a\nnode tree (#4983): direct nodes carry the master panel's own GUID, a\ntransitive sub-node carries its parent node's GUID. Transitive nodes are\nread-only projections (Id == 0, not persisted) — never edited or deployed.",
         "type": "string"
       },
+      "parentKey": {
+        "type": "string"
+      },
       "pinnedCertSha256": {
         "type": "string"
       },
@@ -5797,7 +5880,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "status": {
-        "description": "Heartbeat-updated fields. UpdatedAt advances on every probe even when\nthe row is otherwise unchanged so the UI's \"last seen\" tooltip is\ntruthful without us having to read LastHeartbeat separately.\nonline|offline|unknown",
+        "description": "Heartbeat-updated fields. LastHeartbeat is the last probe the node answered.\nonline|offline|unknown",
         "example": "online",
         "type": "string"
       },
@@ -5904,6 +5987,12 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "NodeClientTraffic": {
     "properties": {
+      "counterEpoch": {
+        "description": "CounterEpoch changes when the counters start again from zero.",
+        "example": 1,
+        "format": "int64",
+        "type": "integer"
+      },
       "down": {
         "example": 2097152,
         "format": "int64",
@@ -5949,6 +6038,15 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "resetWeekday": {
         "type": "integer"
+      },
+      "switchedAt": {
+        "description": "SwitchedAt stamps the last time the node's own admin switched the client, SwitchedOff which way.",
+        "example": 1735680000000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "switchedOff": {
+        "type": "boolean"
       },
       "total": {
         "example": 10737418240,
@@ -6022,6 +6120,12 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "NodeInboundTraffic": {
     "properties": {
+      "counterEpoch": {
+        "description": "CounterEpoch changes when the counters start again from zero.",
+        "example": 1,
+        "format": "int64",
+        "type": "integer"
+      },
       "down": {
         "format": "int64",
         "type": "integer"
@@ -6102,6 +6206,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "enable": {
+        "description": "Enable left out means true for a new node and no change for a saved one.",
+        "example": true,
+        "nullable": true,
         "type": "boolean"
       },
       "id": {
@@ -6115,6 +6222,13 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "inboundTags": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "knownInboundTags": {
+        "description": "KnownInboundTags is the inboundTags an edit started from. What the panel itself selected or dropped since then\nstays that way; without it, inboundTags replaces the whole selection.",
         "items": {
           "type": "string"
         },
@@ -6158,7 +6272,6 @@ export const SCHEMAS: Record<string, unknown> = {
       "address",
       "allowPrivateAddress",
       "basePath",
-      "enable",
       "id",
       "inboundSyncMode",
       "inboundTags",
@@ -6591,6 +6704,16 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "configRun": {
+        "description": "ConfigRun is the rest of the node's model.ConfigMark.",
+        "example": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10/0b9a4a52-0c55-4f0a-8a0e-0f6c1c5c9d11/40",
+        "type": "string"
+      },
+      "configSequence": {
+        "example": 42,
+        "format": "int64",
+        "type": "integer"
+      },
       "inboundTraffic": {
         "items": {
           "$ref": "#/components/schemas/NodeInboundTraffic"
@@ -6745,6 +6868,10 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "key": {
+        "example": "node-guid",
+        "type": "string"
+      },
       "lastError": {
         "type": "string"
       },
@@ -6806,6 +6933,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "parentGuid": {
+        "type": "string"
+      },
+      "parentKey": {
         "type": "string"
       },
       "pinnedCertSha256": {
@@ -7490,6 +7620,11 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "listen": {
         "example": "127.0.0.1",
+        "type": "string"
+      },
+      "originNodeGuid": {
+        "description": "OriginNodeGuid is the panelGuid of the server the inbound runs on; empty from older builds.",
+        "example": "node-guid",
         "type": "string"
       },
       "port": {

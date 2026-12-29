@@ -53,7 +53,7 @@ func (s *Subscriber) HandleEvent(event eventbus.Event) {
 			key += ":" + data.Status
 		}
 	}
-	if sent, found := s.lastSent[key]; found && now.Sub(sent) < time.Minute {
+	if sent, found := s.lastSent[key]; found && now.Sub(sent) < time.Minute && !eventbus.IsHealth(event.Type) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -125,8 +125,8 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 			title = tr("discord.alerts.nodeUp")
 		}
 		if data := eventData[eventbus.NodeHealthData](event.Data); data != nil {
-			if data.XrayError != "" {
-				fields = append(fields, tr("discord.fields.error")+": "+plain(data.XrayError))
+			if reason := data.DownReason(); reason != "" {
+				fields = append(fields, tr("discord.fields.error")+": "+plain(reason))
 			}
 			if data.LatencyMs > 0 {
 				fields = append(fields, fmt.Sprintf("%s: %d ms", tr("discord.fields.delay"), data.LatencyMs))

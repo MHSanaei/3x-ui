@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Button,
   Col,
   ConfigProvider,
-  Input,
   Layout,
   Modal,
   Radio,
@@ -14,11 +12,11 @@ import {
   Row,
   Space,
   Spin,
-  Typography,
   message,
 } from 'antd';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useLatestPanelVersion } from '@/api/queries/useLatestPanelVersion';
 import { useNodeOverviewQuery } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { useNodeMutations } from '@/api/queries/useNodeMutations';
@@ -27,11 +25,10 @@ import AppSidebar from '@/layouts/AppSidebar';
 import NodeList from './NodeList';
 import NodeSummary from './NodeSummary';
 import NodeFormModal from './NodeFormModal';
+import NodeMtlsModal from './NodeMtlsModal';
 import SharedRoutingModal from './SharedRoutingModal';
 import { setMessageInstance } from '@/utils/messageBus';
-import { HttpUtil } from '@/utils';
 import { detectPanelChannel, supportsExplicitUpdateChannel } from '@/lib/panel-version';
-import type { PanelUpdateInfo } from '../index/PanelUpdateModal';
 
 // Confirm-dialog body that preserves each node's installed channel by default
 // while keeping explicit channel switching as a separate operator choice.
@@ -124,31 +121,8 @@ export default function NodesPage() {
     return { needStable: stable, needDev: dev };
   }, [nodes]);
 
-  const { data: latestStableVersion = '' } = useQuery({
-    queryKey: ['nodes', 'panelUpdateInfo', 'stable'],
-    enabled: needStable,
-    queryFn: async () => {
-      const msg = await HttpUtil.get<PanelUpdateInfo>(
-        '/panel/api/server/getPanelUpdateInfo?channel=stable',
-      );
-      if (!msg?.success || msg.obj?.channel !== 'stable') return '';
-      return msg.obj.latestVersion || '';
-    },
-    staleTime: 5 * 60 * 1000,
-  });
-
-  const { data: latestDevVersion = '' } = useQuery({
-    queryKey: ['nodes', 'panelUpdateInfo', 'dev'],
-    enabled: needDev,
-    queryFn: async () => {
-      const msg = await HttpUtil.get<PanelUpdateInfo>(
-        '/panel/api/server/getPanelUpdateInfo?channel=dev',
-      );
-      if (!msg?.success || msg.obj?.channel !== 'dev') return '';
-      return msg.obj.latestVersion || '';
-    },
-    staleTime: 5 * 60 * 1000,
-  });
+  const latestStableVersion = useLatestPanelVersion('stable', needStable);
+  const latestDevVersion = useLatestPanelVersion('dev', needDev);
 
   const latestVersions = useMemo(
     () => ({ stable: latestStableVersion, dev: latestDevVersion }),
@@ -158,49 +132,16 @@ export default function NodesPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
   const [formNode, setFormNode] = useState<NodeRecord | null>(null);
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [pickedIds, setPickedIds] = useState<number[]>([]);
+  // A deleted node has no row left to clear it from the selection.
+  const selectedIds = useMemo(
+    () => pickedIds.filter((id) => nodes.some((node) => node.id === id)),
+    [pickedIds, nodes],
+  );
   const [restartingIds, setRestartingIds] = useState<ReadonlySet<number>>(new Set());
   const restartLocks = useRef(new Set<number>());
   const [mtlsOpen, setMtlsOpen] = useState(false);
   const [routingOpen, setRoutingOpen] = useState(false);
-  const [trustCa, setTrustCa] = useState('');
-  const [copyingCa, setCopyingCa] = useState(false);
-  const [savingTrustCa, setSavingTrustCa] = useState(false);
-
-  const onCopyNodeCa = useCallback(async () => {
-    setCopyingCa(true);
-    try {
-      const msg = await HttpUtil.post<{ caCert: string }>('/panel/api/nodes/mtls/ca');
-      const ca = msg?.obj?.caCert;
-      if (msg?.success && ca) {
-        await navigator.clipboard.writeText(ca);
-        messageApi.success(t('pages.nodes.mtls.caCopied'));
-      } else {
-        messageApi.error(msg?.msg || t('pages.nodes.mtls.caFailed'));
-      }
-    } catch {
-      messageApi.error(t('pages.nodes.mtls.caFailed'));
-    } finally {
-      setCopyingCa(false);
-    }
-  }, [messageApi, t]);
-
-  const onSaveTrustCa = useCallback(async () => {
-    setSavingTrustCa(true);
-    try {
-      const msg = await HttpUtil.post('/panel/api/nodes/mtls/trustCA', { caCert: trustCa });
-      if (msg?.success) {
-        messageApi.success(t('pages.nodes.mtls.saved'));
-        setMtlsOpen(false);
-      } else {
-        messageApi.error(msg?.msg || t('somethingWentWrong'));
-      }
-    } catch {
-      messageApi.error(t('somethingWentWrong'));
-    } finally {
-      setSavingTrustCa(false);
-    }
-  }, [trustCa, messageApi, t]);
 
   const onAdd = useCallback(() => {
     setFormMode('add');
@@ -330,7 +271,7 @@ export default function NodesPage() {
         const base = t('pages.nodes.toasts.updateResult', { ok, failed });
         messageApi.warning(firstError ? `${base} — ${firstError}` : base);
       }
-      setSelectedIds([]);
+      setPickedIds([]);
     },
     [updatePanels, messageApi, t],
   );
@@ -437,7 +378,7 @@ export default function NodesPage() {
                         loading={loading}
                         latestVersions={latestVersions}
                         selectedIds={selectedIds}
-                        onSelectionChange={setSelectedIds}
+                        onSelectionChange={setPickedIds}
                         onAdd={onAdd}
                         onMtls={() => setMtlsOpen(true)}
                         onRouting={() => setRoutingOpen(true)}
@@ -471,38 +412,7 @@ export default function NodesPage() {
           onOpenChange={setFormOpen}
         />
 
-        <Modal
-          open={mtlsOpen}
-          title={t('pages.nodes.mtls.title')}
-          footer={null}
-          onCancel={() => setMtlsOpen(false)}
-          destroyOnHidden
-        >
-          <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-            {t('pages.nodes.mtls.intro')}
-          </Typography.Paragraph>
-          <Button onClick={onCopyNodeCa} loading={copyingCa} style={{ marginBottom: 4 }}>
-            {t('pages.nodes.mtls.copyCa')}
-          </Button>
-          <Typography.Paragraph type="secondary">
-            {t('pages.nodes.mtls.copyCaHint')}
-          </Typography.Paragraph>
-          <Typography.Text strong>{t('pages.nodes.mtls.trustLabel')}</Typography.Text>
-          <Input.TextArea
-            aria-label={t('pages.nodes.mtls.trustLabel')}
-            rows={5}
-            value={trustCa}
-            onChange={(e) => setTrustCa(e.target.value)}
-            placeholder={t('pages.nodes.mtls.trustPlaceholder')}
-            style={{ marginTop: 4, fontFamily: 'monospace' }}
-          />
-          <Typography.Paragraph type="secondary" style={{ marginTop: 4 }}>
-            {t('pages.nodes.mtls.trustHint')}
-          </Typography.Paragraph>
-          <Button type="primary" onClick={onSaveTrustCa} loading={savingTrustCa} block>
-            {t('pages.nodes.mtls.save')}
-          </Button>
-        </Modal>
+        {mtlsOpen && <NodeMtlsModal onClose={() => setMtlsOpen(false)} />}
       </Layout>
     </ConfigProvider>
   );

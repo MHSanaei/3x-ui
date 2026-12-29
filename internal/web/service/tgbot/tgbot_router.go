@@ -488,7 +488,10 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 				)
 				t.renderPickerOnClient(chatId, email, inlineKeyboard.InlineKeyboard)
 			case "reset_traffic_c":
-				err := t.inboundService.ResetClientTrafficByEmail(email)
+				needRestart, err := t.clientService.ResetTrafficByEmail(&t.inboundService, email)
+				if needRestart {
+					t.xrayService.SetToNeedRestart()
+				}
 				if err == nil {
 					t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.resetTrafficSuccess", "Email=="+email))
 					t.searchClientScreen(chatId, email)
@@ -1196,8 +1199,12 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		// One report per tap, not one message per client: a large panel would
 		// otherwise burst past Telegram's rate limit.
 		var report strings.Builder
+		_, needRestart, err := t.clientService.BulkResetTrafficWithRestart(&t.inboundService, emails)
+		if needRestart {
+			t.xrayService.SetToNeedRestart()
+		}
 		for _, email := range emails {
-			if err := t.inboundService.ResetClientTrafficByEmail(email); err == nil {
+			if err == nil {
 				report.WriteString(t.I18nBot("tgbot.messages.SuccessResetTraffic", "ClientEmail=="+email))
 			} else {
 				report.WriteString(t.I18nBot("tgbot.messages.FailedResetTraffic", "ClientEmail=="+email, "ErrorMessage=="+err.Error()))

@@ -55,7 +55,9 @@ func TestNodeSnapshotCachedAliasPreservesTraffic(t *testing.T) {
 	oldLog := db.Logger
 	db.Logger = log
 	t.Cleanup(func() { db.Logger = oldLog })
-	for _, up := range []int64{100, 150, 150, 5, 15} {
+	// The node is restored to an older count. What it holds then was added already.
+	for _, tick := range [][2]int64{{100, 100}, {150, 150}, {150, 150}, {5, 150}, {15, 160}} {
+		up, want := tick[0], tick[1]
 		ib.Up, ib.Down = up, up*2
 		ib.ClientStats[0].Up, ib.ClientStats[0].Down = up, up*2
 		if _, err := svc.SetRemoteTraffic(nodeID, snap, false, false); err != nil {
@@ -65,8 +67,8 @@ func TestNodeSnapshotCachedAliasPreservesTraffic(t *testing.T) {
 		if err := db.Select("id", "tag", "up", "down").First(&got, centralID).Error; err != nil {
 			t.Fatal(err)
 		}
-		if got.Tag != "desired-name" || got.Up != up || got.Down != up*2 {
-			t.Fatalf("alias counters = %+v, want %d/%d on original central row", got, up, up*2)
+		if got.Tag != "desired-name" || got.Up != want || got.Down != want*2 {
+			t.Fatalf("alias counters = %+v, want %d/%d on original central row", got, want, want*2)
 		}
 	}
 	assertUpDown(t, readTraffic(t, db, "alias-client"), 160, 320, "cached alias including counter reset")
