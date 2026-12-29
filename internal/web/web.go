@@ -886,7 +886,7 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 		})
 		service.ClearServerContext(s.ctx)
 		if err1 != nil && !stopXray {
-			return common.Combine(fmt.Errorf("drain old panel HTTP requests: %w", err1), err2)
+			return errors.Join(fmt.Errorf("drain old panel HTTP requests: %w", err1), err2)
 		}
 	} else {
 		service.ClearServerContext(s.ctx)

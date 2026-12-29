@@ -194,7 +194,9 @@ describe('recorded Tsubasa traffic', () => {
           await screen.findByRole('menuitem', { name: 'Reset recorded client traffic' }),
         );
       }
-      expect(await screen.findByText(/Archive and reset only this client/)).toBeVisible();
+      await waitFor(() =>
+        expect(screen.getByText(/Archive and reset only this client/)).toBeVisible(),
+      );
       expect(post.mock.calls.some(([url]) => url.includes('/resetTraffic/'))).toBe(false);
       await userEvent.click(screen.getByRole('button', { name: /^Reset$/i }));
       await waitFor(() =>

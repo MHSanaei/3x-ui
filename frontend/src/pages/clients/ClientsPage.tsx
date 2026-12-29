@@ -854,7 +854,7 @@ export default function ClientsPage() {
       claimDialogTurn();
       const managed = isTsubasa(row);
       modal.confirm({
-        title: `${t(managed ? 'pages.inbounds.tsubasa.resetClientRecorded' : 'pages.inbounds.resetTraffic')} · ${row.email}`,
+        title: `${t(managed ? 'pages.inbounds.tsubasa.resetClientRecorded' : 'pages.inbounds.resetTraffic')} — ${row.email}`,
         content: t(
           managed
             ? 'pages.inbounds.tsubasa.resetClientRecordedHelp'
