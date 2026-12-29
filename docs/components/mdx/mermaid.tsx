@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 
 // Client-side, theme-aware Mermaid renderer. Mermaid is imported dynamically so
@@ -10,16 +10,21 @@ export function Mermaid({ chart }: { chart: string }) {
   const id = `mmd-${rawId.replace(/[^a-zA-Z0-9]/g, '')}`;
   const { resolvedTheme } = useTheme();
   const [svg, setSvg] = useState('');
+  const container = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let active = true;
     void (async () => {
       const mermaid = (await import('mermaid')).default;
+      // Mermaid 13 sizes boxes by measuring text, so it needs the page's real, loaded font.
+      // With `inherit` the labels came out wider than their boxes.
+      const { fontFamily } = getComputedStyle(container.current ?? document.body);
+      await document.fonts.ready;
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
         theme: resolvedTheme === 'dark' ? 'dark' : 'default',
-        fontFamily: 'inherit',
+        fontFamily,
       });
       try {
         const { svg } = await mermaid.render(id, chart.trim());
@@ -35,6 +40,7 @@ export function Mermaid({ chart }: { chart: string }) {
 
   return (
     <div
+      ref={container}
       className="my-6 flex justify-center overflow-x-auto rounded-xl border bg-fd-card p-4 [&_svg]:max-w-full"
       role="img"
       aria-label="Architecture diagram"
