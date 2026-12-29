@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -117,6 +118,12 @@ func setupNodeRuntime(t *testing.T) (int, *fakeNodeRuntime) {
 		t.Fatalf("create node: %v", err)
 	}
 	t.Cleanup(func() {
+		// Traffic of a depleted client is delivered in the background, and writes to the database of the test.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := WaitRemoteDepletionDispatch(ctx); err != nil {
+			t.Errorf("join remote depletion dispatch: %v", err)
+		}
 		_ = database.GetDB().Where("id = ?", node.Id).Delete(&model.Node{}).Error
 	})
 	fake := &fakeNodeRuntime{}
