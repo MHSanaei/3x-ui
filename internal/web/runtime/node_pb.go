@@ -266,6 +266,7 @@ func InboundConfigPushFromProto(pb *nodepb.InboundConfigPushRequest, dst *model.
 	dst.NamesChanges = pb.NamesChanges
 	dst.ChangedFields = pb.ChangedFields
 	dst.ChangedClients = pb.ChangedClients
+	dst.JoinedClients = pb.JoinedClients
 	dst.SwitchEmails, dst.SwitchStamps = pb.SwitchEmails, pb.SwitchStamps
 	dst.TrafficResetZone = pb.TrafficResetZone
 	if pb.TrafficReset != nil {

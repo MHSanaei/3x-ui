@@ -244,3 +244,79 @@ func TestOlderNodeServesTheKeyItsMasterShows(t *testing.T) {
 		return shown()
 	})
 }
+
+// Adding a client to one more inbound says nothing about its quota or deadline, which the node's admin may have
+// changed since the master last heard of the node.
+func TestClientJoinsAnInboundWithItsNewestLimits(t *testing.T) {
+	bin := panelBinary(t)
+	master, node := newPanel(t, bin, "join-master"), newPanel(t, bin, "join-node")
+	master.start()
+	node.start()
+	ports := []int{freePort(t), freePort(t), freePort(t), freePort(t)}
+	for i, clients := range [][]map[string]any{{vlessClient("joins")}, {vlessClient("other-1")}, {vlessClient("other-2")}} {
+		node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound(fmt.Sprint("in", i), ports[i], nil, clients...))
+	}
+	link, cut := linkTo(t, node)
+	direct := node.port
+	node.port = link
+	enrollTrafficNode(t, master, node)
+	node.port = direct
+	for _, port := range ports[:3] {
+		adoptedOnPort(t, master, port)
+	}
+	waitNothingPending(t, master)
+	attach := func(port int) {
+		t.Helper()
+		ib, ok := master.inboundOnPort(port)
+		if !ok {
+			t.Fatalf("the master has no inbound on port %d", port)
+		}
+		master.call(http.MethodPost, "/panel/api/clients/joins/attach", map[string]any{"inboundIds": []int{ib.Id}})
+	}
+	name := "joins"
+	edit := func(p *panel, quota, expiry int64) {
+		t.Helper()
+		c := vlessClient("joins")
+		c["email"], c["totalGB"], c["expiryTime"] = name, quota, expiry
+		p.call(http.MethodPost, "/panel/api/clients/update/joins", c)
+	}
+	limitsOn := func(quota, expiry int64, ports ...int) {
+		t.Helper()
+		check := func() (bool, string) {
+			for _, p := range []*panel{node, master} {
+				for _, port := range ports {
+					ib, _ := p.inboundOnPort(port)
+					c := ib.client(name)
+					if c == nil || ib.client("joins") != nil && name != "joins" || fmt.Sprintf("%.0f %.0f", c["totalGB"], c["expiryTime"]) != fmt.Sprint(quota, " ", expiry) {
+						return false, fmt.Sprintf("%s has %v on port %d", p.name, c, port)
+					}
+				}
+			}
+			return true, ""
+		}
+		eventually(t, 90*time.Second, fmt.Sprintf("a quota of %d and a deadline of %d everywhere", quota, expiry), check)
+		waitNothingPending(t, master)
+		if ok, detail := check(); !ok {
+			t.Fatalf("they did not stay: %s", detail)
+		}
+	}
+	const gb = int64(1) << 30
+	soon := time.Now().Add(100 * time.Hour).UnixMilli()
+
+	edit(node, 5*gb, soon)
+	attach(ports[1])
+	limitsOn(5*gb, soon, ports[0], ports[1])
+
+	cut.Store(true)
+	eventually(t, 60*time.Second, "the master loses the node", func() (bool, string) {
+		state := string(master.call(http.MethodGet, "/panel/api/nodes/list", nil))
+		return strings.Contains(state, `"status":"offline"`), state
+	})
+	name = "joins-renamed"
+	edit(node, 6*gb, soon+1000)
+	attach(ports[2])
+	master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("made here", ports[3], new(1), vlessClient("other-3")))
+	attach(ports[3])
+	cut.Store(false)
+	limitsOn(6*gb, soon+1000, ports...)
+}

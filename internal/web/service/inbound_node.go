@@ -173,6 +173,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		},
 		fetch: rt.FetchInbounds,
 	}
+	joins := &nodeClientJoins{nodeID: nodeID, inbounds: func() ([]*model.Inbound, error) { return inbounds, nil }}
 	// One snapshot: a removal landing between the reads would be neither pushed nor kept.
 	if err := readNodeSnapshot(db.WithContext(ctx), func(tx *gorm.DB) error {
 		if err := tx.Model(model.Inbound{}).Where("node_id = ?", nodeID).Order("id").Find(&inbounds).Error; err != nil {
@@ -299,6 +300,13 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			saveCursor(ib.Id)
 			return errors.Join(append(errs, err)...)
 		}
+		changed := runtime.InboundChangedSinceBase(runtimeIb, nodeID)
+		if changed {
+			if err := joins.name(runtimeIb, match.at == nil); err != nil {
+				fail(ib, "prepare", err)
+				continue
+			}
+		}
 		if refused != nil {
 			if err := s.pushWhereItIs(pushCtx, rt, view, runtimeIb, *match.at, dbGen); err != nil {
 				errs = append(errs, fmt.Errorf("reconcile inbound %d in its old place: %w", ib.Id, err))
@@ -318,7 +326,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		var pushed bool
 		switch {
 		case match.at != nil && view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at) &&
-			len(ib.RemovedClients) == 0 && !runtime.InboundChangedSinceBase(runtimeIb, nodeID):
+			len(ib.RemovedClients) == 0 && !changed:
 			err = nil
 		case match.at == nil || view.links.renaming(ib) || !ib.KnownToNode() || view.links.sameTag(match.at.Tag, ib.Tag):
 			pushed, err = rt.ReconcileInbound(pushCtx, runtimeIb, match.at)

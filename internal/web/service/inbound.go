@@ -1720,6 +1720,10 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		inbound.Settings, _ = model.SettingsForOtherPanel(inbound.Settings)
 	}
 	canonicalizeSettingsUsers(inbound)
+	joined, err := s.takeJoinedClients(inbound, nil)
+	if err != nil {
+		return inbound, false, err
+	}
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
 	}
@@ -1926,6 +1930,8 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				}
 				inbound.Settings = updatedSettings
 			}
+		} else if err := joined.check(tx); err != nil {
+			return err
 		} else if fields, readable := settingsObject(baseSettings); readable {
 			entries, _ := fields["clients"].([]any)
 			judged, switched, err := judgePushedSwitches(tx, strings.TrimSpace(s.MasterGuid),
@@ -2562,6 +2568,10 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 				logger.Warningf("SetInboundEnable: prepare inbound %d for node %d: %v", inbound.Id, nodeID, err)
 				return false, nil
 			}
+			if err := joinsOfNode(db.WithContext(ctx), nodeID).name(sent, false); err != nil {
+				logger.Warningf("SetInboundEnable: read what node %d runs: %v", nodeID, err)
+				return false, nil
+			}
 			if err := rt.UpdateInbound(ctx, sent, sent); err != nil {
 				if remote, ok := rt.(*runtime.Remote); ok {
 					remote.ForgetPushedInbound(inbound.Tag)
@@ -2654,7 +2664,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	if s.FromNodeSync {
 		raw, _ := json.Marshal([]any{
 			strings.TrimSpace(s.MasterGuid), inbound, inbound.RosterScoped, inbound.RemovedClients, inbound.RemovedStamps,
-			inbound.NamesChanges, inbound.ChangedFields, inbound.ChangedClients,
+			inbound.NamesChanges, inbound.ChangedFields, inbound.ChangedClients, inbound.JoinedClients,
 		})
 		pushSum = sha256.Sum256(raw)
 	}
@@ -2674,6 +2684,10 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		}
 	}
 	canonicalizeSettingsUsers(inbound)
+	joined, err := s.takeJoinedClients(inbound, oldInbound)
+	if err != nil {
+		return inbound, false, err
+	}
 	legacyShareAddr := legacyMtprotoShareAddr(inbound)
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
 	// Normalize streamSettings based on protocol
@@ -2855,6 +2869,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				matchedReceipt = rec
 				return nil
 			}
+		}
+		if err := joined.check(tx); err != nil {
+			return err
 		}
 		if mergesChanges {
 			if same, err := samePushedParts(checkedAgainst, *stored); err != nil {

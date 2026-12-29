@@ -907,6 +907,14 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 		if err := s.ApplyInboundClientDelta(tx, oldInbound.Id, addedClients, nil); err != nil {
 			return err
 		}
+		if bindings != nil && push && oldInbound.NodeID != nil {
+			// Only a sync of the node can tell whose version of a client is newer, that here or the one there.
+			joins, err := anyRunsElsewhereOnNode(tx, *oldInbound.NodeID, oldInbound.Id, addedClients)
+			if err != nil {
+				return err
+			}
+			push = !joins
+		}
 		return nil
 	}
 	var txErr error

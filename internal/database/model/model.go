@@ -118,6 +118,9 @@ type Inbound struct {
 	NamesChanges   bool     `json:"-" form:"namesChanges" gorm:"-"`
 	ChangedFields  []string `json:"-" form:"changedFields" gorm:"-"`
 	ChangedClients []string `json:"-" form:"changedClients" gorm:"-"`
+	// Transport only: the clients a push only adds to this inbound. The node runs them on another one already and
+	// keeps the quota, deadline and other shared values it has for them.
+	JoinedClients []string `json:"-" form:"joinedClients" gorm:"-"`
 	// Transport only: the switches made by hand on the node that this panel knows of, one stamp per email.
 	SwitchEmails []string `json:"-" form:"switchEmails" gorm:"-"`
 	SwitchStamps []int64  `json:"-" form:"switchStamps" gorm:"-"`

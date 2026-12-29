@@ -238,6 +238,8 @@ message InboundConfigPushRequest {
   // The switches made by hand on the node that the panel knows of.
   repeated string switch_emails = 28;
   repeated int64 switch_stamps = 29;
+  // The clients that the node runs on another inbound already: it keeps its own values of them.
+  repeated string joined_clients = 30;
 }
 
 message SubSortIndexRequest {

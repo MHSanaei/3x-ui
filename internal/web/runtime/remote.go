@@ -898,11 +898,12 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	var payload any
 	if r.nodeSupportsProtobuf() {
 		req := InboundConfigPushToProto(ib, r.node.Id)
-		req.SwitchEmails, req.SwitchStamps = ib.SwitchEmails, ib.SwitchStamps
+		req.SwitchEmails, req.SwitchStamps, req.JoinedClients = ib.SwitchEmails, ib.SwitchStamps, ib.JoinedClients
 		payload = req
 	} else {
 		form := wireInbound(ib, r.node.Id)
 		form["switchEmails"], form["switchStamps"] = ib.SwitchEmails, decimals(ib.SwitchStamps)
+		form["joinedClients"] = ib.JoinedClients
 		payload = form
 	}
 	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/add", payload, inboundPushTimeout(ctx))
@@ -986,7 +987,7 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 		req.RosterScoped, req.RemovedClients = newIb.RosterScoped, newIb.RemovedClients
 		req.RemovedStamps, req.RemovedAgo = newIb.RemovedStamps, millisSince(newIb.RemovedAt, time.Now())
 		req.ChangedFields, req.ChangedClients, req.NamesChanges = InboundChanges(newIb, r.node.Id)
-		req.SwitchEmails, req.SwitchStamps = newIb.SwitchEmails, newIb.SwitchStamps
+		req.SwitchEmails, req.SwitchStamps, req.JoinedClients = newIb.SwitchEmails, newIb.SwitchStamps, newIb.JoinedClients
 		payload = req
 	} else {
 		form := wireInbound(newIb, r.node.Id)
@@ -1002,6 +1003,7 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 			form["changedFields"], form["changedClients"] = fields, clients
 		}
 		form["switchEmails"], form["switchStamps"] = newIb.SwitchEmails, decimals(newIb.SwitchStamps)
+		form["joinedClients"] = newIb.JoinedClients
 		payload = form
 	}
 	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {

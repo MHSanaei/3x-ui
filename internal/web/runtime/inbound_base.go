@@ -167,6 +167,29 @@ func InboundChanges(ib *model.Inbound, nodeID int) (fields, clients []string, na
 	return changedDigests(ib.NodeBase.Fields, now.Fields), changedDigests(before, now.Clients), true
 }
 
+// ClientsSinceBase picks the clients of ib that its node was last known to have on it as they are here, and those
+// it is not known to have on it at all.
+func ClientsSinceBase(ib *model.Inbound, nodeID int) (kept, added []model.Client, err error) {
+	settings, own, err := splitInboundSettings(ib.Settings)
+	if err != nil || ib.NodeBase == nil {
+		return nil, own, err
+	}
+	now, err := digestInbound(ib, settings, nodeID, own, own)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, client := range own {
+		email := strings.TrimSpace(client.Email)
+		switch before, known := ib.NodeBase.Clients[email]; {
+		case !known:
+			added = append(added, client)
+		case before == now.Clients[email]:
+			kept = append(kept, client)
+		}
+	}
+	return kept, added, nil
+}
+
 // InboundPartHeld reports whether the node was last known to hold this part of ib as it is here.
 func InboundPartHeld(ib *model.Inbound, part string, nodeID int) bool {
 	if ib.NodeBase == nil {

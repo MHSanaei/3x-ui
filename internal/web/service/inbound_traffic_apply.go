@@ -151,6 +151,9 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 					sent, err = s.buildInboundForNodePush(database.GetDB().WithContext(ctx), &plan.newInbound)
 				}
 				if err == nil {
+					err = joinsOfNode(database.GetDB().WithContext(ctx), turn.nodeID).name(sent, false)
+				}
+				if err == nil {
 					if err = rt.UpdateInbound(ctx, &plan.oldInbound, sent); err != nil {
 						err = errors.Join(err, loosenInboundBase(ctx, sent, turn.nodeID))
 					}

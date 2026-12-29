@@ -44,6 +44,8 @@ type syncedNode struct {
 	passwords []string
 	// claims are what the updates named as changed: the parts, then the clients.
 	claims []string
+	// joined are the clients each push of an inbound only adds to it, after the remark.
+	joined []string
 	// switches are what the admin of the node did to the client of an inbound, by remark; known is what the last
 	// update of an inbound or a client said of them.
 	switches map[string]xray.ClientTraffic
@@ -104,8 +106,14 @@ func newSyncedNodeOf(t *testing.T, run, mode string, tags []string, rows ...mode
 			form, _ := url.ParseQuery(string(body))
 			n.known = strings.Join(form["switchEmails"], ",") + "@" + strings.Join(form["switchStamps"], ",")
 		}
-		proxy.ServeHTTP(w, r)
 		wrote := strings.Contains(r.URL.Path, "/inbounds/update/") || strings.HasSuffix(r.URL.Path, "/inbounds/add")
+		if wrote {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, _ := url.ParseQuery(string(body))
+			n.joined = append(n.joined, form.Get("remark")+":"+strings.Join(form["joinedClients"], ","))
+		}
+		proxy.ServeHTTP(w, r)
 		if hook := n.afterWrite; wrote && hook != nil {
 			n.afterWrite = nil
 			hook()

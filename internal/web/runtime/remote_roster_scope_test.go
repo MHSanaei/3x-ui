@@ -24,7 +24,7 @@ func TestUpdateInboundCarriesTheRosterScope(t *testing.T) {
 		t.Run("protobuf="+strconv.FormatBool(protobuf), func(t *testing.T) {
 			var body []byte
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.Contains(r.URL.Path, "/inbounds/update/") {
+				if strings.Contains(r.URL.Path, "/inbounds/update/") || strings.HasSuffix(r.URL.Path, "/inbounds/add") {
 					body, _ = io.ReadAll(r.Body)
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -55,6 +55,7 @@ func TestUpdateInboundCarriesTheRosterScope(t *testing.T) {
 			ib.Remark, ib.Settings = "edited", `{"clients":[{"email":"new@x"}]}`
 			plain := InboundWireFingerprint(ib, 1)
 			ib.NodeBase, ib.RosterScoped, ib.RemovedClients = base, true, []string{"a@x", "b@x"}
+			ib.JoinedClients = []string{"new@x"}
 			ib.RemovedStamps, ib.RemovedAt = []int64{1750000000123, 0}, []int64{time.Now().Add(-time.Hour).UnixMilli(), 0}
 			if got := InboundWireFingerprint(ib, 1); got != plain {
 				t.Fatal("the scope of the push changed the wire fingerprint")
@@ -64,24 +65,28 @@ func TestUpdateInboundCarriesTheRosterScope(t *testing.T) {
 				t.Fatalf("UpdateInbound: %v", err)
 			}
 
-			var got model.Inbound
-			if protobuf {
-				var req nodepb.InboundConfigPushRequest
-				if err := proto.Unmarshal(body, &req); err != nil {
-					t.Fatalf("decode protobuf push: %v", err)
+			decode := func() (got model.Inbound) {
+				t.Helper()
+				if protobuf {
+					var req nodepb.InboundConfigPushRequest
+					if err := proto.Unmarshal(body, &req); err != nil {
+						t.Fatalf("decode protobuf push: %v", err)
+					}
+					InboundConfigPushFromProto(&req, &got)
+				} else {
+					form, err := url.ParseQuery(string(body))
+					if err != nil {
+						t.Fatalf("decode form push: %v", err)
+					}
+					got.RosterScoped = form.Get("rosterScoped") == "true"
+					got.RemovedClients = form["removedClients"]
+					got.RemovedStamps, got.RemovedAgo = integers(t, form["removedStamps"]), integers(t, form["removedAgo"])
+					got.NamesChanges = form.Get("namesChanges") == "true"
+					got.ChangedFields, got.ChangedClients, got.JoinedClients = form["changedFields"], form["changedClients"], form["joinedClients"]
 				}
-				InboundConfigPushFromProto(&req, &got)
-			} else {
-				form, err := url.ParseQuery(string(body))
-				if err != nil {
-					t.Fatalf("decode form push: %v", err)
-				}
-				got.RosterScoped = form.Get("rosterScoped") == "true"
-				got.RemovedClients = form["removedClients"]
-				got.RemovedStamps, got.RemovedAgo = integers(t, form["removedStamps"]), integers(t, form["removedAgo"])
-				got.NamesChanges = form.Get("namesChanges") == "true"
-				got.ChangedFields, got.ChangedClients = form["changedFields"], form["changedClients"]
+				return got
 			}
+			got := decode()
 			if !got.RosterScoped || !reflect.DeepEqual(got.RemovedClients, []string{"a@x", "b@x"}) {
 				t.Fatalf("pushed scope = %v %q", got.RosterScoped, got.RemovedClients)
 			}
@@ -91,6 +96,15 @@ func TestUpdateInboundCarriesTheRosterScope(t *testing.T) {
 			}
 			if !got.NamesChanges || !reflect.DeepEqual(got.ChangedFields, []string{InboundPartRemark}) || !reflect.DeepEqual(got.ChangedClients, []string{"new@x"}) {
 				t.Fatalf("named changes = %v %q %q", got.NamesChanges, got.ChangedFields, got.ChangedClients)
+			}
+			if !reflect.DeepEqual(got.JoinedClients, []string{"new@x"}) {
+				t.Fatalf("joined clients = %q", got.JoinedClients)
+			}
+			if err := remote.AddInbound(context.Background(), ib); err != nil {
+				t.Fatalf("AddInbound: %v", err)
+			}
+			if got := decode(); !reflect.DeepEqual(got.JoinedClients, []string{"new@x"}) {
+				t.Fatalf("joined clients of a new inbound = %q", got.JoinedClients)
 			}
 		})
 	}

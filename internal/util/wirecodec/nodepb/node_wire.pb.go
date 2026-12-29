@@ -2004,8 +2004,10 @@ type InboundConfigPushRequest struct {
 	RemovedStamps []int64 `protobuf:"varint,26,rep,packed,name=removed_stamps,json=removedStamps,proto3" json:"removed_stamps,omitempty"`
 	RemovedAgo    []int64 `protobuf:"varint,27,rep,packed,name=removed_ago,json=removedAgo,proto3" json:"removed_ago,omitempty"`
 	// The switches made by hand on the node that the panel knows of.
-	SwitchEmails  []string `protobuf:"bytes,28,rep,name=switch_emails,json=switchEmails,proto3" json:"switch_emails,omitempty"`
-	SwitchStamps  []int64  `protobuf:"varint,29,rep,packed,name=switch_stamps,json=switchStamps,proto3" json:"switch_stamps,omitempty"`
+	SwitchEmails []string `protobuf:"bytes,28,rep,name=switch_emails,json=switchEmails,proto3" json:"switch_emails,omitempty"`
+	SwitchStamps []int64  `protobuf:"varint,29,rep,packed,name=switch_stamps,json=switchStamps,proto3" json:"switch_stamps,omitempty"`
+	// The clients that the node runs on another inbound already: it keeps its own values of them.
+	JoinedClients []string `protobuf:"bytes,30,rep,name=joined_clients,json=joinedClients,proto3" json:"joined_clients,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2239,6 +2241,13 @@ func (x *InboundConfigPushRequest) GetSwitchEmails() []string {
 func (x *InboundConfigPushRequest) GetSwitchStamps() []int64 {
 	if x != nil {
 		return x.SwitchStamps
+	}
+	return nil
+}
+
+func (x *InboundConfigPushRequest) GetJoinedClients() []string {
+	if x != nil {
+		return x.JoinedClients
 	}
 	return nil
 }
@@ -6694,7 +6703,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x0e_online_emailsB\x0e\n" +
 	"\f_online_treeB\x16\n" +
 	"\x14_active_inbound_treeB\x12\n" +
-	"\x10_last_online_map\"\xdd\b\n" +
+	"\x10_last_online_map\"\x84\t\n" +
 	"\x18InboundConfigPushRequest\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12$\n" +
@@ -6728,7 +6737,8 @@ const file_node_wire_proto_rawDesc = "" +
 	"\vremoved_ago\x18\x1b \x03(\x03R\n" +
 	"removedAgo\x12#\n" +
 	"\rswitch_emails\x18\x1c \x03(\tR\fswitchEmails\x12#\n" +
-	"\rswitch_stamps\x18\x1d \x03(\x03R\fswitchStampsB\x10\n" +
+	"\rswitch_stamps\x18\x1d \x03(\x03R\fswitchStamps\x12%\n" +
+	"\x0ejoined_clients\x18\x1e \x03(\tR\rjoinedClientsB\x10\n" +
 	"\x0e_traffic_resetB\x14\n" +
 	"\x12_traffic_reset_dayB\x1a\n" +
 	"\x18_preserve_client_traffic\";\n" +
