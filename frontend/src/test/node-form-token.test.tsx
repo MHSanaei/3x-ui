@@ -246,6 +246,12 @@ it.each<{ edit: Partial<NodeServer>; from?: Partial<NodeServer>; stays: boolean 
     edit: { address: 'elsewhere.example.test' },
     stays: true,
   },
+  // One certificate, as hex with colons and as the base64 that fetching it fills in.
+  {
+    from: { tlsVerifyMode: 'pin', pinnedCertSha256: Array(32).fill('AB').join(':') },
+    edit: { pinnedCertSha256: `${'q6ur'.repeat(10)}q6s=` },
+    stays: true,
+  },
   {
     from: { tlsVerifyMode: 'pin', pinnedCertSha256: 'a' },
     edit: { pinnedCertSha256: 'b' },
