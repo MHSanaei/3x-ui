@@ -1,9 +1,11 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -109,26 +111,44 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 	}
 }
 
+// dropPushedAway clears what the merge keeps when it comes blank but the master took away. A blank
+// over a blank says nothing: the entry can lack what the record has from another inbound or panel.
+func dropPushedAway(row, before, now *model.ClientRecord) {
+	for _, field := range []struct {
+		row         *string
+		before, now string
+	}{
+		{&row.Reverse, before.Reverse, now.Reverse},
+		{&row.Group, before.Group, now.Group},
+		{&row.AdTag, before.AdTag, now.AdTag},
+		{&row.ForwardedPorts, before.ForwardedPorts, now.ForwardedPorts},
+	} {
+		if field.before != "" && field.now == "" {
+			*field.row = ""
+		}
+	}
+}
+
 // SyncInbound makes the inbound's client records and links match clients
 // exactly: links for clients no longer in the set are removed.
 func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.Client) error {
 	return s.syncInboundClients(tx, inboundId, clients, nil, true, nil)
 }
 
-// withClientSyncSavepoint lets a caller continue only after a failed sync is undone.
+// withMergeSavepoint lets a caller go on without a step of the merge that failed, once the step is undone.
 // Savepoint errors are fatal to the outer transaction, including release failures.
-func withClientSyncSavepoint(tx *gorm.DB, sync func() error) (rejected, fatal error) {
-	if err := tx.Exec("SAVEPOINT xui_client_sync").Error; err != nil {
-		return nil, fmt.Errorf("savepoint for client sync: %w", err)
+func withMergeSavepoint(tx *gorm.DB, step func() error) (rejected, fatal error) {
+	if err := tx.Exec("SAVEPOINT xui_merge_step").Error; err != nil {
+		return nil, fmt.Errorf("savepoint for a merge step: %w", err)
 	}
-	rejected = sync()
+	rejected = step()
 	if rejected != nil {
-		if err := tx.Exec("ROLLBACK TO SAVEPOINT xui_client_sync").Error; err != nil {
-			return nil, errors.Join(rejected, fmt.Errorf("roll back client sync: %w", err))
+		if err := tx.Exec("ROLLBACK TO SAVEPOINT xui_merge_step").Error; err != nil {
+			return nil, errors.Join(rejected, fmt.Errorf("roll back a merge step: %w", err))
 		}
 	}
-	if err := tx.Exec("RELEASE SAVEPOINT xui_client_sync").Error; err != nil {
-		return nil, errors.Join(rejected, fmt.Errorf("release client sync savepoint: %w", err))
+	if err := tx.Exec("RELEASE SAVEPOINT xui_merge_step").Error; err != nil {
+		return nil, errors.Join(rejected, fmt.Errorf("release a merge savepoint: %w", err))
 	}
 	return rejected, nil
 }
@@ -174,11 +194,13 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 }
 
 type inboundLinkSpec struct {
-	inboundId    int
-	nodeID       *int
-	wantedFlow   map[int]string
-	wantedIds    []int
-	detachEmails []string
+	inboundId  int
+	nodeID     *int
+	wantedFlow map[int]string
+	// wantedPassword stays empty for a protocol without passwords.
+	wantedPassword map[int]string
+	wantedIds      []int
+	detachEmails   []string
 }
 
 func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDelta, prune bool, node *nodeInboundSyncResult) error {
@@ -282,6 +304,19 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		}
 	}
 
+	pushedOver := make(map[string]*model.ClientRecord, len(s.pushedOver))
+	for i := range s.pushedOver {
+		pushedOver[strings.TrimSpace(s.pushedOver[i].Email)] = s.pushedOver[i].ToRecord()
+	}
+	leftOver, err := loadUnattachedReplicas(tx, s.pushingMaster(), existing)
+	if err != nil {
+		return err
+	}
+	for email, record := range leftOver {
+		before := *record
+		pushedOver[email] = &before
+	}
+
 	owners, err := resolveTunnelClientOwners(tx, deltas, metaByInbound, existing, prune)
 	if err != nil {
 		return err
@@ -334,6 +369,8 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	touchedExisting := make([]string, 0, len(existing))
 	touchedSeen := make(map[string]struct{}, len(existing))
 	pending := make(map[string]*model.ClientRecord, len(emails))
+	// offered are the passwords that differ from the record's; settleRecordPasswords says which one it gets.
+	offered := make(map[int]string)
 	toCreate := make([]*model.ClientRecord, 0, len(emails))
 
 	for i := range deltas {
@@ -348,25 +385,22 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			// ToRecord copies the raw email; store the trimmed key this function looks up by.
 			incoming.Email = email
 			incoming.ClientHostRuleIds = model.NormalizeClientHostRuleIds(incoming.ClientHostRuleIds)
-			owner := owners[email]
-			ownsPeer := owner.peer.inboundID == ibID
-			ownsDevices := owner.devices.inboundID == ibID
+			owns := owners[email].ownedBy(ibID)
 			_, retained := s.retainedEmails[email]
 			row, ok := existing[email]
 			if !ok {
 				// Pending rows have no previous owner; preserve the initial record
 				// behavior for fields without any owning tunnel in this batch.
-				ownsPeer = ownsPeer || owner.peer.inboundID == 0
-				ownsDevices = ownsDevices || owner.devices.inboundID == 0
+				owns = owns.orUnowned(owners[email])
 				if prev, dup := pending[email]; !dup {
-					keepTunnelOwnedFields(incoming, &model.ClientRecord{}, ownsPeer, ownsDevices)
+					keepTunnelOwnedFields(incoming, &model.ClientRecord{}, owns)
 					stampNewClientProvenance(incoming, origin, s.MasterGuid, fromNodeSnapshot || retained)
 					pending[email] = incoming
 					toCreate = append(toCreate, incoming)
 				} else {
 					before := *prev
 					applyClientRecordMerge(prev, incoming)
-					keepTunnelOwnedFields(prev, &before, ownsPeer, ownsDevices)
+					keepTunnelOwnedFields(prev, &before, owns)
 					prev.UpdatedAt = max(incoming.UpdatedAt, before.UpdatedAt)
 				}
 				continue
@@ -377,7 +411,17 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				incoming.Comment = beforeByEmail[email].Comment
 			}
 			applyClientRecordMerge(row, incoming)
-			keepLinkOwnedFields(row, &stepBefore, ownsPeer, ownsDevices)
+			if stepBefore.Password != "" && row.Password != stepBefore.Password {
+				// What a node lists on an inbound without passwords is only left over from another inbound.
+				if node == nil || metaByInbound[ibID].protocol.HasClientPassword() {
+					offered[row.Id] = row.Password
+				}
+				row.Password = stepBefore.Password
+			}
+			if replaced := pushedOver[email]; replaced != nil {
+				dropPushedAway(row, replaced, incoming)
+			}
+			keepLinkOwnedFields(row, &stepBefore, owns)
 			_, alreadyAttached := existingInboundLinks[inboundClientKey{inboundID: ibID, clientID: row.Id}]
 			transitionExistingClientProvenance(row, beforeByEmail[email], origin, s.MasterGuid, fromNodeSnapshot || retained, !prune, prune && !alreadyAttached)
 			row.UpdatedAt = max(incoming.UpdatedAt, row.UpdatedAt)
@@ -459,6 +503,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		meta := metaByInbound[d.inboundId]
 		inboundIDs = append(inboundIDs, d.inboundId)
 		wantedFlow := make(map[int]string, len(d.changed))
+		wantedPassword := make(map[int]string)
 		wantedIds := make([]int, 0, len(d.changed))
 		for j := range d.changed {
 			email := strings.TrimSpace(d.changed[j].Email)
@@ -473,6 +518,9 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				continue
 			}
 			wantedFlow[id] = d.changed[j].Flow
+			if meta.protocol.HasClientPassword() {
+				wantedPassword[id] = d.changed[j].Password
+			}
 			wantedIds = append(wantedIds, id)
 			if _, seenW := allWantedSet[id]; !seenW {
 				allWantedSet[id] = struct{}{}
@@ -480,11 +528,12 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			}
 		}
 		specs[i] = inboundLinkSpec{
-			inboundId:    d.inboundId,
-			nodeID:       meta.nodeID,
-			wantedFlow:   wantedFlow,
-			wantedIds:    wantedIds,
-			detachEmails: d.detachEmails,
+			inboundId:      d.inboundId,
+			nodeID:         meta.nodeID,
+			wantedFlow:     wantedFlow,
+			wantedPassword: wantedPassword,
+			wantedIds:      wantedIds,
+			detachEmails:   d.detachEmails,
 		}
 	}
 
@@ -494,6 +543,15 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	}
 	if err := settleRecordFlows(tx, relinked); err != nil {
 		return err
+	}
+	if err := settleRecordPasswords(tx, relinked, offered); err != nil {
+		return err
+	}
+	if node == nil {
+		asked := slices.DeleteFunc(slices.Clone(relinked), func(id int) bool { return slices.Contains(detached, id) })
+		if err := settlePasswordsOnOldNodes(tx, inboundIDs, allWantedIDs, asked); err != nil {
+			return err
+		}
 	}
 	if err := checkTuicDuplicateUUIDs(tx, uniqueInts(inboundIDs), allWantedIDs, anyTUIC); err != nil {
 		return err
@@ -510,7 +568,9 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	}
 
 	// A failed validation can roll back the row while the outer transaction commits.
-	liftTombstonesOnCommit(tx, toCreate)
+	for _, rec := range toCreate {
+		liftTombstonesOnCommit(tx, rec.Email)
+	}
 	if node != nil {
 		node.detached = detached
 	}
@@ -658,7 +718,7 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 
 	toDeleteByIb := make(map[int][]int)
 	detachedByNode := make(map[int][]int)
-	toUpdateByFlow := make(map[string]map[int][]int)
+	var toUpdate []model.ClientInbound
 	toInsert := make([]model.ClientInbound, 0, len(allWantedIDs))
 	reattachedByNode := make(map[int][]int)
 	var allDeleted []int
@@ -678,13 +738,9 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 				continue
 			}
 			// Plain compare, not non-empty-wins: clearing a flow must persist "".
-			if flow != link.FlowOverride {
-				byIb := toUpdateByFlow[flow]
-				if byIb == nil {
-					byIb = make(map[int][]int)
-					toUpdateByFlow[flow] = byIb
-				}
-				byIb[sp.inboundId] = append(byIb[sp.inboundId], link.ClientId)
+			if password := sp.wantedPassword[link.ClientId]; flow != link.FlowOverride || password != link.Password {
+				link.FlowOverride, link.Password = flow, password
+				toUpdate = append(toUpdate, link)
 				allRelinked = append(allRelinked, link.ClientId)
 			}
 		}
@@ -732,6 +788,7 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 				ClientId:     id,
 				InboundId:    sp.inboundId,
 				FlowOverride: sp.wantedFlow[id],
+				Password:     sp.wantedPassword[id],
 			})
 			allRelinked = append(allRelinked, id)
 			if sp.nodeID != nil {
@@ -757,25 +814,16 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 			}
 		}
 	}
-	for flow, byIb := range toUpdateByFlow {
-		for ibId, cids := range byIb {
-			for _, batch := range chunkInts(uniqueInts(cids), sqlInChunk) {
-				if err := tx.Model(&model.ClientInbound{}).
-					Where("inbound_id = ? AND client_id IN ?", ibId, batch).
-					Update("flow_override", flow).Error; err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-	}
-	if len(toInsert) > 0 {
+	if links := slices.Concat(toUpdate, toInsert); len(links) > 0 {
 		// OnConflict avoids aborting a racing node poll on concurrent syncs of one inbound.
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "client_id"}, {Name: "inbound_id"}},
-			DoUpdates: clause.AssignmentColumns([]string{"flow_override"}),
-		}).CreateInBatches(toInsert, 200).Error; err != nil {
+			DoUpdates: clause.AssignmentColumns([]string{"flow_override", "password"}),
+		}).CreateInBatches(links, 200).Error; err != nil {
 			return nil, nil, err
 		}
+	}
+	if len(toInsert) > 0 {
 		for nodeID, reattached := range reattachedByNode {
 			for _, batch := range chunkInts(uniqueInts(reattached), sqlInChunk) {
 				emails := tx.Model(&model.ClientRecord{}).Select("email").Where("id IN ?", batch)
@@ -806,18 +854,21 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 }
 
 // keepLinkOwnedFields preserves the canonical flow and the fields owned by other links.
-func keepLinkOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWireguardDevices bool) {
+func keepLinkOwnedFields(row, before *model.ClientRecord, owns tunnelOwnership) {
 	row.Flow = before.Flow
-	keepTunnelOwnedFields(row, before, ownsTunnelPeer, ownsWireguardDevices)
+	keepTunnelOwnedFields(row, before, owns)
 }
 
 // keepTunnelOwnedFields prevents a non-owning inbound from replacing shared tunnel fields.
-func keepTunnelOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWireguardDevices bool) {
-	if !ownsWireguardDevices {
+func keepTunnelOwnedFields(row, before *model.ClientRecord, owns tunnelOwnership) {
+	if !owns.forwards {
+		row.ForwardedPorts = before.ForwardedPorts
+	}
+	if !owns.devices {
 		row.WireguardDevices = model.CloneWireguardDevices(before.WireguardDevices)
 		row.WgDeviceLimit = before.WgDeviceLimit
 	}
-	if ownsTunnelPeer {
+	if owns.peer {
 		return
 	}
 	row.PrivateKey = before.PrivateKey
@@ -843,8 +894,25 @@ func (o tunnelOwner) outranks(other tunnelOwner) bool {
 }
 
 type tunnelClientOwners struct {
-	peer    tunnelOwner
-	devices tunnelOwner
+	peer     tunnelOwner
+	devices  tunnelOwner
+	forwards tunnelOwner
+}
+
+// tunnelOwnership is what the record of a client takes from one of its inbounds.
+type tunnelOwnership struct{ peer, devices, forwards bool }
+
+func (o tunnelClientOwners) ownedBy(inboundID int) tunnelOwnership {
+	return tunnelOwnership{
+		peer: o.peer.inboundID == inboundID, devices: o.devices.inboundID == inboundID, forwards: o.forwards.inboundID == inboundID,
+	}
+}
+
+func (t tunnelOwnership) orUnowned(owners tunnelClientOwners) tunnelOwnership {
+	unowned := owners.ownedBy(0)
+	return tunnelOwnership{
+		peer: t.peer || unowned.peer, devices: t.devices || unowned.devices, forwards: t.forwards || unowned.forwards,
+	}
 }
 
 func (o tunnelClientOwners) consider(inboundID int, meta inboundClientMeta) tunnelClientOwners {
@@ -855,11 +923,14 @@ func (o tunnelClientOwners) consider(inboundID int, meta inboundClientMeta) tunn
 	if meta.protocol == model.WireGuard && candidate.outranks(o.devices) {
 		o.devices = candidate
 	}
+	if meta.protocol == model.AmneziaWG && candidate.outranks(o.forwards) {
+		o.forwards = candidate
+	}
 	return o
 }
 
 // resolveTunnelClientOwners ranks the union of incoming and retained links. Peer
-// fields are shared with AmneziaWG, while devices belong only to WireGuard.
+// fields are shared, while devices belong only to WireGuard and forwards only to AmneziaWG.
 func resolveTunnelClientOwners(tx *gorm.DB, deltas []inboundClientDelta, metaByInbound map[int]inboundClientMeta, existing map[string]*model.ClientRecord, prune bool) (map[string]tunnelClientOwners, error) {
 	owners := make(map[string]tunnelClientOwners)
 	linkChanges := make(map[int]map[string]bool)
@@ -964,6 +1035,81 @@ func settleRecordFlows(tx *gorm.DB, clientIds []int) error {
 	return nil
 }
 
+// settleRecordPasswords lets a record keep its password while an inbound serves it. Else it gets the first
+// inbound's, a Shadowsocks 2022 key last, or what it was offered when no inbound of the client has one.
+func settleRecordPasswords(tx *gorm.DB, relinked []int, offered map[int]string) error {
+	for _, batch := range chunkInts(uniqueInts(slices.AppendSeq(slices.Clone(relinked), maps.Keys(offered))), sqlInChunk) {
+		var links []struct {
+			ClientID int
+			Password string
+			Protocol model.Protocol
+		}
+		if err := tx.Table("client_inbounds").
+			Select("client_inbounds.client_id, client_inbounds.password, inbounds.protocol").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("client_inbounds.client_id IN ? AND client_inbounds.password <> ''", batch).
+			Order("client_inbounds.inbound_id ASC").
+			Scan(&links).Error; err != nil {
+			return err
+		}
+		var records []model.ClientRecord
+		if err := tx.Select("id", "password").Where("id IN ?", batch).Find(&records).Error; err != nil {
+			return err
+		}
+		current := make(map[int]string, len(records))
+		for _, rec := range records {
+			current[rec.Id] = rec.Password
+		}
+		settled, keyed := make(map[int]string, len(batch)), make(map[int]bool)
+		for _, link := range links {
+			if link.Password == current[link.ClientID] {
+				settled[link.ClientID], keyed[link.ClientID] = link.Password, false
+				continue
+			}
+			isKey := link.Protocol == model.Shadowsocks &&
+				(validShadowsocksClientKey("2022-blake3-aes-128-gcm", link.Password) || validShadowsocksClientKey("2022-blake3-aes-256-gcm", link.Password))
+			if _, seen := settled[link.ClientID]; !seen || keyed[link.ClientID] && !isKey {
+				settled[link.ClientID], keyed[link.ClientID] = link.Password, isKey
+			}
+		}
+		for _, rec := range records {
+			password := cmp.Or(settled[rec.Id], offered[rec.Id], rec.Password)
+			if password == rec.Password {
+				continue
+			}
+			if err := tx.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).UpdateColumn("password", password).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// loadInboundPasswords returns what each inbound serves the client with.
+func loadInboundPasswords(tx *gorm.DB, clientID int) (map[int]string, error) {
+	var links []model.ClientInbound
+	if err := tx.Select("inbound_id", "password").Where("client_id = ? AND password <> ''", clientID).Find(&links).Error; err != nil {
+		return nil, err
+	}
+	passwords := make(map[int]string, len(links))
+	for _, link := range links {
+		passwords[link.InboundId] = link.Password
+	}
+	return passwords, nil
+}
+
+// keepInboundPassword leaves an inbound its own password for the client unless the edit brings another. A push
+// names the one of this inbound; a build with one password for all can send a key that does not fit here.
+func (s *ClientService) keepInboundPassword(edited *model.Client, shared, own, ssMethod string) {
+	brought := edited.Password != shared
+	if s.FromNodeSync {
+		brought = validShadowsocksClientKey(ssMethod, edited.Password)
+	}
+	if own != "" && !brought {
+		edited.Password = own
+	}
+}
+
 func (s *ClientService) DetachInbound(tx *gorm.DB, inboundId int) error {
 	if tx == nil {
 		return runSerializedTx(func(tx *gorm.DB) error { return s.DetachInbound(tx, inboundId) })
@@ -988,7 +1134,7 @@ func (s *ClientService) DetachInbound(tx *gorm.DB, inboundId int) error {
 	if err := tx.Where("inbound_id = ?", inboundId).Delete(&model.ClientInbound{}).Error; err != nil {
 		return err
 	}
-	if err := database.ClearInboundRosterRemovalsTx(tx, inboundId); err != nil {
+	if err := database.ClearInboundNodeStateTx(tx, inboundId); err != nil {
 		return err
 	}
 	if nodeID > 0 && len(detachedIDs) > 0 {
@@ -1043,11 +1189,12 @@ func (s *ClientService) ListForInbound(tx *gorm.DB, inboundId int) ([]model.Clie
 	}
 	type joinedRow struct {
 		model.ClientRecord
-		FlowOverride string
+		FlowOverride    string
+		InboundPassword string
 	}
 	var rows []joinedRow
 	err := tx.Table("clients").
-		Select("clients.*, client_inbounds.flow_override AS flow_override").
+		Select("clients.*, client_inbounds.flow_override AS flow_override, client_inbounds.password AS inbound_password").
 		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 		Where("client_inbounds.inbound_id = ?", inboundId).
 		Order("clients.id ASC").
@@ -1060,6 +1207,7 @@ func (s *ClientService) ListForInbound(tx *gorm.DB, inboundId int) ([]model.Clie
 	for i := range rows {
 		c := rows[i].ToClient()
 		c.Flow = rows[i].FlowOverride
+		c.Password = cmp.Or(rows[i].InboundPassword, c.Password)
 		out = append(out, *c)
 	}
 	return out, nil
@@ -1074,11 +1222,12 @@ func (s *ClientService) ListForInboundBySubId(tx *gorm.DB, inboundId int, subId 
 	}
 	type joinedRow struct {
 		model.ClientRecord
-		FlowOverride string
+		FlowOverride    string
+		InboundPassword string
 	}
 	var rows []joinedRow
 	err := tx.Table("clients").
-		Select("clients.*, client_inbounds.flow_override AS flow_override").
+		Select("clients.*, client_inbounds.flow_override AS flow_override, client_inbounds.password AS inbound_password").
 		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 		Where("client_inbounds.inbound_id = ? AND clients.sub_id = ?", inboundId, subId).
 		Order("clients.id ASC").
@@ -1091,6 +1240,7 @@ func (s *ClientService) ListForInboundBySubId(tx *gorm.DB, inboundId int, subId 
 	for i := range rows {
 		c := rows[i].ToClient()
 		c.Flow = rows[i].FlowOverride
+		c.Password = cmp.Or(rows[i].InboundPassword, c.Password)
 		if observe != nil {
 			record := rows[i].ClientRecord
 			observe(*c, SubscriptionFetchIdentity{

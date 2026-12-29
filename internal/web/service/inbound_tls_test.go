@@ -360,6 +360,42 @@ func TestUpdateInboundKeepsAHostReachTheNodeAlreadyStores(t *testing.T) {
 	}
 }
 
+// In a chain the inbound runs on a server further down, and its fallbacks lead to its neighbours there.
+func TestPushedFallbackLeadsToTheServerOfTheInbound(t *testing.T) {
+	setupConflictDB(t)
+	mgr := useTestRuntimeManager(t)
+	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
+	db := database.GetDB()
+	below := &model.Node{Name: "below", Address: "192.0.2.1", Port: 2053, Enable: true, Status: "online", Guid: "below-guid"}
+	if err := db.Create(below).Error; err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetRuntimeOverride(below.Id, &fakeNodeRuntime{})
+	row := func(tag string, port int, nodeID *int, origin string) *model.Inbound {
+		ib := &model.Inbound{
+			UserId: 1, Tag: tag, Enable: true, Port: port, Protocol: model.VLESS, NodeID: nodeID, OriginNodeGuid: origin,
+			Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+		}
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		return ib
+	}
+	host := row("host", 44420, &below.Id, "below-guid")
+	row("site", 44421, &below.Id, "below-guid")
+	row("further-down", 44422, &below.Id, "third-guid")
+	row("here", 44423, nil, "")
+	for port, accepted := range map[int]bool{44421: true, 44422: false, 44423: false} {
+		pushed := *host
+		pushed.NodeID = nil
+		pushed.Settings = fmt.Sprintf(`{"clients":[],"decryption":"none","fallbacks":[{"dest":"127.0.0.1:%d"}]}`, port)
+		_, _, err := (&InboundService{FromNodeSync: true}).UpdateInbound(&pushed)
+		if refused := err != nil && strings.Contains(err.Error(), "may not set fallback dest"); refused == accepted || accepted && err != nil {
+			t.Errorf("a fallback to port %d: %v, want accepted=%t", port, err, accepted)
+		}
+	}
+}
+
 func TestHostingInboundTLSCredentials(t *testing.T) {
 	certFile, keyFile := writeTestCertificate(t)
 	certPEM, err := os.ReadFile(certFile)

@@ -716,7 +716,7 @@ func nodeTagPrefix(nodeID *int) string {
 	if nodeID == nil {
 		return ""
 	}
-	return fmt.Sprintf("n%d-", *nodeID)
+	return model.NodeTagPrefix(*nodeID)
 }
 
 func composeInboundTag(port int, nodeID *int, bits transportBits) string {

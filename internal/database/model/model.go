@@ -42,6 +42,15 @@ const (
 	MASQUE      Protocol = "masque"
 )
 
+// HasClientPassword reports that the protocol tells its clients apart by a password.
+func (p Protocol) HasClientPassword() bool {
+	switch p {
+	case Trojan, Shadowsocks, TUIC, MASQUE:
+		return true
+	}
+	return false
+}
+
 // User represents a user account in the 3x-ui panel.
 type User struct {
 	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
@@ -52,21 +61,23 @@ type User struct {
 
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.
 type Inbound struct {
-	SnapshotRevision     string               `json:"-" gorm:"->;not null;default:''"`
-	Id                   int                  `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`                                                                                                     // Unique identifier
-	UserId               int                  `json:"-" gorm:"index:idx_inbounds_user_id"`                                                                                                                          // Associated user ID
-	Up                   int64                `json:"up" form:"up"`                                                                                                                                                 // Upload traffic in bytes
-	Down                 int64                `json:"down" form:"down"`                                                                                                                                             // Download traffic in bytes
-	Total                int64                `json:"total" form:"total"`                                                                                                                                           // Total traffic limit in bytes
-	Remark               string               `json:"remark" form:"remark" example:"VLESS-443"`                                                                                                                     // Human-readable remark
-	SubSortIndex         int                  `json:"subSortIndex" form:"subSortIndex" gorm:"default:1" validate:"omitempty" example:"1"`                                                                           // Sort order of this inbound's links in subscription output only (lower first; negatives allowed; 0/omitted → 1; ties by id)
-	ExcludeFromSub       bool                 `json:"excludeFromSub" form:"excludeFromSub" gorm:"column:exclude_from_sub;default:false" example:"false"`                                                            // Whether to omit this inbound from subscription output while keeping it operational
-	Enable               bool                 `json:"enable" form:"enable" gorm:"index:idx_enable_traffic_reset,priority:1" example:"true"`                                                                         // Whether the inbound is enabled
-	ExpiryTime           int64                `json:"expiryTime" form:"expiryTime"`                                                                                                                                 // Expiration timestamp
-	TrafficReset         string               `json:"trafficReset" form:"trafficReset" gorm:"default:never;index:idx_enable_traffic_reset,priority:2" validate:"omitempty,oneof=never hourly daily weekly monthly"` // Traffic reset schedule
-	TrafficResetDay      int                  `json:"trafficResetDay" form:"trafficResetDay" gorm:"default:1" validate:"omitempty,gte=1,lte=31" example:"1"`                                                        // Day of month for monthly traffic resets
-	LastTrafficResetTime int64                `json:"lastTrafficResetTime" form:"lastTrafficResetTime" gorm:"default:0"`                                                                                            // Last traffic reset timestamp
-	ClientStats          []xray.ClientTraffic `gorm:"foreignKey:InboundId;references:Id" json:"clientStats" form:"clientStats"`                                                                                     // Client traffic statistics
+	SnapshotRevision string `json:"-" gorm:"->;not null;default:''"`
+	Id               int    `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`                                                                                                     // Unique identifier
+	UserId           int    `json:"-" gorm:"index:idx_inbounds_user_id"`                                                                                                                          // Associated user ID
+	Up               int64  `json:"up" form:"up"`                                                                                                                                                 // Upload traffic in bytes
+	Down             int64  `json:"down" form:"down"`                                                                                                                                             // Download traffic in bytes
+	Total            int64  `json:"total" form:"total"`                                                                                                                                           // Total traffic limit in bytes
+	Remark           string `json:"remark" form:"remark" example:"VLESS-443"`                                                                                                                     // Human-readable remark
+	SubSortIndex     int    `json:"subSortIndex" form:"subSortIndex" gorm:"default:1" validate:"omitempty" example:"1"`                                                                           // Sort order of this inbound's links in subscription output only (lower first; negatives allowed; 0/omitted → 1; ties by id)
+	ExcludeFromSub   bool   `json:"excludeFromSub" form:"excludeFromSub" gorm:"column:exclude_from_sub;default:false" example:"false"`                                                            // Whether to omit this inbound from subscription output while keeping it operational
+	Enable           bool   `json:"enable" form:"enable" gorm:"index:idx_enable_traffic_reset,priority:1" example:"true"`                                                                         // Whether the inbound is enabled
+	ExpiryTime       int64  `json:"expiryTime" form:"expiryTime"`                                                                                                                                 // Expiration timestamp
+	TrafficReset     string `json:"trafficReset" form:"trafficReset" gorm:"default:never;index:idx_enable_traffic_reset,priority:2" validate:"omitempty,oneof=never hourly daily weekly monthly"` // Traffic reset schedule
+	TrafficResetDay  int    `json:"trafficResetDay" form:"trafficResetDay" gorm:"default:1" validate:"omitempty,gte=1,lte=31" example:"1"`                                                        // Day of month for monthly traffic resets
+	// TrafficResetZone is the time zone of the panel that manages this inbound; empty is this panel's own.
+	TrafficResetZone     string               `json:"trafficResetZone,omitempty" form:"trafficResetZone" gorm:"not null;default:''" validate:"omitempty,max=64" example:"Europe/Berlin"`
+	LastTrafficResetTime int64                `json:"lastTrafficResetTime" form:"lastTrafficResetTime" gorm:"default:0"`        // Last traffic reset timestamp
+	ClientStats          []xray.ClientTraffic `gorm:"foreignKey:InboundId;references:Id" json:"clientStats" form:"clientStats"` // Client traffic statistics
 
 	// Older snapshots omit this field.
 	PreserveClientTraffic *bool `json:"preserveClientTraffic,omitempty" form:"preserveClientTraffic" gorm:"not null;default:false"` // Keep client usage during scheduled inbound resets
@@ -97,6 +108,26 @@ type Inbound struct {
 	// Transport only: a scoped push keeps the node's clients it neither lists nor names as removed.
 	RosterScoped   bool     `json:"-" form:"rosterScoped" gorm:"-"`
 	RemovedClients []string `json:"-" form:"removedClients" gorm:"-"`
+	// Transport only: for each removed client the created_at its panel knew, 0 for unknown, and how many
+	// milliseconds before the push it was removed. The node keeps one that was made since.
+	RemovedStamps []int64 `json:"-" form:"removedStamps" gorm:"-"`
+	RemovedAgo    []int64 `json:"-" form:"removedAgo" gorm:"-"`
+	// RemovedAt is by this panel's clock, which the node's need not agree with, so a push sends RemovedAgo.
+	RemovedAt []int64 `json:"-" form:"-" gorm:"-"`
+	// Transport only: a push that names its changes leaves the node's own version of all else in place.
+	NamesChanges   bool     `json:"-" form:"namesChanges" gorm:"-"`
+	ChangedFields  []string `json:"-" form:"changedFields" gorm:"-"`
+	ChangedClients []string `json:"-" form:"changedClients" gorm:"-"`
+	// Transport only: the clients a push only adds to this inbound. The node runs them on another one already and
+	// keeps the quota, deadline and other shared values it has for them.
+	JoinedClients []string `json:"-" form:"joinedClients" gorm:"-"`
+	// Transport only: the switches made by hand on the node that this panel knows of, one stamp per email.
+	SwitchEmails []string `json:"-" form:"switchEmails" gorm:"-"`
+	SwitchStamps []int64  `json:"-" form:"switchStamps" gorm:"-"`
+	// NodeBase is what a push is compared with to name its changes; without one it claims everything.
+	NodeBase *NodeInboundBase `json:"-" form:"-" gorm:"-"`
+	// LacksFlags marks a report of a build without ExcludeFromSub and DisableFlow, which says nothing of them.
+	LacksFlags bool `json:"-" form:"-" gorm:"-"`
 	// Highest removal row a push carries, which its delivery acknowledges.
 	RosterRemovalMark int64 `json:"-" form:"-" gorm:"-"`
 	// The id its node gave it, kept for the push that deletes the copy once the row and its record are gone.
@@ -979,17 +1010,17 @@ type Node struct {
 	// Observed-state only — never user-edited.
 	Guid string `json:"guid" gorm:"column:guid;index"`
 
-	// Heartbeat-updated fields. UpdatedAt advances on every probe even when
-	// the row is otherwise unchanged so the UI's "last seen" tooltip is
-	// truthful without us having to read LastHeartbeat separately.
-	Status        string  `json:"status" gorm:"default:unknown" example:"online"` // online|offline|unknown
-	LastHeartbeat int64   `json:"lastHeartbeat" example:"1700000000"`             // unix seconds, 0 = never
-	LatencyMs     int     `json:"latencyMs" example:"42"`
-	XrayVersion   string  `json:"xrayVersion" example:"25.10.31"`
-	PanelVersion  string  `json:"panelVersion" gorm:"column:panel_version" example:"v3.x.x"`
-	CpuPct        float64 `json:"cpuPct" example:"23.5"`
-	MemPct        float64 `json:"memPct" example:"45.1"`
-	UptimeSecs    uint64  `json:"uptimeSecs" example:"86400"`
+	// Heartbeat-updated fields. LastHeartbeat is the last probe the node answered.
+	Status        string `json:"status" gorm:"default:unknown" example:"online"` // online|offline|unknown
+	LastHeartbeat int64  `json:"lastHeartbeat" example:"1700000000"`             // unix seconds, 0 = never
+	// LastProbeAt is the last probe, answered or not; a build that does not know it leaves it behind LastHeartbeat.
+	LastProbeAt  int64   `json:"-" gorm:"column:last_probe_at;not null;default:0"`
+	LatencyMs    int     `json:"latencyMs" example:"42"`
+	XrayVersion  string  `json:"xrayVersion" example:"25.10.31"`
+	PanelVersion string  `json:"panelVersion" gorm:"column:panel_version" example:"v3.x.x"`
+	CpuPct       float64 `json:"cpuPct" example:"23.5"`
+	MemPct       float64 `json:"memPct" example:"45.1"`
+	UptimeSecs   uint64  `json:"uptimeSecs" example:"86400"`
 	// Nil on legacy rows and responses: zero remains a valid measured value.
 	UnavailableMetrics []string       `json:"unavailableMetrics,omitempty" gorm:"serializer:json;column:unavailable_metrics"`
 	Telemetry          *NodeTelemetry `json:"telemetry,omitempty" gorm:"serializer:json;type:text"`
@@ -1016,8 +1047,9 @@ type Node struct {
 	// save that grows the selection zeroes it so reconcile waits before sweeping.
 	InboundsAdoptedAt int64 `json:"-" gorm:"column:inbounds_adopted_at;default:0"`
 
-	// ConfigSequence is the node's last seen config counter; see database.ConfigSequence.
-	ConfigSequence int64 `json:"-" gorm:"column:config_sequence;not null;default:0"`
+	// ConfigSequence and ConfigRun are the node's last seen ConfigMark.
+	ConfigSequence int64  `json:"-" gorm:"column:config_sequence;not null;default:0"`
+	ConfigRun      string `json:"-" gorm:"column:config_run;not null;default:''"`
 
 	DownNotified bool `json:"-" gorm:"column:down_notified;default:false"`
 
@@ -1037,6 +1069,10 @@ type Node struct {
 	// read-only projections (Id == 0, not persisted) — never edited or deployed.
 	ParentGuid string `json:"parentGuid,omitempty" gorm:"-"`
 	Transitive bool   `json:"transitive,omitempty" gorm:"-"`
+	// Key tells the nodes of a tree apart, as copies of a server share its GUID. It is what an inbound of
+	// the node names as its origin.
+	Key       string `json:"key,omitempty" gorm:"-"`
+	ParentKey string `json:"parentKey,omitempty" gorm:"-"`
 
 	CreatedAt int64 `json:"createdAt" gorm:"autoCreateTime:milli" example:"1700000000"`
 	UpdatedAt int64 `json:"updatedAt" gorm:"autoUpdateTime:milli" example:"1700000000"`
@@ -1065,6 +1101,8 @@ type NodeSummary struct {
 	Enabled   *bool          `json:"enabled,omitempty"`
 	BasePath  string         `json:"basePath,omitempty"`
 	Telemetry *NodeTelemetry `json:"telemetry,omitempty"`
+	// Key is what its inbounds name as their origin where that is not its GUID, which another server has too.
+	Key string `json:"key,omitempty"`
 	// Instance is the process that answers as this node now, empty while that is not known.
 	Instance string `json:"instance,omitempty"`
 	// Below lists the enabled servers under this node, however many levels down.
@@ -1088,6 +1126,8 @@ type ClientReverse struct {
 
 // Client represents a client configuration for Xray inbounds with traffic limits and settings.
 type Client struct {
+	// KnownSwitch is transport only: the switch by the admin of the node the client is sent to that is known here.
+	KnownSwitch      int64             `json:"-"`
 	ID               string            `json:"id,omitempty"`       // Unique client identifier
 	Security         string            `json:"security"`           // Security method (e.g., "auto", "aes-128-gcm")
 	Password         string            `json:"password,omitempty"` // Client password
@@ -1289,7 +1329,10 @@ type ClientInbound struct {
 	ClientId     int    `json:"clientId" gorm:"primaryKey;column:client_id;index"`
 	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index"`
 	FlowOverride string `json:"flowOverride" gorm:"column:flow_override"`
-	CreatedAt    int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
+	// Password is the one this inbound serves the client with: a Shadowsocks 2022 key fits one cipher
+	// only. The client's record keeps the one that new inbounds are offered.
+	Password  string `json:"-" gorm:"not null;default:''"`
+	CreatedAt int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
 	// Incarnation identifies a local membership across ordinary edits.
 	Incarnation string `json:"-" gorm:"->;not null;default:''"`
 }
@@ -1354,6 +1397,24 @@ type InboundFallback struct {
 }
 
 func (InboundFallback) TableName() string { return "inbound_fallbacks" }
+
+// SettingsWithoutFallbacks is settings for an inbound whose fallbacks are rows of their own: those are added
+// to what the core and a node get, and a copy in the settings would outlive them.
+func SettingsWithoutFallbacks(settings string) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(settings), &fields) != nil {
+		return settings
+	}
+	if _, listed := fields["fallbacks"]; !listed {
+		return settings
+	}
+	delete(fields, "fallbacks")
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		return settings
+	}
+	return string(rest)
+}
 
 type Host struct {
 	Id                int      `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -117,6 +118,7 @@ type envelope struct {
 	configLimit     int
 	decodedBytes    int
 	partToken       string
+	configMark      model.ConfigMark
 	hasInboundStats bool
 }
 
@@ -169,6 +171,8 @@ type Remote struct {
 	adoptedAliases map[string]string
 	catalogFlight  *inboundCatalogFlight
 	catalogVersion uint64
+	// catalogMark is where the node's config stood when it last listed its inbounds.
+	catalogMark atomic.Pointer[model.ConfigMark]
 	// pushedFP holds the fingerprint of the last inbound wire payload successfully
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
@@ -515,7 +519,7 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	switch b := body.(type) {
 	case nil:
 	case proto.Message:
-		buf, perr := proto.Marshal(b)
+		buf, perr := wirecodec.MarshalProtobuf(b)
 		if perr != nil {
 			return nil, fmt.Errorf("marshal protobuf body: %w", perr)
 		}
@@ -590,6 +594,7 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 		req.Header.Set("Accept", "application/json")
 	}
 	req.Header.Set(wirecodec.MasterPushHeader, "1")
+	req.Header.Set(wirecodec.NamesSwitchesHeader, "1")
 	if guid := currentMasterGuid(); guid != "" {
 		req.Header.Set(wirecodec.MasterGuidHeader, guid)
 	}
@@ -659,6 +664,7 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 		}
 	}
 	if err != nil {
+		err = netsafe.WithoutRequestURL(err)
 		if inboundPush {
 			return nil, &remoteRequestError{inboundConfigTransportError{method, path, remoteIOError(err)}}
 		}
@@ -810,6 +816,8 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	}
 	env.caps = strings.Split(resp.Header.Get(wirecodec.CapsHeader), ",")
 	env.configLimit = advertisedConfigLimit(resp.Header.Get(wirecodec.ConfigLimitHeader))
+	env.configMark.Sequence, _ = strconv.ParseInt(resp.Header.Get(wirecodec.ConfigSequenceHeader), 10, 64)
+	env.configMark.Run = resp.Header.Get(wirecodec.ConfigRunHeader)
 	if !env.Success {
 		if inboundPush {
 			return nil, inboundConfigAPIError(method, path, env.Code, env.Msg)
@@ -878,35 +886,6 @@ func recordedRemoteID(ctx context.Context, ib *model.Inbound) (int, error) {
 	return link.RemoteId, err
 }
 
-// nodeInboundTagPrefix is the central-panel alias for an inbound on nodeID.
-// Kept in sync with service.nodeTagPrefix (port_conflict.go); duplicated here
-// so runtime does not import service.
-func nodeInboundTagPrefix(nodeID int) string {
-	return fmt.Sprintf("n%d-", nodeID)
-}
-
-// stripNodeInboundTagPrefix removes the central-only n<id>- prefix before
-// pushing an inbound to the node so Xray keeps its original tag and routing.
-func stripNodeInboundTagPrefix(nodeID int, tag string) string {
-	if stripped, ok := strings.CutPrefix(tag, nodeInboundTagPrefix(nodeID)); ok {
-		return stripped
-	}
-	return tag
-}
-
-func (r *Remote) ListRemoteTags(ctx context.Context) ([]string, error) {
-	if _, err := r.loadInboundCatalog(ctx, nil); err != nil {
-		return nil, err
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	tags := make([]string, 0, len(r.heldByTag))
-	for tag := range r.heldByTag {
-		tags = append(tags, tag)
-	}
-	return tags, nil
-}
-
 func (r *Remote) ListInboundOptions(ctx context.Context) ([]RemoteInboundOption, error) {
 	list, err := r.loadInboundCatalog(ctx, nil)
 	return slices.Clone(list), err
@@ -918,9 +897,14 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	}
 	var payload any
 	if r.nodeSupportsProtobuf() {
-		payload = InboundConfigPushToProto(ib, r.node.Id)
+		req := InboundConfigPushToProto(ib, r.node.Id)
+		req.SwitchEmails, req.SwitchStamps, req.JoinedClients = ib.SwitchEmails, ib.SwitchStamps, ib.JoinedClients
+		payload = req
 	} else {
-		payload = wireInbound(ib, r.node.Id)
+		form := wireInbound(ib, r.node.Id)
+		form["switchEmails"], form["switchStamps"] = ib.SwitchEmails, decimals(ib.SwitchStamps)
+		form["joinedClients"] = ib.JoinedClients
+		payload = form
 	}
 	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/add", payload, inboundPushTimeout(ctx))
 	if err != nil {
@@ -976,6 +960,22 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 	return r.updateInboundAt(ctx, id, oldIb.Tag, newIb)
 }
 
+func millisSince(times []int64, now time.Time) []int64 {
+	ago := make([]int64, len(times))
+	for i, at := range times {
+		ago[i] = max(now.UnixMilli()-at, 0)
+	}
+	return ago
+}
+
+func decimals(values []int64) []string {
+	out := make([]string, len(values))
+	for i, value := range values {
+		out[i] = strconv.FormatInt(value, 10)
+	}
+	return out
+}
+
 // updateInboundAt pushes newIb over the node's inbound id, which the panel had pushed as oldTag.
 func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, newIb *model.Inbound) error {
 	if err := r.checkInboundCapabilities(ctx, newIb); err != nil {
@@ -985,6 +985,9 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 	if r.nodeSupportsProtobuf() {
 		req := InboundConfigPushToProto(newIb, r.node.Id)
 		req.RosterScoped, req.RemovedClients = newIb.RosterScoped, newIb.RemovedClients
+		req.RemovedStamps, req.RemovedAgo = newIb.RemovedStamps, millisSince(newIb.RemovedAt, time.Now())
+		req.ChangedFields, req.ChangedClients, req.NamesChanges = InboundChanges(newIb, r.node.Id)
+		req.SwitchEmails, req.SwitchStamps, req.JoinedClients = newIb.SwitchEmails, newIb.SwitchStamps, newIb.JoinedClients
 		payload = req
 	} else {
 		form := wireInbound(newIb, r.node.Id)
@@ -992,10 +995,23 @@ func (r *Remote) updateInboundAt(ctx context.Context, id int, oldTag string, new
 		if newIb.RosterScoped {
 			form.Set("rosterScoped", "true")
 			form["removedClients"] = newIb.RemovedClients
+			form["removedStamps"] = decimals(newIb.RemovedStamps)
+			form["removedAgo"] = decimals(millisSince(newIb.RemovedAt, time.Now()))
 		}
+		if fields, clients, named := InboundChanges(newIb, r.node.Id); named {
+			form.Set("namesChanges", "true")
+			form["changedFields"], form["changedClients"] = fields, clients
+		}
+		form["switchEmails"], form["switchStamps"] = newIb.SwitchEmails, decimals(newIb.SwitchStamps)
+		form["joinedClients"] = newIb.JoinedClients
 		payload = form
 	}
 	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {
+		if !AnsweredByNode(err) {
+			// It may have been taken, so what the node holds is no longer known.
+			r.ForgetPushedInbound(oldTag)
+			r.ForgetPushedInbound(newIb.Tag)
+		}
 		return err
 	}
 	if oldTag != newIb.Tag {
@@ -1020,10 +1036,6 @@ func (r *Remote) SetInboundSubSortIndex(ctx context.Context, ib *model.Inbound, 
 	}
 	_, err = r.do(ctx, http.MethodPost, "panel/api/inbounds/"+strconv.Itoa(id)+"/subSortIndex", payload)
 	return err
-}
-
-func (r *Remote) SupportsScopedInboundRemark(ctx context.Context) (bool, error) {
-	return r.nodeSupports(ctx, wirecodec.CapScopedInboundRemark)
 }
 
 // A distinct route prevents a downgraded peer from ignoring the fence and
@@ -1051,13 +1063,10 @@ func (r *Remote) ReconcileInboundRemark(ctx context.Context, target RemoteInboun
 	return err
 }
 
-// ReconcileInbound pushes ib only when its wire payload differs from the last
-// successful push, or when the node no longer reports the tag (existsOnNode
-// false) — a node that dropped/restarted must still be re-seeded. Returns
-// whether a push actually happened. This turns a full-fleet reconcile from "send
-// every inbound's full settings" into "send only what changed".
-func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, existsOnNode bool) (bool, error) {
-	return r.reconcileInboundAt(ctx, ib, existsOnNode, time.Now)
+// ReconcileInbound pushes ib over held, the node's copy of it, or makes it there when held is nil. It reports
+// whether it had to: a copy that already took this payload under this tag is left alone.
+func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, held *RemoteInboundOption) (bool, error) {
+	return r.reconcileInboundAt(ctx, ib, held, time.Now)
 }
 
 func (r *Remote) recordPushedInbound(ib *model.Inbound) {
@@ -1082,7 +1091,7 @@ func (r *Remote) RecordAdoptedInbound(ib *model.Inbound) {
 // ForgetPushedInbound drops the volatile reconcile-skip fingerprint so the next
 // reconcile re-sends the inbound; durable delivery baselines stay intact in DB.
 func (r *Remote) ForgetPushedInbound(tag string) {
-	prefix := nodeInboundTagPrefix(r.node.Id)
+	prefix := model.NodeTagPrefix(r.node.Id)
 	bare := strings.TrimPrefix(tag, prefix)
 	r.mu.Lock()
 	delete(r.pushedFP, bare)
@@ -1097,7 +1106,7 @@ func (r *Remote) ForgetInbound(tag string) {
 }
 
 func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
-	prefix := nodeInboundTagPrefix(r.node.Id)
+	prefix := model.NodeTagPrefix(r.node.Id)
 	bare := strings.TrimPrefix(tag, prefix)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1254,7 +1263,7 @@ func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.
 	if err != nil {
 		return ClientApplyResult{}, fmt.Errorf("remote AddClient: resolve tag %q: %w", ib.Tag, err)
 	}
-	return remoteClientApplyResult(r.postClientAdd(ctx, []int{id}, client))
+	return remoteClientApplyResult(r.postClientAdd(ctx, []int{id}, client.ForOtherPanel()))
 }
 
 // AddClientGroup returns the subset of inbounds acknowledged by one existing add RPC.
@@ -1543,6 +1552,26 @@ func decodeClientDeleteOutcome(env *envelope, requireTyped bool) (ClientApplyRes
 	return ClientApplyResult{}, errors.New("invalid node client deletion outcome")
 }
 
+// pushedClient names the fields a plain client leaves out when blank: to the node a missing one means
+// "as it was", so what the panel took from the client would stay there and come back with the next poll.
+type pushedClient struct {
+	model.Client
+	Flow    string               `json:"flow"`
+	Reverse *model.ClientReverse `json:"reverse"`
+	Group   string               `json:"group"`
+	AdTag   string               `json:"adTag"`
+}
+
+func pushedClientToProto(c model.Client) *nodepb.Client {
+	out := ClientToProto(c)
+	out.Flow, out.Group, out.AdTag = ptrStr(c.Flow), ptrStr(c.Group), ptrStr(c.AdTag)
+	out.ReverseExplicitNull = c.Reverse == nil
+	return out
+}
+
+// KnownSwitchParam names, in the update of one client, the switch by the node's own admin the panel knows of.
+const KnownSwitchParam = "knownSwitch"
+
 func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {
 	if oldEmail == "" {
 		oldEmail = payload.Email
@@ -1553,9 +1582,13 @@ func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail str
 	}
 	path := "panel/api/clients/update/" + url.PathEscape(oldEmail) +
 		"?inboundIds=" + strconv.Itoa(id)
-	var body any = payload
+	if payload.KnownSwitch > 0 {
+		path += "&" + KnownSwitchParam + "=" + strconv.FormatInt(payload.KnownSwitch, 10)
+	}
+	payload = payload.ForOtherPanel()
+	var body any = pushedClient{payload, payload.Flow, payload.Reverse, payload.Group, payload.AdTag}
 	if r.nodeSupportsProtobuf() {
-		body = &nodepb.ClientUpdateRequest{Client: ClientToProto(payload)}
+		body = &nodepb.ClientUpdateRequest{Client: pushedClientToProto(payload)}
 	}
 	env, err := r.do(ctx, http.MethodPost, path, body)
 	return remoteClientApplyResult(env, err)
@@ -1641,16 +1674,6 @@ func (r *Remote) TryLegacyDepletionCutoff(ctx context.Context) (mayHaveDispatche
 func (r *Remote) RestartPanel(ctx context.Context) error {
 	_, err := r.do(ctx, http.MethodPost, "panel/api/setting/restartPanel", nil)
 	return err
-}
-
-// UpdatePanel asks the node to run its own official self-updater (update.sh)
-// and restart onto the latest release. When dev is true it sends an explicit
-// dev override; when false it preserves legacy omission (node uses its setting).
-func (r *Remote) UpdatePanel(ctx context.Context, dev bool) error {
-	if dev {
-		return r.UpdatePanelWithChannel(ctx, ptrBool(true))
-	}
-	return r.UpdatePanelWithChannel(ctx, nil)
 }
 
 // UpdatePanelWithChannel triggers the node's self-updater with an optional explicit dev flag.
@@ -1762,6 +1785,8 @@ type TrafficSnapshot struct {
 	ManagedAliases     []string
 	// HeldBackOrigin names the server some inbounds were left out of, so what the panel has of it stays.
 	HeldBackOrigin string
+	// RunsResetZones is a node that would report the time zone of a reset schedule it was given.
+	RunsResetZones bool
 	// OnlineTree is the node's GUID-keyed online subtree (its own clients under
 	// its panelGuid plus every descendant under theirs). Preferred over the flat
 	// OnlineEmails so the master can attribute deeply nested clients to the real
@@ -1774,11 +1799,15 @@ type TrafficSnapshot struct {
 	ActiveInboundTree     map[string][]string
 	LegacyInboundActivity bool
 	LastOnlineMap         map[string]int64
-	// ConfigSequence counts the node's config changes; 0 from a build that does not send it.
-	ConfigSequence int64
+	// ConfigMark is where the node's config stands; its count is 0 from a build that does not send it.
+	ConfigMark model.ConfigMark
 	// HostGroups carries the node's per-inbound host overrides (TLS/SNI/
 	// fingerprint), fetched only when the snapshot holds a not-yet-adopted tag.
 	HostGroups []*entity.HostGroup
+	// HostRules are the host rules the node binds its clients to, by email and as ids of its own.
+	HostRules map[string][]int
+	// HostGroupsUnknown keeps the merge from adopting an inbound, as its host rows are only taken over then.
+	HostGroupsUnknown bool
 }
 
 // FetchHostGroups pulls the node's host overrides so a freshly adopted inbound
@@ -1802,10 +1831,30 @@ func (r *Remote) FetchHostGroups(ctx context.Context) ([]*entity.HostGroup, erro
 	return groups, nil
 }
 
-func nodeEndpointUnsupported(err error) bool {
+// NodeEndpointUnsupported reports the answer of a node that is too old to have the route.
+func NodeEndpointUnsupported(err error) bool {
 	var status *remoteHTTPError
 	return errors.As(err, &status) &&
 		(status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
+}
+
+// keepHostRulesApart takes the row ids of the node out of its inbounds, where they would pass for this panel's.
+func keepHostRulesApart(inbounds []*model.Inbound) map[string][]int {
+	var rules map[string][]int
+	for _, ib := range inbounds {
+		if ib == nil {
+			continue
+		}
+		var named map[string][]int
+		if ib.Settings, named = model.SettingsForOtherPanel(ib.Settings); len(named) == 0 {
+			continue
+		}
+		if rules == nil {
+			rules = make(map[string][]int, len(named))
+		}
+		maps.Copy(rules, named)
+	}
+	return rules
 }
 
 func (r *Remote) scopeServerKeys(snap *TrafficSnapshot) {
@@ -1858,7 +1907,7 @@ func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapsh
 			_ = decodeCappedValues(envTree.Obj, &snap.OnlineTree, maxNodeMapValues)
 		}
 	}
-	if nodeEndpointUnsupported(err) {
+	if NodeEndpointUnsupported(err) {
 		envOnlines, err := r.do(ctx, http.MethodPost, "panel/api/clients/onlines", nil)
 		if err != nil {
 			logger.Warning("remote", r.node.Name, "onlines fetch failed:", err)
@@ -1884,7 +1933,7 @@ func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapsh
 
 	envActiveInbounds, err := r.do(ctx, http.MethodPost, "panel/api/clients/activeInbounds", nil)
 	if err != nil {
-		snap.LegacyInboundActivity = nodeEndpointUnsupported(err)
+		snap.LegacyInboundActivity = NodeEndpointUnsupported(err)
 		logger.Debugf("remote %s active inbounds fetch failed: %v", r.node.Name, err)
 	} else if envActiveInbounds.pb != nil {
 		if m := envActiveInbounds.pb.GetStringListMap(); m != nil {
@@ -1894,6 +1943,7 @@ func (r *Remote) fetchLegacyTrafficSnapshot(ctx context.Context) (*TrafficSnapsh
 		_ = decodeCappedValues(envActiveInbounds.Obj, &snap.ActiveInboundTree, maxNodeMapValues)
 	}
 
+	snap.HostRules = keepHostRulesApart(snap.Inbounds)
 	r.scopeServerKeys(snap)
 	return snap, nil
 }
@@ -1991,7 +2041,7 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	v.Set("streamSettings", compactConfigJSON(sanitizeStreamSettingsForRemote(ib.StreamSettings)))
 	tag := ib.Tag
 	if remoteNodeID > 0 {
-		tag = stripNodeInboundTagPrefix(remoteNodeID, tag)
+		tag = strings.TrimPrefix(tag, model.NodeTagPrefix(remoteNodeID))
 	}
 	v.Set("tag", tag)
 	v.Set("sniffing", compactConfigJSON(ib.Sniffing))
@@ -2010,13 +2060,17 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	if ib.TrafficResetDay > 0 {
 		v.Set("trafficResetDay", strconv.Itoa(ib.TrafficResetDay))
 	}
+	if ib.TrafficResetZone != "" {
+		v.Set("trafficResetZone", ib.TrafficResetZone)
+	}
 	v.Set("preserveClientTraffic", strconv.FormatBool(ib.PreservesClientTraffic()))
 	return v
 }
 
-// sanitizeSettingsForRemote strips legacy invalid VLESS testseed entries on the
-// wire so pre-upgrade Master rows reconcile cleanly instead of stalling nodes.
+// sanitizeSettingsForRemote leaves out row ids of this panel, and legacy invalid VLESS testseed
+// entries, so pre-upgrade master rows reconcile cleanly instead of stalling nodes.
 func sanitizeSettingsForRemote(protocol model.Protocol, settings string) string {
+	settings, _ = model.SettingsForOtherPanel(settings)
 	if protocol == model.VLESS {
 		if sanitized, ok := model.SanitizeVlessInboundTestseed(settings); ok {
 			return sanitized

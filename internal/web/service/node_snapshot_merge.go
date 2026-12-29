@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -256,9 +257,9 @@ func snapshotMembershipMatches(db *gorm.DB, nodeID int, snap *runtime.TrafficSna
 }
 
 func (s *InboundService) RetainNodeSnapshotCaches(nodes []*model.Node) error {
-	active := make(map[int]bool, len(nodes))
+	active, managed := make(map[int]bool, len(nodes)), make(map[int]bool, len(nodes))
 	for _, node := range nodes {
-		active[node.Id] = node.Enable && node.Status == "online"
+		active[node.Id], managed[node.Id] = node.Enable && node.Status == "online", node.Enable
 	}
 	return submitTrafficWrite(func() error {
 		nodeSnapshotMergeMu.Lock()
@@ -268,6 +269,7 @@ func (s *InboundService) RetainNodeSnapshotCaches(nodes []*model.Node) error {
 				delete(s.snapshotMerges, id)
 			}
 		}
+		maps.DeleteFunc(sharedClientVersions.nodes, func(id int, _ *nodeClientVersions) bool { return !managed[id] })
 		return nil
 	})
 }

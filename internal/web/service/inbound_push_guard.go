@@ -123,7 +123,7 @@ func validatePushedInbound(inbound, stored *model.Inbound) error {
 }
 
 func hostReaches(inbound *model.Inbound) ([]pushReach, error) {
-	local, err := localRelayTargets(inbound.Id)
+	local, err := localRelayTargets(inbound)
 	if err != nil {
 		return nil, err
 	}
@@ -207,21 +207,35 @@ func normalizeRelayTarget(target string) string {
 	return target
 }
 
-// localRelayTargets lists what this node's other inbounds listen on, the only local
+// localRelayTargets lists what the other inbounds on the server of inbound listen on, the only local
 // fallback dests a master generates; the core's own listeners are never among them.
-func localRelayTargets(selfID int) ([]string, error) {
-	var rows []model.Inbound
-	if err := database.GetDB().Select("id", "listen", "port").Where("node_id IS NULL AND id <> ?", selfID).Find(&rows).Error; err != nil {
+func localRelayTargets(inbound *model.Inbound) ([]string, error) {
+	db := database.GetDB()
+	there, err := inboundsOnServer(db, inbound.NodeID, inbound.Id)
+	if err != nil {
 		return nil, err
 	}
-	reserved := map[string]bool{strconv.Itoa(reservedAPIPort()): true}
-	for _, port := range xrayOwnPorts() {
-		reserved[port] = true
+	query := db.Select("id", "listen", "port", "node_id", "origin_node_guid").Where("id <> ?", inbound.Id)
+	// A server below knows its own reserved ports, and checks what it is pushed itself.
+	reserved := map[string]bool{}
+	if inbound.NodeID != nil {
+		query = query.Where("node_id = ?", *inbound.NodeID)
+	} else {
+		query = query.Where("node_id IS NULL")
+		reserved[strconv.Itoa(reservedAPIPort())] = true
+		for _, port := range xrayOwnPorts() {
+			reserved[port] = true
+		}
+	}
+	var rows []model.Inbound
+	if err := query.Find(&rows).Error; err != nil {
+		return nil, err
 	}
 	var targets []string
-	for _, ib := range rows {
+	for i := range rows {
+		ib := &rows[i]
 		port := strconv.Itoa(ib.Port)
-		if reserved[port] {
+		if !there(ib) || reserved[port] {
 			continue
 		}
 		targets = append(targets, port)

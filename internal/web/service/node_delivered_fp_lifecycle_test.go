@@ -614,7 +614,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n1.Id,
 		generation: dbGen,
 		remote:     rem1,
-	}, strings.Repeat("9", 64))
+	}, &ibN1)
 	if !errors.Is(staleErr, errDeliveredFingerprintStale) {
 		t.Fatalf("stale owner write err = %v, want errDeliveredFingerprintStale", staleErr)
 	}
@@ -628,7 +628,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n2.Id,
 		generation: dbGen + 99,
 		remote:     runtime.NewRemote(n2, nil),
-	}, strings.Repeat("8", 64))
+	}, &ibN2)
 	if !errors.Is(genErr, context.Canceled) {
 		t.Fatalf("stale generation err = %v, want context.Canceled", genErr)
 	}
@@ -655,7 +655,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		nodeID:     n2.Id,
 		generation: dbGen,
 		remote:     runtime.NewRemote(n2, nil),
-	}, strings.Repeat("7", 64))
+	}, &ibN2)
 	if !errors.Is(fenceErr, inboundmove.ErrReserved) {
 		t.Fatalf("move-fenced persist err = %v, want ErrReserved", fenceErr)
 	}
@@ -664,15 +664,14 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 	}
 
 	// 5. Same-peer restart retains baseline; genuine peer GUID swap clears it atomically.
-	nodeSvc := &NodeService{}
-	if _, err := nodeSvc.updateHeartbeat(t.Context(), n2.Id, nil, false, HeartbeatPatch{Status: "online", Guid: n2.Guid, UptimeSecs: 5}); err != nil {
-		t.Fatalf("same-peer updateHeartbeat: %v", err)
+	if err := beat(n2.Id, HeartbeatPatch{Status: "online", Guid: n2.Guid, UptimeSecs: 5}); err != nil {
+		t.Fatalf("same-peer heartbeat: %v", err)
 	}
 	if got := readFP(ibN2.Id); got != fp2 {
 		t.Fatalf("same-peer restart cleared baseline: got %q want %q", got, fp2)
 	}
-	if _, err := nodeSvc.updateHeartbeat(t.Context(), n2.Id, nil, false, HeartbeatPatch{Status: "online", Guid: "brand-new-peer-guid", UptimeSecs: 10}); err != nil {
-		t.Fatalf("peer-swap updateHeartbeat: %v", err)
+	if err := beat(n2.Id, HeartbeatPatch{Status: "online", Guid: "brand-new-peer-guid", UptimeSecs: 10}); err != nil {
+		t.Fatalf("peer-swap heartbeat: %v", err)
 	}
 	if got := readFP(ibN2.Id); got != "" {
 		t.Fatalf("peer GUID swap left stale baseline %q", got)
@@ -845,7 +844,7 @@ func TestAliasDeliveredBaselineRejectsSupersededClientDelivery(t *testing.T) {
 						t.Fatal(err)
 					}
 					if updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(ctx, sampled, HeartbeatPatch{
-						Status: "online", Guid: "replacement-guid", LastHeartbeat: time.Now().Unix(),
+						Status: "online", Guid: "replacement-guid", ProbedAt: time.Now().Unix(),
 					}); err != nil || !updated {
 						t.Fatalf("peer swap: updated=%t err=%v", updated, err)
 					}

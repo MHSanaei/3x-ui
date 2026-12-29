@@ -284,6 +284,32 @@ func TestKernelTrafficSurvivesAFailedWrite(t *testing.T) {
 	}
 }
 
+// What a peer carried before a restore belongs to the data that was replaced.
+func TestKernelTrafficOfAReplacedDatabaseIsDropped(t *testing.T) {
+	read := kernelPeer(t, &model.Inbound{UserId: 1, Tag: "awg", Enable: true, Port: 45303, Protocol: model.AmneziaWG, Settings: `{"clients":[]}`}, "a@x")
+	db := database.GetDB()
+	read(100, 10)
+	if err := db.Exec(`CREATE TRIGGER busy BEFORE UPDATE ON client_traffics BEGIN SELECT RAISE(ABORT, 'database is locked'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	read(4000, 400)
+	if err := db.Exec(`DROP TRIGGER busy`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`UPDATE client_traffics SET up = 7, down = 7`).Error; err != nil {
+		t.Fatal(err)
+	}
+	database.MarkRestored()
+	read(4005, 401)
+	var got xray.ClientTraffic
+	if err := db.Where("email = ?", "a@x").Take(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Up != 12 || got.Down != 8 {
+		t.Fatalf("the restored client has %d/%d, want its own 7/7 and what came since", got.Up, got.Down)
+	}
+}
+
 // Nothing but this job sees what a kernel interface carries: its inbound showed no usage, and a data cap
 // on it never applied.
 func TestKernelInboundCountsItsTrafficAndStopsAtItsCap(t *testing.T) {

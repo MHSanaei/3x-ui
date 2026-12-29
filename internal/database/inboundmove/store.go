@@ -107,6 +107,10 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 		if err := bindCurrentHosts(tx, &job); err != nil {
 			return err
 		}
+		// bindCurrentHosts locked the inbound, so a reservation of another panel cannot come in after this.
+		if err := checkParticipantFence(tx, []int{p.InboundID}); err != nil {
+			return err
+		}
 		result := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "active_inbound_id"}}, DoNothing: true,
 		}).Create(&job)
@@ -215,7 +219,23 @@ func CheckInboundFences(ctx context.Context, db *gorm.DB, inboundIDs []int) erro
 	if result.RowsAffected != 0 {
 		return ErrReserved
 	}
-	result = db.Model(&model.InboundMoveParticipant{}).Select("epoch").
+	return checkParticipantFence(db, inboundIDs)
+}
+
+// ReservedSince lists the inbounds of this panel that a move reserved after since, in milliseconds: its own moves
+// and those of other panels.
+func ReservedSince(db *gorm.DB, since int64) ([]int, error) {
+	db = db.Session(&gorm.Session{NewDB: true})
+	var ids []int
+	err := db.Raw("SELECT active_inbound_id FROM inbound_move_jobs WHERE active_inbound_id IS NOT NULL AND created_at > ? "+
+		"UNION SELECT local_inbound_id FROM inbound_move_participants WHERE active_resource IS NOT NULL AND local_inbound_id > 0 AND created_at > ?",
+		since, since).Scan(&ids).Error
+	return ids, err
+}
+
+func checkParticipantFence(db *gorm.DB, inboundIDs []int) error {
+	var epoch int64
+	result := db.Model(&model.InboundMoveParticipant{}).Select("epoch").
 		Where("local_inbound_id IN ? AND active_resource IS NOT NULL", inboundIDs).Limit(1).Scan(&epoch)
 	if result.Error != nil {
 		return result.Error

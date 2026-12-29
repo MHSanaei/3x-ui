@@ -31,6 +31,10 @@ type inboundNode struct {
 	guid string
 	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
 	oldCatalog bool
+	// oldSchedules is a build that runs every reset schedule by its own clock.
+	oldSchedules bool
+	// oldFlags is a build without the switches for the subscription and the flow.
+	oldFlags bool
 }
 
 func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httptest.Server) {
@@ -54,9 +58,25 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			return nil, err
 		}
 		port, _ := strconv.Atoi(r.Form.Get("port"))
+		total, _ := strconv.ParseInt(r.Form.Get("total"), 10, 64)
 		next := &model.Inbound{
 			Id: id, Tag: r.Form.Get("tag"), Port: port, Protocol: model.Protocol(r.Form.Get("protocol")), Listen: r.Form.Get("listen"),
 			Remark: r.Form.Get("remark"), Settings: r.Form.Get("settings"), StreamSettings: r.Form.Get("streamSettings"), Enable: r.Form.Get("enable") == "true",
+			Total: total, TrafficReset: r.Form.Get("trafficReset"), TrafficResetZone: r.Form.Get("trafficResetZone"),
+			ExcludeFromSub: r.Form.Get("excludeFromSub") == "true", DisableFlow: r.Form.Get("disableFlow") == "true",
+		}
+		if old := n.rows[id]; old != nil && r.Form.Get("namesChanges") == "true" {
+			next.NamesChanges, next.ChangedFields, next.ChangedClients = true, r.Form["changedFields"], r.Form["changedClients"]
+			next.RemovedClients = r.Form["removedClients"]
+			if err := mergeNamedPush(next, old); err != nil {
+				return nil, err
+			}
+		}
+		if n.oldSchedules {
+			next.TrafficResetZone = ""
+		}
+		if n.oldFlags {
+			next.ExcludeFromSub, next.DisableFlow = false, false
 		}
 		if n.refuse != nil && n.refuse(next) {
 			return nil, fmt.Errorf("refused %s", next.Tag)
@@ -80,6 +100,7 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		}
 		if old := n.rows[id]; old != nil {
 			next.Up, next.Down, next.NodeID, next.OriginNodeGuid = old.Up, old.Down, old.NodeID, old.OriginNodeGuid
+			next.TrafficResetZone = cmp.Or(next.TrafficResetZone, old.TrafficResetZone)
 		}
 		n.rows[id], n.nextID = next, max(n.nextID, id+1)
 		if n.lose != nil && n.lose(next) {
@@ -125,6 +146,24 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 	}))
 	t.Cleanup(srv.Close)
 	return n, srv
+}
+
+// mergeNamedPush is what UpdateInbound does on a node with a push that names its changes.
+func mergeNamedPush(push, stored *model.Inbound) error {
+	if err := keepUnclaimedParts(push, stored); err != nil || push.Protocol != stored.Protocol {
+		return err
+	}
+	fields, _ := settingsObject(push.Settings)
+	listed, err := ParseInboundSettingsClients(push.Settings)
+	if err != nil {
+		return err
+	}
+	held, err := ParseInboundSettingsClients(stored.Settings)
+	if err != nil {
+		return err
+	}
+	_, _, err = (&InboundService{}).keepUnremovedClients(database.GetDB(), push, stored, fields, held, listed)
+	return err
 }
 
 // report is row as the node shows it, with the server it runs on.

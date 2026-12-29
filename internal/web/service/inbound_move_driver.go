@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -77,12 +78,24 @@ func (s *InboundService) previewDisabledMove(ctx context.Context, userID, inboun
 	if plan.SourceNodeID == destinationID {
 		return preview, plan, inboundmove.ErrInvalidPlan
 	}
+	if destinationID != 0 {
+		if err := checkNodeCanHostProtocol(db, destinationID, row.Protocol); err != nil {
+			return preview, plan, err
+		}
+		if err := checkOldNodeTakesClients(db, destinationID, row.Id); err != nil {
+			return preview, plan, err
+		}
+	}
 	body, digest, err := encodeDisabledMoveStage(row, clients)
 	if err != nil {
 		return preview, plan, err
 	}
 	plan.SnapshotDigest = digest
 	guid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return preview, plan, err
+	}
+	configDigests, err := moveSourceConfigDigests(row, clients)
 	if err != nil {
 		return preview, plan, err
 	}
@@ -129,37 +142,35 @@ func (s *InboundService) previewDisabledMove(ctx context.Context, userID, inboun
 		if err != nil {
 			return preview, plan, err
 		}
-		binding.Incarnation, binding.Resource = peer.Incarnation, "tag:"+row.Tag
+		binding.Incarnation, binding.Resource, binding.ConfigDigest = peer.Incarnation, "tag:"+row.Tag, configDigests[0]
 		request := runtime.InboundMovePeerRequest{
 			Peer: peer, CoordinatorGUID: guid, CoordinatorIncarnation: plan.CoordinatorIncarnation, Role: role,
 			InboundID: inboundID, SnapshotDigest: digest, KeepDisabled: true,
 		}
+		var refused error
 		if role == inboundmove.Source {
 			option, err := remote.ResolveInboundMoveSource(ctx, &row)
 			if err != nil {
 				return preview, plan, err
 			}
 			binding.InboundID, binding.Resource = option.Id, "tag:"+option.Tag
-			binding.ConfigDigest, err = moveSourceConfigDigest(row, clients)
-			if err != nil {
-				return preview, plan, err
-			}
-			request.Step, request.RequestDigest = string(inboundmove.CaptureSource), binding.ConfigDigest
-			request.ExpectedLocalID = option.Id
+			request.Step, request.Resource, request.ExpectedLocalID = string(inboundmove.CaptureSource), binding.Resource, option.Id
 			preview.SourceName, preview.SourceAddress = node.Name, node.Address
+			// A node on an older build knows only the second one.
+			for _, binding.ConfigDigest = range configDigests {
+				request.RequestDigest = binding.ConfigDigest
+				if refused = remote.CheckInboundMovePeer(ctx, request); !errors.Is(refused, inboundmove.ErrSourceStateChanged) {
+					break
+				}
+			}
 		} else {
 			preview.TargetName, preview.TargetAddress = node.Name, node.Address
 			request.Step, request.RequestDigest, request.Stage = string(inboundmove.StageDestination), digest, body
+			request.Resource = binding.Resource
+			refused = remote.CheckInboundMovePeer(ctx, request)
 		}
-		if role == inboundmove.Destination {
-			binding.ConfigDigest, err = moveSourceConfigDigest(row, clients)
-			if err != nil {
-				return preview, plan, err
-			}
-		}
-		request.Resource = binding.Resource
-		if err := remote.CheckInboundMovePeer(ctx, request); err != nil {
-			return preview, plan, err
+		if refused != nil {
+			return preview, plan, refused
 		}
 	}
 	return preview, plan, nil
@@ -383,7 +394,7 @@ func (d disabledInboundMoveDriver) checkLocal(ctx context.Context, job model.Inb
 			return inboundmove.ErrIdentityMismatch
 		}
 		dest.NodeID, dest.Enable = nil, false
-		if err := checkMoveStageDestination(d.db.WithContext(ctx), &dest, nil); err != nil {
+		if err := checkMoveStageDestination(d.db.WithContext(ctx), &dest); err != nil {
 			return err
 		}
 		return checkMoveSourceListener(ctx, job.InboundTag, false)
@@ -401,20 +412,23 @@ func encodeDisabledMoveSnapshot(snapshot *inboundMoveSnapshot) (json.RawMessage,
 	if snapshot == nil || len(snapshot.Fallbacks) > 0 {
 		return nil, "", ErrMoveDependencies
 	}
-	flows := make(map[int]string, len(snapshot.Memberships))
+	memberships := make(map[int]model.ClientInbound, len(snapshot.Memberships))
 	for _, membership := range snapshot.Memberships {
-		flows[membership.ClientId] = membership.FlowOverride
+		memberships[membership.ClientId] = membership
 	}
 	clients := make([]model.Client, 0, len(snapshot.Clients))
 	for _, record := range snapshot.Clients {
 		client := record.ToClient()
-		client.Flow = flows[record.Id]
+		client.Flow = memberships[record.Id].FlowOverride
+		client.Password = cmp.Or(memberships[record.Id].Password, client.Password)
 		clients = append(clients, *client)
 	}
 	return encodeDisabledMoveStage(snapshot.Inbound, clients)
 }
 
 func encodeDisabledMoveStage(row model.Inbound, clients []model.Client) (json.RawMessage, string, error) {
+	// The zone may change while the inbound moves; a node that lacks it is sent it as soon as the inbound is adopted there.
+	row.TrafficResetZone = ""
 	row.Id, row.UserId, row.Up, row.Down = 0, 0, 0, 0
 	row.Enable, row.NodeID, row.ClientStats, row.OriginNodeGuid = false, nil, nil, ""
 	body, err := json.Marshal(MoveStagePayload{Inbound: row, Clients: clients})
@@ -505,7 +519,11 @@ func ChangeDisabledInboundMove(ctx context.Context, userID int, operationID, act
 	db := database.GetDB().WithContext(ctx)
 	owned := db.Model(&model.Inbound{}).Select("id").Where("user_id = ?", userID)
 	var job model.InboundMoveJob
-	if err := db.Where("operation_id = ? AND inbound_id IN (?) AND keep_disabled = ?", operationID, owned, true).Take(&job).Error; err != nil {
+	err := db.Where("operation_id = ? AND inbound_id IN (?) AND keep_disabled = ?", operationID, owned, true).Take(&job).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && action == "abandon" {
+		return releaseInboundHeldElsewhere(ctx, db, userID, operationID)
+	}
+	if err != nil {
 		return err
 	}
 	switch action {
@@ -528,6 +546,8 @@ func ChangeDisabledInboundMove(ctx context.Context, userID int, operationID, act
 			return inboundmove.ErrInvalidPhase
 		}
 		return executeDisabledInboundMove(ctx, operationID, true)
+	case "abandon":
+		return abandonInboundMove(ctx, db, operationID, job.Epoch)
 	default:
 		return inboundmove.ErrInvalidPlan
 	}

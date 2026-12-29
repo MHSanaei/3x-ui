@@ -2772,7 +2772,7 @@
             "type": "string"
           },
           "source": {
-            "description": "panel | tgbot | auto-renew",
+            "description": "panel | tgbot | auto-renew | node",
             "example": "panel",
             "type": "string"
           }
@@ -4069,6 +4069,46 @@
         ],
         "type": "object"
       },
+      "HeldInbound": {
+        "description": "HeldInbound is an inbound of this panel that another panel's move keeps from being changed.",
+        "properties": {
+          "inboundId": {
+            "description": "InboundID is 0 while this panel only keeps the tag free for the inbound to come.",
+            "example": 42,
+            "type": "integer"
+          },
+          "operationId": {
+            "example": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10",
+            "type": "string"
+          },
+          "remark": {
+            "example": "Edge",
+            "type": "string"
+          },
+          "role": {
+            "example": "source",
+            "type": "string"
+          },
+          "since": {
+            "example": 1767225600000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "tag": {
+            "example": "in-443-tcp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inboundId",
+          "operationId",
+          "remark",
+          "role",
+          "since",
+          "tag"
+        ],
+        "type": "object"
+      },
       "HistoryOfSeeders": {
         "description": "HistoryOfSeeders tracks which database seeders have been executed to prevent re-running.",
         "properties": {
@@ -4389,6 +4429,13 @@
             "maxLength": 256,
             "type": "string"
           },
+          "rows": {
+            "description": "Rows are the ids behind Hosts on each inbound, which the host bindings of clients name.",
+            "items": {
+              "$ref": "#/components/schemas/HostRowRef"
+            },
+            "type": "array"
+          },
           "security": {
             "enum": [
               "same",
@@ -4472,6 +4519,29 @@
           "tags",
           "verifyPeerCertByName",
           "vlessRoute"
+        ],
+        "type": "object"
+      },
+      "HostRowRef": {
+        "description": "HostRowRef is one address of a host group on one inbound.",
+        "properties": {
+          "host": {
+            "example": "cdn.example.com:443",
+            "type": "string"
+          },
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
+          "inboundId": {
+            "example": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "host",
+          "id",
+          "inboundId"
         ],
         "type": "object"
       },
@@ -4660,6 +4730,12 @@
             "maximum": 31,
             "minimum": 1,
             "type": "integer"
+          },
+          "trafficResetZone": {
+            "description": "TrafficResetZone is the time zone of the panel that manages this inbound; empty is this panel's own.",
+            "example": "Europe/Berlin",
+            "maxLength": 64,
+            "type": "string"
           },
           "up": {
             "description": "Upload traffic in bytes",
@@ -5741,6 +5817,10 @@
             },
             "type": "array"
           },
+          "key": {
+            "description": "Key tells the nodes of a tree apart, as copies of a server share its GUID. It is what an inbound of\nthe node names as its origin.",
+            "type": "string"
+          },
           "lastError": {
             "type": "string"
           },
@@ -5792,6 +5872,9 @@
             "description": "ParentGuid + Transitive are set only when a node is surfaced as part of a\nnode tree (#4983): direct nodes carry the master panel's own GUID, a\ntransitive sub-node carries its parent node's GUID. Transitive nodes are\nread-only projections (Id == 0, not persisted) — never edited or deployed.",
             "type": "string"
           },
+          "parentKey": {
+            "type": "string"
+          },
           "pinnedCertSha256": {
             "type": "string"
           },
@@ -5823,7 +5906,7 @@
             "type": "boolean"
           },
           "status": {
-            "description": "Heartbeat-updated fields. UpdatedAt advances on every probe even when\nthe row is otherwise unchanged so the UI's \"last seen\" tooltip is\ntruthful without us having to read LastHeartbeat separately.\nonline|offline|unknown",
+            "description": "Heartbeat-updated fields. LastHeartbeat is the last probe the node answered.\nonline|offline|unknown",
             "example": "online",
             "type": "string"
           },
@@ -5981,6 +6064,15 @@
           },
           "resetWeekday": {
             "type": "integer"
+          },
+          "switchedAt": {
+            "description": "SwitchedAt stamps the last time the node's own admin switched the client, SwitchedOff which way.",
+            "example": 1735680000000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "switchedOff": {
+            "type": "boolean"
           },
           "total": {
             "example": 10737418240,
@@ -6156,6 +6248,13 @@
             "type": "string"
           },
           "inboundTags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "knownInboundTags": {
+            "description": "KnownInboundTags is the inboundTags an edit started from. What the panel itself selected or dropped since then\nstays that way; without it, inboundTags replaces the whole selection.",
             "items": {
               "type": "string"
             },
@@ -6631,6 +6730,11 @@
             },
             "type": "array"
           },
+          "configRun": {
+            "description": "ConfigRun is the rest of the node's model.ConfigMark.",
+            "example": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10/0b9a4a52-0c55-4f0a-8a0e-0f6c1c5c9d11/40",
+            "type": "string"
+          },
           "configSequence": {
             "example": 42,
             "format": "int64",
@@ -6790,6 +6894,10 @@
             },
             "type": "array"
           },
+          "key": {
+            "example": "node-guid",
+            "type": "string"
+          },
           "lastError": {
             "type": "string"
           },
@@ -6851,6 +6959,9 @@
             "type": "string"
           },
           "parentGuid": {
+            "type": "string"
+          },
+          "parentKey": {
             "type": "string"
           },
           "pinnedCertSha256": {
@@ -8567,6 +8678,12 @@
             "minimum": 1,
             "type": "integer"
           },
+          "trafficResetZone": {
+            "description": "TrafficResetZone is the time zone of the panel that manages this inbound; empty is this panel's own.",
+            "example": "Europe/Berlin",
+            "maxLength": 64,
+            "type": "string"
+          },
           "up": {
             "description": "Upload traffic in bytes",
             "format": "int64",
@@ -9030,6 +9147,7 @@
                       "total": 0,
                       "trafficReset": "never",
                       "trafficResetDay": 1,
+                      "trafficResetZone": "Europe/Berlin",
                       "up": 0
                     }
                   ]
@@ -9249,6 +9367,54 @@
         }
       }
     },
+    "/panel/api/inbounds/move/held": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "List the inbounds of this panel that a move of another panel has kept from being changed for more than two minutes. inboundId is 0 while the move has not sent the inbound yet.",
+        "operationId": "get_panel_api_inbounds_move_held",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/HeldInbound"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "inboundId": 42,
+                      "operationId": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10",
+                      "remark": "Edge",
+                      "role": "source",
+                      "since": 1767225600000,
+                      "tag": "in-443-tcp"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/inbounds/move/operation/{operation}/start": {
       "post": {
         "tags": [
@@ -9338,6 +9504,47 @@
         ],
         "summary": "Check the bound participant evidence and resume a move when the uncertain step is verified.",
         "operationId": "post_panel_api_inbounds_move_operation_operation_recover",
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/operation/{operation}/abandon": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Give up on a paused move without asking its nodes, for one that is gone. The inbound stays on the host this panel has for it and a node that comes back drops the copy it should not have. For a move of another panel, listed by /move/held, it frees the inbound of this panel as it is.",
+        "operationId": "post_panel_api_inbounds_move_operation_operation_abandon",
         "parameters": [
           {
             "name": "operation",
@@ -11120,6 +11327,7 @@
         ],
         "summary": "Bulk-import an inbound from a JSON blob (e.g. one exported via the UI). The body uses form encoding with a single \"data\" field. VLESS fallback validation is identical to /add.",
         "operationId": "post_panel_api_inbounds_import",
+        "description": "An inbound of a node is made on the node here that has the same server (originNodeGuid), whatever its id is on the exporting panel, or on this panel when there is none.",
         "requestBody": {
           "required": true,
           "content": {
@@ -11324,7 +11532,7 @@
                     "items": {
                       "type": "object"
                     },
-                    "description": "Array of {childId, name, alpn, path, dest, xver, sortOrder} entries. Leave dest empty to auto-resolve from the child inbound's listen+port; set it (e.g. \"8443\", \"127.0.0.1:8443\", \"/dev/shm/x.sock\") to override."
+                    "description": "Array of {childId, name, alpn, path, dest, xver, sortOrder} entries. Leave dest empty to auto-resolve from the child inbound's listen+port, which needs a child on the same server; set it (e.g. \"8443\", \"127.0.0.1:8443\", \"/dev/shm/x.sock\") to override."
                   }
                 },
                 "required": [
@@ -17760,6 +17968,7 @@
         ],
         "summary": "Manually adjust a client’s upload + download counters. Useful for migrations from external accounting systems.",
         "operationId": "post_panel_api_clients_updateTraffic_email",
+        "description": "The new usage holds on every server of the client: a node that counted more starts from zero again. A client its quota had switched off comes back when the new usage is below the quota.",
         "parameters": [
           {
             "name": "email",
@@ -18380,7 +18589,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Usage and change history for one client, behind the edit modal's history button. lifetimeUp/lifetimeDown are every archived window plus the client's live counters; currentUp/currentDown are the still-open window. windows lists the closed cycles, newest first (reason: reset | renew | earlier): one is archived whenever a traffic reset or an auto-renewal zeroes the client's counters, the newest 100 are kept and older ones are folded into a single earlier row, so the lifetime total does not change. nodes is the per-node upload/download accumulated since the last reset. changes is the metadata change log, newest first, capped at the newest 200 rows: one row per changed field (subId, expiry, dataLimit, enable, limitIp, limitHwid, adTag, group, renewalPlan) and a name row for a rename; source is panel | tgbot | auto-renew. A renamed client keeps its history under the new email. The history belongs to the client: once the client is deleted, its history is removed within five minutes. Requires an admin token or a panel login session.",
+        "summary": "Usage and change history for one client, behind the edit modal's history button. lifetimeUp/lifetimeDown are every archived window plus the client's live counters; currentUp/currentDown are the still-open window. windows lists the closed cycles, newest first (reason: reset | renew | earlier): one is archived whenever a traffic reset or an auto-renewal zeroes the client's counters, the newest 100 are kept and older ones are folded into a single earlier row, so the lifetime total does not change. nodes is the per-node upload/download accumulated since the last reset. changes is the metadata change log, newest first, capped at the newest 200 rows: one row per changed field (subId, expiry, dataLimit, enable, limitIp, limitHwid, adTag, group, renewalPlan) and a name row for a rename; source is panel | tgbot | auto-renew | node (renamed on a node or by another master of it). A renamed client keeps its history under the new email. The history belongs to the client: once the client is deleted, its history is removed within five minutes. Requires an admin token or a panel login session.",
         "operationId": "get_panel_api_clients_usageHistory_email",
         "parameters": [
           {
@@ -18719,6 +18928,7 @@
                       "inboundTags": [
                         "in-443-tcp"
                       ],
+                      "key": "node-guid",
                       "lastError": "",
                       "lastHeartbeat": 1700000000,
                       "latencyMs": 42,
@@ -18732,6 +18942,7 @@
                       "outboundTag": "direct",
                       "panelVersion": "v3.x.x",
                       "parentGuid": "",
+                      "parentKey": "",
                       "pinnedCertSha256": "",
                       "port": 2053,
                       "remark": "Primary edge",
@@ -19029,6 +19240,7 @@
                     "inboundTags": [
                       "in-443-tcp"
                     ],
+                    "key": "node-guid",
                     "lastError": "",
                     "lastHeartbeat": 1700000000,
                     "latencyMs": 42,
@@ -19042,6 +19254,7 @@
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
                     "parentGuid": "",
+                    "parentKey": "",
                     "pinnedCertSha256": "",
                     "port": 2053,
                     "remark": "Primary edge",
@@ -19124,6 +19337,7 @@
         ],
         "summary": "Register a new remote node. Provide its URL, write-only apiToken, and optional remark / allowPrivateAddress flag. Responses expose hasApiToken only.",
         "operationId": "post_panel_api_nodes_add",
+        "description": "An enabled node is asked first, and refused when it does not answer, is this panel, or is already in use here, directly or below another node. A node saved with \"enable\": false need not answer yet.",
         "requestBody": {
           "required": true,
           "content": {
@@ -19194,6 +19408,7 @@
                     "inboundTags": [
                       "in-443-tcp"
                     ],
+                    "key": "node-guid",
                     "lastError": "",
                     "lastHeartbeat": 1700000000,
                     "latencyMs": 42,
@@ -19207,6 +19422,7 @@
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
                     "parentGuid": "",
+                    "parentKey": "",
                     "pinnedCertSha256": "",
                     "port": 2053,
                     "remark": "Primary edge",
@@ -19239,8 +19455,9 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Replace a node’s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned.",
+        "summary": "Replace a node’s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned. The panel selects and drops inbound tags of its own; with the inboundTags you had read in knownInboundTags only your changes to them are applied, without it inboundTags replaces the whole selection.",
         "operationId": "post_panel_api_nodes_update_id",
+        "description": "When the connection changes, or the node is switched on, the server is asked first and refused for the same reasons as in nodes/add; any other change is saved while the node is offline.",
         "parameters": [
           {
             "name": "id",
@@ -19272,8 +19489,13 @@
                 "allowPrivateAddress": false,
                 "tlsVerifyMode": "verify",
                 "pinnedCertSha256": "",
-                "inboundSyncMode": "all",
-                "inboundTags": [],
+                "inboundSyncMode": "selected",
+                "inboundTags": [
+                  "in-443-tcp"
+                ],
+                "knownInboundTags": [
+                  "in-443-tcp"
+                ],
                 "outboundTag": ""
               }
             }
@@ -19307,8 +19529,9 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Delete a node. Inbounds bound to it are not auto-migrated.",
+        "summary": "Delete a node.",
         "operationId": "post_panel_api_nodes_del_id",
+        "description": "Refused while inbounds are assigned to it: delete or move them first. The shared routing rules of this panel are taken off the node if it can be reached.",
         "parameters": [
           {
             "name": "id",
@@ -19348,8 +19571,9 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Pause or resume traffic sync with this node.",
+        "summary": "Switch a node on or off.",
         "operationId": "post_panel_api_nodes_setEnable_id",
+        "description": "While it is off, this panel sends it nothing and reads neither its state nor its traffic; its server keeps running. A node that does not answer can be switched on, one whose server is already in use here cannot.",
         "parameters": [
           {
             "name": "id",
@@ -19555,17 +19779,25 @@
                     "msg": {
                       "type": "string"
                     },
-                    "obj": {}
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RemoteInboundOption"
+                      }
+                    }
                   }
                 },
                 "example": {
                   "success": true,
                   "obj": [
                     {
-                      "tag": "inbound-443",
-                      "remark": "VLESS",
+                      "id": 7,
+                      "listen": "127.0.0.1",
+                      "originNodeGuid": "node-guid",
+                      "port": 443,
                       "protocol": "vless",
-                      "port": 443
+                      "remark": "VLESS-443",
+                      "tag": "in-443"
                     }
                   ]
                 }
@@ -19607,7 +19839,27 @@
                     "msg": {
                       "type": "string"
                     },
-                    "obj": {}
+                    "obj": {
+                      "$ref": "#/components/schemas/ProbeResultUI"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "cpuPct": 12.5,
+                    "error": "",
+                    "latencyMs": 42,
+                    "memPct": 45.2,
+                    "panelVersion": "v3.x.x",
+                    "status": "online",
+                    "unavailableMetrics": [
+                      ""
+                    ],
+                    "uptimeSecs": 86400,
+                    "xrayError": "",
+                    "xrayState": "",
+                    "xrayVersion": "25.10.31"
                   }
                 }
               }
@@ -19817,7 +20069,7 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Replace the shared routing rules and the set of nodes that must hold them. The node sync job delivers the enabled rules to every selected node, retries nodes that are offline or refuse them, and removes the rules from nodes that left the set. On a node the rules run right after its stats rule and before its own rules. A rule cannot use inboundTag, and its outboundTag or balancerTag must exist on each selected node. Delivery needs an admin or node-admin token on the node. Each node reports the outcome in routingHash and routingError.",
+        "summary": "Replace the shared routing rules and the set of nodes that must hold them. The node sync job delivers the enabled rules to every selected node, retries nodes that are offline or refuse them, and removes the rules from nodes that left the set. On a node the rules run right after its stats rule and before its own rules. A rule cannot use inboundTag, and its outboundTag or balancerTag must exist on each selected node. Delivery needs an admin or node-admin token on the node; mTLS requires an explicit node-admin bearer token. Each node reports the outcome in routingHash and routingError.",
         "operationId": "post_panel_api_nodes_routing",
         "requestBody": {
           "required": true,
@@ -20132,6 +20384,13 @@
                       "port": 0,
                       "randomCount": 1,
                       "remark": "",
+                      "rows": [
+                        {
+                          "host": "cdn.example.com:443",
+                          "id": 1,
+                          "inboundId": 1
+                        }
+                      ],
                       "security": "same",
                       "serverDescription": "",
                       "shuffleHost": false,
@@ -20324,6 +20583,13 @@
                     "port": 0,
                     "randomCount": 1,
                     "remark": "",
+                    "rows": [
+                      {
+                        "host": "cdn.example.com:443",
+                        "id": 1,
+                        "inboundId": 1
+                      }
+                    ],
                     "security": "same",
                     "serverDescription": "",
                     "shuffleHost": false,
@@ -20427,6 +20693,13 @@
                       "port": 0,
                       "randomCount": 1,
                       "remark": "",
+                      "rows": [
+                        {
+                          "host": "cdn.example.com:443",
+                          "id": 1,
+                          "inboundId": 1
+                        }
+                      ],
                       "security": "same",
                       "serverDescription": "",
                       "shuffleHost": false,
@@ -23300,7 +23573,7 @@
         "tags": [
           "Xray Settings"
         ],
-        "summary": "Internal node protocol. Make this panel hold exactly the given routing rules for one master; an empty list removes them. The rules are stored only when every outboundTag or balancerTag exists here and the installed Xray accepts them; otherwise success is false and msg is the reason. Repeating the same rules changes nothing. Requires an admin or node-admin token.",
+        "summary": "Internal node protocol. Make this panel hold exactly the given routing rules for one master; an empty list removes them. The rules are stored only when every outboundTag or balancerTag exists here and the installed Xray accepts them; otherwise success is false and msg is the reason. Repeating the same rules changes nothing. Requires an admin or node-admin token; over mTLS only node-admin counts.",
         "operationId": "post_panel_api_xray_masterRouting",
         "requestBody": {
           "required": true,
@@ -25676,6 +25949,7 @@
                   "total": 0,
                   "trafficReset": "never",
                   "trafficResetDay": 1,
+                  "trafficResetZone": "Europe/Berlin",
                   "up": 0
                 }
               ],
@@ -25739,6 +26013,7 @@
                   "inboundTags": [
                     "in-443-tcp"
                   ],
+                  "key": "node-guid",
                   "lastError": "",
                   "lastHeartbeat": 1700000000,
                   "latencyMs": 42,
@@ -25752,6 +26027,7 @@
                   "outboundTag": "direct",
                   "panelVersion": "v3.x.x",
                   "parentGuid": "",
+                  "parentKey": "",
                   "pinnedCertSha256": "",
                   "port": 2053,
                   "remark": "Primary edge",

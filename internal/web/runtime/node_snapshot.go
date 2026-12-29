@@ -50,6 +50,8 @@ type NodeSnapshotStructure struct {
 	Inbounds    []*model.Inbound         `json:"inbounds"`
 	InboundRefs []NodeSnapshotInboundRef `json:"inboundRefs,omitempty"`
 	Attachments []NodeSnapshotAttachment `json:"attachments"`
+	// HostRules are what keepHostRulesApart took out of Inbounds.
+	HostRules map[string][]int `json:"-"`
 }
 
 type NodeInboundTraffic struct {
@@ -77,10 +79,13 @@ type NodeClientTraffic struct {
 	// CounterEpoch changes when the counters start again from zero.
 	CounterEpoch int64 `json:"counterEpoch,omitempty" example:"1"`
 	LastOnline   int64 `json:"lastOnline" example:"1735680000000"`
+	// SwitchedAt stamps the last time the node's own admin switched the client, SwitchedOff which way.
+	SwitchedAt  int64 `json:"switchedAt,omitempty" example:"1735680000000"`
+	SwitchedOff bool  `json:"switchedOff,omitempty"`
 }
 
 func (c NodeClientTraffic) traffic() xray.ClientTraffic {
-	return xray.ClientTraffic{Id: c.ID, InboundId: c.InboundID, Email: c.Email, Enable: c.Enable, Up: c.Up, Down: c.Down, Total: c.Total, ExpiryTime: c.ExpiryTime, Reset: c.Reset, ResetDay: c.ResetDay, ResetWeekday: c.ResetWeekday, ResetMax: c.ResetMax, ResetCount: c.ResetCount, CounterEpoch: c.CounterEpoch, LastOnline: c.LastOnline}
+	return xray.ClientTraffic{Id: c.ID, InboundId: c.InboundID, Email: c.Email, Enable: c.Enable, Up: c.Up, Down: c.Down, Total: c.Total, ExpiryTime: c.ExpiryTime, Reset: c.Reset, ResetDay: c.ResetDay, ResetWeekday: c.ResetWeekday, ResetMax: c.ResetMax, ResetCount: c.ResetCount, CounterEpoch: c.CounterEpoch, LastOnline: c.LastOnline, SwitchedAt: c.SwitchedAt, SwitchedOff: c.SwitchedOff}
 }
 
 // NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.
@@ -96,6 +101,8 @@ type NodeTrafficSnapshotV1 struct {
 	ActiveInboundTree map[string][]string    `json:"activeInboundTree"`
 	LastOnlineMap     map[string]int64       `json:"lastOnlineMap"`
 	ConfigSequence    int64                  `json:"configSequence,omitempty" example:"42"`
+	// ConfigRun is the rest of the node's model.ConfigMark.
+	ConfigRun string `json:"configRun,omitempty" example:"6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10/0b9a4a52-0c55-4f0a-8a0e-0f6c1c5c9d11/40"`
 }
 
 const (
@@ -248,13 +255,30 @@ func (r *Remote) learnCaps(ctx context.Context) error {
 	if known() {
 		return nil
 	}
-	if _, err := r.do(ctx, http.MethodGet, "panel/api/server/status", nil); err != nil && !known() && !nodeEndpointUnsupported(err) {
+	if _, err := r.do(ctx, http.MethodGet, "panel/api/server/status", nil); err != nil && !known() && !NodeEndpointUnsupported(err) {
 		return err
 	}
 	return nil
 }
 
 func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
+	snap, err := r.fetchTrafficSnapshot(ctx)
+	if snap != nil {
+		r.mu.RLock()
+		snap.RunsResetZones = slices.Contains(r.nodeCaps, wirecodec.CapResetZone)
+		// The flags came with v3.10.0, which cannot be told from the builds before it; v3.12.0 can.
+		lacksFlags := !slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot)
+		r.mu.RUnlock()
+		for _, ib := range snap.Inbounds {
+			if lacksFlags && ib != nil {
+				ib.LacksFlags = true
+			}
+		}
+	}
+	return snap, err
+}
+
+func (r *Remote) fetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > maxSnapshotFetchTimeout {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, maxSnapshotFetchTimeout)
@@ -376,7 +400,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 			return nil, fmt.Errorf("split snapshot exceeded transfer cap (next retry %s): %w",
 				nextRetry.UTC().Format(time.RFC3339), err)
 		}
-		if wasSplit || !nodeEndpointUnsupported(err) {
+		if wasSplit || !NodeEndpointUnsupported(err) {
 			return nil, err
 		}
 		r.snapshotUnsupportedUntil = r.now().Add(5 * time.Minute)
@@ -564,6 +588,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 			structure = assembled
 			paged = true
 		}
+		structure.HostRules = keepHostRulesApart(structure.Inbounds)
 	}
 	if a != nil {
 		a.Stage = "expand"
@@ -802,7 +827,7 @@ func (w *NodeTrafficSnapshotV1) expand(ctx context.Context, structure *NodeSnaps
 	if structure.Inbounds == nil || structure.Attachments == nil {
 		return nil, fmt.Errorf("incomplete traffic snapshot structure")
 	}
-	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ConfigSequence: w.ConfigSequence}
+	snap := &TrafficSnapshot{HostRules: structure.HostRules, Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ConfigMark: model.ConfigMark{Sequence: w.ConfigSequence, Run: w.ConfigRun}}
 	byID := make(map[int]*model.Inbound, len(structure.Inbounds))
 	seen := make(map[int]map[string]bool, len(structure.Inbounds))
 	for _, ib := range structure.Inbounds {

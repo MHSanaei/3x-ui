@@ -329,7 +329,7 @@ func TestNodeService_UpdateMarksNodeDirty(t *testing.T) {
 		Enable:   true,
 	}
 	nodeSvc := NodeService{}
-	if err := nodeSvc.Update(node.Id, edited); err != nil {
+	if err := saveNode(node.Id, edited); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 

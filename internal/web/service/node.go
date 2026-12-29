@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -39,11 +40,12 @@ import (
 )
 
 type HeartbeatPatch struct {
-	Online             *xray.NodeOnlineReport
-	OnlineReportBytes  int
-	SupportsOnline     bool
-	Status             string
-	LastHeartbeat      int64
+	Online            *xray.NodeOnlineReport
+	OnlineReportBytes int
+	SupportsOnline    bool
+	Status            string
+	// ProbedAt is when the probe began (unix seconds), and orders the results.
+	ProbedAt           int64
 	LatencyMs          int
 	XrayVersion        string
 	PanelVersion       string
@@ -69,6 +71,8 @@ type HeartbeatPatch struct {
 	protoRejected     bool
 	configLimitHeader string
 	instance          string
+	// apart are the enabled nodes with this Guid that are known to be another server, a clone.
+	apart []int
 }
 
 type NodeService struct{}
@@ -132,7 +136,7 @@ func fetchCertFingerprint(ctx context.Context, n *model.Node, proxyURL string) (
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", netsafe.WithoutRequestURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
@@ -279,18 +283,32 @@ func (s *NodeService) GetViewById(id int) (*NodeView, error) {
 	return toNodeView(n), nil
 }
 
-// NodeExists reports whether a node with the given id exists on this panel.
-// Used to drop stale, cross-panel node references on inbound import. A Count
-// query distinguishes "no such node" (count 0, no error) from a real DB error.
-func (s *NodeService) NodeExists(id int) (bool, error) {
-	if id <= 0 {
-		return false, nil
+// NodeForImport is the node an exported inbound is made on again, nil for this panel. Node ids differ between
+// panels, so the server it ran on decides; only an export that does not name it goes by the id.
+func (s *NodeService) NodeForImport(exported *model.Inbound) (*int, error) {
+	if exported.NodeID == nil || *exported.NodeID <= 0 {
+		return nil, nil
 	}
-	var count int64
-	if err := database.GetDB().Model(model.Node{}).Where("id = ?", id).Count(&count).Error; err != nil {
-		return false, err
+	id, server := *exported.NodeID, exported.OriginNodeGuid
+	var nodes []model.Node
+	if err := database.GetDB().Select("id", "guid").Where("id = ? OR guid = ?", id, server).Find(&nodes).Error; err != nil {
+		return nil, err
 	}
-	return count > 0, nil
+	named := server != "" && server != model.SyntheticNodeGuid(id)
+	var there []int
+	for _, n := range nodes {
+		if n.Id == id && (!named || n.Guid == server) {
+			return &id, nil
+		}
+		if named && n.Guid == server {
+			there = append(there, n.Id)
+		}
+	}
+	// Of several clones none can be told to be the one.
+	if len(there) != 1 {
+		return nil, nil
+	}
+	return &there[0], nil
 }
 
 func normalizeBasePath(p string) string {
@@ -371,6 +389,9 @@ func (s *NodeService) Create(n *model.Node) error {
 			n.ApiToken = ""
 			defer func() { n.ApiToken = plaintext }()
 		}
+		if err := refuseTakenNodeName(tx, n.Id, n.Name); err != nil {
+			return err
+		}
 		if err := tx.Create(n).Error; err != nil {
 			return err
 		}
@@ -394,6 +415,14 @@ func (s *NodeService) Create(n *model.Node) error {
 		// create response echoes the same usable value GetById would return.
 		return tx.Model(model.Node{}).Where("id = ?", n.Id).Update("api_token", enc).Error
 	})
+}
+
+func refuseTakenNodeName(tx *gorm.DB, id int, name string) error {
+	var taken int64
+	if err := tx.Model(&model.Node{}).Where("name = ? AND id <> ?", name, id).Count(&taken).Error; err != nil || taken == 0 {
+		return err
+	}
+	return common.NewErrorf("another node is already named %q", name)
 }
 
 func (s *NodeService) CreateFromRequest(req *NodeMutationRequest) (*NodeView, error) {
@@ -442,55 +471,29 @@ func onlyAddsSelectedTags(current, next *model.Node) bool {
 	})
 }
 
-func (s *NodeService) Update(id int, in *model.Node) error {
-	return s.update(id, func(stored *model.Node) (*model.Node, string, error) {
-		// Blank means keep the hidden stored token.
-		if in.ApiToken == "" {
-			return in, stored.ApiToken, nil
-		}
-		token, err := nodetoken.Encrypt(id, in.ApiToken)
-		return in, token, err
-	})
-}
-
 func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error {
 	if err := req.validateCredentials(false); err != nil {
 		return err
 	}
-	return s.update(id, func(stored *model.Node) (*model.Node, string, error) {
-		in, token := req.toNode(stored), stored.ApiToken
-		switch {
-		case req.ClearApiToken:
-			token = ""
-		case req.ApiToken != nil:
-			var err error
-			if token, err = nodetoken.Encrypt(id, *req.ApiToken); err != nil {
-				return nil, "", err
-			}
-		}
-		if token == "" && in.Enable && in.TlsVerifyMode != "mtls" {
-			return nil, "", common.NewError("apiToken is required unless mtls is enabled")
-		}
-		return in, token, nil
-	})
-}
-
-// update saves over node id what next makes of the stored row: the node and its token column.
-func (s *NodeService) update(id int, next func(stored *model.Node) (*model.Node, string, error)) error {
 	db := database.GetDB()
 	existing := &model.Node{}
 	if err := db.Where("id = ?", id).First(existing).Error; err != nil {
 		return err
 	}
-	in, apiToken, err := next(existing)
-	if err != nil {
-		return err
+	in, apiToken := req.toNode(existing), existing.ApiToken
+	switch {
+	case req.ClearApiToken:
+		apiToken = ""
+	case req.ApiToken != nil:
+		var err error
+		if apiToken, err = nodetoken.Encrypt(id, *req.ApiToken); err != nil {
+			return err
+		}
+	}
+	if apiToken == "" && in.Enable && in.TlsVerifyMode != "mtls" {
+		return common.NewError("apiToken is required unless mtls is enabled")
 	}
 	if err := s.normalize(in); err != nil {
-		return err
-	}
-	inboundTagsJSON, err := json.Marshal(in.InboundTags)
-	if err != nil {
 		return err
 	}
 	updates := map[string]any{
@@ -505,10 +508,9 @@ func (s *NodeService) update(id int, next func(stored *model.Node) (*model.Node,
 		"tls_verify_mode":       in.TlsVerifyMode,
 		"pinned_cert_sha256":    in.PinnedCertSha256,
 		"inbound_sync_mode":     in.InboundSyncMode,
-		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
 	}
-	nothingToPush, err := s.saveNodeUpdate(db, id, in, updates)
+	nothingToPush, err := s.saveNodeUpdate(db, id, in, req.KnownInboundTags, updates)
 	if err != nil {
 		return err
 	}
@@ -525,9 +527,22 @@ func (s *NodeService) update(id int, next func(stored *model.Node) (*model.Node,
 	return nil
 }
 
+// editedSelection applies to current what an edit that started from known made of it.
+func editedSelection(current, known, edited []string) []string {
+	selection := slices.DeleteFunc(slices.Clone(current), func(tag string) bool {
+		return slices.Contains(known, tag) && !slices.Contains(edited, tag)
+	})
+	for _, tag := range edited {
+		if !slices.Contains(known, tag) && !slices.Contains(selection, tag) {
+			selection = append(selection, tag)
+		}
+	}
+	return selection
+}
+
 // saveNodeUpdate reports whether the save left the node nothing to push. The caller then keeps the
 // node's runtime: only a reconcile finds the tags it has learned for adopted inbounds again.
-func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, updates map[string]any) (nothingToPush bool, err error) {
+func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, knownTags []string, updates map[string]any) (nothingToPush bool, err error) {
 	var enabledChanged bool
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
@@ -537,8 +552,19 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, update
 		if err := tx.Where("id = ?", id).First(current).Error; err != nil {
 			return err
 		}
+		if err := refuseTakenNodeName(tx, id, in.Name); err != nil {
+			return err
+		}
 		next := *in
 		next.Id, next.CreatedAt, next.ApiToken = current.Id, current.CreatedAt, updates["api_token"].(string)
+		if knownTags != nil && next.InboundSyncMode == "selected" {
+			next.InboundTags = editedSelection(current.InboundTags, knownTags, next.InboundTags)
+		}
+		inboundTagsJSON, err := json.Marshal(next.InboundTags)
+		if err != nil {
+			return err
+		}
+		updates["inbound_tags"] = string(inboundTagsJSON)
 		if nodeSelectionGrew(current, &next) {
 			updates["inbounds_adopted_at"] = 0
 		}
@@ -675,26 +701,15 @@ func (s *NodeService) GetRemoteInboundOptions(ctx context.Context, n *model.Node
 	return options, err
 }
 
-// staticEgressResolver hands a fixed proxy URL to runtime.NewRemote. An empty
-// string yields a direct connection, so it doubles as the graceful fallback
-// when a temporary bridge can't be built.
+// staticEgressResolver hands the proxy URL of a temporary bridge to runtime.NewRemote.
 type staticEgressResolver string
 
 func (r staticEgressResolver) NodeEgressProxyURL(int, string) (string, error) {
 	return string(r), nil
 }
 
-// EnsureInboundTagAllowed adds a panel-managed inbound's tag to the node's
-// selection when the node syncs in "selected" mode. Without it, the next
-// traffic sync would filter the tag out of the snapshot and the orphan sweep
-// would silently delete the central row the panel just created or renamed.
-// Tags are only ever added (never removed): on a rename the node may keep
-// reporting the old tag until the remote update lands, and a leftover entry
-// that matches nothing is harmless.
-func (s *NodeService) EnsureInboundTagAllowed(nodeID int, tag string) error {
-	return s.EnsureInboundTagAllowedTx(database.GetDB(), nodeID, tag)
-}
-
+// EnsureInboundTagAllowedTx adds the tag of an inbound made here to a "selected" node; the next sync
+// would delete the inbound otherwise. Tags are never taken away: the node may report the former one longer.
 func (s *NodeService) EnsureInboundTagAllowedTx(tx *gorm.DB, nodeID int, tag string) error {
 	tag = strings.TrimSpace(tag)
 	if nodeID <= 0 || tag == "" {
@@ -742,7 +757,7 @@ func (s nodeSelection) has(tag string) bool {
 // can be there in its other form: older builds pushed n<id>-x and selected by either.
 func (s nodeSelection) picks(n *model.Node, origins map[string]string) map[string]struct{} {
 	picked := make(map[string]struct{})
-	prefix := nodeTagPrefix(&n.Id)
+	prefix := model.NodeTagPrefix(n.Id)
 	for tag, origin := range origins {
 		if s.has(tag) {
 			picked[tag] = struct{}{}
@@ -787,6 +802,9 @@ func ScopeNodeSnapshot(ctx context.Context, n *model.Node, snap *runtime.Traffic
 		return nil
 	}
 	if err := holdBackOwnInbounds(n, snap); err != nil {
+		return err
+	}
+	if err := holdBackSharedInbounds(database.GetDB().WithContext(ctx), n, snap); err != nil {
 		return err
 	}
 	if n.InboundSyncMode != "selected" {
@@ -911,8 +929,10 @@ func (s *NodeService) Delete(id int) error {
 			return err
 		}
 		hadEgress = n.Enable && n.OutboundTag != ""
-		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientTraffic{}).Error; err != nil {
-			return err
+		for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}} {
+			if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingReset{}).Error; err != nil {
 			return err
@@ -985,15 +1005,28 @@ func nodeEndpointChanged(a, b *model.Node) bool {
 	return a.Scheme != b.Scheme || !strings.EqualFold(a.Address, b.Address) || a.Port != b.Port || a.BasePath != b.BasePath
 }
 
+// SetEnable switches a node on or off without asking its server. One that is switched on is waited for, unless
+// another enabled entry has its server.
 func (s *NodeService) SetEnable(id int, enable bool) error {
+	return s.setEnable(id, enable, nil)
+}
+
+// SwitchOnAnswering switches on a node whose server gave answer to ProbeCandidate.
+func (s *NodeService) SwitchOnAnswering(id int, answer HeartbeatPatch) error {
+	return s.setEnable(id, true, &answer)
+}
+
+func (s *NodeService) setEnable(id int, enable bool, answer *HeartbeatPatch) error {
 	var changed bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
 		var err error
-		changed, err = updateNodeEnable(tx, id, enable)
-		return err
+		if changed, err = updateNodeEnable(tx, id, enable); err != nil || !changed || !enable {
+			return err
+		}
+		return refuseServerInUse(tx, id, answer)
 	}); err != nil {
 		return err
 	}
@@ -1001,11 +1034,34 @@ func (s *NodeService) SetEnable(id int, enable bool) error {
 		invalidateNodeHealthEnrollment(id)
 		xrayState.noteConfigChange()
 	}
+	if !enable {
+		nodeInstances.forget(id)
+	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
 	invalidateNodeOnlinePolls(id)
 	return nil
+}
+
+// refuseServerInUse undoes switching on an entry whose server another enabled one has, as far as answer, or the
+// last one that was stored, can tell.
+func refuseServerInUse(tx *gorm.DB, id int, answer *HeartbeatPatch) error {
+	var holders []model.Node
+	var err error
+	if answer != nil {
+		holders, err = otherEntriesOf(tx, id, model.ServerRef{Guid: answer.Guid, Instance: answer.instance}, answer.apart)
+	} else {
+		var guid string
+		if err := tx.Model(&model.Node{}).Where("id = ?", id).Pluck("guid", &guid).Error; err != nil || guid == "" {
+			return err
+		}
+		holders, err = enabledEntriesOf(tx, id, guid, nil)
+	}
+	if err != nil || len(holders) == 0 {
+		return err
+	}
+	return mayBeTheServerOf(&holders[0])
 }
 
 func updateNodeEnable(tx *gorm.DB, id int, enable bool) (bool, error) {
@@ -1076,16 +1132,6 @@ type channelReleaseMemo struct {
 	once sync.Once
 	ver  string
 	err  error
-}
-
-// UpdatePanels triggers the official self-updater on each given node. Only
-// enabled, online nodes are eligible — an offline node can't be reached, so it
-// is reported as skipped rather than silently dropped.
-func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, error) {
-	if dev {
-		return s.UpdatePanelsWithOptions(ids, PanelUpdateOptions{Mode: PanelUpdateExplicitChannel, Dev: true})
-	}
-	return s.UpdatePanelsWithOptions(ids, PanelUpdateOptions{Mode: PanelUpdateLegacy})
 }
 
 // beforeVerifiedPanelUpdateRemoteHook is an optional test seam invoked between final read and Remote acquisition.
@@ -1311,17 +1357,12 @@ const (
 	heartbeatClockSlack     = time.Minute
 )
 
-func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
-	_, err := s.updateHeartbeat(context.Background(), id, nil, false, p)
-	return err
-}
-
 // UpdateHeartbeatForEnrollment persists scheduled telemetry while sampled stays enabled and bound.
 func (s *NodeService) UpdateHeartbeatForEnrollment(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
 	if sampled == nil {
 		return false, errors.New("sampled node is required")
 	}
-	return s.updateHeartbeat(ctx, sampled.Id, sampled, true, p)
+	return s.updateHeartbeat(ctx, sampled, true, p)
 }
 
 // UpdateHeartbeatForManualProbe persists manual test telemetry while sampled keeps its binding.
@@ -1329,10 +1370,10 @@ func (s *NodeService) UpdateHeartbeatForManualProbe(ctx context.Context, sampled
 	if sampled == nil {
 		return false, errors.New("sampled node is required")
 	}
-	return s.updateHeartbeat(ctx, sampled.Id, sampled, false, p)
+	return s.updateHeartbeat(ctx, sampled, false, p)
 }
 
-func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
+func (s *NodeService) updateHeartbeat(ctx context.Context, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
 	// Map updates bypass GORM field serializers. Encode availability explicitly.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
 	if err != nil {
@@ -1346,7 +1387,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		"unavailable_metrics": string(unavailable),
 		"telemetry":           string(telemetry),
 		"status":              p.Status,
-		"last_heartbeat":      p.LastHeartbeat,
+		"last_probe_at":       p.ProbedAt,
 		"latency_ms":          p.LatencyMs,
 		"xray_version":        p.XrayVersion,
 		"panel_version":       p.PanelVersion,
@@ -1359,108 +1400,99 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		"xray_state":          p.XrayState,
 		"xray_error":          p.XrayError,
 	}
+	if p.Status == "online" {
+		updates["last_heartbeat"] = p.ProbedAt
+	}
 	// Only learn the GUID; never clear a known one if an old build reports none.
 	if p.Guid != "" {
 		updates["guid"] = p.Guid
 	}
 	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
 	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	id := sampled.Id
 	var old model.Node
-	if sampled != nil {
-		updated := false
-		for range maxHeartbeatCASAttempts {
-			old = model.Node{}
-			if err := db.Take(&old, sampled.Id).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return false, nil
-				}
-				return false, err
-			}
-			storedToken := old.ApiToken
-			decryptToken(&old)
-			matches := runtime.SameNodeBinding(sampled, &old)
-			if requireEnabled {
-				matches = runtime.SameNodeEnrollment(sampled, &old)
-			}
-			// No probe lasts this long: a stamp further ahead means the clock was set back, not that a newer one won.
-			clockSetBack := old.LastHeartbeat > time.Now().Add(heartbeatClockSlack).Unix()
-			outdated := p.LastHeartbeat > 0 && p.LastHeartbeat < old.LastHeartbeat && !clockSetBack
-			if !matches || outdated {
+	updated := false
+	for range maxHeartbeatCASAttempts {
+		old = model.Node{}
+		if err := db.Take(&old, sampled.Id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return false, nil
 			}
-			// CAS the preceding transition fields so side effects compare against the exact predecessor.
-			peerSwapped := old.Guid != "" && p.Guid != "" && old.Guid != p.Guid
-			if peerSwapped {
-				var rows int64
-				err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
-					q := nodeBindingWhere(tx, old, storedToken).Where(
-						"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
-						old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
-					)
-					if requireEnabled {
-						q = q.Where("enable = ?", true)
+			return false, err
+		}
+		storedToken := old.ApiToken
+		decryptToken(&old)
+		matches := runtime.SameNodeBinding(sampled, &old)
+		if requireEnabled {
+			matches = runtime.SameNodeEnrollment(sampled, &old)
+		}
+		// No probe lasts this long: a stamp further ahead means the clock was set back, not that a newer one won.
+		clockSetBack := old.LastProbeAt > time.Now().Add(heartbeatClockSlack).Unix()
+		outdated := p.ProbedAt > 0 && p.ProbedAt < old.LastProbeAt && !clockSetBack
+		if !matches || outdated {
+			return false, nil
+		}
+		// CAS the preceding transition fields so side effects compare against the exact predecessor.
+		if p.Guid != "" && old.Guid != p.Guid {
+			var rows int64
+			taken := false
+			err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+				if old.Enable {
+					// Another entry may have got the server since this one was asked. The next heartbeat says so.
+					holders, err := otherEntriesOf(tx, id, model.ServerRef{Guid: p.Guid, Instance: p.instance}, p.apart)
+					if taken = len(holders) != 0; err != nil || taken {
+						return err
 					}
-					res := q.Updates(updates)
-					if res.Error != nil {
-						return res.Error
-					}
-					rows = res.RowsAffected
-					if rows == 0 {
-						return nil
-					}
-					return s.forgetNodeServerTx(tx, id, old.Guid)
-				}, nil)
-				if err != nil {
-					return false, err
 				}
-				if rows != 0 {
-					updated = true
-					break
+				q := nodeBindingWhere(tx, old, storedToken).Where(
+					"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
+					old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
+				)
+				if requireEnabled {
+					q = q.Where("enable = ?", true)
 				}
-				continue
+				res := q.Updates(updates)
+				if res.Error != nil {
+					return res.Error
+				}
+				rows = res.RowsAffected
+				if rows == 0 || old.Guid == "" {
+					return nil
+				}
+				return s.forgetNodeServerTx(tx, id, old.Guid)
+			}, nil)
+			if err != nil || taken {
+				return false, err
 			}
-			q := nodeBindingWhere(db, old, storedToken).Where(
-				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
-				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
-			)
-			if requireEnabled {
-				q = q.Where("enable = ?", true)
-			}
-			res := q.Updates(updates)
-			if res.Error != nil {
-				return false, res.Error
-			}
-			if res.RowsAffected != 0 {
+			if rows != 0 {
 				updated = true
 				break
 			}
+			continue
 		}
-		if !updated {
-			return false, nil
+		q := nodeBindingWhere(db, old, storedToken).Where(
+			"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
+			old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
+		)
+		if requireEnabled {
+			q = q.Where("enable = ?", true)
 		}
-	} else {
-		if p.Guid != "" || p.Status == "online" {
-			if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_heartbeat").First(&old, id).Error; err != nil {
-				return false, err
-			}
+		res := q.Updates(updates)
+		if res.Error != nil {
+			return false, res.Error
 		}
-		if old.Guid != "" && p.Guid != "" && old.Guid != p.Guid {
-			if err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
-				if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-					return err
-				}
-				return s.forgetNodeServerTx(tx, id, old.Guid)
-			}, nil); err != nil {
-				return false, err
-			}
-		} else if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return false, err
+		if res.RowsAffected != 0 {
+			updated = true
+			break
 		}
+	}
+	if !updated {
+		return false, nil
 	}
 	if p.Guid != "" {
 		s.warnOnDuplicateGuid(id, p.Guid)
 	}
-	if p.Status == "online" && (sampled == nil || sampled.Enable) {
+	if p.Status == "online" && sampled.Enable {
 		nodeInstances.record(id, p.instance, time.Now())
 	}
 	peerChanged := p.Guid != "" && (old.Guid != p.Guid || (p.UptimeSecs > 0 && p.UptimeSecs < old.UptimeSecs))
@@ -1474,7 +1506,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		}
 		// Manual probes also persist telemetry for disabled nodes. Only an
 		// accepted enabled enrollment can publish capability observations.
-		if sampled != nil && old.Enable {
+		if old.Enable {
 			if !peerRestarted && p.Status == "online" && p.capsObserved {
 				accepted := old
 				if p.Guid != "" {
@@ -1493,13 +1525,18 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 	}
 	if p.Status == "online" && (old.Status != "online" || peerChanged || (p.PanelVersion != "" && p.PanelVersion != old.PanelVersion)) {
 		RearmNodeReplicaRetirements(id)
+		if err := remindOfAbandonedMoves(ctx, id, cmp.Or(p.Guid, old.Guid)); err != nil {
+			logger.Warningf("node %d: ask again for the inbound moves given up: %v", id, err)
+		}
 	}
 	if p.Status == "online" {
-		now := time.Unix(p.LastHeartbeat, 0)
+		now := time.Unix(p.ProbedAt, 0)
 		if !slices.Contains(p.UnavailableMetrics, "cpu") && (p.Telemetry == nil || p.Telemetry.CpuPct != nil) {
 			nodeMetrics.append(nodeMetricKey(id, "cpu"), now, p.CpuPct)
 		}
-		nodeMetrics.append(nodeMetricKey(id, "mem"), now, p.MemPct)
+		if p.Telemetry == nil || p.Telemetry.MemUsedBytes != nil {
+			nodeMetrics.append(nodeMetricKey(id, "mem"), now, p.MemPct)
+		}
 		if !slices.Contains(p.UnavailableMetrics, "netUp") {
 			nodeMetrics.append(nodeMetricKey(id, "netUp"), now, float64(p.NetUp))
 		}
@@ -1551,13 +1588,13 @@ func (s *NodeService) forgetNodeServerTx(tx *gorm.DB, id int, oldGuid string) er
 	if err := carryNodeInboundDeletesTx(tx, id, oldGuid); err != nil {
 		return err
 	}
-	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeInboundLink{}, &model.NodePendingInboundReset{}} {
+	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}, &model.NodeInboundLink{}, &model.NodePendingInboundReset{}} {
 		if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
 			return err
 		}
 	}
 	if err := tx.Model(&model.Node{}).Where("id = ?", id).
-		UpdateColumns(map[string]any{"inbounds_adopted_at": 0, "config_sequence": 0}).Error; err != nil {
+		UpdateColumns(map[string]any{"inbounds_adopted_at": 0, "config_sequence": 0, "config_run": ""}).Error; err != nil {
 		return err
 	}
 	return s.MarkNodeDirtyTx(tx, id)
@@ -1686,16 +1723,20 @@ func (s *NodeService) ProbePresence(ctx context.Context, n *model.Node) (Heartbe
 }
 
 func (s *NodeService) probeWithEgress(ctx context.Context, n *model.Node, online bool) (HeartbeatPatch, error) {
-	proxyURL := ""
-	if n.OutboundTag != "" {
-		if mgr := runtime.GetManager(); mgr != nil {
-			var err error
-			if proxyURL, err = mgr.NodeEgressProxyURL(n.Id, n.OutboundTag); err != nil {
-				return HeartbeatPatch{LastHeartbeat: time.Now().Unix(), LastError: err.Error()}, err
-			}
-		}
+	proxyURL, err := nodeEgressProxy(n)
+	if err != nil {
+		return HeartbeatPatch{ProbedAt: time.Now().Unix(), LastError: err.Error()}, err
 	}
 	return s.probe(ctx, n, proxyURL, online)
+}
+
+// nodeEgressProxy is the bridge that leads to a node over its outbound, or empty when it is reached directly.
+func nodeEgressProxy(n *model.Node) (string, error) {
+	mgr := runtime.GetManager()
+	if n.OutboundTag == "" || mgr == nil {
+		return "", nil
+	}
+	return mgr.NodeEgressProxyURL(n.Id, n.OutboundTag)
 }
 
 // ProbeCandidate checks a server before the panel saves an entry for it or switches one on: it must
@@ -1716,34 +1757,27 @@ func (s *NodeService) ProbeCandidate(ctx context.Context, n *model.Node) (Heartb
 				err = nil
 			}
 			if err != nil {
-				patch = HeartbeatPatch{LastHeartbeat: patch.LastHeartbeat, LatencyMs: patch.LatencyMs, LastError: err.Error()}
+				patch = HeartbeatPatch{ProbedAt: patch.ProbedAt, LatencyMs: patch.LatencyMs, LastError: err.Error()}
 			}
 		}
 	}
 	if n.OutboundTag == "" {
 		check("")
 	} else if refused := s.withOutboundBridge(n.Id, n.OutboundTag, check); refused != nil {
-		return HeartbeatPatch{LastHeartbeat: time.Now().Unix(), LastError: refused.Error()}, refused
+		return HeartbeatPatch{ProbedAt: time.Now().Unix(), LastError: refused.Error()}, refused
 	}
 	return patch, err
 }
 
-// withOutboundBridge stands up a temporary loopback SOCKS5 inbound in the
-// running Xray, routes it through outboundTag, and runs fn with the bridge's
-// proxy URL before tearing it down. It is used to reach a node through its
-// connection outbound before the persistent egress bridge has been injected
-// into the config (e.g. while the node is still being added or edited). When
-// Xray isn't running or the bridge can't be built, fn runs with an empty
-// proxyURL so callers fall back to a direct connection.
+// withOutboundBridge runs fn with the URL of a temporary SOCKS5 bridge to outboundTag in the running Xray, for a node
+// that has none in the config yet, as while it is added or edited. Without one fn does not run.
 func (s *NodeService) withOutboundBridge(nodeID int, outboundTag string, fn func(proxyURL string)) error {
-	// Checked before fn, whose direct fallback would bypass a pin to a disabled outbound.
 	if err := refuseLostEgress(outboundTag); err != nil {
 		return err
 	}
 	bridge := openOutboundBridge(nodeID, outboundTag)
 	if bridge == nil {
-		fn("")
-		return nil
+		return refuseWithoutBridge(outboundTag)
 	}
 	defer bridge.close()
 	fn(bridge.proxyURL)
@@ -1753,10 +1787,50 @@ func (s *NodeService) withOutboundBridge(nodeID int, outboundTag string, fn func
 // outboundBridge is one withOutboundBridge call's temporary inbound and leading
 // routing rule, tied to the core process it was built in.
 type outboundBridge struct {
-	proc       *xray.Process
-	api        xray.XrayAPI
-	inboundTag string
-	proxyURL   string
+	proc        *xray.Process
+	api         xray.XrayAPI
+	inboundTag  string
+	outboundTag string
+	proxyURL    string
+}
+
+// openBridges is guarded by the package lock. The core takes its routing only as a whole, so whoever sets it
+// has to carry the rules of every bridge a probe is using.
+var openBridges []*outboundBridge
+
+func (b *outboundBridge) forget() {
+	openBridges = slices.DeleteFunc(openBridges, func(open *outboundBridge) bool { return open == b })
+}
+
+// withOpenBridges puts the rules of the bridges open in proc before those of config, whose balancers they may use.
+func withOpenBridges(proc *xray.Process, config json_util.RawMessage) []byte {
+	routing := map[string]any{}
+	if len(config) > 0 && json.Unmarshal(config, &routing) != nil {
+		return config
+	}
+	var leading []any
+	for _, bridge := range openBridges {
+		if bridge.proc != proc {
+			continue
+		}
+		target := "outboundTag"
+		if routingTagIsBalancer(routing, bridge.outboundTag) {
+			target = "balancerTag"
+		}
+		leading = append(leading, map[string]any{"type": "field", "inboundTag": []any{bridge.inboundTag}, target: bridge.outboundTag})
+	}
+	if len(leading) == 0 && len(config) > 0 {
+		return config
+	}
+	rules, _ := routing["rules"].([]any)
+	if leading = append(leading, rules...); len(leading) > 0 {
+		routing["rules"] = leading
+	}
+	combined, err := json.Marshal(routing)
+	if err != nil {
+		return config
+	}
+	return combined
 }
 
 // openOutboundBridge holds the package lock, like every change to the running
@@ -1793,28 +1867,7 @@ func openOutboundBridge(nodeID int, outboundTag string) *outboundBridge {
 		return nil
 	}
 
-	cfg := proc.GetConfig()
-	routing := map[string]any{}
-	if len(cfg.RouterConfig) > 0 {
-		_ = json.Unmarshal(cfg.RouterConfig, &routing)
-	}
-	rules, _ := routing["rules"].([]any)
-	rule := map[string]any{
-		"type":       "field",
-		"inboundTag": []any{tag},
-	}
-	if routingTagIsBalancer(routing, outboundTag) {
-		rule["balancerTag"] = outboundTag
-	} else {
-		rule["outboundTag"] = outboundTag
-	}
-	routing["rules"] = append([]any{rule}, rules...)
-	routingJSON, err := json.Marshal(routing)
-	if err != nil {
-		return nil
-	}
-
-	bridge := &outboundBridge{proc: proc, inboundTag: tag, proxyURL: fmt.Sprintf("socks5://127.0.0.1:%d", port)}
+	bridge := &outboundBridge{proc: proc, inboundTag: tag, outboundTag: outboundTag, proxyURL: fmt.Sprintf("socks5://127.0.0.1:%d", port)}
 	if err := bridge.api.Init(apiPort); err != nil {
 		return nil
 	}
@@ -1822,7 +1875,10 @@ func openOutboundBridge(nodeID int, outboundTag string) *outboundBridge {
 		bridge.api.Close()
 		return nil
 	}
-	if err := bridge.api.ApplyRoutingConfig(routingJSON); err != nil {
+	openBridges = append(openBridges, bridge)
+	cfg := proc.GetConfig()
+	if err := bridge.api.ApplyRoutingConfig(withOpenBridges(proc, cfg.RouterConfig)); err != nil {
+		bridge.forget()
 		bridge.removeInbound()
 		bridge.api.Close()
 		return nil
@@ -1837,15 +1893,12 @@ func (b *outboundBridge) close() {
 	defer b.api.Close()
 	lock.Lock()
 	defer lock.Unlock()
+	b.forget()
 	if XrayProcess() != b.proc {
 		return
 	}
 	cfg := b.proc.GetConfig()
-	restore := cfg.RouterConfig
-	if len(restore) == 0 {
-		restore = []byte("{}")
-	}
-	if err := b.api.ApplyRoutingConfig(restore); err != nil {
+	if err := b.api.ApplyRoutingConfig(withOpenBridges(b.proc, cfg.RouterConfig)); err != nil {
 		logger.Warning("restore routing after node bridge failed:", err)
 	}
 	balancerOverrides.reapply(b.proc, &b.api, cfg)
@@ -1866,8 +1919,23 @@ const maxProbeBodyBytes = 1 << 20 // 1 MiB
 // value is copied into every inbound row and indexed columns.
 const maxPanelGuidLen = 64
 
+// probe asks a node for its status, and refuses an answer of a server that is not the node's to have. Such a
+// one says nothing about the server the entry is for, so nothing is learned from it.
 func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
-	patch := HeartbeatPatch{LastHeartbeat: time.Now().Unix()}
+	patch, err := s.askNode(ctx, n, proxyURL, online)
+	if err != nil {
+		return patch, err
+	}
+	apart, err := s.admitServer(ctx, n, model.ServerRef{Guid: patch.Guid, Instance: patch.instance}, proxyURL)
+	if err != nil {
+		return HeartbeatPatch{ProbedAt: patch.ProbedAt, LatencyMs: patch.LatencyMs, instance: patch.instance, LastError: err.Error()}, err
+	}
+	patch.apart = apart
+	return patch, nil
+}
+
+func (s *NodeService) askNode(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
+	patch := HeartbeatPatch{ProbedAt: time.Now().Unix()}
 
 	addr, err := netsafe.NormalizeHost(n.Address)
 	if err != nil {
@@ -1928,7 +1996,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	resp, err := client.Do(req)
 	if err != nil {
 		// Stored, shown and sent with alerts, while the base path is what hides the node's panel.
-		err = WithoutRequestURL(err)
+		err = netsafe.WithoutRequestURL(err)
 		patch.LastError = err.Error()
 		return patch, err
 	}
@@ -1947,7 +2015,6 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	}
 
 	patch.instance = resp.Header.Get(wirecodec.InstanceHeader)
-	answered := patch
 
 	var (
 		sample             *model.NodeTelemetry
@@ -2058,11 +2125,6 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		xrayError = o.Xray.ErrorMsg
 		panelVersion = o.PanelVersion
 		panelGuid = o.PanelGuid
-	}
-	// Before anything is learned from the answer: it says nothing about the server this entry is for.
-	if err := nodeInstances.admitHeartbeat(n, patch.instance, panelGuid, time.Now()); err != nil {
-		answered.LastError = err.Error()
-		return answered, err
 	}
 	patch.UnavailableMetrics = unavailableMetrics
 	patch.Telemetry = sample

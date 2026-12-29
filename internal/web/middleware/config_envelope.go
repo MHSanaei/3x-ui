@@ -9,7 +9,6 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
@@ -118,7 +117,7 @@ func rejectConfigEnvelope(c *gin.Context, status int, code string, limitBytes in
 				},
 			}
 		}
-		if wire, err := proto.Marshal(env); err == nil {
+		if wire, err := wirecodec.MarshalProtobuf(env); err == nil {
 			c.Writer.Header().Add("Vary", "Accept")
 			c.Data(status, wirecodec.MediaTypeProtobuf, wire)
 			c.Abort()

@@ -769,8 +769,8 @@ func TestNodeHeartbeatJobBoundedLanesAndStaleProbeOrder(t *testing.T) {
 	unblockB()
 	_ = db.Callback().Update().Remove(hook)
 
-	// Stale probe arriving behind a newer stored last_heartbeat must skip status callback and presence.
-	if err := db.Model(&model.Node{}).Where("id = ?", peerA.Id).Update("last_heartbeat", time.Now().Unix()+60).Error; err != nil {
+	// Stale probe arriving behind a newer stored one must skip status callback and presence.
+	if err := db.Model(&model.Node{}).Where("id = ?", peerA.Id).Update("last_probe_at", time.Now().Unix()+60).Error; err != nil {
 		t.Fatal(err)
 	}
 	var staleStatus atomic.Int32

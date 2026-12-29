@@ -10,6 +10,12 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
+// RemovedClient is a client taken off an inbound: its email and its created_at, 0 when that is not known.
+type RemovedClient struct {
+	Email  string
+	MadeAt int64
+}
+
 func rosterEmails(emails []string) []string {
 	out := make([]string, 0, len(emails))
 	for _, email := range emails {
@@ -20,10 +26,17 @@ func rosterEmails(emails []string) []string {
 	return uniqueSortedStrings(out)
 }
 
-// RecordRosterRemovalsTx notes emails removed from a node inbound. Rows are
+// RecordRosterRemovalsTx notes clients removed from a node inbound. Rows are
 // replaced, so a repeated removal outnumbers the mark of a push already in flight.
-func RecordRosterRemovalsTx(tx *gorm.DB, inboundID int, emails []string) error {
-	emails = rosterEmails(emails)
+func RecordRosterRemovalsTx(tx *gorm.DB, inboundID int, removed []RemovedClient) error {
+	names := make([]string, 0, len(removed))
+	madeAt := make(map[string]int64, len(removed))
+	for _, client := range removed {
+		names = append(names, client.Email)
+		email := strings.TrimSpace(client.Email)
+		madeAt[email] = max(madeAt[email], client.MadeAt)
+	}
+	emails := rosterEmails(names)
 	if inboundID <= 0 || len(emails) == 0 {
 		return nil
 	}
@@ -31,8 +44,9 @@ func RecordRosterRemovalsTx(tx *gorm.DB, inboundID int, emails []string) error {
 		return err
 	}
 	rows := make([]model.NodeRosterRemoval, 0, len(emails))
+	now := time.Now().UnixMilli()
 	for _, email := range emails {
-		rows = append(rows, model.NodeRosterRemoval{InboundId: inboundID, Email: email})
+		rows = append(rows, model.NodeRosterRemoval{InboundId: inboundID, Email: email, ClientMadeAt: madeAt[email], RemovedAt: now})
 	}
 	return tx.CreateInBatches(rows, 200).Error
 }
@@ -91,8 +105,11 @@ func ConfirmRosterRemovalsTx(tx *gorm.DB, inboundID int, listed map[string]struc
 	return nil
 }
 
-// ClearInboundRosterRemovalsTx drops the rows of an inbound that left its node.
-func ClearInboundRosterRemovalsTx(tx *gorm.DB, inboundID int) error {
+// ClearInboundNodeStateTx drops what is kept about an inbound's copy on the node it left.
+func ClearInboundNodeStateTx(tx *gorm.DB, inboundID int) error {
+	if err := tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeInboundBase{}).Error; err != nil {
+		return err
+	}
 	return tx.Where("inbound_id = ?", inboundID).Delete(&model.NodeRosterRemoval{}).Error
 }
 
@@ -102,6 +119,9 @@ const nodeRemovalKeptFor = 180 * 24 * time.Hour
 func pruneNodeRemovals() error {
 	oldest := time.Now().Add(-nodeRemovalKeptFor).UnixMilli()
 	if err := db.Exec("DELETE FROM node_pending_inbound_deletes WHERE settled_at > 0 AND settled_at < ?", oldest).Error; err != nil {
+		return err
+	}
+	if err := db.Exec("DELETE FROM node_inbound_bases WHERE inbound_id NOT IN (SELECT id FROM inbounds)").Error; err != nil {
 		return err
 	}
 	return db.Exec("DELETE FROM node_roster_removals WHERE inbound_id NOT IN (SELECT id FROM inbounds) OR settled_at > 0 AND settled_at < ?",

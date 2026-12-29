@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -26,12 +27,17 @@ func (s *NodeService) LocalDescendants() ([]model.NodeSummary, error) {
 	if err := db.Model(model.Node{}).Order("id asc").Find(&nodes).Error; err != nil {
 		return nil, err
 	}
+	ambiguous := ambiguousNodeGuids(nodes, selfGuid)
 	nodeDescendantsMu.RLock()
 	defer nodeDescendantsMu.RUnlock()
 	out := make([]model.NodeSummary, 0, len(nodes))
 	for _, n := range nodes {
 		if n.Guid == "" {
 			continue
+		}
+		key := effectiveNodeGuid(n, ambiguous)
+		if key == n.Guid {
+			key = ""
 		}
 		var below []model.ServerRef
 		if n.Enable {
@@ -56,6 +62,7 @@ func (s *NodeService) LocalDescendants() ([]model.NodeSummary, error) {
 			Telemetry:     liveNodeTelemetry(n, time.Now()),
 			Instance:      nodeInstances.current(n.Id, time.Now()),
 			Below:         below,
+			Key:           key,
 		})
 	}
 	return out, nil
@@ -99,7 +106,8 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 	if mgr == nil {
 		return
 	}
-	rt, err := mgr.RemoteFor(n)
+	// The heartbeat read n before it asked the node, which may have been given another address since.
+	rt, err := ScheduledRemote(ctx, mgr, n)
 	if err != nil {
 		return
 	}
@@ -109,7 +117,12 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 	}
 	now := time.Now().UnixMilli()
 	for i := range summaries {
-		if sample := summaries[i].Telemetry; sample != nil && sample.SampleAgeMillis != nil {
+		sample := summaries[i].Telemetry
+		if sample == nil {
+			continue
+		}
+		soundTelemetry(sample)
+		if sample.SampleAgeMillis != nil {
 			sample.SampledAt = now - min(max(0, *sample.SampleAgeMillis), nodeTelemetryFreshness.Milliseconds())
 		}
 	}
@@ -158,6 +171,7 @@ func (s *NodeService) PruneNodeDescendants(nodes []*model.Node) {
 	for nodeID := range nodeDescendantsCache {
 		if active, registered := enabled[nodeID]; !registered {
 			delete(nodeDescendantsCache, nodeID)
+			serversApart.forget(nodeID)
 		} else if !active {
 			for i, summary := range nodeDescendantsCache[nodeID] {
 				nodeDescendantsCache[nodeID][i] = unavailableDescendant(summary)
@@ -167,16 +181,22 @@ func (s *NodeService) PruneNodeDescendants(nodes []*model.Node) {
 	nodeDescendantsMu.Unlock()
 }
 
-func cachedDescendants(nodes []*model.Node) []model.NodeSummary {
+// nodeOfNode is a server as the direct node above it reported it.
+type nodeOfNode struct {
+	parent *model.Node
+	model.NodeSummary
+}
+
+func cachedDescendants(nodes []*model.Node) []nodeOfNode {
 	nodeDescendantsMu.RLock()
 	defer nodeDescendantsMu.RUnlock()
-	out := make([]model.NodeSummary, 0)
+	var out []nodeOfNode
 	for _, parent := range nodes {
 		for _, summary := range nodeDescendantsCache[parent.Id] {
 			if !parent.Enable || parent.Status == "offline" {
 				summary = unavailableDescendant(summary)
 			}
-			out = append(out, summary)
+			out = append(out, nodeOfNode{parent, summary})
 		}
 	}
 	return out
@@ -199,6 +219,38 @@ func preferDescendantObservation(candidate, current *model.Node, now time.Time) 
 	return current.Status == "unknown" && candidate.Status != "unknown"
 }
 
+// treeServer is a server that has its place in the tree, in the branch of a direct node.
+type treeServer struct {
+	branch int
+	ref    model.ServerRef
+}
+
+// is reports that other, found below the direct node branch, is this server. A panel is not a node of its
+// own and has no node twice, so within a branch a shared GUID means a copy.
+func (s treeServer) is(branch int, other model.ServerRef) bool {
+	if s.branch == branch {
+		return other.Instance != "" && other == s.ref
+	}
+	return s.ref.Same(other)
+}
+
+// nodeTreeKeys gives every node of a tree a key of its own.
+type nodeTreeKeys map[string]struct{}
+
+// of is the key that the inbounds of a node below n.parent carry here. An older build does not say it for a
+// copy, whose inbounds then count for nobody rather than for the server it was copied from.
+func (k nodeTreeKeys) of(n nodeOfNode) string {
+	key := n.Guid
+	if scoped := n.parent.ScopedKey(n.Key); scoped != n.Key {
+		key = scoped
+	}
+	if _, taken := k[key]; taken {
+		key = fmt.Sprintf("%s/%s@%s:%d", synthNodeGuid(n.parent.Id), n.Guid, n.Address, n.Port)
+	}
+	k[key] = struct{}{}
+	return key
+}
+
 // GetNodeTree returns the direct nodes plus any transitive sub-nodes learned
 // from them, with per-GUID counts so each node shows only the inbounds/online
 // it physically hosts (#4983). Direct nodes carry the master's own GUID as
@@ -216,27 +268,31 @@ func (s *NodeService) getNodeTreeWithCounts(overview bool) ([]*model.Node, NodeF
 		return nodes, NodeFleetCounts{}, NodeFleetCounts{}, err
 	}
 	selfGuid, _ := (&SettingService{}).GetPanelGuid()
-	directGuids := make(map[string]struct{}, len(nodes))
+	ambiguous := ambiguousNodeGuids(nodes, selfGuid)
+	now := time.Now()
+	placed := []treeServer{{ref: model.ServerRef{Guid: selfGuid, Instance: global.PanelInstance}}}
+	keys := nodeTreeKeys{selfGuid: {}}
 	for _, n := range nodes {
-		n.ParentGuid = selfGuid
-		if n.Guid != "" {
-			directGuids[n.Guid] = struct{}{}
-		}
+		n.ParentGuid, n.Key = selfGuid, effectiveNodeGuid(n, ambiguous)
+		placed = append(placed, treeServer{n.Id, model.ServerRef{Guid: n.Guid, Instance: nodeInstances.current(n.Id, now)}})
+		keys[n.Guid], keys[n.Key] = struct{}{}, struct{}{}
 	}
 
-	now := time.Now()
-	indexByGUID := make(map[string]int)
+	direct := len(placed)
 	var transitive []*model.Node
 	for _, sum := range cachedDescendants(nodes) {
-		if sum.Guid == "" || sum.Guid == selfGuid {
+		if sum.Guid == "" {
 			continue
 		}
-		if _, ok := directGuids[sum.Guid]; ok {
-			continue // already shown as a direct node
+		ref := model.ServerRef{Guid: sum.Guid, Instance: sum.Instance}
+		at := slices.IndexFunc(placed, func(s treeServer) bool { return s.is(sum.parent.Id, ref) })
+		if at >= 0 && at < direct {
+			continue // this panel, or already shown as a direct node
 		}
 		descendant := &model.Node{
 			Guid:          sum.Guid,
 			ParentGuid:    sum.ParentGuid,
+			ParentKey:     sum.parent.Key,
 			Name:          sum.Name,
 			Address:       sum.Address,
 			Scheme:        sum.Scheme,
@@ -253,19 +309,21 @@ func (s *NodeService) getNodeTreeWithCounts(overview bool) ([]*model.Node, NodeF
 			BasePath:      sum.BasePath,
 			Telemetry:     sum.Telemetry,
 		}
-		if index, ok := indexByGUID[sum.Guid]; ok {
+		if at >= 0 {
 			// Replace in place to preserve row order. Equal observations keep
 			// the first parent (ListOperational orders parents by ascending ID).
-			if preferDescendantObservation(descendant, transitive[index], now) {
+			if index := at - direct; preferDescendantObservation(descendant, transitive[index], now) {
+				descendant.Key = transitive[index].Key
 				transitive[index] = descendant
 			}
 			continue
 		}
-		indexByGUID[sum.Guid] = len(transitive)
+		descendant.Key = keys.of(sum)
+		placed = append(placed, treeServer{sum.parent.Id, ref})
 		transitive = append(transitive, descendant)
 	}
 	all := append(nodes, transitive...)
-	master, fleet, err := s.countNodeFleet(all, selfGuid, overview)
+	master, fleet, err := s.countNodeFleet(all, selfGuid, ambiguous, overview)
 	return all, master, fleet, err
 }
 

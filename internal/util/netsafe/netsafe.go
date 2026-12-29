@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -138,4 +139,17 @@ func NormalizeHost(addr string) (string, error) {
 		return "", fmt.Errorf("invalid host %q", addr)
 	}
 	return addr, nil
+}
+
+// WithoutRequestURL keeps only the host of the URL net/url and net/http quote in their
+// errors: a subscription URL or the path of a panel is a secret, and these errors are logged and stored.
+func WithoutRequestURL(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil && u.Host != "" {
+		return fmt.Errorf("%s %s: %w", urlErr.Op, u.Host, urlErr.Err)
+	}
+	return fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
 }

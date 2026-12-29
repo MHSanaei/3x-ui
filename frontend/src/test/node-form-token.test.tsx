@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
+import { httpRequest } from '@/api/http-init';
+import { useNodeMutations } from '@/api/queries/useNodeMutations';
 import NodeFormModal from '@/pages/nodes/NodeFormModal';
 import type { NodeRecord, ProbeResult } from '@/schemas/node';
-import { Msg } from '@/utils';
+import { HttpUtil, Msg } from '@/utils';
 import { chooseSelectOption, renderWithProviders } from './test-utils';
 
 const stored: NodeRecord = {
@@ -213,3 +215,67 @@ it('leaves it to the panel whether a node that does not answer is saved', async 
   });
   expect(save.mock.calls[1]?.[0]).toMatchObject({ id: 11, name: 'Renamed' });
 });
+
+it('drops a certificate read from another address than the one in the form', async () => {
+  const { fingerprint } = setup();
+  let answer = (_: Msg<string>) => {};
+  fingerprint.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  const dialog = openForm('Edit secondary');
+  const address = dialog.getByLabelText('Address');
+  for (const [typed, pin] of [
+    ['elsewhere.example.test', ''],
+    ['', 'fixture-pin'],
+  ]) {
+    fireEvent.click(dialog.getByRole('button', { name: /Fetch/ }));
+    await waitFor(() => expect(fingerprint).toHaveBeenCalled());
+    if (typed) fireEvent.change(address, { target: { value: typed } });
+    await act(async () => answer(new Msg(true, '', 'fixture-pin')));
+    expect(dialog.getByPlaceholderText<HTMLInputElement>('base64 or hex SHA-256').value).toBe(pin);
+    fingerprint.mockClear();
+  }
+});
+
+// A url-encoded request leaves an empty list out, which the panel reads as an edit that does not say.
+it.each([{ selected: ['in-443-tcp'] }, { selected: [] as string[] }])(
+  'says that $selected was selected when the form was opened',
+  async ({ selected }) => {
+    const sent = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ success: true, msg: '', obj: null }),
+    );
+    vi.stubGlobal('fetch', sent);
+    vi.mocked(HttpUtil.post).mockImplementation(async (url, data, options) => {
+      await httpRequest('POST', url, data, options);
+      return new Msg(true);
+    });
+    function Page() {
+      const [inboundTags, setInboundTags] = useState(selected);
+      const { update } = useNodeMutations();
+      return (
+        <>
+          <button onClick={() => setInboundTags([...selected, 'in-8443-tcp'])}>Refresh</button>
+          <NodeFormModal
+            open
+            mode="edit"
+            node={{ ...stored, inboundSyncMode: 'selected', inboundTags }}
+            testConnection={vi.fn()}
+            fetchFingerprint={vi.fn()}
+            fetchInbounds={vi.fn()}
+            save={(payload) => update(stored.id, payload)}
+            onOpenChange={vi.fn()}
+          />
+        </>
+      );
+    }
+    renderWithProviders(<Page />);
+    // The panel selects the tag of an inbound it adds to the node, and the list of nodes refreshes behind the form.
+    fireEvent.click(screen.getByText('Refresh'));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    const updates = () => sent.mock.calls.filter(([url]) => url.endsWith('/nodes/update/11'));
+    await waitFor(() => expect(updates()).toHaveLength(1));
+    expect(JSON.parse(String(updates()[0]?.[1].body))).toMatchObject({
+      inboundTags: selected,
+      knownInboundTags: selected,
+    });
+    vi.unstubAllGlobals();
+  },
+);

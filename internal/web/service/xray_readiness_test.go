@@ -602,6 +602,9 @@ func TestStartupSanitizesFailedChildDiagnostics(t *testing.T) {
 	if got := sanitizeXrayDiagnostic(`{"clients":[{"id":"11111111-1111-4111-8111-111111111111"}]}`); strings.Contains(got, "11111111") {
 		t.Fatalf("sanitizeXrayDiagnostic leaked client id: %q", got)
 	}
+	if got, want := sanitizeXrayDiagnostic("x"+strings.Repeat("é", 100)), "x"+strings.Repeat("é", 89); got != want {
+		t.Fatalf("sanitizeXrayDiagnostic = %q, want it cut between characters", got)
+	}
 	if got := sanitizeXrayDiagnostic("bind: address already in use\nstack trace"); got != "bind: address already in use" {
 		t.Fatalf("sanitizeXrayDiagnostic = %q, want first line only", got)
 	}

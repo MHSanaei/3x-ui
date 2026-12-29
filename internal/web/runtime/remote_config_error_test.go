@@ -51,7 +51,7 @@ func TestInboundReconcileRetryFencesRevisionAndDoesNotBlockOtherInbounds(t *test
 	now := func() time.Time { return ts }
 	ib := &model.Inbound{Id: 1, Tag: "one"}
 	other := &model.Inbound{Id: 2, Tag: "two"}
-	try := func(row *model.Inbound) (bool, error) { return r.reconcileInboundAt(t.Context(), row, false, now) }
+	try := func(row *model.Inbound) (bool, error) { return r.reconcileInboundAt(t.Context(), row, nil, now) }
 
 	if _, err := try(ib); err == nil || !strings.Contains(err.Error(), "attempt 1") {
 		t.Fatalf("first attempt: %v", err)
@@ -140,7 +140,7 @@ func TestInboundRetryRetainsEveryLiveRejectionAndPrunesNewIdentities(t *testing.
 	r.BeginInboundReconcile(roster)
 	now := func() time.Time { return time.Unix(123, 0) }
 	try := func(ib *model.Inbound) error {
-		_, err := r.reconcileInboundAt(t.Context(), ib, false, now)
+		_, err := r.reconcileInboundAt(t.Context(), ib, nil, now)
 		return err
 	}
 	for _, ib := range roster {
@@ -204,15 +204,15 @@ func TestInboundRetryRecordsAttemptedParentDeadline(t *testing.T) {
 	ib := &model.Inbound{Id: 1, Tag: "edge"}
 	beforeSend, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := r.reconcileInboundAt(beforeSend, ib, false, now); !errors.Is(err, context.Canceled) || len(r.inboundRetries) != 0 || requests.Load() != 0 {
+	if _, err := r.reconcileInboundAt(beforeSend, ib, nil, now); !errors.Is(err, context.Canceled) || len(r.inboundRetries) != 0 || requests.Load() != 0 {
 		t.Fatalf("canceled before dispatch created a retry: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if _, err := r.reconcileInboundAt(ctx, ib, false, now); !errors.Is(err, context.DeadlineExceeded) || requests.Load() != 1 || !strings.Contains(err.Error(), "next retry") {
+	if _, err := r.reconcileInboundAt(ctx, ib, nil, now); !errors.Is(err, context.DeadlineExceeded) || requests.Load() != 1 || !strings.Contains(err.Error(), "next retry") {
 		t.Fatalf("attempted deadline was not recorded: %v (requests %d)", err, requests.Load())
 	}
-	if _, err := r.reconcileInboundAt(t.Context(), ib, false, now); !errors.Is(err, ErrInboundReconcileCoolingDown) {
+	if _, err := r.reconcileInboundAt(t.Context(), ib, nil, now); !errors.Is(err, ErrInboundReconcileCoolingDown) {
 		t.Fatalf("attempted deadline bypasses retry cooldown: %v", err)
 	}
 }

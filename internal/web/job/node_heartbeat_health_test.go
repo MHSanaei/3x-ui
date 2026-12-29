@@ -1,8 +1,11 @@
 package job
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 )
@@ -90,10 +94,6 @@ func TestHeartbeatPrunesDisabledHealthWithoutWebSockets(t *testing.T) {
 				Name: n.Name, Scheme: n.Scheme, Address: n.Address, Port: n.Port, BasePath: n.BasePath,
 				Enable: new(enable), AllowPrivateAddress: n.AllowPrivateAddress, TlsVerifyMode: n.TlsVerifyMode,
 			})
-		}},
-		{"service update between ticks", false, func(n model.Node, enable bool) error {
-			n.Enable, n.ApiToken = enable, ""
-			return svc.Update(n.Id, &n)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { testHeartbeatHealthAfterToggle(t, tc.disabledTick, tc.mutate) })
@@ -266,5 +266,63 @@ func heartbeatEventReader(t *testing.T) func() []eventbus.EventType {
 				t.Fatal("heartbeat events did not drain")
 			}
 		}
+	}
+}
+
+// coreSwitch is a panel whose own core has or lacks the way to a pinned node.
+type coreSwitch struct{ down atomic.Bool }
+
+func (c *coreSwitch) NodeEgressProxyURL(int, string) (string, error) {
+	if c.down.Load() {
+		return "", fmt.Errorf("refused: %w", service.ErrNodeEgressDown)
+	}
+	return "", nil
+}
+
+// A restart of the core here says nothing about the nodes behind its outbounds.
+func TestHeartbeatWaitsForTheCoreThatLeadsToTheNode(t *testing.T) {
+	switchableNode(t)
+	db := database.GetDB()
+	if err := db.Model(&model.Node{}).Where("name = ?", "flaky").Update("outbound_tag", "proxy").Error; err != nil {
+		t.Fatal(err)
+	}
+	core := &coreSwitch{}
+	runtime.GetManager().SetNodeEgressResolver(core)
+	events := heartbeatEventReader(t)
+	j := NewNodeHeartbeatJob()
+	t.Cleanup(j.Close)
+	beat := func(coreDown bool) model.Node {
+		core.down.Store(coreDown)
+		j.Run()
+		j.workers.Wait()
+		var n model.Node
+		if err := db.First(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	beat(false)
+	for _, coreDown := range []bool{true, true, false, true} {
+		if n := beat(coreDown); n.Status != "online" || n.LastError != "" {
+			t.Fatalf("with the core down %t for a moment the node is %q: %s", coreDown, n.Status, n.LastError)
+		}
+	}
+	if got := events(); len(got) != 0 {
+		t.Fatalf("a restart of the core sent %v", got)
+	}
+
+	n := beat(true)
+	j.health[n.Id].egressDownSince = time.Now().Add(-nodeEgressGrace)
+	if n = beat(true); n.Status != "offline" || !strings.Contains(n.LastError, service.ErrNodeEgressDown.Error()) {
+		t.Fatalf("the core stays down and the node is %q: %s", n.Status, n.LastError)
+	}
+	if n = beat(false); n.Status != "online" {
+		t.Fatalf("the core is back and the node is %q: %s", n.Status, n.LastError)
+	}
+	if n = beat(true); n.Status != "online" {
+		t.Fatalf("the next restart of the core leaves the node %q: %s", n.Status, n.LastError)
+	}
+	if got, want := events(), []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp}; !slices.Equal(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
 	}
 }

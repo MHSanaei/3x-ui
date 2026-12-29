@@ -1,17 +1,26 @@
 package service
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -26,13 +35,38 @@ type syncedNode struct {
 	svc      *InboundService
 	fence    *NodeConfigFence
 	sequence int64
+	// run is the rest of the node's mark; empty is a build that sends only the count.
+	run string
 	// afterWrite runs once, when the node has stored the next pushed inbound and before the panel hears of it.
 	afterWrite func()
+	// recording guards what the requests below leave, as one operation can push several inbounds at once.
+	recording sync.Mutex
 	// clientCalls are the per-client requests; the fake node only stores whole inbounds.
 	clientCalls []string
+	// passwords are what the updates among those requests said.
+	passwords []string
+	// claims are what the updates named as changed: the parts, then the clients.
+	claims []string
+	// joined are the clients each push of an inbound only adds to it, after the remark.
+	joined []string
+	// switches are what the admin of the node did to the client of an inbound, by remark; known is what the last
+	// update of an inbound or a client said of them.
+	switches map[string]xray.ClientTraffic
+	known    string
+	// later is how far the clock of the polls is ahead.
+	later time.Duration
+	// releaseAnswer is the status the node refuses to let go of a given-up move with; 0 is that it does.
+	// vouches answers the check of a move before it begins.
+	vouches       func(runtime.InboundMovePeerRequest) bool
+	releaseAnswer atomic.Int32
 }
 
 func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbound) *syncedNode {
+	t.Helper()
+	return newSyncedNodeOf(t, "", mode, tags, rows...)
+}
+
+func newSyncedNodeOf(t *testing.T, run, mode string, tags []string, rows ...model.Inbound) *syncedNode {
 	t.Helper()
 	setupConflictDB(t)
 	StartTrafficWriter()
@@ -40,23 +74,31 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 	useTestRuntimeManager(t)
 	remote, direct := startInboundNode(t, rows...)
 	remote.guid = "owner-guid"
-	n := &syncedNode{t: t, remote: remote, svc: &InboundService{}, fence: &NodeConfigFence{}, sequence: 10}
+	n := &syncedNode{t: t, remote: remote, svc: &InboundService{}, fence: &NodeConfigFence{}, sequence: 10, run: run}
 	target, err := url.Parse(direct.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") {
+			w.Header().Set(wirecodec.ConfigSequenceHeader, strconv.FormatInt(n.sequence, 10))
+			w.Header().Set(wirecodec.ConfigRunHeader, n.run)
+		}
+		n.record(r)
 		if strings.Contains(r.URL.Path, "/clients/") {
-			n.clientCalls = append(n.clientCalls, r.URL.Path)
 			fmt.Fprint(w, `{"success":true}`)
 			return
 		}
 		proxy.ServeHTTP(w, r)
-		wrote := strings.Contains(r.URL.Path, "/inbounds/update/") || strings.HasSuffix(r.URL.Path, "/inbounds/add")
-		if hook := n.afterWrite; wrote && hook != nil {
+		if writesInbound(r) {
+			n.recording.Lock()
+			hook := n.afterWrite
 			n.afterWrite = nil
-			hook()
+			n.recording.Unlock()
+			if hook != nil {
+				hook()
+			}
 		}
 	}))
 	t.Cleanup(front.Close)
@@ -68,11 +110,53 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 	return n
 }
 
-// sync applies what is owed and merges two polls, as a few ticks of the job do. Each call starts with a
-// new runtime, so a refused push is tried again at once.
+func writesInbound(r *http.Request) bool {
+	return strings.Contains(r.URL.Path, "/inbounds/update/") || strings.HasSuffix(r.URL.Path, "/inbounds/add")
+}
+
+func (n *syncedNode) record(r *http.Request) {
+	n.recording.Lock()
+	defer n.recording.Unlock()
+	if strings.Contains(r.URL.Path, "/clients/") {
+		n.clientCalls = append(n.clientCalls, r.URL.Path)
+		n.known = r.URL.Query().Get(runtime.KnownSwitchParam)
+		if strings.Contains(r.URL.Path, "/clients/update/") {
+			var sent struct{ Password string }
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				n.t.Errorf("%s: %v", r.URL.Path, err)
+			}
+			n.passwords = append(n.passwords, sent.Password)
+		}
+		return
+	}
+	if !writesInbound(r) {
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	form, _ := url.ParseQuery(string(body))
+	n.joined = append(n.joined, form.Get("remark")+":"+strings.Join(form["joinedClients"], ","))
+	if strings.HasSuffix(r.URL.Path, "/inbounds/add") {
+		return
+	}
+	claim := "everything"
+	if form.Get("namesChanges") == "true" {
+		claim = strings.Join(form["changedFields"], ",") + "|" + strings.Join(form["changedClients"], ",")
+	}
+	n.claims = append(n.claims, claim)
+	n.known = strings.Join(form["switchEmails"], ",") + "@" + strings.Join(form["switchStamps"], ",")
+}
+
+// sync is a tick with a new runtime, so a refused push is tried again at once.
 func (n *syncedNode) sync() {
 	n.t.Helper()
 	runtime.GetManager().InvalidateNode(n.node.Id)
+	n.tick()
+}
+
+// tick applies what is owed and merges two polls, as a few passes of the job do.
+func (n *syncedNode) tick() {
+	n.t.Helper()
 	row := reloadNode(n.t, n.node.Id)
 	if row.ConfigDirty {
 		_, _, err := n.svc.ReconcileScheduledNode(n.t.Context(), runtime.GetManager(), row, n.fence)
@@ -82,11 +166,19 @@ func (n *syncedNode) sync() {
 		row = reloadNode(n.t, n.node.Id)
 		stats := map[string]xray.ClientTraffic{}
 		for _, ib := range n.remote.inbounds() {
-			stats[ib.Remark] = xray.ClientTraffic{Enable: true, Up: ib.Up, Down: ib.Down}
+			clients, err := ParseInboundSettingsClients(ib.Settings)
+			if err != nil {
+				n.t.Fatal(err)
+			}
+			on := !slices.ContainsFunc(clients, func(c model.Client) bool { return c.Email == ib.Remark && !c.Enable })
+			by := n.switches[ib.Remark]
+			stats[ib.Remark] = xray.ClientTraffic{Enable: on, Up: ib.Up, Down: ib.Down, SwitchedAt: by.SwitchedAt, SwitchedOff: by.SwitchedOff}
 		}
 		snap := n.remote.snapshot(stats)
+		snap.ConfigMark = model.ConfigMark{Sequence: n.sequence, Run: n.run}
+		snap.RunsResetZones = !n.remote.oldSchedules
 		for _, ib := range snap.Inbounds {
-			ib.OriginNodeGuid = row.ScopedKey(ib.OriginNodeGuid)
+			ib.OriginNodeGuid, ib.LacksFlags = row.ScopedKey(ib.OriginNodeGuid), n.remote.oldFlags
 		}
 		authority, err := n.fence.Capture(n.t.Context(), row)
 		if err != nil {
@@ -96,13 +188,13 @@ func (n *syncedNode) sync() {
 		if err != nil {
 			n.t.Fatal(err)
 		}
-		if err := (&NodeService{}).NoteConfigSequence(n.t.Context(), row, n.sequence); err != nil {
+		if err := (&NodeService{}).NoteConfigMark(n.t.Context(), row, snap.ConfigMark); err != nil {
 			n.t.Fatal(err)
 		}
 		if err := ScopeNodeSnapshot(n.t.Context(), row, snap); err != nil {
 			n.t.Fatal(err)
 		}
-		if _, err := n.svc.MergeScheduledNodeTraffic(n.t.Context(), row, snap, n.svc.BeginNodeOnlinePoll(row.Id), time.Now(), move, authority, true, nil); err != nil {
+		if _, err := n.svc.MergeScheduledNodeTraffic(n.t.Context(), row, snap, n.svc.BeginNodeOnlinePoll(row.Id), time.Now().Add(n.later), move, authority, true, nil); err != nil {
 			n.t.Fatalf("merge: %v", err)
 		}
 	}
@@ -112,8 +204,8 @@ func (n *inboundNode) inbounds() []model.Inbound {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	rows := make([]model.Inbound, 0, len(n.rows))
-	for _, row := range n.rows {
-		rows = append(rows, *row)
+	for _, id := range slices.Sorted(maps.Keys(n.rows)) {
+		rows = append(rows, *n.rows[id])
 	}
 	return rows
 }
@@ -176,6 +268,98 @@ func (n *syncedNode) panel() string {
 		out = append(out, fmt.Sprintf("%d:%s:%d", row.Port, row.Remark, row.Up))
 	}
 	return strings.Join(out, " ")
+}
+
+// What the panel remembers to have pushed is no proof that the node still has it: the node was changed since.
+func TestEditBackToWhatTheNodeWasOnceSent(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	setTotal := func(total int64) { n.edit("a", func(ib *model.Inbound) { ib.Total = total }) }
+	setTotal(100)
+	n.tick()
+	// Without the zone the poll that takes the change over owes the node a push at once.
+	n.remote.change(1, func(ib *model.Inbound) { ib.Total, ib.TrafficResetZone = 200, "" })
+	n.tick()
+	if got := n.row("a").Total; got != 200 {
+		t.Fatalf("panel took over a total of %d, want 200", got)
+	}
+	setTotal(100)
+	n.tick()
+	if here, there := n.row("a").Total, n.remote.inbounds()[0].Total; here != 100 || there != 100 {
+		t.Fatalf("after the edit the panel has %d and the node %d, want 100", here, there)
+	}
+}
+
+// The node can have a reason of its own to keep a client off, as its clock or the count of another panel. The panel
+// says that it allows the client, and then says it again less and less often, not at every poll.
+func TestClientTheNodeKeepsOffIsNotPushedAtEveryPoll(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	n.sync()
+	cutOff := func() {
+		n.remote.change(1, func(ib *model.Inbound) {
+			ib.Settings = strings.NewReplacer(`"enable": true`, `"enable": false`, `"enable":true`, `"enable":false`).Replace(ib.Settings)
+		})
+	}
+	pushes := func(ticks int, every time.Duration) int {
+		t.Helper()
+		before := len(n.claims)
+		for range ticks {
+			cutOff()
+			n.tick()
+			n.later += every
+		}
+		return len(n.claims) - before
+	}
+	if got := pushes(4, 10*time.Second); got != 1 {
+		t.Fatalf("%d pushes in the first 40 seconds, want 1", got)
+	}
+	if got := pushes(360, 10*time.Second); got < 4 || got > 8 {
+		t.Fatalf("%d pushes in the hour after that, want a few", got)
+	}
+	if clients, err := ParseInboundSettingsClients(n.row("a").Settings); err != nil || !clients[0].Enable {
+		t.Fatalf("the panel has the client %+v, err %v, want it on", clients, err)
+	}
+	// What the panel changes itself does not wait.
+	n.edit("a", func(ib *model.Inbound) { ib.Total = 5 })
+	if got := pushes(1, 0); got != 1 {
+		t.Fatalf("%d pushes after an edit, want 1", got)
+	}
+}
+
+// A group is part of the client on the node too: one renamed only here comes back with the next poll.
+func TestGroupChangesReachTheNode(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		change     func() (int, error)
+	}{
+		{"rename", "gold", func() (int, error) { return (&ClientService{}).RenameGroup("vip", "gold") }},
+		{"delete", "", func() (int, error) { return (&ClientService{}).DeleteGroup("vip") }},
+		{"leave", "", func() (int, error) { return (&ClientService{}).RemoveFromGroup([]string{"a"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil)
+			n.add("a", 443, oursUUID)
+			if _, err := (&ClientService{}).AddToGroup([]string{"a"}, "vip"); err != nil {
+				t.Fatal(err)
+			}
+			n.sync()
+			if changed, err := tc.change(); err != nil || changed != 1 {
+				t.Fatalf("changed %d clients, err %v", changed, err)
+			}
+			n.sync()
+			for where, settings := range map[string]string{"panel": n.row("a").Settings, "node": n.remote.inbounds()[0].Settings} {
+				clients, err := ParseInboundSettingsClients(settings)
+				if err != nil || len(clients) != 1 || clients[0].Group != tc.want {
+					t.Errorf("the %s has %d clients, err %v, not one in the group %q", where, len(clients), err, tc.want)
+				}
+			}
+			var record model.ClientRecord
+			if err := database.GetDB().Take(&record, "email = ?", "a").Error; err != nil || record.Group != tc.want {
+				t.Errorf("the client is in the group %q, err %v, want %q", record.Group, err, tc.want)
+			}
+		})
+	}
 }
 
 // A panel may only change what it put on a node, and has to find it again after any mix of edits, lost
@@ -272,8 +456,7 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.sync()
 				n.remove("held")
 			},
-			// Adding the inbound here selected its tag, so the node's own one is imported now.
-			wantNode: untouched, wantPanel: "443:a:700 444:private:5",
+			wantNode: untouched, wantPanel: "443:a:700",
 		},
 		{
 			name: "a refused inbound is switched off", rows: []model.Inbound{a, own}, selected: selected,
@@ -293,7 +476,28 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.sync()
 				n.movePort("held", 555)
 			},
-			wantNode: untouched + " 3:in-555-tcp:555:held:0", wantPanel: "443:a:700 555:held:0 444:private:5",
+			wantNode: untouched + " 3:in-555-tcp:555:held:0", wantPanel: "443:a:700 555:held:0",
+		},
+		{
+			name: "a port the node uses for its own is tried and taken back", rows: []model.Inbound{a, own}, selected: selected,
+			steps: func(n *syncedNode) {
+				n.movePort("a", 444)
+				n.sync()
+				n.movePort("a", 443)
+			},
+			wantNode: untouched, wantPanel: "443:a:700",
+		},
+		{
+			name: "an inbound leaves a port the panel also manages an inbound on", rows: []model.Inbound{a, b}, selected: []string{"in-443-tcp", "in-444-tcp"},
+			steps: func(n *syncedNode) {
+				n.setStatus("offline")
+				n.movePort("b", 555)
+				n.movePort("a", 444)
+				n.movePort("a", 443)
+				n.movePort("b", 444)
+				n.setStatus("online")
+			},
+			wantNode: "1:in-443-tcp:443:a:700 2:in-444-tcp:444:b:5", wantPanel: "443:a:700 444:b:5",
 		},
 		{
 			name: "an inbound switched off here never takes over the node's own one", rows: []model.Inbound{a, own}, selected: selected,
@@ -337,7 +541,7 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.edit("a", func(ib *model.Inbound) { ib.Remark = "edited" })
 				n.remote.change(1, func(ib *model.Inbound) { ib.Tag = "renamed-there" })
 			},
-			wantNode: "1:in-443-tcp:443:edited:700", wantPanel: "443:edited:700",
+			wantNode: "1:renamed-there:443:edited:700", wantPanel: "443:edited:700",
 		},
 		{
 			name: "edited again while the node was taking a new tag", rows: []model.Inbound{a},
@@ -402,6 +606,30 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 				n.sequence = 25
 			},
 			wantNode: "1:beta:443:a:700 2:alpha:444:b:5", wantPanel: "443:a:700 444:b:5",
+		},
+		{
+			name: "the node goes back to a backup and has changed more since than the panel had seen", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				n.sequence, n.run = 11, "data/first/10"
+				n.sync()
+				n.remove("b")
+				n.add("later", 555, heldUUID)
+				n.sequence = 20
+				n.sync()
+				n.remote.restore(11, a, b)
+				n.sequence, n.run = 40, "data/second/11"
+			},
+			wantNode: "1:in-443-tcp:443:a:700 11:in-555-tcp:555:later:0", wantPanel: "443:a:700 555:later:0",
+		},
+		{
+			name: "the node is restarted", rows: []model.Inbound{a, b},
+			steps: func(n *syncedNode) {
+				n.sequence, n.run = 11, "data/first/10"
+				n.sync()
+				n.remote.change(1, func(ib *model.Inbound) { ib.Remark = "renamed there" })
+				n.sequence, n.run = 13, "data/second/12"
+			},
+			wantNode: "1:in-443-tcp:443:renamed there:700 2:in-444-tcp:444:b:5", wantPanel: "443:renamed there:700 444:b:5",
 		},
 		{
 			name: "three inbounds take each other's ports", rows: []model.Inbound{a, b, c},
@@ -496,14 +724,14 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 			wantNode: "1:in-444-tcp:444:a:700 2:in-443-tcp:443:b:5", wantPanel: "444:a:700 443:b:5",
 		},
 		{
-			name: "an edit waits while the node moves the inbound and uses its tag itself", rows: []model.Inbound{a, b},
+			name: "edited while the node moves the inbound and uses its tag itself", rows: []model.Inbound{a, b},
 			steps: func(n *syncedNode) {
 				n.setStatus("offline")
 				n.edit("a", func(ib *model.Inbound) { ib.StreamSettings = `{"network":"grpc"}` })
 				nodeMoves(n)
 				n.setStatus("online")
 			},
-			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "443:a:700 444:b:5", wantDirty: true,
+			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "445:a:700 444:b:5 443:private:3",
 		},
 		{
 			name: "the node moves an inbound and uses its tag itself", rows: []model.Inbound{a, b}, steps: nodeMoves,
@@ -566,12 +794,12 @@ func TestPanelFindsItsOwnInboundsOnANode(t *testing.T) {
 		{
 			name: "switched off right after the node moved it", rows: []model.Inbound{a, b},
 			steps:    func(n *syncedNode) { nodeMovesOnly(n); disable(n) },
-			wantNode: "1:in-443-tcp:443:a:700:off 2:in-444-tcp:444:b:5", wantPanel: "443:a:700 444:b:5",
+			wantNode: "1:in-445-tcp:445:a:700:off 2:in-444-tcp:444:b:5", wantPanel: "445:a:700 444:b:5",
 		},
 		{
 			name: "switched off right after the node moved it and used its tag itself", rows: []model.Inbound{a, b},
 			steps:    func(n *syncedNode) { nodeMoves(n); disable(n) },
-			wantNode: "1:in-445-tcp:445:a:700 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "443:a:700 444:b:5", wantDirty: true,
+			wantNode: "1:in-445-tcp:445:a:700:off 2:in-444-tcp:444:b:5 3:in-443-tcp:443:private:3", wantPanel: "445:a:700 444:b:5 443:private:3",
 		},
 		{
 			name: "deleted right after the node moved it", rows: []model.Inbound{a, b},

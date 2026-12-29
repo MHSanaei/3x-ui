@@ -34,6 +34,7 @@ type InboundMeta struct {
 	ExpiryTime            int64
 	TrafficReset          string
 	TrafficResetDay       int
+	TrafficResetZone      string
 	LastTrafficResetTime  int64
 	PreserveClientTraffic *bool
 	Listen                string
@@ -79,6 +80,7 @@ func (m *InboundMeta) ToInboundShell() *model.Inbound {
 		ExpiryTime:            m.ExpiryTime,
 		TrafficReset:          m.TrafficReset,
 		TrafficResetDay:       m.TrafficResetDay,
+		TrafficResetZone:      m.TrafficResetZone,
 		LastTrafficResetTime:  m.LastTrafficResetTime,
 		PreserveClientTraffic: preserve,
 		Listen:                m.Listen,
@@ -266,6 +268,7 @@ func inboundToMeta(ib *model.Inbound) *InboundMeta {
 		ExpiryTime:            ib.ExpiryTime,
 		TrafficReset:          ib.TrafficReset,
 		TrafficResetDay:       ib.TrafficResetDay,
+		TrafficResetZone:      ib.TrafficResetZone,
 		LastTrafficResetTime:  ib.LastTrafficResetTime,
 		PreserveClientTraffic: preserve,
 		Listen:                ib.Listen,

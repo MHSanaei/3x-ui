@@ -59,12 +59,17 @@ export const NodeRecordSchema = z
     inboundSyncMode: z.enum(['all', 'selected', '']).optional(),
     // Backend serializes a nil []string as null for nodes saved before #5178.
     inboundTags: z.array(z.string()).nullish(),
+    // Sent with an edit only: the inboundTags that it started from.
+    knownInboundTags: z.array(z.string()).optional(),
     outboundTag: z.string().optional(),
     // Multi-hop node tree (#4983): a node's stable GUID, its parent's GUID, and
     // whether it's a read-only transitive sub-node surfaced from a downstream node.
     guid: z.string().optional(),
     parentGuid: z.string().optional(),
     transitive: z.boolean().optional(),
+    // Unique in the tree, where copies of a server share a GUID.
+    key: z.string().optional(),
+    parentKey: z.string().optional(),
   })
   .loose();
 

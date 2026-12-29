@@ -14,7 +14,7 @@ type nodeIDInput struct {
 
 type nodeSaveInput struct {
 	ID   int            `json:"id,omitempty" jsonschema:"node id to update, e.g. 4; omit to add a new node"`
-	Node map[string]any `json:"node" jsonschema:"node object: name, address, port, apiToken, enable, tlsVerifyMode (verify|skip|pin|mtls), inboundSyncMode (all|selected), inboundTags...; omit apiToken on update to keep the stored one"`
+	Node map[string]any `json:"node" jsonschema:"node object: name, address, port, apiToken, enable, tlsVerifyMode (verify|skip|pin|mtls), inboundSyncMode (all|selected), inboundTags...; omit apiToken on update to keep the stored one; on update put the inboundTags you read into knownInboundTags, so that tags selected since then stay"`
 }
 
 type hostListInput struct {
@@ -71,7 +71,7 @@ func addPanelTools(s *sdk.Server, d *dispatcher) {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "delete_node", Annotations: destructive(),
-		Description: "Deletes a node from this panel.",
+		Description: "Deletes a node from this panel. Refused while inbounds are assigned to it: delete or move them first.",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in nodeIDInput) (*sdk.CallToolResult, any, error) {
 		return d.call(ctx, "POST", "/nodes/del/"+strconv.Itoa(in.ID), nil, nil)
 	})

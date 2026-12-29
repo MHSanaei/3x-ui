@@ -111,7 +111,7 @@ func TestNodeToken_UpdateBlankKeepsExisting(t *testing.T) {
 
 	// Update with empty token must not wipe or change the stored ciphertext.
 	upd := &model.Node{Name: "enc2-renamed", Address: "127.0.0.1", Port: 2096, ApiToken: "", Enable: true}
-	if err := svc.Update(n.Id, upd); err != nil {
+	if err := saveNode(n.Id, upd); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 	if after := rawStoredToken(t, n.Id); after != before {

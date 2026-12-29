@@ -15,37 +15,44 @@ type rosterChange struct {
 }
 
 func recordRosterChanges(tx *gorm.DB, changes []rosterChange) error {
-	emailsOf := func(ids []int) ([]string, error) {
-		var emails []string
+	clientsOf := func(ids []int) ([]database.RemovedClient, error) {
+		var clients []database.RemovedClient
 		for _, batch := range chunkInts(uniqueInts(ids), sqlInChunk) {
-			var found []string
-			if err := tx.Model(&model.ClientRecord{}).Where("id IN ?", batch).Pluck("email", &found).Error; err != nil {
+			var found []database.RemovedClient
+			if err := tx.Model(&model.ClientRecord{}).Select("email", "created_at AS made_at").Where("id IN ?", batch).Scan(&found).Error; err != nil {
 				return nil, err
 			}
-			emails = append(emails, found...)
+			clients = append(clients, found...)
 		}
-		return emails, nil
+		return clients, nil
 	}
 	for _, change := range changes {
-		removed, err := emailsOf(change.removed)
+		removed, err := clientsOf(change.removed)
 		if err != nil {
 			return err
 		}
-		if err := database.RecordRosterRemovalsTx(tx, change.inboundID, append(removed, change.removedEmails...)); err != nil {
+		for _, email := range change.removedEmails {
+			removed = append(removed, database.RemovedClient{Email: email})
+		}
+		if err := database.RecordRosterRemovalsTx(tx, change.inboundID, removed); err != nil {
 			return err
 		}
-		wanted, err := emailsOf(change.wanted)
+		wanted, err := clientsOf(change.wanted)
 		if err != nil {
 			return err
 		}
-		if err := database.ClearRosterRemovalsTx(tx, change.inboundID, wanted); err != nil {
+		emails := make([]string, len(wanted))
+		for i, client := range wanted {
+			emails[i] = client.Email
+		}
+		if err := database.ClearRosterRemovalsTx(tx, change.inboundID, emails); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// scopeRosterTx stamps node inbounds with the removals their next full push names.
+// scopeRosterTx stamps node inbounds with the removals and the base their next full push names.
 // tx must be the snapshot the inbounds were read in.
 func scopeRosterTx(tx *gorm.DB, inbounds ...*model.Inbound) error {
 	ids := make([]int, 0, len(inbounds))
@@ -69,6 +76,7 @@ func scopeRosterTx(tx *gorm.DB, inbounds ...*model.Inbound) error {
 			continue
 		}
 		ib.RosterScoped, ib.RemovedClients, ib.RosterRemovalMark = true, nil, 0
+		ib.RemovedStamps, ib.RemovedAt = nil, nil
 		unrecorded := false
 		for _, row := range byInbound[ib.Id] {
 			ib.RosterRemovalMark = max(ib.RosterRemovalMark, row.Id)
@@ -77,12 +85,16 @@ func scopeRosterTx(tx *gorm.DB, inbounds ...*model.Inbound) error {
 				continue
 			}
 			ib.RemovedClients = append(ib.RemovedClients, row.Email)
+			ib.RemovedStamps, ib.RemovedAt = append(ib.RemovedStamps, row.ClientMadeAt), append(ib.RemovedAt, row.RemovedAt)
 		}
 		if unrecorded {
-			ib.RosterScoped, ib.RemovedClients = false, nil
+			ib.RosterScoped, ib.RemovedClients, ib.RemovedStamps, ib.RemovedAt = false, nil, nil, nil
 		}
 	}
-	return nil
+	if err := loadKnownSwitchesTx(tx, inbounds); err != nil {
+		return err
+	}
+	return loadInboundBasesTx(tx, inbounds)
 }
 
 func inboundsWithRosterRemovals(tx *gorm.DB, nodeID int) (map[int]struct{}, error) {
