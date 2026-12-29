@@ -8,6 +8,9 @@ type NodeInboundLink struct {
 	// RemoteId is 0 while the node has not told it. RemoteTag is what the node itself calls the copy.
 	RemoteId  int    `gorm:"not null"`
 	RemoteTag string `gorm:"not null;default:''"`
+	// IdHolds is that RemoteId names the copy whatever else changed about it: the node tells when its data went
+	// back to a backup, which gives ids out again and takes this back.
+	IdHolds bool `gorm:"not null;default:false"`
 	// Tag is the panel's tag the copy last took. An inbound that has another tag now is still to be renamed there.
 	Tag string `gorm:"not null;default:''"`
 }

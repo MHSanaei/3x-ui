@@ -390,6 +390,11 @@ push the parts and clients that differ from it (`runtime/inbound_base.go`). The 
 keeps its own version of the rest (`service/inbound_roster_merge.go`). A push without names, from an
 older master or without a base that holds (never delivered, node restored, moved), claims everything.
 
+**Which inbound of the node is which.** `node_inbound_links` keeps the id a node has for each copy. A node
+of this release tells when its database went back to a backup (`model.ConfigMark`), so until then the id alone
+decides, whatever else changed there (`id_holds`). For an older one, or after a restore, the id needs the tag,
+the listener or a shared client credential to go with it (`service/node_inbound_link.go`).
+
 **Clients switched off on the node.** A node reports a client as off for two reasons, and the master has to
 treat them differently. A cut-off by the limits is lifted when the master's own limits allow the client. A
 switch by the node's admin is an edit: the node stamps it (`client_traffics.switched_at` / `switched_off`,

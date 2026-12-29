@@ -40,6 +40,11 @@ func (s *NodeService) NoteConfigMark(ctx context.Context, node *model.Node, mark
 			restoredNodeFingerprint, node.Id).Error; err != nil {
 			return err
 		}
+		for _, named := range []any{&model.NodeInboundLink{}, &model.NodePendingInboundDelete{}} {
+			if err := tx.Model(named).Where("node_id = ? AND id_holds = ?", node.Id, true).Update("id_holds", false).Error; err != nil {
+				return err
+			}
+		}
 		if err := reopenNodeInboundDeletesTx(tx, node.Id); err != nil {
 			return err
 		}

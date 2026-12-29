@@ -382,16 +382,17 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 func (s *InboundService) recordNodeDelivery(ctx context.Context, rt *runtime.Remote, links nodeInboundLinks, ib *model.Inbound,
 	at *runtime.RemoteInboundOption, pushed bool, dbGen uint64,
 ) error {
-	link := model.NodeInboundLink{InboundId: ib.Id, NodeId: *ib.NodeID, RemoteTag: strings.TrimPrefix(ib.Tag, links.prefix), Tag: ib.Tag}
+	remoteID, remoteTag := 0, strings.TrimPrefix(ib.Tag, links.prefix)
 	// ib's tag can be that of another inbound there, so it only leads to a copy this pass has made.
 	if at != nil {
-		link.RemoteId = at.Id
+		remoteID = at.Id
 		if !pushed {
-			link.RemoteTag = at.Tag
+			remoteTag = at.Tag
 		}
 	} else if id, known := rt.InboundID(ib); known {
-		link.RemoteId = id
+		remoteID = id
 	}
+	link := links.to(ib.Id, remoteID, remoteTag, ib.Tag, rt.CatalogConfigMark())
 	guard := deliveredFingerprintGuard{inboundID: ib.Id, nodeID: *ib.NodeID, generation: dbGen, remote: rt, rosterMark: ib.RosterRemovalMark}
 	if link.RemoteId > 0 && links.byInbound[ib.Id] != link {
 		guard.links, guard.link = links, &link
@@ -1933,7 +1934,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 				mergedCentral[c.Id] = struct{}{}
 				if !dirty && !fences.protectsInbound(c) {
-					reportedLinks = append(reportedLinks, model.NodeInboundLink{InboundId: c.Id, NodeId: nodeID, RemoteId: snapIb.Id, RemoteTag: snapIb.Tag, Tag: c.Tag})
+					reportedLinks = append(reportedLinks, links.to(c.Id, snapIb.Id, snapIb.Tag, c.Tag, snap.ConfigMark))
 				}
 			}
 			if reason := oversizeNodeInbound(snapIb); reason != "" {
@@ -2049,7 +2050,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				newInboundIDs[newIb.Id] = struct{}{}
 				pendingAdopts[newIb.Id] = pendingAdopt{wireSettings: snapIb.Settings}
 				mergedCentral[newIb.Id] = struct{}{}
-				reportedLinks = append(reportedLinks, model.NodeInboundLink{InboundId: newIb.Id, NodeId: nodeID, RemoteId: snapIb.Id, RemoteTag: snapIb.Tag, Tag: newIb.Tag})
+				reportedLinks = append(reportedLinks, links.to(newIb.Id, snapIb.Id, snapIb.Tag, newIb.Tag, snap.ConfigMark))
 				structuralChange = true
 				continue
 			}

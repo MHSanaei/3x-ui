@@ -53,6 +53,14 @@ func loadNodeInboundLinks(db *gorm.DB, nodeID int) (nodeInboundLinks, error) {
 	return links, err
 }
 
+// to is the link to a copy the node has under remoteID, 0 while it is not known, as of mark. tag is the panel's.
+func (l nodeInboundLinks) to(inboundID, remoteID int, remoteTag, tag string, mark model.ConfigMark) model.NodeInboundLink {
+	return model.NodeInboundLink{
+		InboundId: inboundID, NodeId: l.node.Id, RemoteId: remoteID, RemoteTag: remoteTag, Tag: tag,
+		IdHolds: remoteID > 0 && mark.KeepsIDs(),
+	}
+}
+
 // nodeTag is the panel's tag the node has for ib; an edit it has not taken leaves it behind ib's own.
 func (l nodeInboundLinks) nodeTag(ib *model.Inbound) string {
 	if link, ok := l.byInbound[ib.Id]; ok && link.Tag != "" {
@@ -78,14 +86,14 @@ func (l nodeInboundLinks) elsewhere(ib *model.Inbound, origin string) bool {
 	return origin != "" && !possible
 }
 
-// names reports that the node still lists the copy of link's inbound as it did: whatever changed about it,
-// the server it runs on included, it is the same one.
+// names reports that the node lists the copy of link's inbound under id: whatever changed about it, the server
+// it runs on included, it is the same one.
 func names(link model.NodeInboundLink, id int, tag string) bool {
-	return link.RemoteId > 0 && link.RemoteId == id && link.RemoteTag == tag
+	return link.RemoteId > 0 && link.RemoteId == id && (link.IdHolds || link.RemoteTag == tag)
 }
 
-// vouches reports that the node's inbound under ib's linked id is still its copy. The id alone is no
-// proof: a node that went back to a backup gives the same ids out again.
+// vouches reports that the node's inbound under ib's linked id is still its copy. Unless the id holds it is no
+// proof alone: a node that went back to a backup gives the same ids out again.
 func (l nodeInboundLinks) vouches(ib *model.Inbound, remote nodeInboundRef) bool {
 	link, ok := l.byInbound[ib.Id]
 	if ok && names(link, remote.id, remote.tag) {
@@ -204,8 +212,8 @@ func saveNodeInboundLinks(tx *gorm.DB, nodeID int, known nodeInboundLinks, repor
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "inbound_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"node_id", "remote_id", "remote_tag", "tag"}),
-	}).CreateInBatches(changed, sqliteMaxVars/5).Error
+		DoUpdates: clause.AssignmentColumns([]string{"node_id", "remote_id", "remote_tag", "tag", "id_holds"}),
+	}).CreateInBatches(changed, sqliteMaxVars/6).Error
 }
 
 // keepNodeInboundTagTx notes the tag an edit is about to take from ib, unless an older one is still
