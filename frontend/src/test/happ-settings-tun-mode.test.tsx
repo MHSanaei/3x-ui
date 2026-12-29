@@ -73,6 +73,7 @@ describe('Happ TUN Mode select', () => {
   // An unset value sends no header, yet it read as a chosen method that could not be saved.
   it.each([
     ['Latency Ping Method', 'via Proxy (GET Latency)', { subHappPingType: 'proxy' }],
+    ['Proxy Ping Mode', 'Two requests (Keep-Alive)', { subHappProxyPingMode: 'keepalive' }],
     ['TUN Engine', 'Default (Happ TUN)', { subHappTunType: 'default' }],
   ])('shows an unset %s as not sent and stores the first real choice', (title, option, patch) => {
     const updateSetting = vi.fn();
