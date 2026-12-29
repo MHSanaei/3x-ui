@@ -11,7 +11,7 @@ export ISSUE_MODE=ok RENEW_MODE=ok INSTALL_MODE=ok RELOAD_FAIL=0
 export SSL_CERT_FILE="$TEMP/ca.pem"
 ipv4=198.51.100.8
 ipv6=2001:4860::1
-port=$((20000+RANDOM))
+port=$((20000+RANDOM%12000))
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3 \
     -subj /CN=IP-fixture-CA -keyout "$TEMP/ca.key" -out "$SSL_CERT_FILE" >/dev/null 2>&1
 serial=0
