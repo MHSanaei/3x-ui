@@ -204,6 +204,7 @@ type AllSetting struct {
 	SubHappExcludeApns         bool   `json:"subHappExcludeApns" form:"subHappExcludeApns"`
 	SubHappColorProfile        string `json:"subHappColorProfile" form:"subHappColorProfile"`
 	SubHappPingType            string `json:"subHappPingType" form:"subHappPingType"`
+	SubHappProxyPingMode       string `json:"subHappProxyPingMode" form:"subHappProxyPingMode"`
 	SubHappAutoConnect         bool   `json:"subHappAutoConnect" form:"subHappAutoConnect"`
 	SubHappAutoConnectType     string `json:"subHappAutoConnectType" form:"subHappAutoConnectType"`
 	SubHappPerAppMode          string `json:"subHappPerAppMode" form:"subHappPerAppMode"`
