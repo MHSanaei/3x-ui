@@ -15,7 +15,7 @@ const warpDeviceAddress = "172.16.0.2/32"
 // parseMasque reads v2rayNG's masque:// form: the userinfo is a WARP private key, and
 // a server login rides the headers param (the form 3x-ui writes for its own inbounds).
 func parseMasque(link string) (*ParseResult, error) {
-	u, remark, err := parseShareURL(link)
+	u, remark, err := parseShareURL(escapeUserinfoSlashes(link))
 	if err != nil {
 		return nil, err
 	}
