@@ -176,17 +176,18 @@ reject() {
 pointer="$TEMP/pointer"
 mkdir -p "$pointer"/{pending,old,new}
 ln -s old "$pointer/current"
-# uutils mv -T follows both links when comparing their types.
+# uutils mv -T follows both links when comparing their types, and removes an empty directory it replaces.
 # shellcheck disable=SC2317,SC2329
 mv() {
     local src="${*: -2:1}" dest="${!#}"
     if [[ -d "$dest" && ! -d "$src" ]]; then return 1; fi
+    if [[ -d "$dest" && ! -L "$dest" ]]; then rmdir -- "$dest" || return 1; fi
     command mv "$@"
 }
 ip_ssl_link "$pointer" new "$pointer/current" || fail 'could not replace the link to the previous generation'
-unset -f mv
 [[ "$(readlink "$pointer/current")" == new && -d "$pointer/old" ]] || fail 'generation swap changed the wrong path'
 reject ip_ssl_link "$pointer" new "$pointer/old"
+unset -f mv
 [[ -d "$pointer/old" && ! -L "$pointer/old" ]] || fail 'generation swap replaced a real directory'
 printf 'PASS: generation links resolve during promotion and real directories are preserved\n'
 
@@ -386,6 +387,14 @@ if ! live_is new || ! cmp "$TEMP/working.conf" "$working_conf"; then fail 'promo
 "$runner"
 if ! live_is later || ! grep -q advanced "$working_conf"; then fail 'valid persistent renewal did not commit files and ACME state'; fi
 printf 'PASS: actual TLS startup can read last known-good pair after rejected renewals; valid renewal promotes both files\n'
+
+cp -- "$runner" "$TEMP/current-runner"
+printf '#!/bin/bash\nexit 1\n' > "$runner"
+ip_ssl_refresh_runner "$cert_dir" || fail 'could not refresh the installed renewal job'
+if ! cmp "$TEMP/current-runner" "$runner" || [[ ! -x "$runner" ]]; then fail 'an update left the old renewal job in place'; fi
+ip_ssl_refresh_runner "$TEMP/no-certificate" || fail 'a server without an IP certificate failed the refresh'
+[[ ! -e "$TEMP/no-certificate" ]] || fail 'the refresh created a renewal job without a certificate'
+printf 'PASS: an update replaces the installed renewal job and creates none\n'
 
 # Pause renewal while it holds the destination lock. An unrelated destination
 # completes during the wait, while two competing manual requests share the lock.

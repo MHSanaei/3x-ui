@@ -672,6 +672,12 @@ ip_ssl_write_runner() {
     return 1
 }
 
+# The renewal job runs the helpers it was written with, so an update has to rewrite it.
+ip_ssl_refresh_runner() {
+    local state="$1/.xui-ip-ssl"
+    [[ ! -f "$state/renew-v1" ]] || ip_ssl_write_runner "$state"
+}
+
 ip_ssl_issue_and_install() (
     local acme="$1" ipv4="$2" ipv6="$3" port="$4" dir="$5" reload="$6"
     if ! ip_ssl_ipv4 "$ipv4" || { [[ -n "$ipv6" ]] && ! ip_ssl_public_ipv6 "$ipv6"; }; then
@@ -4799,6 +4805,9 @@ if [[ $# -gt 0 ]]; then
             ;;
         "setup-fail2ban")
             setup_fail2ban_for_lifecycle "${2:-update}"
+            ;;
+        "refresh-ip-ssl-job")
+            ip_ssl_refresh_runner /root/cert/ip
             ;;
         "update")
             check_install 0 && update 0
