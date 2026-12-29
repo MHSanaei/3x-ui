@@ -126,13 +126,15 @@ func (j *externalTrafficInform) deliverAsync(batch *trafficInformBatch, uri stri
 
 // flush sends the batch still waiting for its interval and waits for every send, before the process exits.
 func (j *externalTrafficInform) flush() {
-	cfg, err := j.settingService.GetExternalTrafficInformConfig()
 	j.mu.Lock()
 	batch := j.pending
 	j.pending = nil
 	j.mu.Unlock()
-	if err == nil && cfg.Enabled && cfg.SkipReason == "" && batch != nil {
-		j.deliverAsync(batch, cfg.URI)
+	if batch != nil {
+		cfg, err := j.settingService.GetExternalTrafficInformConfig()
+		if err == nil && cfg.Enabled && cfg.SkipReason == "" {
+			j.deliverAsync(batch, cfg.URI)
+		}
 	}
 	j.sending.Wait()
 }
