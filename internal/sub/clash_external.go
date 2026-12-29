@@ -149,11 +149,7 @@ func clashWireguardFromExternal(settings map[string]any, name string) map[string
 		proxy["reserved"] = reserved
 	}
 	if mtu := clashInt(settings["mtu"]); mtu > 0 {
-		// mihomo's default stack never starts an IPv6 node below IPv6's minimum MTU.
-		if proxy["ipv6"] != nil {
-			mtu = max(mtu, 1280)
-		}
-		proxy["mtu"] = mtu
+		proxy["mtu"] = clashWireguardMTU(proxy, mtu)
 	}
 	if ka := clashInt(peer["keepAlive"]); ka > 0 {
 		proxy["persistent-keepalive"] = ka
@@ -164,6 +160,15 @@ func clashWireguardFromExternal(settings map[string]any, name string) map[string
 		proxy["remote-dns-resolve"] = true
 	}
 	return proxy
+}
+
+// clashWireguardMTU raises mtu to IPv6's minimum for a node with an IPv6 address:
+// mihomo's default stack never starts such a node below it.
+func clashWireguardMTU(proxy map[string]any, mtu int) int {
+	if proxy["ipv6"] == nil {
+		return mtu
+	}
+	return max(mtu, 1280)
 }
 
 // clashReserved returns nil unless v is three bytes: mihomo refuses the whole

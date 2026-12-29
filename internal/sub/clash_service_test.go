@@ -1709,6 +1709,37 @@ func TestBuildAmneziaWGProxyForClashEffectiveMTU(t *testing.T) {
 	})
 }
 
+// mihomo's default stack refuses an IPv6 address below MTU 1280, so such a node carries nothing at all.
+func TestClashWireguardInboundRaisesSmallMTUForIPv6(t *testing.T) {
+	priv, pub, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("keypair: %v", err)
+	}
+	settings := map[model.Protocol]string{
+		model.WireGuard: fmt.Sprintf(`{"secretKey":%q,"mtu":1200}`, priv),
+		model.AmneziaWG: fmt.Sprintf(`{"server":{"privateKey":%q,"publicKey":%q,"mtu":1200}}`, priv, pub),
+	}
+	for protocol, raw := range settings {
+		for _, tc := range []struct {
+			name      string
+			addresses []string
+			want      int
+		}{
+			{"with IPv6", []string{"10.0.0.2/32", "fd00::2/128"}, 1280},
+			{"IPv4 only", []string{"10.0.0.2/32"}, 1200},
+		} {
+			t.Run(string(protocol)+" "+tc.name, func(t *testing.T) {
+				svc := &SubClashService{SubService: &SubService{}}
+				inbound := &model.Inbound{Listen: "203.0.113.7", Port: 51820, Protocol: protocol, Settings: raw}
+				client := model.Client{Email: "user", PrivateKey: priv, AllowedIPs: tc.addresses}
+				if got := svc.buildProxy(svc.SubService, inbound, client, nil, nil)["mtu"]; got != tc.want {
+					t.Fatalf("mtu = %v, want %d", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestBuildHysteriaProxyIncludesCertificateFingerprint(t *testing.T) {
 	const pin = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 	const want = "00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F"
