@@ -131,6 +131,8 @@ export interface AllSetting {
   subHostSortMode: string;
   subHwidManualImportOnPage: boolean;
   subHwidRejectWithConfig: boolean;
+  subHwidSelfServiceCooldownHours?: number | null;
+  subHwidSelfServiceEnable?: boolean | null;
   subIncyAnnounceUrl: string;
   subIncyAppAutoDetect: boolean;
   subIncyBannerBgColor: string;
@@ -359,6 +361,8 @@ export interface AllSettingView {
   subHostSortMode: string;
   subHwidManualImportOnPage: boolean;
   subHwidRejectWithConfig: boolean;
+  subHwidSelfServiceCooldownHours?: number | null;
+  subHwidSelfServiceEnable?: boolean | null;
   subIncyAnnounceUrl: string;
   subIncyAppAutoDetect: boolean;
   subIncyBannerBgColor: string;

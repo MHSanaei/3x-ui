@@ -400,6 +400,16 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHwidRejectWithConfig": {
         "type": "boolean"
       },
+      "subHwidSelfServiceCooldownHours": {
+        "maximum": 720,
+        "minimum": 0,
+        "nullable": true,
+        "type": "integer"
+      },
+      "subHwidSelfServiceEnable": {
+        "nullable": true,
+        "type": "boolean"
+      },
       "subIncyAnnounceUrl": {
         "type": "string"
       },
@@ -1364,6 +1374,16 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "subHwidRejectWithConfig": {
+        "type": "boolean"
+      },
+      "subHwidSelfServiceCooldownHours": {
+        "maximum": 720,
+        "minimum": 0,
+        "nullable": true,
+        "type": "integer"
+      },
+      "subHwidSelfServiceEnable": {
+        "nullable": true,
         "type": "boolean"
       },
       "subIncyAnnounceUrl": {

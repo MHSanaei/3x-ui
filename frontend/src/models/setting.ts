@@ -34,6 +34,8 @@ export class AllSetting {
   subInfoNodeEnable = false;
   subHwidRejectWithConfig = false;
   subHwidManualImportOnPage = false;
+  subHwidSelfServiceEnable = false;
+  subHwidSelfServiceCooldownHours = 24;
   subHostSortMode: SubHostSortMode = 'inbound-first';
   inboundListOrder: InboundListOrder = 'id';
   subCalendarExpireInclusive = false;

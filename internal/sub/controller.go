@@ -104,6 +104,7 @@ type SUBController struct {
 	subTemplateCache map[string]*cachedSubTemplate
 
 	releaseSettingsCache func()
+	hwidResetLimiter     *subHwidResetLimiter
 
 	rateLimiter       *subRateLimiter
 	leakObserve       SubLeakObserver
@@ -403,6 +404,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		leakObserve:       config.leakObserve,
 		trustedProxyCIDRs: config.trustedProxyCIDRs,
 		maxDownloadBytes:  MaxSubscriptionDownloadBytes,
+		hwidResetLimiter:  newSubHwidResetLimiter(0),
 	}
 	a.initRouter(g)
 	return a
@@ -418,15 +420,18 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 	gLink.HEAD(":subid", a.subs)
 	gLink.GET(":subid/hwid-status", a.hwidStatus)
 	gLink.HEAD(":subid/hwid-status", a.hwidStatus)
+	a.registerHwidSelfServiceRoutes(gLink)
 	if a.jsonEnabled {
 		gJson := g.Group(a.subJsonPath, setNoCacheHeaders)
 		gJson.GET(":subid", a.subJsons)
 		gJson.HEAD(":subid", a.subJsons)
+		a.registerHwidSelfServiceRoutes(gJson)
 	}
 	if a.clashEnabled {
 		gClash := g.Group(a.subClashPath, setNoCacheHeaders)
 		gClash.GET(":subid", a.subClashs)
 		gClash.HEAD(":subid", a.subClashs)
+		a.registerHwidSelfServiceRoutes(gClash)
 		if sameSubscriptionPath(a.subClashPath, subMihomoPath) {
 			// The configured Clash path already provides the full Mihomo profile.
 		} else if owner := a.configuredSubscriptionPathOwner(subMihomoPath); owner != "" {
@@ -435,6 +440,7 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 			gMihomo := g.Group(subMihomoPath, setNoCacheHeaders)
 			gMihomo.GET(":subid", a.subClashs)
 			gMihomo.HEAD(":subid", a.subClashs)
+			a.registerHwidSelfServiceRoutes(gMihomo)
 		}
 		if owner := a.configuredSubscriptionPathOwner(subClashLegacyPath); owner != "" {
 			logger.Warningf("Legacy Clash subscription alias %q is unavailable because it conflicts with the configured %s path", subClashLegacyPath, owner)
@@ -442,8 +448,15 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 			gLegacy := g.Group(subClashLegacyPath, setNoCacheHeaders)
 			gLegacy.GET(":subid", a.subClashLegacy)
 			gLegacy.HEAD(":subid", a.subClashLegacy)
+			a.registerHwidSelfServiceRoutes(gLegacy)
 		}
 	}
+}
+
+func (a *SUBController) registerHwidSelfServiceRoutes(g *gin.RouterGroup) {
+	g.GET(":subid/hwid-devices", a.hwidDevices)
+	g.DELETE(":subid/hwid-devices", a.clearHwidDevices)
+	g.DELETE(":subid/hwid-devices/:id", a.deleteHwidDevice)
 }
 
 func sameSubscriptionPath(left, right string) bool {
@@ -876,33 +889,42 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 	}
 	subUpdates, _ := a.settingService.GetSubUpdates()
 	updateHours, _ := strconv.Atoi(subUpdates)
+	hwidSelfService := false
+	if page.Enabled {
+		if enabled, err := a.settingService.GetSubHwidSelfServiceEnable(); err == nil && enabled {
+			if active, err := a.clientService.HwidLimitActiveForSubID(page.SId); err == nil && active {
+				hwidSelfService = true
+			}
+		}
+	}
 
 	return map[string]any{
-		"sId":           page.SId,
-		"enabled":       page.Enabled,
-		"isOnline":      page.IsOnline,
-		"download":      page.Download,
-		"upload":        page.Upload,
-		"total":         page.Total,
-		"used":          page.Used,
-		"remained":      page.Remained,
-		"expire":        page.Expire,
-		"lastOnline":    page.LastOnline,
-		"downloadByte":  page.DownloadByte,
-		"uploadByte":    page.UploadByte,
-		"totalByte":     page.TotalByte,
-		"subUrl":        page.SubUrl,
-		"subJsonUrl":    page.SubJsonUrl,
-		"subClashUrl":   page.SubClashUrl,
-		"subFormat":     page.Format,
-		"subTitle":      page.SubTitle,
-		"subSupportUrl": page.SubSupportUrl,
-		"subUpdates":    updateHours,
-		"links":         page.Result,
-		"emails":        page.Emails,
-		"linkRemarks":   page.LinkRemarks,
-		"datepicker":    datepicker,
-		"announce":      page.SubAnnounce,
+		"sId":             page.SId,
+		"enabled":         page.Enabled,
+		"isOnline":        page.IsOnline,
+		"download":        page.Download,
+		"upload":          page.Upload,
+		"total":           page.Total,
+		"used":            page.Used,
+		"remained":        page.Remained,
+		"expire":          page.Expire,
+		"lastOnline":      page.LastOnline,
+		"downloadByte":    page.DownloadByte,
+		"uploadByte":      page.UploadByte,
+		"totalByte":       page.TotalByte,
+		"subUrl":          page.SubUrl,
+		"subJsonUrl":      page.SubJsonUrl,
+		"subClashUrl":     page.SubClashUrl,
+		"subFormat":       page.Format,
+		"subTitle":        page.SubTitle,
+		"subSupportUrl":   page.SubSupportUrl,
+		"subUpdates":      updateHours,
+		"links":           page.Result,
+		"emails":          page.Emails,
+		"linkRemarks":     page.LinkRemarks,
+		"datepicker":      datepicker,
+		"announce":        page.SubAnnounce,
+		"hwidSelfService": hwidSelfService,
 	}
 }
 
