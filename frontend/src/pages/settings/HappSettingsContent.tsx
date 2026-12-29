@@ -433,6 +433,24 @@ export default function HappSettingsContent({
 
                 <SettingListItem
                   paddings="small"
+                  title={t('pages.settings.subHappProxyPingMode')}
+                  description={t('pages.settings.subHappProxyPingModeDesc')}
+                >
+                  <Select
+                    value={allSetting.subHappProxyPingMode}
+                    style={{ width: '100%' }}
+                    onChange={(v) => updateSetting({ subHappProxyPingMode: v })}
+                    options={[
+                      { value: '', label: t('pages.settings.subHappLocalProxyAuthUnset') },
+                      { value: 'default', label: t('pages.settings.subHappTunModeDefault') },
+                      { value: 'double', label: t('pages.settings.subHappProxyPingDouble') },
+                      { value: 'keepalive', label: t('pages.settings.subHappProxyPingKeepalive') },
+                    ]}
+                  />
+                </SettingListItem>
+
+                <SettingListItem
+                  paddings="small"
                   title={t('pages.settings.subHappLocalProxyAuth')}
                   description={t('pages.settings.subHappLocalProxyAuthDesc')}
                 >
