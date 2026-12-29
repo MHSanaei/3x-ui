@@ -1325,6 +1325,7 @@
       "apiTokenPlaceholder": "Token dari halaman Pengaturan panel jarak jauh",
       "apiTokenHint": "Panel jarak jauh menampilkan token API-nya di Otentikasi → Token API.",
       "apiTokenKeepHint": "Token saat ini akan tetap digunakan jika Anda tidak memasukkan pengganti.",
+      "apiTokenOtherServer": "Token yang tersimpan milik server tempat token itu dimasukkan. Masukkan token server ini, atau buat yang baru di sana.",
       "apiTokenReplace": "Ganti Token API",
       "allowPrivateAddress": "Izinkan alamat pribadi",
       "allowPrivateAddressHint": "Aktifkan hanya untuk node di jaringan pribadi atau VPN.",

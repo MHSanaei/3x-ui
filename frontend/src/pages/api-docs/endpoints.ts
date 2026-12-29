@@ -2899,7 +2899,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/update/:id',
         summary:
-          'Replace a node\u2019s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned. The panel selects and drops inbound tags of its own; with the inboundTags you had read in knownInboundTags only your changes to them are applied, without it inboundTags replaces the whole selection.',
+          'Replace a node\u2019s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. The stored token goes only to the server it was entered for: a request that names another address or port, or no longer checks the certificate as before, has to bring the token, unless the same certificate stays pinned. With mtls the token may stay away, and the stored one is dropped then. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned. The panel selects and drops inbound tags of its own; with the inboundTags you had read in knownInboundTags only your changes to them are applied, without it inboundTags replaces the whole selection.',
         description:
           'When the connection changes, or the node is switched on, the server is asked first and refused for the same reasons as in nodes/add; any other change is saved while the node is offline.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
@@ -2926,7 +2926,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/test',
         summary:
-          'Probe a node without saving it. Uses the body as connection details and returns the same heartbeat snapshot a registered node would have.',
+          'Probe a node without saving it. Uses the body as connection details and returns the same heartbeat snapshot a registered node would have. With the id of a saved node and no apiToken the stored token is used, under the rule of nodes/update.',
         body: '{\n  "name": "de-fra-1",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef..."\n}',
         responseSchema: 'ProbeResultUI',
       },
@@ -2942,7 +2942,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/inbounds',
         summary:
-          'Use unsaved node connection details to list the remote inbounds available for selective import.',
+          'Use unsaved node connection details to list the remote inbounds available for selective import. A saved node is asked with its stored token under the rule of nodes/update.',
         body: '{\n  "name": "de-fra-1",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef..."\n}',
         responseSchema: 'RemoteInboundOption',
         responseSchemaArray: true,

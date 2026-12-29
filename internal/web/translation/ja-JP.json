@@ -1325,6 +1325,7 @@
       "apiTokenPlaceholder": "リモートパネルの設定ページから取得したトークン",
       "apiTokenHint": "リモートパネルでは、セキュリティ設定 → APIトークン でAPIトークンを確認できます。",
       "apiTokenKeepHint": "新しいトークンを入力しない限り、現在のトークンが使用されます。",
+      "apiTokenOtherServer": "保存されているトークンは、入力時のサーバー専用です。このサーバーのトークンを入力するか、サーバー側で新しく作成してください。",
       "apiTokenReplace": "APIトークンを置き換える",
       "allowPrivateAddress": "プライベートアドレスを許可",
       "allowPrivateAddressHint": "プライベートネットワークまたはVPN上のノードにのみ有効にします。",

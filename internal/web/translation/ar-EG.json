@@ -1325,6 +1325,7 @@
       "apiTokenPlaceholder": "التوكن من صفحة إعدادات البانل البعيد",
       "apiTokenHint": "البانل البعيد بيعرض توكن API بتاعه في المصادقة → توكن API.",
       "apiTokenKeepHint": "سيبقى التوكن الحالي ما لم تدخل توكنًا بديلاً.",
+      "apiTokenOtherServer": "التوكن المخزَّن يخص الخادم الذي أُدخل من أجله. أدخل توكن هذا الخادم أو أنشئ توكنًا جديدًا فيه.",
       "apiTokenReplace": "استبدال توكن API",
       "allowPrivateAddress": "السماح بالعنوان الخاص",
       "allowPrivateAddressHint": "التفعيل فقط للعقد على شبكة خاصة أو VPN.",

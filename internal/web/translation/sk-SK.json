@@ -1455,6 +1455,7 @@
       "apiTokenPlaceholder": "Token zo stránky Nastavenia vzdialeného panelu",
       "apiTokenHint": "Token API nájdete vo vzdialenom paneli v časti Overovanie → Token API.",
       "apiTokenKeepHint": "Aktuálny token sa zachová, ak nezadáte nový.",
+      "apiTokenOtherServer": "Uložený token patrí serveru, pre ktorý bol zadaný. Zadajte token tohto servera alebo na ňom vytvorte nový.",
       "apiTokenReplace": "Nahradiť token API",
       "allowPrivateAddress": "Povoliť súkromnú adresu",
       "allowPrivateAddressHint": "Zapnite iba pri serveroch v súkromnej sieti alebo VPN.",

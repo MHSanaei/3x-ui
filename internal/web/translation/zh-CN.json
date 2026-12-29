@@ -1325,6 +1325,7 @@
       "apiTokenPlaceholder": "远程面板设置页中的令牌",
       "apiTokenHint": "远程面板在 安全设定 → API 令牌 中显示其 API 令牌。",
       "apiTokenKeepHint": "如果未输入新令牌，将保留当前令牌。",
+      "apiTokenOtherServer": "已保存的令牌属于输入时对应的服务器。请输入此服务器的令牌，或在该服务器上新建一个。",
       "apiTokenReplace": "替换 API 令牌",
       "allowPrivateAddress": "允许私有地址",
       "allowPrivateAddressHint": "仅对私有网络或 VPN 上的节点启用。",

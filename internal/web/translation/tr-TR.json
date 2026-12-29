@@ -1325,6 +1325,7 @@
       "apiTokenPlaceholder": "Uzak panelin Ayarlar sayfasındaki token",
       "apiTokenHint": "Uzak panel API token'ını Kimlik Doğrulama → API Token altında gösterir.",
       "apiTokenKeepHint": "Yeni bir token girmezseniz mevcut token korunur.",
+      "apiTokenOtherServer": "Kayıtlı token, girildiği sunucuya aittir. Bu sunucunun tokenini girin veya orada yeni bir tane oluşturun.",
       "apiTokenReplace": "API token’ını değiştir",
       "allowPrivateAddress": "Özel Adrese İzin Ver",
       "allowPrivateAddressHint": "Yalnızca özel ağ veya VPN üzerindeki düğümler için etkinleştirin.",

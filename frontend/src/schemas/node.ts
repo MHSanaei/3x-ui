@@ -129,6 +129,26 @@ export const NodeFormSchema = z
     }
   });
 
+export type NodeServer = Pick<
+  z.infer<typeof NodeFormSchema>,
+  'scheme' | 'address' | 'port' | 'tlsVerifyMode' | 'pinnedCertSha256'
+>;
+
+// As provesSameServer in internal/web/service/node.go: the panel sends a stored token to no other server.
+export function provesSameServer(stored: NodeServer, next: NodeServer): boolean {
+  const isPinned = (n: NodeServer) => n.scheme === 'https' && n.tlsVerifyMode === 'pin';
+  if (isPinned(stored) && isPinned(next)) {
+    return stored.pinnedCertSha256.trim() === next.pinnedCertSha256.trim();
+  }
+  const host = (n: NodeServer) => n.address.trim().toLowerCase();
+  if (host(stored) !== host(next) || stored.port !== next.port) return false;
+  const unchecked = stored.scheme !== 'https' || stored.tlsVerifyMode === 'skip';
+  return (
+    unchecked ||
+    (next.scheme === 'https' && (next.tlsVerifyMode === 'verify' || next.tlsVerifyMode === 'mtls'))
+  );
+}
+
 export type NodeRecord = z.infer<typeof NodeRecordSchema>;
 export type ProbeResult = z.infer<typeof ProbeResultSchema>;
 export type NodeFormValues = z.infer<typeof NodeFormSchema>;

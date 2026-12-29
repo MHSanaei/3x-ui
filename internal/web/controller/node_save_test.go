@@ -149,11 +149,11 @@ func TestUpdateNodeProbesOnlyAChangedConnection(t *testing.T) {
 	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "renamed", "address": host, "port": port, "apiToken": "", "tlsVerifyMode": "skip"}); !ok || probes.Load() != 0 {
 		t.Fatalf("rename in the form: ok=%t %q after %d probes, want none", ok, msg, probes.Load())
 	}
-	if ok, _ := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": "127.0.0.1", "port": 1, "apiToken": ""}); ok {
+	if ok, _ := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": "127.0.0.1", "port": 1, "apiToken": "its-own"}); ok {
 		t.Fatal("an address that does not answer was accepted")
 	}
 	otherHost, otherPort := panelStub(t, "process-5", "guid-5", nil)
-	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": otherHost, "port": otherPort, "apiToken": ""}); !ok {
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "moved", "address": otherHost, "port": otherPort, "apiToken": "its-own"}); !ok {
 		t.Fatalf("move to another server: %s", msg)
 	}
 	if node := storedNodes(t)[0]; node.Name != "moved" || node.Guid != "guid-5" || node.Status != "online" || !node.ConfigDirty {
@@ -179,7 +179,7 @@ func TestNodeNameIsTakenOnce(t *testing.T) {
 	if ok, msg := postNode(t, engine, "/update/2", rename); ok || !strings.Contains(msg, refusal) {
 		t.Errorf("osaka renamed to tokyo: accepted=%t %q, want %q", ok, msg, refusal)
 	}
-	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "tokyo", "address": "127.0.0.1", "port": 9, "enable": false, "apiToken": ""}); !ok {
+	if ok, msg := postNode(t, engine, "/update/1", map[string]any{"name": "tokyo", "address": "127.0.0.1", "port": 9, "enable": false, "apiToken": "its-own"}); !ok {
 		t.Errorf("tokyo moved under its own name: %s", msg)
 	}
 }
@@ -351,7 +351,7 @@ func TestAServerInUseIsNotTakenOverByAnotherEntry(t *testing.T) {
 	if ok, msg := postNode(t, engine, "/setEnable/1", nil); ok || !strings.Contains(msg, inUse) {
 		t.Fatalf("switching on a second entry for the server: ok=%t %q", ok, msg)
 	}
-	if ok, msg := postNode(t, engine, "/update/2", map[string]any{"name": "older", "address": host, "port": port, "apiToken": ""}); ok || !strings.Contains(msg, inUse) {
+	if ok, msg := postNode(t, engine, "/update/2", map[string]any{"name": "older", "address": host, "port": port, "apiToken": "its-own"}); ok || !strings.Contains(msg, inUse) {
 		t.Fatalf("pointing an older entry at the server: ok=%t %q", ok, msg)
 	}
 	nodes := storedNodes(t)
