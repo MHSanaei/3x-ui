@@ -417,6 +417,9 @@ func initModels() error {
 	if err := ensureClientInboundOwnerGuard(); err != nil {
 		return err
 	}
+	if err := fillInboundClientPasswords(db); err != nil {
+		return err
+	}
 	return migrateSnapshotRevisions(db)
 }
 
@@ -4002,6 +4005,9 @@ func seedClientsFromInboundJSON() error {
 					ClientId:     row.Id,
 					InboundId:    inbound.Id,
 					FlowOverride: c.Flow,
+				}
+				if inbound.Protocol.HasClientPassword() {
+					link.Password = c.Password
 				}
 				if err := tx.Where("client_id = ? AND inbound_id = ?", row.Id, inbound.Id).
 					FirstOrCreate(&link).Error; err != nil {

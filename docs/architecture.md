@@ -398,6 +398,11 @@ off on that node. What the master knows of these switches is in `node_client_swi
 and the node switches a client on again only for a push that knows of its last switch
 (`service/node_client_switches.go`, `service/node_client_holds.go`).
 
+**Passwords of a client.** Each inbound has its own (`client_inbounds.password`), since a Shadowsocks 2022 key
+fits one cipher only; `ListForInbound` puts it in the client it returns. `clients.password` is what the next
+inbound is offered and is never served by itself. An edit that leaves the password alone leaves every inbound
+its own, a push names the one of its inbound (`service/client_link.go`).
+
 **Where to look for node bugs:**
 
 - Operation not reaching a node → `runtime/remote.go` + `runtime/manager.go`.
@@ -578,7 +583,7 @@ for AutoMigrate in `internal/database/db.go`.
 | `Inbound`                       | An Xray inbound                           | `Tag` (unique), `Port`, `Protocol`, `Settings`/`StreamSettings`/`Sniffing` (JSON), `Enable`, `TrafficReset`, `NodeID`, **`OriginNodeGuid`**, `ClientStats` (assoc) |
 | `Client`                        | In-memory client view                     | UUID/email/flow/limits (parsed from inbound JSON; not persisted)                                                                                                   |
 | `ClientRecord`                  | Persisted client (`clients`)              | `Email` (unique), `SubID`, `UUID`, `TotalGB`, `ExpiryTime`, `LimitIP`, `Group`, `Reset`                                                                            |
-| `ClientGroup` / `ClientInbound` | Grouping + client↔inbound join            | many-to-many wiring, `FlowOverride`                                                                                                                                |
+| `ClientGroup` / `ClientInbound` | Grouping + client↔inbound join            | many-to-many wiring, `FlowOverride`, `Password`                                                                                                                    |
 | `ClientExternalLink`            | Extra links attached to a client          | `Kind`, `Value`, `Remark`, `SortIndex`                                                                                                                             |
 | `Host`                          | Subscription host overrides (per inbound) | `Address`, `Port`, `Sni`, `Path`, `Security`, `Fingerprint`, `SortOrder`, visibility/exclusion flags                                                               |
 | `Node`                          | A managed child panel                     | `Guid`, `Address`, `Status`, `TlsVerifyMode`, `PinnedCertSha256`, `ConfigDirty`, version/heartbeat/metric fields                                                   |

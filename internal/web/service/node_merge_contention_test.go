@@ -414,7 +414,7 @@ func TestNodeSettingsCacheExplicitFixtures(t *testing.T) {
 				t.Fatal("mutated refused map leaked across reads")
 			}
 
-			applied := claims.applyCached(rich, cache)
+			applied := claims.applyCached(&model.Inbound{Settings: rich}, nil, cache)
 			if strings.Contains(applied, `"usage@x"`) || !strings.Contains(applied, `"master-id"`) || !strings.Contains(applied, `"kept-sub"`) {
 				t.Fatalf("unexpected applyCached output: %s", applied)
 			}

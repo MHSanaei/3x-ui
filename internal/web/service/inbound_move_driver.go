@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -408,14 +409,15 @@ func encodeDisabledMoveSnapshot(snapshot *inboundMoveSnapshot) (json.RawMessage,
 	if snapshot == nil || len(snapshot.Fallbacks) > 0 {
 		return nil, "", ErrMoveDependencies
 	}
-	flows := make(map[int]string, len(snapshot.Memberships))
+	memberships := make(map[int]model.ClientInbound, len(snapshot.Memberships))
 	for _, membership := range snapshot.Memberships {
-		flows[membership.ClientId] = membership.FlowOverride
+		memberships[membership.ClientId] = membership
 	}
 	clients := make([]model.Client, 0, len(snapshot.Clients))
 	for _, record := range snapshot.Clients {
 		client := record.ToClient()
-		client.Flow = flows[record.Id]
+		client.Flow = memberships[record.Id].FlowOverride
+		client.Password = cmp.Or(memberships[record.Id].Password, client.Password)
 		clients = append(clients, *client)
 	}
 	return encodeDisabledMoveStage(snapshot.Inbound, clients)

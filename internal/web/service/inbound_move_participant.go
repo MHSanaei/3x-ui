@@ -382,11 +382,11 @@ func guardMoveClientIdentities(tx *gorm.DB, coordinator string, clients []model.
 	return nil
 }
 
-// credentialsClash reports that both records name a credential, and not the same one.
+// credentialsClash reports that both records name a credential, and not the same one. Each inbound has its
+// own password for a client, so two of those do not clash.
 func credentialsClash(a, b *model.ClientRecord) bool {
 	for _, pair := range [][2]string{
 		{a.UUID, b.UUID},
-		{a.Password, b.Password},
 		{a.Auth, b.Auth},
 		{a.Secret, b.Secret},
 		{a.PublicKey, b.PublicKey},

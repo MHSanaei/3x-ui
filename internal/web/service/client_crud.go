@@ -657,7 +657,9 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				}
 				// A concurrent create or edit can establish credentials after preparation.
 				clientForInbound.ID = cmp.Or(existing.UUID, clientForInbound.ID)
-				clientForInbound.Password = cmp.Or(existing.Password, clientForInbound.Password)
+				if !s.FromNodeSync && validShadowsocksClientKey(shadowsocksMethodOf(ib), existing.Password) {
+					clientForInbound.Password = existing.Password
+				}
 				clientForInbound.Auth = cmp.Or(existing.Auth, clientForInbound.Auth)
 				clientForInbound.Secret = cmp.Or(existing.Secret, clientForInbound.Secret)
 			}
@@ -1243,6 +1245,14 @@ func shadowsocksMethodFromSettings(settings string) string {
 	return method
 }
 
+// shadowsocksMethodOf is empty for an inbound of another protocol, which takes any password.
+func shadowsocksMethodOf(ib *model.Inbound) string {
+	if ib.Protocol != model.Shadowsocks {
+		return ""
+	}
+	return shadowsocksMethodFromSettings(ib.Settings)
+}
+
 func randomShadowsocksClientKey(method string) string {
 	if n := shadowsocksKeyBytes(method); n > 0 {
 		return random.Base64Bytes(n)
@@ -1563,6 +1573,10 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
+	ownPasswords, err := loadInboundPasswords(database.GetDB(), id)
+	if err != nil {
+		return false, err
+	}
 	// Built before any inbound is written, as in Create: fillProtocolDefaults
 	// mints the shared credentials on the first inbound, later ones reuse them.
 	applies := make([]inboundApply, 0, len(inboundIds))
@@ -1594,6 +1608,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			continue
 		}
 		clientForInbound := updated
+		s.keepInboundPassword(&clientForInbound, existing.Password, ownPasswords[ibId], shadowsocksMethodOf(inbound))
 		if err := s.fillProtocolDefaultsAgainstExisting(&clientForInbound, inbound, existingClientsByInbound[ibId], existing.Email); err != nil {
 			return false, err
 		}
@@ -1883,6 +1898,9 @@ func (s *ClientService) updateBatchedNonTunnel(
 			}
 
 			clientForInbound := updated
+			if ib.Protocol.HasClientPassword() {
+				s.keepInboundPassword(&clientForInbound, existing.Password, oldClient.Password, shadowsocksMethodOf(ib))
+			}
 			if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, idx); err != nil {
 				return err
 			}

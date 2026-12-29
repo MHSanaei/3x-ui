@@ -143,14 +143,18 @@ func TestNodeVouchesForAnInboundWhoseClientsAreElsewhereToo(t *testing.T) {
 			if err := verifyMoveSourceConfig(nodeDB, &there, digests[0]); err != nil {
 				t.Errorf("the node does not vouch for what it was sent: %v", err)
 			}
-			if err := nodeDB.Model(&model.ClientRecord{}).Where("1 = 1").Update("secret", "of an MTProto inbound of the node").Error; err != nil {
+			if err := nodeDB.Model(&model.ClientRecord{}).Where("1 = 1").
+				Updates(map[string]any{"secret": "of an MTProto inbound of the node", "password": "of a Trojan inbound of the node"}).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := verifyMoveSourceConfig(nodeDB, &there, digests[0]); err != nil {
 				t.Errorf("the node does not vouch once it has the client on an inbound of its own: %v", err)
 			}
 			if err := nodeDB.Model(&model.ClientRecord{}).Where("1 = 1").
-				Updates(map[string]any{"uuid": "other", "password": "other", "auth": "other", "wg_public_key": "other"}).Error; err != nil {
+				Updates(map[string]any{"uuid": "other", "auth": "other", "wg_public_key": "other"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := nodeDB.Model(&model.ClientInbound{}).Where("password <> ''").Update("password", "other").Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := verifyMoveSourceConfig(nodeDB, &there, digests[0]); !errors.Is(err, inboundmove.ErrSourceStateChanged) {

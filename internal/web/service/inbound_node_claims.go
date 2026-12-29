@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 
@@ -191,26 +190,32 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs, known
 	return claims, nil
 }
 
-// reportedWithStoredCredential matches a record against the snapshot: every inbound listing the email
-// must carry the credential the record holds for that protocol.
+// reportedWithStoredCredential matches a record against the snapshot: every inbound listing the email must carry
+// the credential the record holds for that protocol, or its subId where the record's password does not fit.
 func reportedWithStoredCredential(snap *runtime.TrafficSnapshot, cache *nodeSettingsCache) func(*model.ClientRecord) bool {
-	reported := make(map[string]map[model.Protocol][]string)
+	type entry struct {
+		protocol model.Protocol
+		ssMethod string
+		client   model.Client
+	}
+	reported := make(map[string][]entry)
 	for _, ib := range snap.Inbounds {
 		if ib == nil {
 			continue
 		}
+		method := shadowsocksMethodOf(ib)
 		for _, c := range cache.entryClients(ib.Settings) {
-			if reported[c.Email] == nil {
-				reported[c.Email] = make(map[model.Protocol][]string)
-			}
-			reported[c.Email][ib.Protocol] = append(reported[c.Email][ib.Protocol], rosterCredential(ib.Protocol, c))
+			reported[c.Email] = append(reported[c.Email], entry{ib.Protocol, method, c})
 		}
 	}
 	return func(rec *model.ClientRecord) bool {
 		stored := *rec.ToClient()
-		for protocol, credentials := range reported[rec.Email] {
-			want := rosterCredential(protocol, stored)
-			if want == "" || slices.ContainsFunc(credentials, func(got string) bool { return got != want }) {
+		for _, e := range reported[rec.Email] {
+			want, got := rosterCredential(e.protocol, stored), rosterCredential(e.protocol, e.client)
+			if e.ssMethod != "" && !validShadowsocksClientKey(e.ssMethod, want) {
+				want, got = stored.SubID, e.client.SubID
+			}
+			if want == "" || got != want {
 				return false
 			}
 		}
@@ -271,8 +276,46 @@ func (c *nodeClientClaims) settingsClaim(email string) (refused bool, shared *mo
 	return
 }
 
-// applyCached rewrites a snapshot inbound's settings to what this node may claim.
-func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache) string {
+// inboundPasswords is what tells the password of a shared client on one reported inbound.
+type inboundPasswords struct {
+	central  map[string]string
+	ssMethod string
+}
+
+func readInboundPasswords(reported, central *model.Inbound, cache *nodeSettingsCache) inboundPasswords {
+	known := inboundPasswords{central: map[string]string{}, ssMethod: shadowsocksMethodOf(reported)}
+	if central != nil {
+		cache.pin(central.Settings)
+		clients, _ := cache.typed(central.Settings)
+		for _, c := range clients {
+			known.central[c.Email] = c.Password
+		}
+	}
+	return known
+}
+
+// sharedRecordOn is the record with the client's password on one inbound: the one this panel has for it there,
+// else the record's, and the node's own only where that one does not fit.
+func sharedRecordOn(rec *model.ClientRecord, reported *model.Client, protocol model.Protocol, known func() inboundPasswords) *model.ClientRecord {
+	if reported == nil || reported.Password == rec.Password || !protocol.HasClientPassword() {
+		return rec
+	}
+	password := known().central[rec.Email]
+	if password == "" && !validShadowsocksClientKey(known().ssMethod, rec.Password) {
+		password = reported.Password
+	}
+	if password == "" {
+		return rec
+	}
+	here := *rec
+	here.Password = password
+	return &here
+}
+
+// applyCached returns a snapshot inbound's settings as this node may claim them. central is this panel's copy
+// of the inbound, nil when it has none.
+func (c *nodeClientClaims) applyCached(snapIb, central *model.Inbound, cache *nodeSettingsCache) string {
+	settings := snapIb.Settings
 	if len(c.refused) == 0 && len(c.shared) == 0 && len(c.storedSubID) == 0 {
 		return settings
 	}
@@ -281,6 +324,7 @@ func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache
 		return settings
 	}
 	decodedClients := cache.entryClients(settings)
+	passwords := sync.OnceValue(func() inboundPasswords { return readInboundPasswords(snapIb, central, cache) })
 	needsRewrite := false
 	for i, m := range raw.meta {
 		if !m.ok || m.email == "" {
@@ -296,7 +340,7 @@ func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache
 			if i < len(decodedClients) {
 				reported = &decodedClients[i]
 			}
-			if reported == nil || sharedRecordWouldChange(shared, reported) {
+			if reported == nil || sharedRecordWouldChange(sharedRecordOn(shared, reported, snapIb.Protocol, passwords), reported) {
 				needsRewrite = true
 				break
 			}
@@ -340,7 +384,15 @@ func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache
 			if i < len(decodedClients) {
 				reported = &decodedClients[i]
 			}
-			override = sharedClientEntryDecoded(shared, entry, reported)
+			if reported == nil {
+				var decoded model.Client
+				if json.Unmarshal(entry, &decoded) != nil {
+					kept = append(kept, entry)
+					continue
+				}
+				reported = &decoded
+			}
+			override = sharedClientEntryDecoded(sharedRecordOn(shared, reported, snapIb.Protocol, passwords), entry, reported)
 		} else if keepSubID {
 			if json.Unmarshal(entry, &override) == nil {
 				override["subId"], _ = json.Marshal(subID)
@@ -368,13 +420,6 @@ func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache
 // sharedClientEntryDecoded is nil when the node's entry already agrees with the record on
 // every master-owned value, so an honest node's differing timestamps cause no re-push.
 func sharedClientEntryDecoded(rec *model.ClientRecord, nodeEntry json.RawMessage, reported *model.Client) map[string]json.RawMessage {
-	if reported == nil {
-		var decoded model.Client
-		if json.Unmarshal(nodeEntry, &decoded) != nil {
-			return nil
-		}
-		reported = &decoded
-	}
 	if !sharedRecordWouldChange(rec, reported) {
 		return nil
 	}

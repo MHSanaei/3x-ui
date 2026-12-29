@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -39,6 +40,8 @@ type syncedNode struct {
 	afterWrite func()
 	// clientCalls are the per-client requests; the fake node only stores whole inbounds.
 	clientCalls []string
+	// passwords are what the updates among those requests said.
+	passwords []string
 	// claims are what the updates named as changed: the parts, then the clients.
 	claims []string
 	// switches are what the admin of the node did to the client of an inbound, by remark; known is what the last
@@ -71,6 +74,13 @@ func newSyncedNode(t *testing.T, mode string, tags []string, rows ...model.Inbou
 		if strings.Contains(r.URL.Path, "/clients/") {
 			n.clientCalls = append(n.clientCalls, r.URL.Path)
 			n.known = r.URL.Query().Get(runtime.KnownSwitchParam)
+			if strings.Contains(r.URL.Path, "/clients/update/") {
+				var sent struct{ Password string }
+				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+					n.t.Errorf("%s: %v", r.URL.Path, err)
+				}
+				n.passwords = append(n.passwords, sent.Password)
+			}
 			fmt.Fprint(w, `{"success":true}`)
 			return
 		}

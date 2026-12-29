@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -32,6 +33,7 @@ func TestInboundMovesToANodeThatKnowsItsClient(t *testing.T) {
 		{"on another inbound of the master", pushingMaster, entry(oursUUID, "c", "sub"), true, nil},
 		{"the same client on an inbound of another master", otherMaster, entry(oursUUID, "c", "sub"), true, nil},
 		{"left by another master with other credentials", otherMaster, entry(heldUUID, "c", "sub"), false, nil},
+		{"on an inbound of another master with another password", otherMaster, strings.Replace(entry(oursUUID, "c", "sub"), `"enable"`, `"password":"of-that-inbound","enable"`, 1), true, nil},
 		{"on an inbound of another master with other credentials", otherMaster, entry(heldUUID, "c", "sub"), true, ErrMoveDestinationConflict},
 		{"another client of the node's admin", "", entry(oursUUID, "c", "theirs"), false, ErrMoveDestinationConflict},
 		{"another client of that name in capitals", "", entry(oursUUID, "C", "sub"), false, ErrMoveDestinationConflict},

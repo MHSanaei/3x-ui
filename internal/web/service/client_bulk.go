@@ -1382,20 +1382,8 @@ func (s *ClientService) bulkAdjustInboundClients(
 				logger.Warning("BulkAdjust: node runtime lookup after commit failed:", perr)
 			} else if push {
 				mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
-					for email := range foundEmails {
-						entry := plan[email]
-						updated := *entry.record.ToClient()
-						if entry.applyExpiry {
-							updated.ExpiryTime = entry.newExpiry
-						}
-						if entry.applyTotal {
-							updated.TotalGB = entry.newTotal
-						}
-						if adTag != "" && oldInbound.Protocol == model.MTProto {
-							updated.AdTag = wantAdTag
-						}
-						updated.UpdatedAt = nowMs
-						if !batch.acknowledge(updateUserOn(ctx, rt, oldInbound, email, updated)) {
+					for _, updated := range changedClients {
+						if !batch.acknowledge(updateUserOn(ctx, rt, oldInbound, updated.Email, updated)) {
 							return false
 						}
 					}

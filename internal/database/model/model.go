@@ -42,6 +42,15 @@ const (
 	MASQUE      Protocol = "masque"
 )
 
+// HasClientPassword reports that the protocol tells its clients apart by a password.
+func (p Protocol) HasClientPassword() bool {
+	switch p {
+	case Trojan, Shadowsocks, TUIC, MASQUE:
+		return true
+	}
+	return false
+}
+
 // User represents a user account in the 3x-ui panel.
 type User struct {
 	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
@@ -1317,7 +1326,10 @@ type ClientInbound struct {
 	ClientId     int    `json:"clientId" gorm:"primaryKey;column:client_id;index"`
 	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index"`
 	FlowOverride string `json:"flowOverride" gorm:"column:flow_override"`
-	CreatedAt    int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
+	// Password is the one this inbound serves the client with: a Shadowsocks 2022 key fits one cipher
+	// only. The client's record keeps the one that new inbounds are offered.
+	Password  string `json:"-" gorm:"not null;default:''"`
+	CreatedAt int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
 	// Incarnation identifies a local membership across ordinary edits.
 	Incarnation string `json:"-" gorm:"->;not null;default:''"`
 }

@@ -18,7 +18,7 @@ type SubLinkProvider interface {
 // ClientBatchLinkProvider lets LinkProvider render all links for one client
 // across multiple inbounds with one host preload and primed client metadata.
 type ClientBatchLinkProvider interface {
-	LinksForClientInbounds(host string, inbounds []*model.Inbound, rec *model.ClientRecord, flowByInbound map[int]string) []string
+	LinksForClientInbounds(host string, inbounds []*model.Inbound, rec *model.ClientRecord, memberships map[int]model.ClientInbound) []string
 }
 
 var (
@@ -98,27 +98,22 @@ func (s *InboundService) GetAllClientLinks(host string, email string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	var linkRows []struct {
-		InboundId    int
-		FlowOverride string
-	}
-	if err := database.GetDB().Table("client_inbounds").
-		Select("inbound_id, flow_override").
+	var linkRows []model.ClientInbound
+	if err := database.GetDB().
+		Select("inbound_id", "flow_override", "password").
 		Where("client_id = ?", rec.Id).
 		Order("inbound_id ASC").
-		Scan(&linkRows).Error; err != nil {
+		Find(&linkRows).Error; err != nil {
 		return nil, err
 	}
 	if len(linkRows) == 0 {
 		return nil, nil
 	}
 	inboundIds := make([]int, len(linkRows))
-	flowByInbound := make(map[int]string, len(linkRows))
+	memberships := make(map[int]model.ClientInbound, len(linkRows))
 	for i, row := range linkRows {
 		inboundIds[i] = row.InboundId
-		if row.FlowOverride != "" {
-			flowByInbound[row.InboundId] = row.FlowOverride
-		}
+		memberships[row.InboundId] = row
 	}
 
 	batchProvider, canBatch := provider.(ClientBatchLinkProvider)
@@ -171,5 +166,5 @@ func (s *InboundService) GetAllClientLinks(host string, email string) ([]string,
 		inbounds = append(inbounds, metas[ibId].ToInboundShell())
 	}
 
-	return batchProvider.LinksForClientInbounds(host, inbounds, rec, flowByInbound), nil
+	return batchProvider.LinksForClientInbounds(host, inbounds, rec, memberships), nil
 }

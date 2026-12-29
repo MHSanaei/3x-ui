@@ -1801,7 +1801,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		for _, snapIb := range snap.Inbounds {
 			if snapIb != nil {
 				rawSettings[snapIb] = snapIb.Settings
-				applied := claims.applyCached(snapIb.Settings, &settingsCache)
+				applied := claims.applyCached(snapIb, tagToCentral[snapIb.Tag], &settingsCache)
 				if applied != snapIb.Settings {
 					snapIb.Settings = applied
 					settingsCache.pin(applied)
@@ -2625,7 +2625,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		for _, ib := range snap.Inbounds {
 			if ib != nil {
 				rawSettings[ib] = ib.Settings
-				applied := claims.applyCached(ib.Settings, &settingsCache)
+				applied := claims.applyCached(ib, tagToCentral[ib.Tag], &settingsCache)
 				if applied != ib.Settings {
 					ib.Settings = applied
 					settingsCache.pin(applied)
