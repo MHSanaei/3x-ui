@@ -1789,9 +1789,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
+	// The usage row has what this edit wrote, or a cut-off by the limits since then, which has to stand.
 	if err := database.GetDB().Model(&model.ClientRecord{}).
 		Where("id = ?", id).
-		UpdateColumn("enable", updated.Enable).Error; err != nil {
+		UpdateColumn("enable", gorm.Expr("COALESCE((SELECT ct.enable FROM client_traffics ct WHERE ct.email = clients.email), ?)", updated.Enable)).
+		Error; err != nil {
 		return needRestart, err
 	}
 	if noteSwitch != nil {
