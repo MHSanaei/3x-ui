@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -380,7 +381,7 @@ func TestHandleEvent_EndToEndWithServer(t *testing.T) {
 	_ = settingService.SetDiscordBotEnable(true)
 	_ = settingService.SetDiscordBotToken("test-token")
 	_ = settingService.SetDiscordChannelId("ch-test")
-	_ = settingService.SetDiscordEnabledEvents("login.attempt,outbound.down")
+	_ = settingService.SetDiscordEnabledEvents("login.attempt,xray.crash")
 
 	receivedCh := make(chan MessagePayload, 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -398,10 +399,10 @@ func TestHandleEvent_EndToEndWithServer(t *testing.T) {
 
 	sub := NewSubscriber(settingService, discordService)
 
-	// 1. Send enabled event (outbound.down)
+	// 1. Send enabled event (xray.crash)
 	sub.HandleEvent(eventbus.Event{
-		Type:      eventbus.EventOutboundDown,
-		Source:    "out-1",
+		Type:      eventbus.EventXrayCrash,
+		Source:    "xray",
 		Timestamp: time.Now().UTC(),
 	})
 
@@ -411,13 +412,13 @@ func TestHandleEvent_EndToEndWithServer(t *testing.T) {
 			t.Errorf("unexpected payload: %+v", p)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for outbound.down message")
+		t.Fatal("timed out waiting for xray.crash message")
 	}
 
-	// 2. Duplicate outbound.down within rate limit -> should be suppressed
+	// 2. Duplicate xray.crash within rate limit -> should be suppressed
 	sub.HandleEvent(eventbus.Event{
-		Type:      eventbus.EventOutboundDown,
-		Source:    "out-1",
+		Type:      eventbus.EventXrayCrash,
+		Source:    "xray",
 		Timestamp: time.Now().UTC(),
 	})
 
@@ -629,5 +630,31 @@ func TestFormatEmbed_ValueTypes(t *testing.T) {
 	})
 	if !ok || embedLogin.Color != ColorGreen {
 		t.Fatalf("expected green embed for Login success value type, got ok=%v", ok)
+	}
+}
+
+// The bus paces these; dropped here as well, the outage that lasts would never be told.
+func TestASecondOutageIsNotDroppedAsARepeat(t *testing.T) {
+	settings := setupTestDB(t)
+	for name, err := range map[string]error{
+		"enable": settings.SetDiscordBotEnable(true), "token": settings.SetDiscordBotToken("t"),
+		"channel": settings.SetDiscordChannelId("c"), "events": settings.SetDiscordEnabledEvents("node.down,node.up"),
+	} {
+		if err != nil {
+			t.Fatalf("set %s: %v", name, err)
+		}
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	svc := NewDiscordService(settings)
+	svc.SetBaseURL(server.URL)
+	svc.SetHTTPClient(server.Client())
+	subscriber := NewSubscriber(settings, svc)
+	for _, kind := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp, eventbus.EventNodeDown} {
+		subscriber.HandleEvent(eventbus.Event{Type: kind, Source: "node-a"})
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("%d messages for down, up and down, want 3", calls.Load())
 	}
 }

@@ -21,6 +21,7 @@ const subscriberQueueSize = 64
 type subscriber struct {
 	id      string
 	handler func(Event)
+	pace    *healthPace
 	queue   chan Event
 	quit    chan struct{}
 }
@@ -56,6 +57,16 @@ func New(bufSize int) *Bus {
 // active subscribers. Subscribing with an already-registered id replaces the
 // previous subscriber, stopping its worker.
 func (b *Bus) Subscribe(id string, handler func(Event)) {
+	b.subscribe(id, handler, nil)
+}
+
+// SubscribeAlerts is Subscribe for a handler that sends messages to people: what it hears about the
+// health of a node or outbound is paced.
+func (b *Bus) SubscribeAlerts(id string, handler func(Event)) {
+	b.subscribe(id, handler, newHealthPace())
+}
+
+func (b *Bus) subscribe(id string, handler func(Event), pace *healthPace) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopped {
@@ -71,6 +82,7 @@ func (b *Bus) Subscribe(id string, handler func(Event)) {
 	s := &subscriber{
 		id:      id,
 		handler: handler,
+		pace:    pace,
 		queue:   make(chan Event, subscriberQueueSize),
 		quit:    make(chan struct{}),
 	}
@@ -140,9 +152,25 @@ func (b *Bus) dispatch() {
 func (b *Bus) runWorker(s *subscriber) {
 	defer b.wg.Done()
 	for {
+		var heldDue <-chan time.Time
+		if s.pace != nil {
+			if at, held := s.pace.next(); held {
+				heldDue = time.After(time.Until(at))
+			}
+		}
 		select {
 		case e := <-s.queue:
-			safeCall(s.handler, e)
+			tell := true
+			if s.pace != nil {
+				e, tell = s.pace.admit(e, time.Now())
+			}
+			if tell {
+				safeCall(s.handler, e)
+			}
+		case <-heldDue:
+			for _, e := range s.pace.due(time.Now()) {
+				safeCall(s.handler, e)
+			}
 		case <-s.quit:
 			return
 		case <-b.done:

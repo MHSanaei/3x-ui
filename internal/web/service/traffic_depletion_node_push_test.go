@@ -70,10 +70,6 @@ func TestTrafficDisableNodePushLeavesWriterFreeAndGivesUp(t *testing.T) {
 		case <-returned:
 		case <-ctx.Done():
 			t.Errorf("join AddTraffic: %v", ctx.Err())
-			return
-		}
-		if err := WaitRemoteDepletionDispatch(ctx); err != nil {
-			t.Errorf("join remote depletion dispatch: %v", err)
 		}
 	})
 	go func() {
@@ -150,14 +146,7 @@ func TestTrafficDisableNodeRestartDoesNotBlockTrafficPoll(t *testing.T) {
 		}
 	}))
 	t.Cleanup(receiver.Close)
-	t.Cleanup(func() {
-		close(release)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := WaitRemoteDepletionDispatch(ctx); err != nil {
-			t.Errorf("join remote depletion dispatch: %v", err)
-		}
-	})
+	t.Cleanup(func() { close(release) })
 	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", nodeID).
 		Updates(map[string]any{
 			"scheme": "http", "port": receiver.Listener.Addr().(*net.TCPAddr).Port,

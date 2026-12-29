@@ -386,12 +386,9 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 }
 
 func (j *XrayTrafficJob) applyTrafficMaintenance(needRestart, clientsDisabled bool) {
+	j.xrayService.ApplyTrafficMaintenance(needRestart, clientsDisabled)
 	if clientsDisabled {
-		j.xrayService.ApplyPendingDepletionRestart()
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
-	}
-	if needRestart {
-		j.xrayService.SetToNeedRestartFrom(service.XrayOriginTrafficAccounting)
 	}
 }
 

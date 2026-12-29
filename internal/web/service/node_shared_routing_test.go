@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 type scriptedRoutingRemote struct {
@@ -106,5 +112,74 @@ func TestDeliverSharedRoutingDropsAnAnswerFromAReplacedEnrollment(t *testing.T) 
 	}
 	if stored.RoutingHash != "" {
 		t.Fatalf("routing hash = %q: the old panel's answer was recorded for the new one", stored.RoutingHash)
+	}
+}
+
+// The node may have applied a push whose answer was lost. With nothing recorded, neither
+// deselecting nor deleting the node would ever take the rules off it again.
+func TestAnUnansweredFirstRoutingPushIsStillTakenBack(t *testing.T) {
+	initRoutingDB(t)
+	svc := &NodeService{}
+	node := seedRoutingNode(t, "unanswered")
+	lost := errors.New("context deadline exceeded")
+	rules := []map[string]any{{"domain": []string{"example.com"}, "outboundTag": "blocked"}}
+
+	if err := svc.DeliverSharedRouting(t.Context(), scriptedRoutingRemote{err: lost}, node, "master", rules); !errors.Is(err, lost) {
+		t.Fatalf("error = %v, want the transport error", err)
+	}
+	if svc.sharedRoutingHolder(node.Id) == nil {
+		t.Fatal("the node is not known to hold rules after an unanswered push")
+	}
+
+	refusing := seedRoutingNode(t, "refusing")
+	refusal := &runtime.RoutingRefusedError{Reason: "no outbound blocked"}
+	if err := svc.DeliverSharedRouting(t.Context(), scriptedRoutingRemote{err: refusal}, refusing, "master", rules); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	if svc.sharedRoutingHolder(refusing.Id) != nil {
+		t.Fatal("a node that refused the rules is recorded as holding them")
+	}
+}
+
+func TestDeletingADisabledNodeTakesTheSharedRulesOffIt(t *testing.T) {
+	initRoutingDB(t)
+	pushed := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/masterRouting") {
+			body, _ := io.ReadAll(r.Body)
+			pushed <- string(body)
+		}
+		_, _ = io.WriteString(w, `{"success":true,"obj":{"hash":""}}`)
+	}))
+	t.Cleanup(server.Close)
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := seedRoutingNode(t, "disabled")
+	if err := database.GetDB().Model(node).Updates(map[string]any{
+		"scheme": "http", "address": u.Hostname(), "port": port, "allow_private_address": true,
+		"enable": false, "routing_hash": "held",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	previous := runtime.GetManager()
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{}))
+	t.Cleanup(func() { runtime.SetManager(previous) })
+
+	if err := (&NodeService{}).Delete(node.Id); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	select {
+	case body := <-pushed:
+		if !strings.Contains(body, `"rules":[]`) {
+			t.Fatalf("pushed %s, want the empty rule list", body)
+		}
+	default:
+		t.Fatal("the deleted node was never asked to drop the shared rules")
 	}
 }

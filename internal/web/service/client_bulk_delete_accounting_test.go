@@ -395,6 +395,7 @@ func TestBulkDeleteRejectsSnapshotCapturedBeforeDetach(t *testing.T) {
 	}
 	observed := time.Now()
 	oldInbound := *inbound
+	oldInbound.OriginNodeGuid = fastNode.Guid
 	oldInbound.ClientStats = []xray.ClientTraffic{
 		{Email: target.Email, Up: 900, Enable: true},
 		{Email: survivor.Email, Up: 70, Down: 80, Enable: true},

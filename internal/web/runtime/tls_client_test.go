@@ -206,30 +206,6 @@ func TestHTTPClientForNodeKeepsOneClientPerNode(t *testing.T) {
 	}
 }
 
-func TestReloadMasterClientConnectionsValidatesProviderBeforeInvalidation(t *testing.T) {
-	before := masterCertEpoch.Load()
-	SetMasterClientCertProvider(func() (tls.Certificate, error) {
-		return tls.Certificate{}, context.Canceled
-	})
-	if err := ReloadMasterClientConnections(); err == nil {
-		t.Fatal("reload with an invalid provider unexpectedly succeeded")
-	}
-	if got := masterCertEpoch.Load(); got != before {
-		t.Fatalf("failed reload changed generation from %d to %d", before, got)
-	}
-
-	SetMasterClientCertProvider(func() (tls.Certificate, error) {
-		return masterCertForTest(t), nil
-	})
-	t.Cleanup(func() { SetMasterClientCertProvider(nil) })
-	if err := ReloadMasterClientConnections(); err != nil {
-		t.Fatalf("ReloadMasterClientConnections: %v", err)
-	}
-	if got := masterCertEpoch.Load(); got != before+1 {
-		t.Fatalf("successful reload generation = %d, want %d", got, before+1)
-	}
-}
-
 func TestCredentialRotatingTransportRejectsBuildAcrossInvalidation(t *testing.T) {
 	oldTransport := &generationProbeTransport{id: "old"}
 	newTransport := &generationProbeTransport{id: "new"}
@@ -893,5 +869,29 @@ func TestNodeTransportGivesUpOnAStalledTLSHandshake(t *testing.T) {
 	case <-closed:
 	case <-time.After(3 * time.Second):
 		t.Fatal("the stalled handshake's connection is still open")
+	}
+}
+
+// The credential can be unreadable for one moment, such as a busy database. A Remote lives
+// until its node changes, so keeping that error kept the node offline until a restart.
+func TestRemoteBuildsItsClientAgainAfterAFailure(t *testing.T) {
+	cert := tls.Certificate{Certificate: [][]byte{{1}}}
+	failing := true
+	SetMasterClientCertProvider(func() (tls.Certificate, error) {
+		if failing {
+			return tls.Certificate{}, errors.New("database is locked")
+		}
+		return cert, nil
+	})
+	t.Cleanup(func() { SetMasterClientCertProvider(nil) })
+	remote := NewRemote(&model.Node{Id: 9107, Scheme: "https", Address: "node.example", Port: 2053, TlsVerifyMode: "mtls"}, nil)
+
+	if _, err := remote.httpClient(); err == nil {
+		t.Fatal("a client was built without the credential")
+	}
+	failing = false
+	client, err := remote.httpClient()
+	if err != nil || client == nil {
+		t.Fatalf("client = %v, error = %v after the credential came back", client, err)
 	}
 }

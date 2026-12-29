@@ -79,7 +79,7 @@ func TestFencedUsageCountsTheClientTheMasterInboundRowHolds(t *testing.T) {
 				masterRow = settings(client(nil))
 			}
 			inbound := &model.Inbound{
-				UserId: 1, NodeID: &node.Id, Tag: "stable", Port: 18443,
+				UserId: 1, NodeID: &node.Id, OriginNodeGuid: node.Guid, Tag: "stable", Port: 18443,
 				Protocol: model.VLESS, Enable: true, Settings: masterRow,
 			}
 			// The record is shared by every inbound: its stamp is the earliest one and

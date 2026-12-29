@@ -38,10 +38,11 @@ func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
 
 func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf bool) {
 	const nodeID, siblingID, email, guid = 1, 2, "alias-client", "node-guid"
-	const initialQuota, updatedQuota = int64(1000), int64(1050)
+	// The client is also hosted elsewhere, so the quota this node reports must not replace the panel's.
+	const panelQuota, nodeQuota = int64(1000), int64(1050)
 	expiry := time.Now().Add(24 * time.Hour).UnixMilli()
 	renewedExpiry := expiry + int64((30*24*time.Hour)/time.Millisecond)
-	client := model.Client{Email: email, ID: "11111111-1111-4111-8111-111111111111", SubID: "master-sub", Enable: true, TotalGB: initialQuota, ExpiryTime: expiry, Reset: 30}
+	client := model.Client{Email: email, ID: "11111111-1111-4111-8111-111111111111", SubID: "master-sub", Enable: true, TotalGB: panelQuota, ExpiryTime: expiry, Reset: 30}
 	settings := clientsSettings(t, []model.Client{client})
 
 	source := openSnapshotTestReader(t, initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "slave.db")))
@@ -61,7 +62,7 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 			t.Fatal(err)
 		}
 	}
-	stats := xray.ClientTraffic{Email: email, InboundId: inbounds[0].Id, Enable: true, Total: initialQuota, ExpiryTime: expiry, Reset: 30, Up: 100, Down: 40}
+	stats := xray.ClientTraffic{Email: email, InboundId: inbounds[0].Id, Enable: true, Total: panelQuota, ExpiryTime: expiry, Reset: 30, Up: 100, Down: 40}
 	if err := source.Create(&stats).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +185,8 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 			t.Fatal(err)
 		}
 	}
+	// Set while the node's settings lag behind a renewal its counters show.
+	renewalPending := false
 	assertAccounting := func(want xray.ClientTraffic, baseUp, baseDown int64) {
 		t.Helper()
 		got := readTraffic(t, db, email)
@@ -197,8 +200,8 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 			t.Fatal(err)
 		}
 		if len(bases) != 2 || bases[0].NodeId != nodeID || bases[0].Up != baseUp || bases[0].Down != baseDown ||
-			bases[0].DippedWhileFrozen || bases[1] != sibling {
-			t.Fatalf("baselines=%+v, want node 1=%d/%d and unchanged sibling", bases, baseUp, baseDown)
+			bases[0].DippedWhileFrozen != renewalPending || bases[1] != sibling {
+			t.Fatalf("baselines=%+v, want node 1=%d/%d, a pending renewal %t and unchanged sibling", bases, baseUp, baseDown, renewalPending)
 		}
 	}
 
@@ -225,13 +228,13 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 	offerProtobuf.Store(useProtobuf)
 	// The merge can lift lifecycle data into the in-memory settings, so compare
 	// the two wire models before giving either one to the merge path.
-	before := xray.ClientTraffic{Up: 131, Down: 87, Enable: true, Total: initialQuota, ExpiryTime: expiry}
+	before := xray.ClientTraffic{Up: 131, Down: 87, Enable: true, Total: panelQuota, ExpiryTime: expiry}
 	merge(first)
 	assertAccounting(before, 100, 40)
 	merge(switched)
 	assertAccounting(before, 100, 40)
 
-	if err := source.Model(&stats).Updates(map[string]any{"up": 1100, "down": 80, "total": updatedQuota, "enable": false}).Error; err != nil {
+	if err := source.Model(&stats).Updates(map[string]any{"up": 1100, "down": 80, "total": nodeQuota, "enable": false}).Error; err != nil {
 		t.Fatal(err)
 	}
 	disabled := fetch("counters")
@@ -259,7 +262,7 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 	for range 2 {
 		merge(fetch("counters"))
 	}
-	afterDisable := xray.ClientTraffic{Up: 1131, Down: 127, Enable: false, Total: updatedQuota, ExpiryTime: expiry}
+	afterDisable := xray.ClientTraffic{Up: 1131, Down: 127, Enable: false, Total: panelQuota, ExpiryTime: expiry}
 	assertAccounting(afterDisable, 1100, 80)
 
 	// Acknowledge the queued config push so these polls evaluate the serving
@@ -280,10 +283,12 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 	acknowledgeConfigPush()
 	if err := source.Model(&stats).Updates(map[string]any{
 		"up": 7, "down": 3, "enable": true, "expiry_time": renewedExpiry, "reset_count": 1,
+		"counter_epoch": gorm.Expr("counter_epoch + 1"),
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	merge(fetch("counters"))
+	afterDisable.Up, afterDisable.Down, renewalPending = 1138, 130, true
 	assertAccounting(afterDisable, 7, 3)
 	client.ExpiryTime = renewedExpiry
 	if err := source.Model(&model.Inbound{}).Where("user_id = ?", 1).
@@ -293,5 +298,6 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 	acknowledgeConfigPush()
 	merge(fetch("full"))
 	merge(fetch("counters"))
-	assertAccounting(xray.ClientTraffic{Up: 7, Down: 3, Enable: true, Total: updatedQuota, ExpiryTime: renewedExpiry, ResetCount: 1}, 7, 3)
+	renewalPending = false
+	assertAccounting(xray.ClientTraffic{Up: 7, Down: 3, Enable: true, Total: panelQuota, ExpiryTime: renewedExpiry, ResetCount: 1}, 7, 3)
 }

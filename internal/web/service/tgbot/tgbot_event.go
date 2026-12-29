@@ -30,6 +30,10 @@ func getHostname() string {
 // HandleEvent is the eventbus subscriber callback: one kind of event keeps ONE
 // live card per admin chat, so a repeat edits it instead of a wall of messages.
 func (t *Tgbot) HandleEvent(e eventbus.Event) {
+	// Editing the card of the outage before would tell nobody of the next one, which has come after a return.
+	if before := eventbus.HealthOpposite(e.Type); before != "" {
+		notices.forgetAbout(string(before), e.Subjects())
+	}
 	if !t.isEventEnabled(e.Type) {
 		return
 	}
@@ -51,7 +55,7 @@ func (t *Tgbot) eventNoticeKind(e eventbus.Event) string {
 			return string(e.Type) + ":" + e.Source + ":" + data.Status
 		}
 	}
-	return string(e.Type) + ":" + e.Source
+	return string(e.Type) + ":" + strings.Join(e.Subjects(), noticeSubjectSep)
 }
 
 func (t *Tgbot) isEventEnabled(eventType eventbus.EventType) bool {
@@ -120,8 +124,8 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 
 	case eventbus.EventNodeDown:
 		msg := header + "🔴 " + t.I18nBot("tgbot.messages.eventNodeDown", "Name=="+e.Source)
-		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.XrayError != "" {
-			msg += "\n" + t.I18nBot("tgbot.messages.eventErrorDetail", "Error=="+data.XrayError)
+		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.DownReason() != "" {
+			msg += "\n" + t.I18nBot("tgbot.messages.eventErrorDetail", "Error=="+oneLine(data.DownReason()))
 		}
 		return msg
 

@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -213,6 +214,122 @@ func TestScopedPushKeepsClientsOfOtherMasters(t *testing.T) {
 				if err := database.GetDB().Where("email = ?", "b1").Take(&stat).Error; err != nil || stat.Up != 77 {
 					t.Errorf("usage of the kept client = %d (%v), want 77", stat.Up, err)
 				}
+			}
+		})
+	}
+}
+
+// Master A was away while B worked on the inbound: what A does not name as changed is only its old copy.
+func TestPushThatNamesItsChangesLeavesTheRestAlone(t *testing.T) {
+	entry := func(email, id string, totalGB int64) rosterEntry {
+		e := vlessEntry(email, id)
+		e["totalGB"] = totalGB
+		return e
+	}
+	const id1, id2, id3 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
+	const ws, tcp = `{"network":"ws"}`, `{"network":"tcp"}`
+	for _, tc := range []struct {
+		name    string
+		seed    []rosterEntry
+		push    []rosterEntry
+		fields  []string
+		clients []string
+		removed []string
+		want    string
+	}{
+		{
+			name: "nothing but a client", seed: []rosterEntry{entry("a1", id1, 9), entry("a2", id2, 9)},
+			push: []rosterEntry{entry("a1", id1, 1), entry("a2", id2, 2)}, clients: []string{"a2"},
+			want: "42001 of-b ws a1=9 a2=2",
+		},
+		{
+			name: "a client the node dropped is not brought back", seed: []rosterEntry{entry("a1", id1, 9)},
+			push: []rosterEntry{entry("a1", id1, 1), entry("a2", id2, 2)},
+			want: "42001 of-b ws a1=9",
+		},
+		{
+			name: "a client the node renamed keeps its new name", seed: []rosterEntry{entry("a1-renamed", id1, 9)},
+			push: []rosterEntry{entry("a1", id1, 1)}, want: "42001 of-b ws a1-renamed=9",
+		},
+		{
+			name: "a client renamed here loses its old name", seed: []rosterEntry{entry("a1", id1, 9)},
+			push: []rosterEntry{entry("a1-renamed", id1, 1)}, clients: []string{"a1-renamed"},
+			want: "42001 of-b ws a1-renamed=1",
+		},
+		{
+			name: "the pushing master's own client goes only when it is named", seed: []rosterEntry{entry("a1", id1, 9), entry("a2", id2, 9)},
+			push: []rosterEntry{}, removed: []string{"a2"}, want: "42001 of-b ws a1=9",
+		},
+		{
+			name: "the order of the master stays", seed: []rosterEntry{entry("a3", id3, 9), entry("a1", id1, 9)},
+			push:    []rosterEntry{entry("a1", id1, 1), entry("a2", id2, 2), entry("a3", id3, 3)},
+			clients: []string{"a2"}, want: "42001 of-b ws a1=9 a2=2 a3=9",
+		},
+		{
+			name: "the named parts are taken", seed: []rosterEntry{entry("a1", id1, 9)}, push: []rosterEntry{entry("a1", id1, 1)},
+			fields: []string{"address", "protocol", "remark"}, want: "42002 of-a tcp a1=9 without flow",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			ib := seedSharedNodeInbound(t, model.VLESS, tc.seed, map[string]string{"a1": rosterMasterA, "a2": rosterMasterA})
+			if err := database.GetDB().Model(ib).Updates(map[string]any{"remark": "of-b", "stream_settings": ws, "disable_flow": tc.fields != nil}).Error; err != nil {
+				t.Fatal(err)
+			}
+			push := *ib
+			push.Remark, push.StreamSettings, push.Port, push.Settings = "of-a", tcp, 42002, rosterSettings(t, model.VLESS, tc.push)
+			push.RosterScoped, push.RemovedClients, push.DisableFlow = true, tc.removed, false
+			push.NamesChanges, push.ChangedFields, push.ChangedClients = true, tc.fields, tc.clients
+			if _, _, err := (&InboundService{FromNodeSync: true, MasterGuid: rosterMasterA}).UpdateInbound(&push); err != nil {
+				t.Fatalf("UpdateInbound: %v", err)
+			}
+
+			var stored model.Inbound
+			if err := database.GetDB().First(&stored, ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			network, _ := settingsField(stored.StreamSettings, "network").(string)
+			got := fmt.Sprintf("%d %s %s", stored.Port, stored.Remark, network)
+			clients, err := ParseInboundSettingsClients(stored.Settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range clients {
+				got += fmt.Sprintf(" %s=%d", c.Email, c.TotalGB)
+			}
+			if stored.DisableFlow {
+				got += " without flow"
+			}
+			if got != tc.want {
+				t.Fatalf("node holds %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A client changed while the inbound was a VLESS one has no credential for the protocol B gave it since.
+func TestChangedClientsKeepTheProtocolTheyWereMadeFor(t *testing.T) {
+	for name, clients := range map[string][]string{"trojan": nil, "vless": {"a1"}} {
+		t.Run(name, func(t *testing.T) {
+			setupConflictDB(t)
+			ib := seedSharedNodeInbound(t, model.Trojan, []rosterEntry{{"email": "a1", "password": "secret", "enable": true}}, nil)
+			push := *ib
+			push.Protocol = model.VLESS
+			push.Settings = rosterSettings(t, model.VLESS, []rosterEntry{vlessEntry("a1", "11111111-1111-4111-8111-111111111111")})
+			push.RosterScoped, push.NamesChanges, push.ChangedClients = true, true, clients
+			if _, _, err := (&InboundService{FromNodeSync: true, MasterGuid: rosterMasterA}).UpdateInbound(&push); err != nil {
+				t.Fatalf("UpdateInbound: %v", err)
+			}
+			var stored model.Inbound
+			if err := database.GetDB().First(&stored, ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			held, err := ParseInboundSettingsClients(stored.Settings)
+			if err != nil || len(held) != 1 {
+				t.Fatalf("clients = %v (%v)", held, err)
+			}
+			if string(stored.Protocol) != name || rosterCredential(stored.Protocol, held[0]) == "" {
+				t.Fatalf("node runs %s for %+v, want %s with its credential", stored.Protocol, held[0], name)
 			}
 		})
 	}

@@ -38,9 +38,16 @@ func TruncateStatusText(s string) string {
 	if len(s) <= maxStatusTextBytes {
 		return s
 	}
-	cut := maxStatusTextBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+	return CutText(s, maxStatusTextBytes) + "... (truncated)"
+}
+
+// CutText cuts s to at most size bytes without splitting a character.
+func CutText(s string, size int) string {
+	if len(s) <= size {
+		return s
 	}
-	return s[:cut] + "... (truncated)"
+	for size > 0 && !utf8.RuneStart(s[size]) {
+		size--
+	}
+	return s[:size]
 }

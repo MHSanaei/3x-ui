@@ -359,7 +359,15 @@ const (
 	// stacks overlapping samplers; subscribers rate-limit alerts to 1/min anyway.
 	cadenceCPUAlarm    = "@every 1m"
 	cadenceMemoryAlarm = "@every 1m"
+	// On the quarter of the hour, as job.TrafficResetStep asks.
+	cadenceTrafficResets = "0 */15 * * * *"
 )
+
+func (s *Server) alignResetZones() {
+	if err := (&service.InboundService{}).AlignResetZones(); err != nil {
+		logger.Warning("give the nodes' reset schedules this panel's time zone:", err)
+	}
+}
 
 // startTask schedules background jobs (Xray checks, traffic jobs, cron
 // jobs) which the panel relies on for periodic maintenance and monitoring.
@@ -370,6 +378,12 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 			logger.Warning("start xray failed:", err)
 		}
 	}
+	s.alignResetZones()
+	// At once, for a period that began while the panel was down, and before a node reports what it did then.
+	resetJob := job.NewPeriodicTrafficResetJob(loc)
+	common.GoRecover("missed-traffic-resets", gateDatabaseJob(resetJob).Run)
+	_, _ = s.cron.AddJob(cadenceTrafficResets, resetJob)
+
 	// Check whether xray is running every second
 	_, _ = s.cron.AddJob(cadenceXrayRunning, job.NewCheckXrayRunningJob())
 
@@ -435,15 +449,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob("@hourly", job.NewWarpIpJob())
 	_, _ = s.cron.AddJob(cadenceRealityWatch, job.NewRealityWatchJob())
 
-	// Inbound traffic reset jobs
-	// Run every hour
-	_, _ = s.cron.AddJob("@hourly", job.NewPeriodicTrafficResetJob("hourly", loc))
-	// Run once a day, midnight
-	_, _ = s.cron.AddJob("@daily", job.NewPeriodicTrafficResetJob("daily", loc))
-	// Run once a week, midnight between Sat/Sun
-	_, _ = s.cron.AddJob("@weekly", job.NewPeriodicTrafficResetJob("weekly", loc))
-	// Check monthly reset days at midnight
-	_, _ = s.cron.AddJob("@daily", job.NewPeriodicTrafficResetJob("monthly", loc))
+	_, _ = s.cron.AddFunc(cadenceTrafficResets, s.alignResetZones)
 
 	// LDAP sync scheduling
 	if ldapEnabled, _ := s.settingService.GetLdapEnable(); ldapEnabled {
@@ -733,21 +739,21 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 	// Register email subscriber (always — it checks smtpEnable at runtime)
 	emailService := email.NewEmailService(s.settingService)
 	emailSub := email.NewSubscriber(s.settingService, emailService)
-	s.bus.Subscribe("email-notifier", emailSub.HandleEvent)
+	s.bus.SubscribeAlerts("email-notifier", emailSub.HandleEvent)
 
 	// Wire email service to controller for test endpoint
 	controller.SetEmailService(emailService)
 
 	s.wechatService = wechat.NewService(s.settingService)
 	wechatSub := wechat.NewSubscriber(s.settingService, s.wechatService)
-	s.bus.Subscribe("wechat-notifier", wechatSub.HandleEvent)
+	s.bus.SubscribeAlerts("wechat-notifier", wechatSub.HandleEvent)
 	controller.SetWechatService(s.wechatService)
 	controller.SetReloadWechatFunc(s.reloadWechatJobs)
 
 	// Register discord subscriber (always — it checks discordBotEnable at runtime)
 	s.discordService = discord.NewDiscordService(s.settingService)
 	discordSub := discord.NewSubscriber(s.settingService, s.discordService)
-	s.bus.Subscribe("discord-notifier", discordSub.HandleEvent)
+	s.bus.SubscribeAlerts("discord-notifier", discordSub.HandleEvent)
 
 	// Wire discord service to controller for test endpoint
 	controller.SetDiscordService(s.discordService)
@@ -823,7 +829,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 			return
 		}
 		if s.bus != nil {
-			s.bus.Subscribe("tg-notifier", s.tgbotService.HandleEvent)
+			s.bus.SubscribeAlerts("tg-notifier", s.tgbotService.HandleEvent)
 		}
 	})
 
@@ -835,7 +841,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 			tgBot := s.tgbotService.NewTgbot()
 			_ = tgBot.Start(i18nFS)
 			// Subscribe Telegram notifications for event bus
-			s.bus.Subscribe("tg-notifier", s.tgbotService.HandleEvent)
+			s.bus.SubscribeAlerts("tg-notifier", s.tgbotService.HandleEvent)
 		}
 	}
 

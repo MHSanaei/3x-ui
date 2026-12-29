@@ -40,6 +40,11 @@ func (s *NodeService) ReloadMasterMtlsClient() error {
 	return nil
 }
 
+// NodeMtlsTrustCA returns the CA certificate bundle trusted for incoming node-API clients.
+func (s *NodeService) NodeMtlsTrustCA() (string, error) {
+	return (&SettingService{}).getString(settingNodeMtlsClientCA)
+}
+
 // SetNodeMtlsTrustCA stores the CA certificate bundle trusted for incoming
 // node-API clients. An empty value clears it; changes apply after restart.
 func (s *NodeService) SetNodeMtlsTrustCA(caPem string) error {

@@ -238,10 +238,10 @@ via `import.meta.glob`.
 
 ## Storybook
 
-Reusable components in `src/components/` are developed and documented in
-**Storybook** (`@storybook/react-vite`). It is a component workbench, not part
-of the shipped panel — nothing here is embedded into the Go binary. The built
-Storybook is published with the docs site at
+**Storybook** (`@storybook/react-vite`) is the real-browser test suite of the
+frontend, and a workbench for its components. It is not part of the shipped
+panel — nothing here is embedded into the Go binary. The built Storybook is
+published with the docs site at
 [docs.sanaei.dev/storybook](https://docs.sanaei.dev/storybook/) by
 `.github/workflows/docs-deploy.yml`.
 
@@ -257,14 +257,20 @@ Addons: `@storybook/addon-docs` renders an autodocs page per component,
 locally). The `.storybook/preview.tsx` decorator wraps every story in the AntD
 `ConfigProvider` and adds a light/dark theme toggle to the toolbar.
 
+Write a story only when the behaviour needs a real browser: layout and overflow,
+sticky or scroll behaviour, focus and keyboard, RTL, or a mobile width. jsdom has
+no layout engine, so no other test can see those. Everything else gets a jsdom
+test in `src/test/`.
+
 Conventions for a story:
 
-- Co-locate it with its component as `<Component>.stories.tsx`.
-- Set `tags: ['autodocs']` so it gets a generated docs page.
-- Document props via story metadata, not JSDoc (the repo bans `//` comments): a
-  component summary in `parameters.docs.description.component` and per-prop text
-  in `argTypes[prop].description`. `satisfies Meta<typeof Component>` keeps the
-  metadata type-checked.
+- Co-locate it with its component or page as `<Component>.stories.tsx`.
+- Assert the behaviour in a `play` function, and watch it fail without the code
+  it covers. Do not add a story that only renders a component.
+- `tags: ['autodocs']` and prop descriptions are optional.
+  `satisfies Meta<typeof Component>` keeps the metadata type-checked.
+- Existing render-only stories stay and have to keep passing. Do not delete one
+  that is the component's only check.
 
 ## Adding a new page
 

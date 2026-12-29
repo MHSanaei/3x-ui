@@ -49,8 +49,8 @@
   height: 100vh;
 }
 
-.xraylog-modal-mobile .ant-modal-body {
-  padding: 12px;
+.xraylog-modal-mobile {
+  --dialog-gap: 0px;
 }
 
 .xraylog-table {

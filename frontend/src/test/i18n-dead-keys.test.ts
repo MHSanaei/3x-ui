@@ -91,6 +91,15 @@ describe('i18n keys', () => {
     ).toEqual([]);
   });
 
+  // The frontend fills {name}; {{name}} reaches the screen with its outer braces. An
+  // upper-case {{NAME}} is a subscription token the operator types, shown as it is.
+  it('no string asks the frontend for a double-braced placeholder', () => {
+    for (const file of readdirSync(translationDir).filter((name) => name.endsWith('.json'))) {
+      const text = readFileSync(join(translationDir, file), 'utf8');
+      expect(text.match(/\{\{[a-z]\w*\}\}/g) ?? [], file).toEqual([]);
+    }
+  });
+
   it('every locale carries exactly the en-US key set', () => {
     const enSet = new Set(enKeys);
     for (const file of readdirSync(translationDir)) {

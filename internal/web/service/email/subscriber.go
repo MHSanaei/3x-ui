@@ -39,7 +39,7 @@ func (s *Subscriber) HandleEvent(e eventbus.Event) {
 	if !s.isEventEnabled(e.Type) {
 		return
 	}
-	if e.Type != eventbus.EventLoginAttempt {
+	if e.Type != eventbus.EventLoginAttempt && !eventbus.IsHealth(e.Type) {
 		if !s.limiter.Allow(e.Type, e.Source) {
 			return
 		}
@@ -83,17 +83,21 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 <h2 style="color:#555;border-bottom:1px solid #ddd;padding-bottom:8px">📡 %s %s</h2>
 %s
 <p style="color:#999;font-size:12px;margin-top:20px">%s</p>
-</body></html>`, host, title, content, i18n("tgbot.messages.time", "Time=="+ts))
+</body></html>`, host, html.EscapeString(title), content, i18n("tgbot.messages.time", "Time=="+ts))
 	}
 
-	kv := func(key, val string) string {
-		return fmt.Sprintf("<p><b>%s:</b> %s</p>", key, val)
+	kvMarkup := func(key, val string) string {
+		return fmt.Sprintf("<p><b>%s:</b> %s</p>", html.EscapeString(key), val)
+	}
+	kv := func(key, val string) string { return kvMarkup(key, html.EscapeString(val)) }
+	status := func(color, state string) string {
+		return kvMarkup(i18n("email.labelStatus"), `<span style="color:`+color+`">`+html.EscapeString(i18n(state))+`</span>`)
 	}
 
 	switch e.Type {
 	case eventbus.EventOutboundDown:
 		subject = host + " " + i18n("tgbot.messages.eventOutboundDown", "Tag=="+e.Source)
-		content := kv(i18n("email.labelStatus"), `<span style="color:red">`+i18n("email.statusDown")+`</span>`)
+		content := status("red", "email.statusDown")
 		content += kv(i18n("email.labelOutbound"), e.Source)
 		if data, ok := e.Data.(*eventbus.OutboundHealthData); ok {
 			if data.Error != "" {
@@ -107,7 +111,7 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 
 	case eventbus.EventOutboundUp:
 		subject = host + " " + i18n("tgbot.messages.eventOutboundUp", "Tag=="+e.Source)
-		content := kv(i18n("email.labelStatus"), `<span style="color:green">`+i18n("email.statusUp")+`</span>`)
+		content := status("green", "email.statusUp")
 		content += kv(i18n("email.labelOutbound"), e.Source)
 		if data, ok := e.Data.(*eventbus.OutboundHealthData); ok && data.Delay > 0 {
 			content += kv(i18n("email.labelDelay"), fmt.Sprintf("%dms", data.Delay))
@@ -116,7 +120,7 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 
 	case eventbus.EventXrayCrash:
 		subject = host + " " + i18n("tgbot.messages.eventXrayCrash")
-		content := kv(i18n("email.labelStatus"), `<span style="color:red">`+i18n("email.statusCrashed")+`</span>`)
+		content := status("red", "email.statusCrashed")
 		if e.Data != nil {
 			content += kv(i18n("email.labelError"), fmt.Sprint(e.Data))
 		}
@@ -124,16 +128,16 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 
 	case eventbus.EventNodeDown:
 		subject = host + " " + i18n("tgbot.messages.eventNodeDown", "Name=="+e.Source)
-		content := kv(i18n("email.labelStatus"), `<span style="color:red">`+i18n("email.statusDown")+`</span>`)
+		content := status("red", "email.statusDown")
 		content += kv(i18n("email.labelNode"), e.Source)
-		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.XrayError != "" {
-			content += kv(i18n("email.labelError"), data.XrayError)
+		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.DownReason() != "" {
+			content += kv(i18n("email.labelError"), data.DownReason())
 		}
 		body = wrap(i18n("tgbot.messages.eventNodeDown", "Name=="+e.Source), content)
 
 	case eventbus.EventNodeUp:
 		subject = host + " " + i18n("tgbot.messages.eventNodeUp", "Name=="+e.Source)
-		content := kv(i18n("email.labelStatus"), `<span style="color:green">`+i18n("email.statusUp")+`</span>`)
+		content := status("green", "email.statusUp")
 		content += kv(i18n("email.labelNode"), e.Source)
 		if data, ok := e.Data.(*eventbus.NodeHealthData); ok && data.LatencyMs > 0 {
 			content += kv(i18n("email.labelDelay"), fmt.Sprintf("%dms", data.LatencyMs))
@@ -149,7 +153,7 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 			subject = host + " " + i18n("tgbot.messages.cpuThreshold",
 				"Percent=="+strconv.FormatFloat(data.Percent, 'f', 2, 64),
 				"Threshold=="+fmt.Sprintf("%d", smtpCpu))
-			content := kv(i18n("email.labelStatus"), `<span style="color:orange">`+i18n("email.statusHigh")+`</span>`)
+			content := status("orange", "email.statusHigh")
 			body = wrap(subject, content)
 		}
 
@@ -162,7 +166,7 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 			subject = host + " " + i18n("tgbot.messages.memoryThreshold",
 				"Percent=="+strconv.FormatFloat(data.Percent, 'f', 2, 64),
 				"Threshold=="+fmt.Sprintf("%d", smtpMemory))
-			content := kv(i18n("email.labelStatus"), `<span style="color:orange">`+i18n("email.statusHigh")+`</span>`)
+			content := status("orange", "email.statusHigh")
 			body = wrap(subject, content)
 		}
 
@@ -171,9 +175,9 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 			title := i18n("tgbot.messages.clientTrafficHigh",
 				"Limit=="+strconv.Itoa(data.LimitMB), "Minutes=="+strconv.Itoa(data.Minutes))
 			subject = host + " " + title
-			content := kv(i18n("email.labelStatus"), `<span style="color:orange">`+i18n("email.statusHigh")+`</span>`)
+			content := status("orange", "email.statusHigh")
 			for _, client := range data.Clients {
-				content += kv(html.EscapeString(client.Email), common.FormatTraffic(client.Bytes))
+				content += kv(client.Email, common.FormatTraffic(client.Bytes))
 			}
 			if data.More > 0 {
 				content += "<p>" + i18n("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)) + "</p>"
@@ -191,38 +195,39 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 					"Count=="+sub.DistinctIPsLabel(),
 					"Limit=="+strconv.Itoa(data.LimitIPs),
 					"Hours=="+strconv.Itoa(data.WindowHours)) + "</p>"
-				content += kv("🔖", html.EscapeString(eventbus.CleanSubLeakLabel(sub.Label)))
+				content += kv("🔖", eventbus.CleanSubLeakLabel(sub.Label))
 				if clients := sub.Clients(); clients != "" {
-					content += kv(i18n("clients"), html.EscapeString(clients))
+					content += kv(i18n("clients"), clients)
 				}
 				if addresses := sub.Addresses(); addresses != "" {
-					content += kv("IP", html.EscapeString(addresses))
+					content += kv("IP", addresses)
 				}
 			}
 			body = wrap(title, content)
 		}
 
 	case eventbus.EventLoginAttempt:
+		// The login handler has escaped the username already.
 		if data, ok := e.Data.(*eventbus.LoginEventData); ok {
 			if data.Status == "success" {
 				subject = host + " " + i18n("tgbot.messages.loginSuccess")
-				content := kv(i18n("email.labelStatus"), `<span style="color:green">`+i18n("email.statusSuccess")+`</span>`)
-				content += kv(i18n("email.labelUsername"), data.Username)
+				content := status("green", "email.statusSuccess")
+				content += kvMarkup(i18n("email.labelUsername"), data.Username)
 				content += kv(i18n("email.labelIP"), data.IP)
 				body = wrap(i18n("tgbot.messages.loginSuccess"), content)
 			} else {
 				subject = host + " " + i18n("tgbot.messages.loginFailed")
-				content := kv(i18n("email.labelStatus"), `<span style="color:red">`+i18n("email.statusFailed")+`</span>`)
+				content := status("red", "email.statusFailed")
 				if data.Reason != "" {
 					content += kv(i18n("email.labelReason"), data.Reason)
 				}
-				content += kv(i18n("email.labelUsername"), data.Username)
+				content += kvMarkup(i18n("email.labelUsername"), data.Username)
 				content += kv(i18n("email.labelIP"), data.IP)
 				body = wrap(i18n("tgbot.messages.loginFailed"), content)
 			}
 		} else {
 			subject = host + " " + i18n("tgbot.messages.loginFailed")
-			content := kv(i18n("email.labelStatus"), `<span style="color:red">`+i18n("email.statusFailed")+`</span>`)
+			content := status("red", "email.statusFailed")
 			content += kv(i18n("email.labelSource"), e.Source)
 			body = wrap(i18n("tgbot.messages.loginFailed"), content)
 		}

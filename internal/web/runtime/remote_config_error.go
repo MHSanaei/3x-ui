@@ -84,8 +84,15 @@ func (e inboundConfigTransportError) Unwrap() error { return e.cause }
 // English detail. Only recognize the shape and return a static diagnostic.
 var legacyInboundPortConflict = regexp.MustCompile(`(?:^|\()(?:relay )?port [0-9]{1,5} \((?:tcp|udp|tcpudp|any)\) already (?:used by (?:inbound |this panel's own )|forwarded on inbound )`)
 
-func inboundConfigAPIError(method, path, code, msg string) error {
+// The guard of v3.12.0, before refusals had a code.
+const legacyFallbackRefusal = "a pushed inbound may not set fallback dest to "
+
+func inboundConfigAPIError(method, path string, env *envelope) error {
+	code, msg := env.Code, env.Msg
 	reason, known := wirecodec.ParseInboundConfigRejection(code)
+	if refused := refusedFallbacks(env); reason == wirecodec.InboundFallbackInvalid && len(refused) > 0 {
+		return fmt.Errorf("%s %s: %s: %w", method, path, string(reason), refused)
+	}
 	if !known {
 		reason = wirecodec.InboundApplyFailed
 		// Only an untyped legacy response can use the legacy classifier.
@@ -93,12 +100,26 @@ func inboundConfigAPIError(method, path, code, msg string) error {
 			switch {
 			case msg == "port already occupied" || legacyInboundPortConflict.MatchString(msg):
 				reason = wirecodec.InboundPortConflict
+			case strings.Contains(msg, legacyFallbackRefusal):
+				reason = wirecodec.InboundFallbackInvalid
 			case msg == "request body failed validation":
 				reason = wirecodec.InboundValidationFailed
 			}
 		}
 	}
 	return fmt.Errorf("%s %s: %s: %w", method, path, string(reason), reason)
+}
+
+// refusedFallbacks is empty for a node that does not tell which rules it refused.
+func refusedFallbacks(env *envelope) wirecodec.RefusedFallbacks {
+	if env.pb != nil {
+		return env.pb.GetStringList().GetValues()
+	}
+	var refused wirecodec.RefusedFallbacks
+	if json.Unmarshal(env.Obj, &refused) != nil {
+		return nil
+	}
+	return refused
 }
 
 func inboundConfigHTTPError(method, path string, status int, contentType string, body []byte) error {

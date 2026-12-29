@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"strings"
 	"testing"
 
 	"github.com/go-playground/validator/v10"
@@ -126,6 +127,10 @@ func TestSetNodeMtlsTrustCA(t *testing.T) {
 
 	if err := ns.SetNodeMtlsTrustCA("not a certificate"); err == nil {
 		t.Fatal("invalid PEM must be rejected (fail closed)")
+	}
+	// The editor saves what it was given back, so a refused save must not change it.
+	if stored, err := ns.NodeMtlsTrustCA(); err != nil || stored != strings.TrimSpace(string(ca.CertPEM)) {
+		t.Fatalf("stored trust CA = %q (error %v), want the last accepted bundle", stored, err)
 	}
 
 	if err := ns.SetNodeMtlsTrustCA(""); err != nil {

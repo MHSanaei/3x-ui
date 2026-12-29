@@ -463,7 +463,7 @@ func TestMasterRoutingCanceledAfterLockDoesNotMutate(t *testing.T) {
 	coreAccepts(t)
 	master := &MasterRoutingService{}
 	existing := []byte(`[{"domain":["a.example"],"outboundTag":"direct"}]`)
-	hash, err := master.Accept(masterA, existing)
+	hash, err := master.AcceptContext(t.Context(), masterA, existing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,7 +692,7 @@ func TestHardenedMasterRoutingAcceptDoesNotHoldLockAcrossGeofileDownload(t *test
 	svc := &MasterRoutingService{}
 	acceptADone := make(chan error, 1)
 	go func() {
-		_, err := svc.Accept(masterA, []byte(`[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"blocked"}]`))
+		_, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"blocked"}]`))
 		acceptADone <- err
 	}()
 
@@ -705,7 +705,7 @@ func TestHardenedMasterRoutingAcceptDoesNotHoldLockAcrossGeofileDownload(t *test
 	// While masterA downloads, masterB's Accept and Remove must not block on masterRoutingMu.
 	concurrentDone := make(chan error, 1)
 	go func() {
-		if _, err := svc.Accept(masterB, []byte(`[{"domain":["b.example"],"outboundTag":"direct"}]`)); err != nil {
+		if _, err := svc.AcceptContext(t.Context(), masterB, []byte(`[{"domain":["b.example"],"outboundTag":"direct"}]`)); err != nil {
 			concurrentDone <- fmt.Errorf("concurrent Accept: %w", err)
 			return
 		}
@@ -753,7 +753,7 @@ func TestHardenedMasterRoutingStalePushDoesNotOverwriteRemoval(t *testing.T) {
 		svc := &MasterRoutingService{}
 		pushDone := make(chan error, 1)
 		go func() {
-			_, err := svc.Accept(masterA, []byte(`[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"blocked"}]`))
+			_, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"blocked"}]`))
 			pushDone <- err
 		}()
 
@@ -794,7 +794,7 @@ func TestHardenedMasterRoutingStalePushDoesNotOverwriteRemoval(t *testing.T) {
 		svc := &MasterRoutingService{}
 		staleDone := make(chan error, 1)
 		go func() {
-			_, err := svc.Accept(masterA, []byte(`[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"blocked"}]`))
+			_, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"blocked"}]`))
 			staleDone <- err
 		}()
 
@@ -804,7 +804,7 @@ func TestHardenedMasterRoutingStalePushDoesNotOverwriteRemoval(t *testing.T) {
 			t.Fatal("geofile download did not start")
 		}
 
-		newerHash, err := svc.Accept(masterA, []byte(`[{"domain":["newer.example"],"outboundTag":"direct"}]`))
+		newerHash, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"domain":["newer.example"],"outboundTag":"direct"}]`))
 		if err != nil {
 			t.Fatalf("newer Accept failed: %v", err)
 		}
@@ -839,7 +839,7 @@ func TestHardenedMasterRoutingDeduplicatesConcurrentGeofileDownloads(t *testing.
 
 	errA := make(chan error, 1)
 	go func() {
-		_, err := svc.Accept(masterA, rules)
+		_, err := svc.AcceptContext(t.Context(), masterA, rules)
 		errA <- err
 	}()
 
@@ -852,7 +852,7 @@ func TestHardenedMasterRoutingDeduplicatesConcurrentGeofileDownloads(t *testing.
 	// Start a second concurrent Accept needing the exact same missing geofile.
 	errB := make(chan error, 1)
 	go func() {
-		_, err := svc.Accept(masterB, rules)
+		_, err := svc.AcceptContext(t.Context(), masterB, rules)
 		errB <- err
 	}()
 
@@ -925,7 +925,7 @@ func TestHardenedMasterRoutingAcceptRejectsInvalidMasterGuid(t *testing.T) {
 
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := svc.Accept(tc.guid, policy); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			if _, err := svc.AcceptContext(t.Context(), tc.guid, policy); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("Accept(%q) = %v, want error containing %q", tc.guid, err, tc.wantErr)
 			}
 		})
@@ -945,25 +945,25 @@ func TestHardenedMasterRoutingAcceptEnforcesRowCapAndAllowsUpdatesAndDeletes(t *
 
 	for i := range maxMasterRoutingEntries {
 		guid := fmt.Sprintf("master-%02d", i)
-		if _, err := svc.Accept(guid, policy); err != nil {
+		if _, err := svc.AcceptContext(t.Context(), guid, policy); err != nil {
 			t.Fatalf("Accept(%q) failed before cap: %v", guid, err)
 		}
 	}
 
-	if _, err := svc.Accept("master-overflow", policy); err == nil || !strings.Contains(err.Error(), "master routing limit reached") {
+	if _, err := svc.AcceptContext(t.Context(), "master-overflow", policy); err == nil || !strings.Contains(err.Error(), "master routing limit reached") {
 		t.Fatalf("Accept beyond cap = %v, want limit error", err)
 	}
 
 	updated := []byte(`[{"domain":["updated.example"],"outboundTag":"direct"}]`)
-	if _, err := svc.Accept("master-00", updated); err != nil {
+	if _, err := svc.AcceptContext(t.Context(), "master-00", updated); err != nil {
 		t.Fatalf("updating existing master at cap failed: %v", err)
 	}
 
-	if hash, err := svc.Accept("master-00", []byte(`[]`)); err != nil || hash != "" {
+	if hash, err := svc.AcceptContext(t.Context(), "master-00", []byte(`[]`)); err != nil || hash != "" {
 		t.Fatalf("clearing existing master at cap = (%q, %v), want empty hash and nil err", hash, err)
 	}
 
-	if _, err := svc.Accept("master-overflow", policy); err != nil {
+	if _, err := svc.AcceptContext(t.Context(), "master-overflow", policy); err != nil {
 		t.Fatalf("Accept after freeing a slot failed: %v", err)
 	}
 }

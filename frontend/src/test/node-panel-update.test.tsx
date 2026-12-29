@@ -1,11 +1,12 @@
 import { ConfigProvider } from 'antd';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { keys } from '@/api/queryKeys';
 import NodesPage from '@/pages/nodes/NodesPage';
 import { HttpUtil, Msg } from '@/utils';
 import type { NodeRecord } from '@/schemas/node';
-import { renderWithProviders } from './test-utils';
+import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
 const state = vi.hoisted(() => ({
   nodes: [] as NodeRecord[],
@@ -278,5 +279,36 @@ describe('nodes page channel-preserving panel updates', () => {
     if (!stableRow || !devRow) throw new Error('expected rows missing');
     expect(within(stableRow).queryByRole('button', { name: 'Update available' })).toBeTruthy();
     expect(within(devRow).queryByRole('button', { name: 'Update available' })).toBeNull();
+  });
+
+  // Every node action refreshes all node queries, and a lookup asks GitHub each time.
+  it('leaves the release lookup alone when the nodes are refreshed, and keeps its last answer', async () => {
+    let answers = true;
+    const get = vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
+      if (!url.startsWith('/panel/api/server/getPanelUpdateInfo')) return new Msg(true, '', {});
+      const channel = new URLSearchParams(url.split('?')[1]).get('channel');
+      return answers
+        ? new Msg(true, '', {
+            channel,
+            latestVersion: channel === 'dev' ? 'dev+22222222' : 'v3.14.0',
+          })
+        : new Msg(false, 'unavailable', null);
+    });
+    const lookups = () =>
+      get.mock.calls.filter(([url]) => url.startsWith('/panel/api/server/getPanelUpdateInfo'))
+        .length;
+    const queryClient = makeTestQueryClient();
+    renderWithProviders(<NodesPage />, { queryClient });
+    const badges = () => screen.getAllByRole('button', { name: 'Update available' }).length;
+    await waitFor(() => expect(badges()).toBe(2));
+    expect(lookups()).toBe(2);
+
+    answers = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: keys.nodes.root() }));
+    expect(lookups()).toBe(2);
+
+    await act(() => queryClient.invalidateQueries());
+    expect(lookups()).toBe(4);
+    expect(badges()).toBe(2);
   });
 });

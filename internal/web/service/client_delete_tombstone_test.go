@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +173,25 @@ func TestReaddedNodeInboundKeepsRecreatedClient(t *testing.T) {
 	}
 	if links != 1 || rec.SyncOrphanedAt != 0 {
 		t.Fatalf("after the merge the re-added client has %d links to its inbound and sync_orphaned_at=%d, want 1 and 0: the delete tombstone outlived the re-add and the merge pruned the client for ReapSyncOrphans", links, rec.SyncOrphanedAt)
+	}
+}
+
+// The name of a deleted client is given to another one. The next merge must not take that one for the deleted.
+func TestClientRenamedToADeletedNameStaysOnItsNode(t *testing.T) {
+	shared := identityInbound("in-443-tcp", 443, "a", oursUUID, 700)
+	shared.Settings = `{"decryption":"none","clients":[` + subscriberEntry("a", oursUUID, "s-a") + `,` + subscriberEntry("other", secondUUID, "s-other") + `]}`
+	n := newSyncedNode(t, "all", nil, shared, identityInbound("in-444-tcp", 444, "gone", heldUUID, 0))
+	t.Cleanup(func() { withdrawClientTombstones("gone") })
+	if _, err := (&ClientService{}).DeleteByEmail(n.svc, "gone", false); err != nil {
+		t.Fatal(err)
+	}
+	n.remote.change(2, func(ib *model.Inbound) { ib.Settings = `{"clients":[],"decryption":"none"}` })
+	n.editClient("a", func(c *model.Client) { c.Email = "gone" })
+	n.remote.change(1, func(ib *model.Inbound) { ib.Settings = n.row("a").Settings })
+	n.sync()
+	n.sync()
+	if listed, linked := clientNamesOn(t, database.GetDB(), n.row("a").Tag); !slices.Equal(listed, []string{"gone", "other"}) || !slices.Equal(linked, listed) {
+		t.Fatalf("the inbound lists %v (linked %v), want the renamed client and the other one", listed, linked)
 	}
 }
 

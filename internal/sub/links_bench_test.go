@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -94,7 +95,11 @@ func TestGetAllClientLinksBatchMatchesPerInbound(t *testing.T) {
 		if inbounds[i].Protocol == model.VLESS {
 			flow = client.Flow
 		}
-		if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: inbounds[i].Id, FlowOverride: flow}).Error; err != nil {
+		link := model.ClientInbound{ClientId: rec.Id, InboundId: inbounds[i].Id, FlowOverride: flow}
+		if inbounds[i].Protocol == model.Shadowsocks {
+			link.Password = "own-of-ss"
+		}
+		if err := db.Create(&link).Error; err != nil {
 			t.Fatalf("create link %d: %v", i, err)
 		}
 		want = append(want, provider.LinksForClient("example.com", &inbounds[i], client.Email)...)
@@ -123,6 +128,14 @@ func TestGetAllClientLinksBatchMatchesPerInbound(t *testing.T) {
 	}
 	if !strings.Contains(got[0], "flow=xtls-rprx-vision") {
 		t.Fatalf("vless link missing flow override: %s", got[0])
+	}
+	ownPassword := "ss://" + base64.RawURLEncoding.EncodeToString([]byte("chacha20-ietf-poly1305:own-of-ss")) + "@"
+	if !strings.HasPrefix(got[1], ownPassword) {
+		t.Fatalf("shadowsocks link does not carry the password of its inbound: %s", got[1])
+	}
+	subLinks, _, _, _, err := NewSubService("").ForRequest("example.com").getSubs(client.SubID)
+	if err != nil || !slices.ContainsFunc(subLinks, func(link string) bool { return strings.HasPrefix(link, ownPassword) }) {
+		t.Fatalf("no subscription link carries the password of the shadowsocks inbound: %v (%v)", subLinks, err)
 	}
 	if !strings.Contains(got[2], "tuic://"+client.ID+":"+client.Password+"@example.com:22003") {
 		t.Fatalf("tuic link missing expected credentials/endpoint: %s", got[2])

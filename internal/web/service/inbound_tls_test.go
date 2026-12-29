@@ -299,9 +299,6 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 	mgr := useTestRuntimeManager(t)
 	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
 	push := &InboundService{FromNodeSync: true}
-	if _, _, err := push.AddInbound(&model.Inbound{Tag: "web", Enable: true, Port: 44400, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`}); err != nil {
-		t.Fatalf("seed a local inbound: %v", err)
-	}
 	vless := func(settings, stream string) *model.Inbound {
 		return &model.Inbound{Enable: true, Port: 44401, Protocol: model.VLESS, Settings: settings, StreamSettings: stream}
 	}
@@ -320,13 +317,9 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 			t.Errorf("%s: pushed inbound accepted", name)
 		}
 	}
-	for name, ib := range map[string]*model.Inbound{
-		"fallback to another inbound here": vless(`{"clients":[],"fallbacks":[{"dest":44400}]}`, `{"network":"tcp"}`),
-		"public REALITY target":            {Enable: true, Port: 44402, Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"www.example.com:443"}}`},
-	} {
-		if _, _, err := push.AddInbound(ib); err != nil && strings.Contains(err.Error(), "pushed") {
-			t.Errorf("%s: refused: %v", name, err)
-		}
+	public := vless(`{"clients":[]}`, `{"network":"tcp","security":"reality","realitySettings":{"target":"www.example.com:443"}}`)
+	if _, _, err := push.AddInbound(public); err != nil && strings.Contains(err.Error(), "pushed") {
+		t.Errorf("public REALITY target: refused: %v", err)
 	}
 	s3 := xdriveInbound(44404, `{"service":"s3","remoteFolder":"x","secrets":["AKID","SECRET"],"s3":{"endpoint":"http://127.0.0.1:2053","region":"r","bucket":"b"}}`)
 	if _, _, err := push.AddInbound(s3); err == nil || !strings.Contains(err.Error(), "may not set xdrive service") {
@@ -357,6 +350,45 @@ func TestUpdateInboundKeepsAHostReachTheNodeAlreadyStores(t *testing.T) {
 	changed.StreamSettings = `{"network":"hysteria","hysteriaSettings":{"masquerade":{"type":"proxy","url":"http://127.0.0.1:2053"}}}`
 	if _, _, err := push.UpdateInbound(&changed); err == nil {
 		t.Fatal("a push moved the masquerade proxy to the panel's own port")
+	}
+}
+
+// In a chain the inbound runs on a server further down, and its fallbacks lead to its neighbours there.
+func TestPushedFallbackLeadsToTheServerOfTheInbound(t *testing.T) {
+	setupConflictDB(t)
+	mgr := useTestRuntimeManager(t)
+	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
+	db := database.GetDB()
+	below := &model.Node{Name: "below", Address: "192.0.2.1", Port: 2053, Enable: true, Status: "online", Guid: "below-guid"}
+	if err := db.Create(below).Error; err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetRuntimeOverride(below.Id, &fakeNodeRuntime{})
+	row := func(tag string, port int, nodeID *int, origin string) *model.Inbound {
+		ib := &model.Inbound{
+			UserId: 1, Tag: tag, Enable: true, Port: port, Protocol: model.VLESS, NodeID: nodeID, OriginNodeGuid: origin,
+			Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+		}
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		return ib
+	}
+	host := row("host", 44420, &below.Id, "below-guid")
+	row("site", 44421, &below.Id, "below-guid")
+	row("further-down", 44422, &below.Id, "third-guid")
+	row("here", 44423, nil, "")
+	if err := db.Model(row("off", 44424, &below.Id, "below-guid")).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	for port, accepted := range map[int]bool{44421: true, 44422: false, 44423: false, 44424: false} {
+		pushed := *host
+		pushed.NodeID = nil
+		pushed.Settings = fmt.Sprintf(`{"clients":[],"decryption":"none","fallbacks":[{"dest":"127.0.0.1:%d"}]}`, port)
+		_, _, err := (&InboundService{FromNodeSync: true}).UpdateInbound(&pushed)
+		if refused := err != nil && strings.Contains(err.Error(), "may not set fallback dest"); refused == accepted || accepted && err != nil {
+			t.Errorf("a fallback to port %d: %v, want accepted=%t", port, err, accepted)
+		}
 	}
 }
 

@@ -64,7 +64,8 @@ func EnrollPeer(ctx context.Context, db *gorm.DB, guid string, auth model.Inboun
 	})
 }
 
-// RefreshIdlePeerEnrollment allows explicit re-enrollment while preserving the participant epoch history.
+// RefreshIdlePeerEnrollment allows explicit re-enrollment, also after the coordinator's
+// credential was replaced, while preserving the participant epoch history.
 func RefreshIdlePeerEnrollment(ctx context.Context, db *gorm.DB, guid string, auth model.InboundMoveAuthority) error {
 	if !validLabel(guid, 128) || !validAuthority(auth) || auth.ParticipantIncarnation != CurrentIncarnation() {
 		return ErrInvalidPlan
@@ -77,7 +78,12 @@ func RefreshIdlePeerEnrollment(ctx context.Context, db *gorm.DB, guid string, au
 		if err := locked(tx).Where("coordinator_guid = ?", guid).Take(&peer).Error; err != nil {
 			return err
 		}
-		if peer.CredentialDigest != auth.CredentialDigest {
+		var other int64
+		if err := tx.Model(&model.InboundMovePeer{}).Where("credential_digest = ? AND coordinator_guid <> ?", auth.CredentialDigest, guid).
+			Count(&other).Error; err != nil {
+			return err
+		}
+		if other != 0 {
 			return ErrIdentityMismatch
 		}
 		var active int64
@@ -91,6 +97,7 @@ func RefreshIdlePeerEnrollment(ctx context.Context, db *gorm.DB, guid string, au
 		return tx.Model(&peer).Updates(map[string]any{
 			"coordinator_incarnation": auth.CoordinatorIncarnation,
 			"participant_incarnation": auth.ParticipantIncarnation,
+			"credential_digest":       auth.CredentialDigest,
 			"recovery_required":       false,
 		}).Error
 	})

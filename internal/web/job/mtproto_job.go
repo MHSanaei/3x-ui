@@ -13,6 +13,7 @@ import (
 // and inbound traffic accounting.
 type MtprotoJob struct {
 	inboundService service.InboundService
+	xrayService    service.XrayService
 }
 
 // NewMtprotoJob creates a new mtproto reconcile/traffic job instance.
@@ -42,11 +43,11 @@ func (j *MtprotoJob) Run() {
 	deltas, fronted, onlineEmails, observedTags := mgr.CollectTraffic()
 	traffics, clientTraffics := rollUpMtprotoTraffic(deltas, fronted, routedTags)
 
-	if len(traffics) > 0 || len(clientTraffics) > 0 {
-		if _, _, err := j.inboundService.AddTraffic(traffics, clientTraffics); err != nil {
-			logger.Warning("mtproto job: add traffic failed:", err)
-		}
+	needRestart, clientsDisabled, err := unsavedMtprotoUsage.submit(&j.inboundService, traffics, clientTraffics)
+	if err != nil {
+		logger.Warning("mtproto job: add traffic failed, keeping it for the next run:", err)
 	}
+	j.xrayService.ApplyTrafficMaintenance(needRestart, clientsDisabled)
 
 	j.inboundService.RefreshLocalOnlineClients(onlineEmails, observedTags)
 }

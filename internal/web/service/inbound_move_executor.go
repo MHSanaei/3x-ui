@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -34,6 +35,9 @@ func advanceInboundMove(ctx context.Context, db *gorm.DB, driver inboundMoveStep
 	accept := inboundmove.AcceptCheckpoint
 	if dispatch.LookupOnly {
 		accept = inboundmove.ResolveCheckpoint
+	}
+	if step == inboundmove.FinalizeOwnership {
+		accept = finalizeInboundMove(accept)
 	}
 	record := func(ctx context.Context, ack inboundmove.CheckpointAck) (job model.InboundMoveJob, err error) {
 		err = submitTrafficWrite(func() error {
@@ -100,6 +104,36 @@ func advanceInboundMove(ctx context.Context, db *gorm.DB, driver inboundMoveStep
 		err = errors.Join(err, inboundmove.RequireRecovery(recordCtx, db, operationID, epoch, step))
 	}
 	return model.InboundMoveJob{}, err
+}
+
+type acceptMoveCheckpoint func(context.Context, *gorm.DB, inboundmove.CheckpointAck) (model.InboundMoveJob, error)
+
+// finalizeInboundMove keeps on file, with the change of owner, which copy the source has to drop. A repeated
+// checkpoint finds the inbound on its destination and records nothing.
+func finalizeInboundMove(accept acceptMoveCheckpoint) acceptMoveCheckpoint {
+	return func(ctx context.Context, db *gorm.DB, ack inboundmove.CheckpointAck) (job model.InboundMoveJob, err error) {
+		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
+				return err
+			}
+			var move model.InboundMoveJob
+			if err := tx.Select("inbound_id", "source_node_id").Where("operation_id = ?", ack.OperationID).Take(&move).Error; err != nil {
+				return err
+			}
+			var moving []model.Inbound
+			if err := tx.Where("id = ? AND node_id = ?", move.InboundID, move.SourceNodeID).Limit(1).Find(&moving).Error; err != nil {
+				return err
+			}
+			for i := range moving {
+				if err := recordNodeInboundMovedTx(tx, &moving[i]); err != nil {
+					return err
+				}
+			}
+			job, err = accept(ctx, tx, ack)
+			return err
+		})
+		return job, err
+	}
 }
 
 func executeMoveStep(ctx context.Context, db *gorm.DB, driver inboundMoveStepDriver, dispatch inboundmove.Dispatch) (inboundmove.CheckpointAck, error) {

@@ -19,6 +19,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 )
 
+// A poll over the list tells no counter epochs. When every new connection began with one, the panel lost the
+// epochs it had on record each time.
 func TestRemoteSnapshotNegotiatesUnchangedStructure(t *testing.T) {
 	full, compact := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +35,7 @@ func TestRemoteSnapshotNegotiatesUnchangedStructure(t *testing.T) {
 			if r.URL.Query().Get("revision") == "revision1" {
 				structure = "null"
 			}
-			fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"revision1","structure":%s,"inboundTraffic":[{"id":7,"up":%d,"down":0}],"clients":[],"lastOnlineMap":{},"onlineTree":{},"activeInboundTree":{}}}`, structure, compact)
+			fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"revision1","structure":%s,"inboundTraffic":[{"id":7,"up":%d,"down":0,"counterEpoch":4}],"clients":[],"lastOnlineMap":{},"onlineTree":{},"activeInboundTree":{}}}`, structure, compact)
 		default:
 			fmt.Fprint(w, `{"success":true,"obj":{}}`)
 		}
@@ -48,13 +50,13 @@ func TestRemoteSnapshotNegotiatesUnchangedStructure(t *testing.T) {
 		if len(snapshot.Inbounds) != 1 || snapshot.Inbounds[0].Tag != "edge" {
 			t.Fatalf("lost structure: %+v", snapshot)
 		}
-		if i > 0 && snapshot.Inbounds[0].Up != int64(i) {
-			t.Fatalf("stale counters: %+v", snapshot.Inbounds[0])
+		if got := snapshot.Inbounds[0]; got.Up != int64(i+1) || got.CounterEpoch != 4 {
+			t.Fatalf("poll %d counted %d of epoch %d, want %d of epoch 4", i, got.Up, got.CounterEpoch, i+1)
 		}
 		snapshot.Inbounds[0].Tag = "caller-modified"
 	}
-	if full != 1 || compact != 2 {
-		t.Fatalf("full=%d compact=%d, want 1 full then 2 compact snapshots", full, compact)
+	if full != 0 || compact != 3 {
+		t.Fatalf("full=%d compact=%d, want 3 compact snapshots", full, compact)
 	}
 }
 

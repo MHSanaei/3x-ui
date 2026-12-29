@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import RuleFormModal, { type RoutingRule } from '@/pages/xray/routing/RuleFormModal';
@@ -223,5 +223,25 @@ describe('RuleFormModal while an attribute pattern is being checked', () => {
     await act(async () => fireEvent.click(confirm));
     await act(async () => answers.forEach((answer) => answer(new Msg(true, ''))));
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RuleFormModal attribute rows', () => {
+  const blankRows = () =>
+    [...document.querySelectorAll('.ant-form-item')].filter(
+      (item) => !item.textContent && !item.querySelector('input, button'),
+    );
+
+  it('takes no row in the form until an attribute is added', () => {
+    openRule(null);
+    expect(blankRows()).toEqual([]);
+
+    const attributes = screen.getByText('Attributes').closest('.ant-form-item') as HTMLElement;
+    fireEvent.click(within(attributes).getByRole('button', { name: 'Add' }));
+    fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: '^/api' } });
+    expect(screen.getByDisplayValue('^/api')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(blankRows()).toEqual([]);
   });
 });

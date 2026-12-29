@@ -170,36 +170,26 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 		}
 		if isRemote && bound {
 			if target.RemoteRecord == nil {
-				identity, err := recoverQueuedDeleteIdentity(db, row)
-				if err != nil {
+				binding, err := bindNodeClientDelete(ctx, db, remote, row)
+				if err != nil || binding == nil {
 					return applied, false, err
 				}
-				record, version, bindErr := remote.BindClientDelete(ctx, row.Email, identity)
-				// The record's stamp is the earliest across every node; this node may hold its own.
-				for _, candidate := range strings.Fields(row.NodeIdentities) {
-					if !errors.Is(bindErr, runtime.ErrNodeDeleteBindingMismatch) {
-						break
-					}
-					record, version, bindErr = remote.BindClientDelete(ctx, row.Email, candidate)
-				}
-				if bindErr != nil {
-					if errors.Is(bindErr, runtime.ErrNodeDeleteOriginalUnknown) {
-						bindErr = errors.Join(bindErr, quarantineNodeClientDelete(db, row, "original_identity_unavailable"))
-					} else if errors.Is(bindErr, runtime.ErrNodeDeleteBindingMismatch) {
-						bindErr = errors.Join(bindErr, quarantineNodeClientDelete(db, row, "receiver_identity_mismatch"))
-					}
-					return applied, false, bindErr
-				}
-				bound := sameNodeClientDelete(db, row).Updates(map[string]any{
-					"identity": identity, "remote_record": record, "remote_version": version, "recovery_state": "",
-				})
-				if bound.Error != nil || bound.RowsAffected == 0 {
-					return applied, false, bound.Error
-				}
-				target.RemoteRecord = &record
-				target.RemoteVersion = version
+				target.RemoteRecord, target.RemoteVersion = &binding.record, binding.version
 			}
 			applied, err = remote.DeleteBoundClient(ctx, row.Email, target.RemoteVersion, *target.RemoteRecord)
+			if runtime.AnsweredByNode(err) {
+				// Another record has the email now, so the node is asked anew whose it is.
+				wasGone := *target.RemoteRecord == 0
+				binding, bindErr := bindNodeClientDelete(ctx, db, remote, row)
+				switch {
+				case wasGone && errors.Is(bindErr, runtime.ErrNodeDeleteBindingMismatch):
+					err = nil
+				case bindErr != nil || binding == nil:
+					return applied, false, bindErr
+				default:
+					applied, err = remote.DeleteBoundClient(ctx, row.Email, binding.version, binding.record)
+				}
+			}
 		} else if target.RecoveryState != "" {
 			if row.QueuedAt == 0 && row.Identity == "" {
 				return applied, false, runtime.ErrMigratedDeleteNeedsBoundPeer
@@ -220,6 +210,43 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 		}
 	}
 	return applied, !target.Desired, sameNodeClientDelete(db, row).Delete(&model.NodePendingClientDelete{}).Error
+}
+
+type nodeClientDeleteBinding struct {
+	record  int
+	version string
+}
+
+// bindNodeClientDelete asks the node which of its records row means, 0 for none left, and keeps the answer.
+// It is nil when row was superseded meanwhile.
+func bindNodeClientDelete(ctx context.Context, db *gorm.DB, remote *runtime.Remote, row model.NodePendingClientDelete) (*nodeClientDeleteBinding, error) {
+	identity, err := recoverQueuedDeleteIdentity(db, row)
+	if err != nil {
+		return nil, err
+	}
+	record, version, bindErr := remote.BindClientDelete(ctx, row.Email, identity)
+	// The record's stamp is the earliest across every node; this node may hold its own.
+	for _, candidate := range strings.Fields(row.NodeIdentities) {
+		if !errors.Is(bindErr, runtime.ErrNodeDeleteBindingMismatch) {
+			break
+		}
+		record, version, bindErr = remote.BindClientDelete(ctx, row.Email, candidate)
+	}
+	if bindErr != nil {
+		if errors.Is(bindErr, runtime.ErrNodeDeleteOriginalUnknown) {
+			bindErr = errors.Join(bindErr, quarantineNodeClientDelete(db, row, "original_identity_unavailable"))
+		} else if errors.Is(bindErr, runtime.ErrNodeDeleteBindingMismatch) {
+			bindErr = errors.Join(bindErr, quarantineNodeClientDelete(db, row, "receiver_identity_mismatch"))
+		}
+		return nil, bindErr
+	}
+	bound := sameNodeClientDelete(db, row).Updates(map[string]any{
+		"identity": identity, "remote_record": record, "remote_version": version, "recovery_state": "",
+	})
+	if bound.Error != nil || bound.RowsAffected == 0 {
+		return nil, bound.Error
+	}
+	return &nodeClientDeleteBinding{record, version}, nil
 }
 
 // Only the original local primary key can supply evidence for a migrated row.

@@ -155,6 +155,17 @@ func queueLocalDepletionRestart(batch *trafficMutationBatch) {
 	markSessionDropPending()
 }
 
+// ApplyTrafficMaintenance acts on what InboundService.AddTraffic reports: only that call knows the core
+// API refused a change, so a caller that drops the answer leaves the core on the old clients.
+func (s *XrayService) ApplyTrafficMaintenance(needRestart, clientsDisabled bool) {
+	if clientsDisabled {
+		s.ApplyPendingDepletionRestart()
+	}
+	if needRestart {
+		s.SetToNeedRestartFrom(XrayOriginTrafficAccounting)
+	}
+}
+
 // ApplyPendingDepletionRestart drops sessions for a committed local depletion batch.
 func (s *XrayService) ApplyPendingDepletionRestart() {
 	ok, targetGen := consumePendingSessionDrop()
@@ -228,7 +239,9 @@ func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []
 			maintain = true
 		}
 		if maintain {
-			if _, _, err := s.inboundService.AddTrafficContext(opCtx, nil, nil); err != nil {
+			needRestart, _, err := s.inboundService.AddTrafficContext(opCtx, nil, nil)
+			s.ApplyTrafficMaintenance(needRestart, false)
+			if err != nil {
 				if requireInactive || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return err
 				}
