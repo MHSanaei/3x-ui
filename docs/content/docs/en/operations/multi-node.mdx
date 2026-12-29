@@ -37,7 +37,9 @@ The master keeps the stored **API token** for the server it was entered for. Whe
 you change the address or port, pin a certificate, or no longer check the
 certificate as before, enter the token again, or create a new one on the node. A
 node whose certificate is pinned already can move to another address without it,
-as the pin still proves which server answers.
+as the pin still proves which server answers. Without a certificate check the
+address and port alone stand for the server, whichever outbound leads there, so
+prefer a check.
 
 The master verifies reachability when you add or test a node. It then sends a
 **heartbeat** every few seconds, updating the node's status (`online` / `offline`)
