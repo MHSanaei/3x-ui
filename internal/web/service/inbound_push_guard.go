@@ -8,14 +8,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-// jsonLeaf is one scalar of a JSON document with the lowercased key path leading to it.
+// jsonLeaf is one scalar of a JSON document with the folded key path leading to it.
 // Repeated keys each yield a leaf: xray-core binds keys case-folded, and the last wins.
 type jsonLeaf struct {
 	path  []string
@@ -24,6 +26,11 @@ type jsonLeaf struct {
 
 func (l jsonLeaf) endsWith(suffix ...string) bool {
 	return len(l.path) >= len(suffix) && slices.Equal(l.path[len(l.path)-len(suffix):], suffix)
+}
+
+// foldKey spells a key the way the core's JSON reader matches it, which takes "\u017f" for an "s" too.
+func foldKey(key string) string {
+	return strings.ToLower(strings.ToUpper(key))
 }
 
 // jsonLeaves walks raw token by token, so no repeated key hides behind another.
@@ -45,7 +52,7 @@ func jsonLeaves(raw string) []jsonLeaf {
 					return false
 				}
 				name, _ := key.(string)
-				if !walk(append(slices.Clone(path), strings.ToLower(name))) {
+				if !walk(append(slices.Clone(path), foldKey(name))) {
 					return false
 				}
 			}
@@ -93,6 +100,8 @@ func validateInboundEnvRefs(inbound *model.Inbound) error {
 	return nil
 }
 
+const fallbackReach = "fallback dest"
+
 // pushReach is one field of a pushed inbound that names a resource on this host.
 type pushReach struct {
 	field, value string
@@ -115,18 +124,21 @@ func validatePushedInbound(inbound, stored *model.Inbound) error {
 		}
 	}
 	for _, r := range reaches {
-		if !slices.Contains(allowed, r) {
-			return wirecodec.WithInboundConfigRejection(common.NewErrorf("a pushed inbound may not set %s to %q on this node", r.field, r.value), wirecodec.InboundValidationFailed)
+		if slices.Contains(allowed, r) {
+			continue
 		}
+		// A master sends a list without the inbounds that are off when it is told that the list is the reason.
+		reason := wirecodec.InboundValidationFailed
+		if r.field == fallbackReach {
+			reason = wirecodec.InboundFallbackInvalid
+		}
+		return wirecodec.WithInboundConfigRejection(common.NewErrorf("a pushed inbound may not set %s to %q on this node", r.field, r.value), reason)
 	}
 	return nil
 }
 
 func hostReaches(inbound *model.Inbound) ([]pushReach, error) {
-	local, err := localRelayTargets(inbound)
-	if err != nil {
-		return nil, err
-	}
+	neighbors := sync.OnceValues(func() ([]xrayExpectedListener, error) { return neighborListeners(inbound) })
 	var reaches []pushReach
 	add := func(field string, leaf jsonLeaf) {
 		reaches = append(reaches, pushReach{field: field, value: leaf.value})
@@ -166,8 +178,15 @@ func hostReaches(inbound *model.Inbound) ([]pushReach, error) {
 	for _, leaf := range jsonLeaves(inbound.Settings) {
 		switch {
 		case leaf.endsWith("fallbacks", "[]", "dest"):
-			if !isPublicRelayTarget(leaf.value) && !slices.Contains(local, normalizeRelayTarget(leaf.value)) {
-				add("fallback dest", leaf)
+			if isPublicRelayTarget(leaf.value) {
+				continue
+			}
+			served, err := neighbors()
+			if err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(served, func(l xrayExpectedListener) bool { return l.reachedAt(leaf.value) }) {
+				add(fallbackReach, leaf)
 			}
 		case leaf.endsWith("domainfronting", "ip"):
 			if ip, err := netip.ParseAddr(strings.TrimSpace(leaf.value)); err == nil && isBlockedIP(net.IP(ip.AsSlice())) {
@@ -192,56 +211,93 @@ func isPublicRelayTarget(target string) bool {
 	return !namesInternalHost(host)
 }
 
-// normalizeRelayTarget reduces a fallback dest to the form localRelayTargets lists.
-func normalizeRelayTarget(target string) string {
-	target = strings.TrimSpace(target)
-	if strings.HasPrefix(target, "/") || strings.HasPrefix(target, "@") {
-		return target
+// reachedAt reports whether the core, which reads a bare port as one of localhost, dials l for a fallback dest.
+func (l xrayExpectedListener) reachedAt(dest string) bool {
+	dest = strings.TrimSpace(dest)
+	if path, padded, isSocket := normalizeExpectedUnixListen(dest); isSocket || l.unixPath != "" {
+		return isSocket && path == l.unixPath && padded == l.unixPadded
 	}
-	if _, err := strconv.Atoi(target); err == nil {
-		return target
+	host, port, err := net.SplitHostPort(dest)
+	if err != nil {
+		host, port = "", dest
 	}
-	if _, port, err := net.SplitHostPort(target); err == nil {
-		return port
+	if port != strconv.Itoa(int(l.port)) {
+		return false
 	}
-	return target
+	at, err := netip.ParseAddr(l.listen)
+	if err != nil {
+		return false
+	}
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return at.IsUnspecified() || at.IsLoopback()
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && (ip.Unmap() == at || at.IsUnspecified() && ip.Unmap().IsLoopback())
 }
 
-// localRelayTargets lists what the other inbounds on the server of inbound listen on, the only local
-// fallback dests a master generates; the core's own listeners are never among them.
-func localRelayTargets(inbound *model.Inbound) ([]string, error) {
+// neighborListeners lists where the other inbounds on the server of inbound take connections, the only local
+// fallback dests a master generates. What only a row claims may belong to another program of this host.
+func neighborListeners(inbound *model.Inbound) ([]xrayExpectedListener, error) {
 	db := database.GetDB()
 	there, err := inboundsOnServer(db, inbound.NodeID, inbound.Id)
 	if err != nil {
 		return nil, err
 	}
-	query := db.Select("id", "listen", "port", "node_id", "origin_node_guid").Where("id <> ?", inbound.Id)
-	// A server below knows its own reserved ports, and checks what it is pushed itself.
+	columns := []string{"id", "tag", "listen", "port", "protocol", "node_id", "origin_node_guid"}
+	query := db.Where("id <> ? AND enable = ?", inbound.Id, true)
+	running := map[string]*xray.InboundConfig{}
+	// A server below knows its own reserved ports and what its core serves, and checks what it is pushed itself.
 	reserved := map[string]bool{}
 	if inbound.NodeID != nil {
 		query = query.Where("node_id = ?", *inbound.NodeID)
+		columns = append(columns, "settings", "stream_settings")
 	} else {
 		query = query.Where("node_id IS NULL")
 		reserved[strconv.Itoa(reservedAPIPort())] = true
 		for _, port := range xrayOwnPorts() {
 			reserved[port] = true
 		}
+		running = runningInbounds()
 	}
 	var rows []model.Inbound
-	if err := query.Find(&rows).Error; err != nil {
+	if err := query.Select(columns).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	var targets []string
+	var listeners []xrayExpectedListener
 	for i := range rows {
 		ib := &rows[i]
-		port := strconv.Itoa(ib.Port)
-		if !there(ib) || reserved[port] {
+		if !there(ib) || servedOutsideXray(ib.Protocol) {
 			continue
 		}
-		targets = append(targets, port)
-		if listen := strings.TrimSpace(ib.Listen); strings.HasPrefix(listen, "/") || strings.HasPrefix(listen, "@") {
-			targets = append(targets, strings.SplitN(listen, ",", 2)[0])
+		config := running[ib.Tag]
+		if inbound.NodeID != nil {
+			config = ib.GenXrayInboundConfig()
+		}
+		if config == nil {
+			continue
+		}
+		for _, l := range expectedXrayListeners(&xray.Config{InboundConfigs: []xray.InboundConfig{*config}}) {
+			if l.unixPath != "" || l.tcp && !reserved[strconv.Itoa(int(l.port))] {
+				listeners = append(listeners, l)
+			}
 		}
 	}
-	return targets, nil
+	return listeners, nil
+}
+
+// runningInbounds are the inbounds the running core serves, by tag. It drops one whose address it cannot take.
+func runningInbounds() map[string]*xray.InboundConfig {
+	process := currentXrayProcess()
+	if process == nil || !process.IsRunning() {
+		return nil
+	}
+	config := process.GetConfig()
+	if config == nil {
+		return nil
+	}
+	running := make(map[string]*xray.InboundConfig, len(config.InboundConfigs))
+	for i := range config.InboundConfigs {
+		running[config.InboundConfigs[i].Tag] = &config.InboundConfigs[i]
+	}
+	return running
 }

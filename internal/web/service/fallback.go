@@ -194,6 +194,11 @@ func (s *FallbackService) hostsOnNode(tx *gorm.DB, nodeID int) (map[int]struct{}
 }
 
 func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[string]any, error) {
+	return s.buildFallbacks(tx, masterId, func(*model.Inbound) bool { return true })
+}
+
+// buildFallbacks leaves out the rules that take their target from a child which leadsTo refuses.
+func (s *FallbackService) buildFallbacks(tx *gorm.DB, masterId int, leadsTo func(child *model.Inbound) bool) ([]map[string]any, error) {
 	if tx == nil {
 		tx = database.GetDB()
 	}
@@ -227,7 +232,7 @@ func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[s
 		xver := r.Xver
 		if dest == "" {
 			child, ok := byId[r.ChildId]
-			if !ok {
+			if !ok || !leadsTo(child) {
 				continue
 			}
 			dest = fallbackDest(child)

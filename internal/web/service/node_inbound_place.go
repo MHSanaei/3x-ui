@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"slices"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -141,11 +142,14 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 		if err != nil {
 			return fmt.Errorf("prepare inbound %d: %w", member.Id, err)
 		}
-		here := view.where(built, *m.at)
-		if err := loosenInboundBase(ctx, here, view.node.Id); err != nil {
-			return fmt.Errorf("record the push of inbound %d: %w", member.Id, err)
-		}
-		if err := rt.PlaceInbound(ctx, built, here, *m.at); err != nil {
+		built, err = s.pushServedFallbacks(database.GetDB().WithContext(ctx), built, func(sent *model.Inbound) error {
+			here := view.where(sent, *m.at)
+			if err := loosenInboundBase(ctx, here, view.node.Id); err != nil {
+				return fmt.Errorf("record the push: %w", err)
+			}
+			return rt.PlaceInbound(ctx, sent, here, *m.at)
+		})
+		if err != nil {
 			return fmt.Errorf("reconcile inbound %d: %w", member.Id, err)
 		}
 		if member == step.ib {
@@ -198,7 +202,11 @@ func (s *InboundService) pushWhereItIs(ctx context.Context, rt *runtime.Remote, 
 	if len(here.RemovedClients) == 0 && !runtime.InboundChangedSinceBase(here, view.node.Id) {
 		return nil
 	}
-	if err := rt.PlaceInbound(ctx, built, here, at); err != nil {
+	built, err := s.pushServedFallbacks(database.GetDB().WithContext(ctx), built, func(sent *model.Inbound) error {
+		here = view.where(sent, at)
+		return rt.PlaceInbound(ctx, sent, here, at)
+	})
+	if err != nil {
 		return errors.Join(err, loosenInboundBase(ctx, here, view.node.Id))
 	}
 	guard := deliveredFingerprintGuard{inboundID: built.Id, nodeID: view.node.Id, generation: dbGen, remote: rt, rosterMark: built.RosterRemovalMark}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -3588,6 +3589,77 @@ func (s *InboundService) buildInboundForNodePush(tx *gorm.DB, inbound *model.Inb
 	}
 	built.Settings = string(modifiedSettings)
 	return &built, nil
+}
+
+// withFallbacks is built with only these of its fallback rules.
+func withFallbacks(built *model.Inbound, rules []map[string]any) (*model.Inbound, error) {
+	reduced := *built
+	settings := map[string]any{}
+	if err := json.Unmarshal([]byte(built.Settings), &settings); err != nil {
+		return nil, err
+	}
+	delete(settings, "fallbacks")
+	if len(rules) > 0 {
+		attachFallbacksToSettings(settings, rules)
+	}
+	encoded, err := encodeSettings(settings)
+	reduced.Settings = encoded
+	return &reduced, err
+}
+
+// withoutIdleFallbacks is built without the rules to inbounds that are off, or nil if it has none.
+func (s *InboundService) withoutIdleFallbacks(tx *gorm.DB, built *model.Inbound) (*model.Inbound, error) {
+	if len(settingsFallbacks(built.Settings)) == 0 {
+		return nil, nil
+	}
+	all, err := s.loadManagedFallbacksForBuild(tx, built)
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	serving, err := s.fallbackService.buildFallbacks(tx, built.Id, func(child *model.Inbound) bool { return child.Enable })
+	if err != nil || len(serving) == len(all) {
+		return nil, err
+	}
+	return withFallbacks(built, serving)
+}
+
+// pushServedFallbacks sends built, and again without the rules to inbounds that are off when the node takes no
+// fallback to those: they must not keep the rest of it back. It returns what was sent last.
+func (s *InboundService) pushServedFallbacks(tx *gorm.DB, built *model.Inbound, send func(*model.Inbound) error) (*model.Inbound, error) {
+	err := send(built)
+	if !errors.Is(err, wirecodec.InboundFallbackInvalid) {
+		return built, err
+	}
+	reduced, buildErr := s.withoutIdleFallbacks(tx, built)
+	if buildErr != nil || reduced == nil {
+		return built, errors.Join(err, buildErr)
+	}
+	return reduced, send(reduced)
+}
+
+// buildInboundAsHeld is the push of inbound as its node has it: a rule the node does not report was refused there,
+// and has to stay a difference until it is taken.
+func (s *InboundService) buildInboundAsHeld(tx *gorm.DB, inbound *model.Inbound, reported string) (*model.Inbound, error) {
+	built, err := s.buildInboundForNodePush(tx, inbound)
+	if err != nil {
+		return nil, err
+	}
+	rules, there := settingsFallbacks(built.Settings), settingsFallbacks(reported)
+	held := slices.DeleteFunc(slices.Clone(rules), func(rule map[string]any) bool {
+		return !slices.ContainsFunc(there, func(r map[string]any) bool { return reflect.DeepEqual(r, rule) })
+	})
+	if len(held) == len(rules) {
+		return built, nil
+	}
+	return withFallbacks(built, held)
+}
+
+func settingsFallbacks(settings string) []map[string]any {
+	var fields struct{ Fallbacks []map[string]any }
+	if json.Unmarshal([]byte(settings), &fields) != nil {
+		return nil
+	}
+	return fields.Fallbacks
 }
 
 // Strips disabled clients on top of the node payload. Safe only because the

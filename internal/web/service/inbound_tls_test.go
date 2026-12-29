@@ -299,9 +299,6 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 	mgr := useTestRuntimeManager(t)
 	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
 	push := &InboundService{FromNodeSync: true}
-	if _, _, err := push.AddInbound(&model.Inbound{Tag: "web", Enable: true, Port: 44400, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`}); err != nil {
-		t.Fatalf("seed a local inbound: %v", err)
-	}
 	vless := func(settings, stream string) *model.Inbound {
 		return &model.Inbound{Enable: true, Port: 44401, Protocol: model.VLESS, Settings: settings, StreamSettings: stream}
 	}
@@ -320,13 +317,9 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 			t.Errorf("%s: pushed inbound accepted", name)
 		}
 	}
-	for name, ib := range map[string]*model.Inbound{
-		"fallback to another inbound here": vless(`{"clients":[],"fallbacks":[{"dest":44400}]}`, `{"network":"tcp"}`),
-		"public REALITY target":            {Enable: true, Port: 44402, Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"www.example.com:443"}}`},
-	} {
-		if _, _, err := push.AddInbound(ib); err != nil && strings.Contains(err.Error(), "pushed") {
-			t.Errorf("%s: refused: %v", name, err)
-		}
+	public := vless(`{"clients":[]}`, `{"network":"tcp","security":"reality","realitySettings":{"target":"www.example.com:443"}}`)
+	if _, _, err := push.AddInbound(public); err != nil && strings.Contains(err.Error(), "pushed") {
+		t.Errorf("public REALITY target: refused: %v", err)
 	}
 	s3 := xdriveInbound(44404, `{"service":"s3","remoteFolder":"x","secrets":["AKID","SECRET"],"s3":{"endpoint":"http://127.0.0.1:2053","region":"r","bucket":"b"}}`)
 	if _, _, err := push.AddInbound(s3); err == nil || !strings.Contains(err.Error(), "may not set xdrive service") {
@@ -385,7 +378,10 @@ func TestPushedFallbackLeadsToTheServerOfTheInbound(t *testing.T) {
 	row("site", 44421, &below.Id, "below-guid")
 	row("further-down", 44422, &below.Id, "third-guid")
 	row("here", 44423, nil, "")
-	for port, accepted := range map[int]bool{44421: true, 44422: false, 44423: false} {
+	if err := db.Model(row("off", 44424, &below.Id, "below-guid")).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	for port, accepted := range map[int]bool{44421: true, 44422: false, 44423: false, 44424: false} {
 		pushed := *host
 		pushed.NodeID = nil
 		pushed.Settings = fmt.Sprintf(`{"clients":[],"decryption":"none","fallbacks":[{"dest":"127.0.0.1:%d"}]}`, port)

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -27,6 +29,8 @@ type inboundNode struct {
 	log    []string
 	// refuse and lose fail a write: before the node stores it, or after, as when the answer is lost.
 	refuse, lose func(*model.Inbound) bool
+	// idle is a port nothing serves on: a fallback to it is refused.
+	idle string
 	// guid is what the node calls itself in the inbounds it runs.
 	guid string
 	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
@@ -51,7 +55,11 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		if err != nil {
 			msg = err.Error()
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": err == nil, "msg": msg, "obj": obj})
+		body := map[string]any{"success": err == nil, "msg": msg, "obj": obj}
+		if reason, typed := errors.AsType[wirecodec.InboundConfigRejection](err); typed {
+			body["code"] = reason
+		}
+		_ = json.NewEncoder(w).Encode(body)
 	}
 	store := func(r *http.Request, id int) (*model.Inbound, error) {
 		if err := r.ParseForm(); err != nil {
@@ -80,6 +88,9 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		}
 		if n.refuse != nil && n.refuse(next) {
 			return nil, fmt.Errorf("refused %s", next.Tag)
+		}
+		if n.idle != "" && strings.Contains(next.Settings, `127.0.0.1:`+n.idle) {
+			return nil, wirecodec.InboundFallbackInvalid
 		}
 		for _, other := range n.rows {
 			sameHost := (other.NodeID == nil) == (n.rows[id] == nil || n.rows[id].NodeID == nil)
