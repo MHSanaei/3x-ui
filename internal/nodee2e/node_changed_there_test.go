@@ -1,0 +1,168 @@
+package nodee2e
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func waitNothingPending(t *testing.T, master *panel) {
+	t.Helper()
+	eventually(t, settleTimeout, "the node has nothing pending", func() (bool, string) {
+		var nodes []struct {
+			ConfigDirty bool   `json:"configDirty"`
+			Status      string `json:"status"`
+		}
+		if err := json.Unmarshal(master.call(http.MethodGet, "/panel/api/nodes/list", nil), &nodes); err != nil || len(nodes) != 1 {
+			t.Fatalf("nodes: %v %v", nodes, err)
+		}
+		return nodes[0].Status == "online" && !nodes[0].ConfigDirty, fmt.Sprintf("%+v", nodes[0])
+	})
+}
+
+// The admin of a node works on it directly. The master follows without making anything a second time.
+func TestMasterFollowsWhatTheNodesAdminDoes(t *testing.T) {
+	bin := panelBinary(t)
+	master, node := newPanel(t, bin, "there-master"), newPanel(t, bin, "there-node")
+	master.start()
+	node.start()
+	kept, dropped := freePort(t), freePort(t)
+	node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("kept", kept, nil, vlessClient("both")))
+	node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("dropped", dropped, nil, vlessClient("there-one")))
+	link, cut := linkTo(t, node)
+	direct := node.port
+	node.port = link
+	enrollTrafficNode(t, master, node)
+	node.port = direct
+	row := adoptedOnPort(t, master, kept)
+	adoptedOnPort(t, master, dropped)
+	waitNothingPending(t, master)
+
+	onMaster := func(what string, ok func(clientEntry) bool, email string) {
+		t.Helper()
+		eventually(t, settleTimeout, what, func() (bool, string) {
+			ib, _ := master.inboundOnPort(dropped)
+			c := ib.client(email)
+			return c != nil && ok(c), fmt.Sprintf("the master has %v", ib.clients())
+		})
+	}
+	renamed := vlessClient("there-one")
+	renamed["email"] = "there-renamed"
+	node.call(http.MethodPost, "/panel/api/clients/update/there-one", renamed)
+	onMaster("the master renames the client", func(clientEntry) bool { return true }, "there-renamed")
+	for _, enable := range []bool{false, true} {
+		renamed["enable"] = enable
+		node.call(http.MethodPost, "/panel/api/clients/update/there-renamed", renamed)
+		onMaster(fmt.Sprintf("the client is switched to %t on the master", enable), func(c clientEntry) bool { return c["enable"] == enable }, "there-renamed")
+	}
+	waitNothingPending(t, master)
+
+	// While apart, the node gives the port of an inbound it deletes to another, whose client the master deletes.
+	cut.Store(true)
+	eventually(t, 60*time.Second, "the master loses the node", func() (bool, string) {
+		state := string(master.call(http.MethodGet, "/panel/api/nodes/list", nil))
+		return strings.Contains(state, `"status":"offline"`), state
+	})
+	at := func(port int) int {
+		ib, ok := node.inboundOnPort(port)
+		if !ok {
+			t.Fatalf("the node has no inbound on port %d", port)
+		}
+		return ib.Id
+	}
+	node.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/del/%d", at(dropped)), nil)
+	left := at(kept)
+	node.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/update/%d", left), vlessInbound("kept", dropped, nil, vlessClient("both")))
+	node.call(http.MethodPost, "/panel/api/clients/add", map[string]any{"client": vlessClient("new-there"), "inboundIds": []int{left}})
+	master.call(http.MethodPost, "/panel/api/clients/del/both", nil)
+	cut.Store(false)
+	settled := func() (bool, string) {
+		detail := ""
+		for _, p := range []*panel{node, master} {
+			all := p.inbounds()
+			if len(all) != 1 || all[0].Port != dropped || !slices.Equal(all[0].emails(), []string{"new-there"}) || p == master && all[0].Id != row.Id {
+				detail += fmt.Sprintf("%s has %+v; ", p.name, all)
+			}
+		}
+		return detail == "", detail
+	}
+	eventually(t, 90*time.Second, "both have the one inbound that is left", settled)
+	waitNothingPending(t, master)
+	if ok, detail := settled(); !ok {
+		t.Fatalf("it did not stay: %s", detail)
+	}
+}
+
+// Every Shadowsocks 2022 cipher needs a key of its own length, and a core does not start with one that is not.
+func TestClientOnInboundsWithDifferentKeysRunsOnItsNode(t *testing.T) {
+	bin := panelBinary(t)
+	master, node := newPanel(t, bin, "keys-master"), newPanel(t, bin, "keys-node")
+	master.start()
+	node.start()
+	enrollTrafficNode(t, master, node)
+	nodeID := 1
+	add := func(name, protocol, settings string) int {
+		t.Helper()
+		port := freePort(t)
+		master.call(http.MethodPost, "/panel/api/inbounds/add", map[string]any{
+			"remark": name, "enable": true, "port": port, "protocol": protocol, "nodeId": nodeID,
+			"settings": settings, "streamSettings": tcpStream, "sniffing": `{}`,
+		})
+		return port
+	}
+	key := func(length int) string { return base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", length))) }
+	ss := `{"method":"2022-blake3-aes-%d-gcm","password":"%s","network":"tcp","clients":[]}`
+	ports := []int{
+		add("trojan", "trojan", `{"clients":[]}`),
+		add("ss128", "shadowsocks", fmt.Sprintf(ss, 128, key(16))), add("ss256", "shadowsocks", fmt.Sprintf(ss, 256, key(32))),
+	}
+	ids := make([]int, len(ports))
+	for i, port := range ports {
+		ib, _ := master.inboundOnPort(port)
+		ids[i] = ib.Id
+	}
+	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+		"client": map[string]any{"email": "keys", "enable": true, "password": "of-trojan"}, "inboundIds": ids[:1],
+	})
+	master.call(http.MethodPost, "/panel/api/clients/keys/attach", map[string]any{"inboundIds": ids[1:]})
+
+	passwords := func(p *panel) (all []string) {
+		for _, port := range ports {
+			ib, _ := p.inboundOnPort(port)
+			all = append(all, fmt.Sprint(ib.client("keys")["password"]))
+		}
+		return all
+	}
+	want := passwords(master)
+	for i, length := range []int{16, 32} {
+		if raw, err := base64.StdEncoding.DecodeString(want[i+1]); err != nil || len(raw) != length {
+			t.Fatalf("%q is no key of %d bytes", want[i+1], length)
+		}
+	}
+	if want[0] != "of-trojan" {
+		t.Fatalf("the password on Trojan became %q", want[0])
+	}
+	served := func() (bool, string) {
+		if got := passwords(node); !slices.Equal(got, want) {
+			return false, fmt.Sprintf("the node has %q, want %q", got, want)
+		}
+		for _, port := range ports {
+			if err := dialFixturePort(port); err != nil {
+				return false, err.Error()
+			}
+		}
+		return true, ""
+	}
+	eventually(t, settleTimeout, "the node runs the client on all three", served)
+	waitNothingPending(t, master)
+	node.call(http.MethodPost, "/panel/api/server/restartXrayService", nil)
+	eventually(t, settleTimeout, "a core started anew takes the keys", served)
+	if got := passwords(master); !slices.Equal(got, want) {
+		t.Fatalf("the master has %q now, want %q", got, want)
+	}
+}
