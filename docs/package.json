@@ -23,15 +23,15 @@
     "fumadocs-mdx": "^15.6.6",
     "fumadocs-openapi": "^12.6.14",
     "fumadocs-ui": "^16.20.6",
-    "lucide-react": "^1.93.0",
+    "lucide-react": "^1.96.0",
     "mermaid": "^12.4.1",
-    "next": "16.5.2",
+    "next": "16.5.3",
     "next-themes": "^0.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-qr-code": "^2.2.0",
     "tailwind-merge": "^3.7.3",
-    "zbsearch": "4.0.4",
+    "zbsearch": "4.0.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -40,12 +40,12 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
     "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },
-  "packageManager": "pnpm@12.29.0+sha512.deae9ae2928a517c74b622f46829a861265c024d8a26f0900d551a894f026951b8c3a8bfa09cccda152d354adae29fdea33667f67ad6b19c079450a5239a2871"
+  "packageManager": "pnpm@12.31.0+sha512.90cdfee8c65ef9820815252693b0ca14d16bb15283fb5729d82b37dc33c46f69a0dc2539c0cca8a7f737a5a1e20a351d630611ce0809504f824daa7e36f4b9d0"
 }

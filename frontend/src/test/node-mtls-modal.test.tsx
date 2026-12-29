@@ -73,9 +73,12 @@ it('copies the CA on a panel served over plain HTTP', async () => {
     configurable: true,
   });
   const copied: string[] = [];
-  document.execCommand = vi.fn(() => {
-    copied.push(window.getSelection()?.toString() ?? '');
-    return true;
+  Object.defineProperty(document, 'execCommand', {
+    value: vi.fn(() => {
+      copied.push(window.getSelection()?.toString() ?? '');
+      return true;
+    }),
+    configurable: true,
   });
   try {
     await openMtls();
