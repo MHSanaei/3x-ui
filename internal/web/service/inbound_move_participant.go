@@ -412,5 +412,8 @@ func createMoveClientStats(tx *gorm.DB, inboundID int, clients []model.Client) e
 	if len(stats) == 0 {
 		return nil
 	}
-	return tx.Clauses(clientStatLimits).CreateInBatches(&stats, 100).Error
+	// The move can still be given up, so usage stays with the inbound that has it unless that is gone.
+	home := gorm.Expr("CASE WHEN EXISTS (SELECT 1 FROM inbounds WHERE inbounds.id = client_traffics.inbound_id) " +
+		"THEN client_traffics.inbound_id ELSE excluded.inbound_id END")
+	return tx.Clauses(clientStatLimits(home)).CreateInBatches(&stats, 100).Error
 }

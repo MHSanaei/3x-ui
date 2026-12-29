@@ -758,10 +758,14 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	return needRestart, int64(len(renewedEmails)), nil
 }
 
-// clientStatLimits puts the limits of a client that is added on the usage it has here already.
-var clientStatLimits = clause.OnConflict{
-	Columns:   []clause.Column{{Name: "email"}},
-	DoUpdates: clause.AssignmentColumns([]string{"inbound_id", "total", "expiry_time", "enable", "reset", "reset_day", "reset_weekday", "reset_max"}),
+// clientStatLimits puts the limits of a client that is added on the usage it has here already. inboundID is the
+// inbound the usage belongs to then.
+func clientStatLimits(inboundID clause.Expression) clause.OnConflict {
+	updates := clause.AssignmentColumns([]string{"total", "expiry_time", "enable", "reset", "reset_day", "reset_weekday", "reset_max"})
+	return clause.OnConflict{
+		Columns:   []clause.Column{{Name: "email"}},
+		DoUpdates: append(updates, clause.Assignment{Column: clause.Column{Name: "inbound_id"}, Value: inboundID}),
+	}
 }
 
 // AddClientStat inserts a per-client accounting row, or refreshes the
@@ -801,7 +805,7 @@ func (s *InboundService) AddClientStat(tx *gorm.DB, inboundId int, client *model
 		ResetWeekday: client.ResetWeekday,
 		ResetMax:     client.ResetMax,
 	}
-	return tx.Clauses(clientStatLimits).Create(&clientTraffic).Error
+	return tx.Clauses(clientStatLimits(gorm.Expr("excluded.inbound_id"))).Create(&clientTraffic).Error
 }
 
 func (s *InboundService) UpdateClientStat(tx *gorm.DB, email string, client *model.Client) error {

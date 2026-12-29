@@ -44,6 +44,10 @@ func TestInboundMovesToANodeThatKnowsItsClient(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// SQLite gives the id of the last inbound out again, so that one is another.
+			if _, err := pushTo(t, tc.by, "in-41003-tcp", 41003, entry(secondUUID, "neighbour", "neighbour")); err != nil {
+				t.Fatal(err)
+			}
 			if !tc.attached {
 				dropInbound(t, held.Id)
 			}
@@ -82,6 +86,14 @@ func TestInboundMovesToANodeThatKnowsItsClient(t *testing.T) {
 			var stats xray.ClientTraffic
 			if err := db.Where("email = ?", "c").Take(&stats).Error; err != nil || stats.Total != moved.TotalGB {
 				t.Errorf("the client is held to %d bytes (%v), want %d", stats.Total, err, moved.TotalGB)
+			}
+			// A move that is given up takes the staged inbound away again.
+			home := held.Id
+			if !tc.attached {
+				home = receipt.LocalInboundID
+			}
+			if stats.InboundId != home {
+				t.Errorf("its usage belongs to inbound %d, want %d", stats.InboundId, home)
 			}
 		})
 	}
