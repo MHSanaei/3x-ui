@@ -60,7 +60,13 @@ import {
 } from '@/lib/xray/inbound-tls-defaults';
 import { MASQUE_DEFAULT_PATH } from '@/schemas/protocols/stream/masque';
 import { NODE_ELIGIBLE_PROTOCOLS } from '@/lib/xray/node-protocols';
-import { VLESS_AUTH_LABEL_KEYS, vlessEncryptionAuthKind } from '@/lib/xray/vless-encryption';
+import {
+  VLESS_AUTH_LABEL_KEYS,
+  setVlessEncryptionRttMode,
+  vlessEncryptionAuthKind,
+  vlessEncryptionRttMode,
+  type VlessRttMode,
+} from '@/lib/xray/vless-encryption';
 import { SniffingSchema } from '@/schemas/primitives/sniffing';
 import { TcpStreamSettingsSchema } from '@/schemas/protocols/stream/tcp';
 import { KcpStreamSettingsSchema } from '@/schemas/protocols/stream/kcp';
@@ -446,7 +452,7 @@ export default function InboundFormModal({
     return false;
   };
 
-  const getNewVlessEnc = async (authId: string) => {
+  const getNewVlessEnc = async (authId: string, rttMode: VlessRttMode) => {
     if (!authId) return;
     setSaving(true);
     try {
@@ -458,10 +464,16 @@ export default function InboundFormModal({
       const block = (obj.auths || []).find((a) => matchesVlessAuth(a, authId));
       if (!block) return;
       setV('settings.decryption', block.decryption);
-      setV('settings.encryption', block.encryption);
+      setV('settings.encryption', setVlessEncryptionRttMode(block.encryption, rttMode));
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleChangeVlessRttMode = (mode: VlessRttMode) => {
+    const enc = typeof vlessEncryption === 'string' ? vlessEncryption : '';
+    const updated = setVlessEncryptionRttMode(enc, mode);
+    if (updated !== enc) setV('settings.encryption', updated);
   };
 
   const clearVlessEnc = () => {
@@ -469,14 +481,14 @@ export default function InboundFormModal({
     setV('settings.encryption', 'none');
   };
 
-  const vlessAuthKind = vlessEncryptionAuthKind(
-    typeof vlessEncryption === 'string' ? vlessEncryption : '',
-  );
+  const vlessEncStr = typeof vlessEncryption === 'string' ? vlessEncryption : '';
+  const vlessAuthKind = vlessEncryptionAuthKind(vlessEncStr);
+  const vlessRttMode = vlessEncryptionRttMode(vlessEncStr);
   const selectedVlessAuth = (() => {
-    const enc = typeof vlessEncryption === 'string' ? vlessEncryption : '';
-    if (!enc || enc === 'none') return 'None';
+    if (!vlessEncStr || vlessEncStr === 'none') return 'None';
     if (!vlessAuthKind) return t('pages.inbounds.vlessAuthCustom');
-    return t(VLESS_AUTH_LABEL_KEYS[vlessAuthKind]);
+    const base = t(VLESS_AUTH_LABEL_KEYS[vlessAuthKind]);
+    return vlessRttMode ? `${base}, ${vlessRttMode}` : base;
   })();
 
   useEffect(() => {
@@ -969,12 +981,14 @@ export default function InboundFormModal({
           saving={saving}
           selectedVlessAuth={selectedVlessAuth}
           vlessAuthKind={vlessAuthKind}
+          vlessRttMode={vlessRttMode}
           visionCapable={canEnableTlsFlow({
             protocol,
             settings: { decryption: vlessDecryption, encryption: vlessEncryption },
             streamSettings: { network, security },
           })}
           getNewVlessEnc={getNewVlessEnc}
+          onChangeVlessRttMode={handleChangeVlessRttMode}
           clearVlessEnc={clearVlessEnc}
         />
       )}
