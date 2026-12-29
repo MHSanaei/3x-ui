@@ -173,6 +173,11 @@ func (a *IndexController) logout(c *gin.Context) {
 	user := session.GetLoginUser(c)
 	if user != nil {
 		logger.Infof("logged out successfully: username=%q", user.Username)
+		// Bump the epoch so every cookie issued before this logout stops validating;
+		// guarded here so an anonymous request cannot force-logout the admin.
+		if err := a.userService.BumpLoginEpoch(); err != nil {
+			logger.Warning("Unable to bump login epoch on logout:", err)
+		}
 	}
 	if err := session.ClearSession(c); err != nil {
 		logger.Warning("Unable to clear session on logout:", err)
