@@ -347,3 +347,46 @@ func TestSwitchesOfAClientHereAreMarked(t *testing.T) {
 		})
 	}
 }
+
+// A client is attached to more servers while its node's admin keeps it off, so it is off there for that reason only.
+func TestClientAttachedWhileOffComesOnEverywhere(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	n.sync()
+	db := database.GetDB()
+	seedNodeRow(t, db, &model.Node{Id: 77, Name: "another", Address: "127.0.0.1", Port: 2099, ApiToken: "tok", Enable: true, Status: "online"})
+	createNodeInboundWithSettings(t, db, 77, "on-another", 41077, `{"decryption":"none","clients":[]}`)
+	others := []int{seedMasterInbound(t, db, "local", 41010, subscriberEntry("z", secondUUID, "subz")).Id, nodeInboundID(t, db, "on-another")}
+	n.switchThere("a", false, 100)
+	n.tick()
+	if _, _, err := (&ClientService{}).BulkAttach(n.svc, []string{"a"}, others); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range others {
+		if inboundClientByEmail(t, id, "a").Enable {
+			t.Fatalf("inbound %d got the client switched on", id)
+		}
+	}
+	n.tick()
+	if err := db.Model(&model.Node{}).Where("id = 77").Update("config_dirty", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	(&XrayService{}).IsNeedRestartAndSetFalse()
+
+	n.switchThere("a", true, 200)
+	n.tick()
+	for _, id := range others {
+		if !inboundClientByEmail(t, id, "a").Enable {
+			t.Errorf("inbound %d still has the client switched off", id)
+		}
+	}
+	if got := n.clientStates("a"); got != "on on on on" {
+		t.Errorf("the client is %q, want it on everywhere", got)
+	}
+	if !(&XrayService{}).IsNeedRestartAndSetFalse() {
+		t.Error("the core here was not told")
+	}
+	if !reloadNode(t, 77).ConfigDirty {
+		t.Error("the other node is not owed the client")
+	}
+}

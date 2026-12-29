@@ -922,6 +922,34 @@ func carryNodeRenewals(tx *gorm.DB, renewals map[string]nodeRenewal, batch *traf
 	return carried, nil
 }
 
+// bringBackOnInbounds switches clients on that the admin of a node switched on there: they were off on their other
+// inbounds for the same reason. The rows have their limits.
+func bringBackOnInbounds(tx *gorm.DB, nodeID int, emails []string, batch *trafficMutationBatch) (bool, error) {
+	back := make(map[string]nodeRenewal, len(emails))
+	for _, page := range chunkStrings(emails, sqlInChunk) {
+		var rows []xray.ClientTraffic
+		if err := tx.Select("email", "expiry_time").Where("email IN ?", page).Find(&rows).Error; err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			back[row.Email] = nodeRenewal{deadline: row.ExpiryTime, restore: true}
+		}
+		var others []int
+		if err := tx.Table("client_inbounds ci").Distinct("i.node_id").
+			Joins("JOIN inbounds i ON i.id = ci.inbound_id").Joins("JOIN clients c ON c.id = ci.client_id").
+			Where("c.email IN ? AND i.node_id IS NOT NULL AND i.node_id <> ?", page, nodeID).
+			Pluck("i.node_id", &others).Error; err != nil {
+			return false, err
+		}
+		for _, other := range others {
+			if err := (&NodeService{}).MarkNodeDirtyTx(tx, other); err != nil {
+				return false, err
+			}
+		}
+	}
+	return carryNodeRenewals(tx, back, batch)
+}
+
 // spreadNodeCutOff takes clients a node cut off away from their other inbounds. The shared row is off by
 // now, so disableInvalidClients, which looks for enabled rows, would never find them.
 func (s *InboundService) spreadNodeCutOff(tx *gorm.DB, nodeID int, emails []string, now int64, cutSessions bool, batch *trafficMutationBatch) error {
@@ -2945,7 +2973,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err != nil {
 		return false, err
 	}
-	storedSettingsChanged = storedSettingsChanged || carried
+	broughtBack, err := bringBackOnInbounds(tx, nodeID, switches.on, coreChanges)
+	if err != nil {
+		return false, err
+	}
+	storedSettingsChanged = storedSettingsChanged || carried || broughtBack
 	if err := settleNodePeriods(tx, nodeID, begunThere, pushedThere); err != nil {
 		return false, err
 	}
