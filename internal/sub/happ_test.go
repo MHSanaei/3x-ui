@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 func TestNormalizeHappRouting_Off(t *testing.T) {
@@ -378,6 +381,57 @@ func TestApplyHappHeaders_LocalProxyAuth(t *testing.T) {
 				if got := recorder.Header().Get(h); got != tc.want {
 					t.Fatalf("%s = %q, want %q", h, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+func TestHappProxyPingModeFromSavedSettings(t *testing.T) {
+	oldFS, oldMode := distFS, gin.Mode()
+	oldWriter, oldErrorWriter := gin.DefaultWriter, gin.DefaultErrorWriter
+	SetDistFS(testDistFS)
+	t.Cleanup(func() {
+		SetDistFS(oldFS)
+		gin.SetMode(oldMode)
+		gin.DefaultWriter, gin.DefaultErrorWriter = oldWriter, oldErrorWriter
+	})
+
+	for _, tc := range []struct {
+		name, autoDetect, userAgent, mode, want string
+	}{
+		{"Happ gets the saved mode", "true", "Happ/4.9.6 (Windows)", "keepalive", "keepalive"},
+		{"unset mode sends nothing", "true", "Happ/4.9.6 (Windows)", "", ""},
+		{"INCY gets nothing", "true", "INCY/3.0/ios", "keepalive", ""},
+		{"auto-detection off sends nothing", "false", "Happ/4.9.6 (Windows)", "keepalive", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initSubDB(t)
+			seedInfoEndpointSub(t, "ping-sub", "ping@example.com")
+			for key, value := range map[string]string{
+				"subPath":              "/sub/",
+				"subHappAutoDetect":    tc.autoDetect,
+				"subHappProxyPingMode": tc.mode,
+			} {
+				if err := database.GetDB().Where("key = ?", key).Delete(&model.Setting{}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := database.GetDB().Create(&model.Setting{Key: key, Value: value}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			router, err := (&Server{}).initRouter()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "https://sub.example.com/sub/ping-sub", nil)
+			req.Header.Set("User-Agent", tc.userAgent)
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("status = %d; body=%s", resp.Code, resp.Body.String())
+			}
+			if got := resp.Header().Get("Proxy-Ping-Mode"); got != tc.want {
+				t.Fatalf("Proxy-Ping-Mode = %q, want %q", got, tc.want)
 			}
 		})
 	}
