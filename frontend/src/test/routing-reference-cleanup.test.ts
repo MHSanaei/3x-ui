@@ -271,6 +271,7 @@ describe('outbound deletion', () => {
       masterRules: 0,
       chained: [],
       stopped: { rules: [], balancers: [], outbounds: [] },
+      nextDefault: null,
     });
     applyOutboundDeletion(tt, 0);
     expect(tt.outbounds).toEqual([]);
@@ -687,16 +688,42 @@ describe('a deletion that leaves its tag on a switched-off outbound', () => {
   });
 });
 
+describe('a deletion of the outbound unmatched traffic leaves through', () => {
+  const stock = tpl({
+    outbounds: [
+      { tag: 'direct', protocol: 'freedom' },
+      { tag: 'off', protocol: 'socks', enabled: false },
+      { protocol: 'blackhole' },
+      { tag: 'proxy', protocol: 'socks' },
+    ],
+    routing: { rules: [], balancers: [] },
+  });
+
+  it.each([
+    ['the first running one', [0], { tag: '', protocol: 'blackhole' }],
+    ['it and the next', [0, 2], { tag: 'proxy', protocol: 'socks' }],
+    ['a later one', [2], null],
+    ['a switched-off one', [1], null],
+  ])('names the new default outbound: %s', (_name, indices, nextDefault) => {
+    expect(planOutboundsDeletion(stock, indices).nextDefault).toEqual(nextDefault);
+  });
+
+  it('is none while a subscription holds the first place', () => {
+    const external = { before: [{ tag: 'sub', protocol: 'vless' }] };
+    expect(planOutboundDeletion(stock, 0, external).nextDefault).toBeNull();
+  });
+});
+
 describe('a deletion that takes no tag away', () => {
   // The dialog lists nothing here, so an observatory the operator wrote by hand has to stay too.
   it.each([
     ['a tag nothing carries', -1],
-    ['one of two outbounds with one tag', 0],
-    ['an untagged outbound', 2],
+    ['one of two outbounds with one tag', 1],
+    ['an untagged outbound', 3],
   ])('leaves the observatory alone: %s', (_name, index) => {
     const observatory = { subjectSelector: ['twin'], probeInterval: '5m' };
     const tt = tpl({
-      outbounds: [{ tag: 'twin' }, { tag: 'twin' }, { protocol: 'freedom' }],
+      outbounds: [{ tag: 'direct' }, { tag: 'twin' }, { tag: 'twin' }, { protocol: 'freedom' }],
       routing: { rules: [], balancers: [] },
       observatory,
     });

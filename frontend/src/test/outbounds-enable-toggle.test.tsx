@@ -166,6 +166,20 @@ describe('outbound enable switch', () => {
     expect(within(dialog).getByRole('listitem').textContent).toBe('Rule streaming is skipped');
   });
 
+  // Deleting "direct" from the stock template sends all unmatched traffic into the blackhole.
+  it('says before a deletion that the default outbound changes', async () => {
+    mockPanel({ outbounds: [socks('direct'), { tag: 'blocked', protocol: 'blackhole' }] });
+    renderWithProviders(<Panel />);
+
+    const row = await container('direct');
+    fireEvent.click(within(row).getByRole('button', { name: /more/i }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('listitem').textContent).toBe(
+      'The default outbound becomes blocked',
+    );
+  });
+
   it('asks before the default becomes an untagged outbound, and cancelling keeps the draft', async () => {
     mockPanel({ outbounds: [socks('a'), { protocol: 'freedom' }] });
     renderWithProviders(<Panel />);

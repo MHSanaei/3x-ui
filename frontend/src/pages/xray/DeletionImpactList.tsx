@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
+import { defaultChangeLine } from './outbounds/outbounds-tab-helpers';
 import type { DeletionImpact } from './reference-cleanup';
 
 interface DeletionImpactListProps {
@@ -35,6 +36,7 @@ export default function DeletionImpactList({ impact }: DeletionImpactListProps) 
     ...balancers.map((tag) => t('pages.xray.outbound.disableBalancer', { tag })),
     ...outbounds.map((tag) => t('pages.xray.outbound.disableChained', { tag })),
   );
+  if (impact.nextDefault) lines.push(defaultChangeLine(impact.nextDefault, t));
   if (impact.observatory) lines.push(t('pages.xray.observatory.deleteAlsoObservatory'));
   if (impact.burst) lines.push(t('pages.xray.observatory.deleteAlsoBurst'));
 

@@ -3,7 +3,7 @@ import type { TFunction } from 'i18next';
 import { flatServerSettings } from '@/lib/xray/flat-server';
 import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { isUdpOutbound } from '@/hooks/useXraySetting';
-import { isOutboundDisabled } from '@/lib/xray/outbound-availability';
+import { isOutboundDisabled, type OutboundName } from '@/lib/xray/outbound-availability';
 import type {
   OutboundTestMode,
   OutboundTestState,
@@ -108,6 +108,12 @@ export function showTransport(o: OutboundRow): boolean {
 
 export function effectiveTestMode(o: unknown, mode: OutboundTestMode): OutboundTestMode {
   return mode === 'tcp' && isUdpOutbound(o) ? 'http' : mode;
+}
+
+export function defaultChangeLine({ tag, protocol }: OutboundName, t: TFunction): string {
+  return tag
+    ? t('pages.xray.outbound.disableDefault', { tag })
+    : t('pages.xray.outbound.disableDefaultUntagged', { protocol });
 }
 
 export function testModeLabel(mode: string, t: TFunction): string {

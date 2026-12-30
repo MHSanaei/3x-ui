@@ -41,9 +41,15 @@ export interface OutboundLosses {
   outbounds: string[];
 }
 
+/** Names an outbound; the tag is empty for an untagged one, which only its protocol can describe. */
+export interface OutboundName {
+  tag: string;
+  protocol: string;
+}
+
 export interface OutboundDisableImpact extends OutboundLosses {
   /** The outbound that becomes the default, when this changes which one it is. */
-  nextDefault: { tag: string; protocol: string } | null;
+  nextDefault: OutboundName | null;
   /** No outbound would stay enabled. */
   last: boolean;
 }
@@ -225,10 +231,7 @@ const inCoreOrder = (own: readonly unknown[], external: ExternalOutbounds) =>
 const defaultIndex = (ordered: readonly unknown[], availability: OutboundAvailability) =>
   ordered.findIndex((outbound) => outboundLostVia(outbound, availability) === undefined);
 
-export interface DefaultOutbound {
-  /** Empty for an untagged outbound, which only its protocol can describe. */
-  tag: string;
-  protocol: string;
+export interface DefaultOutbound extends OutboundName {
   /** A subscription holds the first place, so reordering the template cannot change it. */
   subscribed: boolean;
 }
@@ -259,6 +262,27 @@ export function isDefaultOutbound(
   const ordered = inCoreOrder(settings.outbounds ?? [], external);
   const running = defaultIndex(ordered, resolveOutboundAvailability(settings, external));
   return running >= 0 && running === index + (external.before?.length ?? 0);
+}
+
+/** The stored entry the core uses as its default, for comparing two versions of one template. */
+export function defaultOutboundEntry(
+  settings: XraySettingsValue,
+  external: ExternalOutbounds = {},
+): object | undefined {
+  const ordered = inCoreOrder(settings.outbounds ?? [], external);
+  return (
+    ordered[defaultIndex(ordered, resolveOutboundAvailability(settings, external))] ?? undefined
+  );
+}
+
+/** Names the default outbound after an edit, or null when the edit leaves it as it was. */
+export function changedDefault(
+  before: object | undefined,
+  after: object | undefined,
+): OutboundName | null {
+  if (!after || after === before) return null;
+  const { tag, protocol } = after as Raw;
+  return { tag: text(tag), protocol: text(protocol) };
 }
 
 const runs = (outbound: unknown, availability: OutboundAvailability) =>
@@ -301,23 +325,10 @@ export function planOutboundDisable(
     outbounds: outbounds.map((o, i) => (i === index ? { ...o, enabled: false } : o)),
   };
 
-  // Compared by position in the core's order, since tags can be missing or repeated.
-  const defaultOf = (template: XraySettingsValue) =>
-    defaultIndex(
-      inCoreOrder(template.outbounds ?? [], external),
-      resolveOutboundAvailability(template, external),
-    );
-  const defaultAfter = defaultOf(next);
-  const nextDefault =
-    defaultAfter === defaultOf(settings)
-      ? undefined
-      : inCoreOrder(next.outbounds ?? [], external)[defaultAfter];
-
+  const after = defaultOutboundEntry(next, external);
   return {
     ...outboundLosses(settings, next, external, masterRules),
-    nextDefault: nextDefault
-      ? { tag: text(nextDefault.tag), protocol: text(nextDefault.protocol) }
-      : null,
-    last: defaultAfter === -1,
+    nextDefault: changedDefault(defaultOutboundEntry(settings, external), after),
+    last: after === undefined,
   };
 }

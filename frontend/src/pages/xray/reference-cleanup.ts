@@ -1,6 +1,8 @@
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
 import type { BalancerObject, RuleObject } from '@/schemas/routing';
 import {
+  changedDefault,
+  defaultOutboundEntry,
   dialerProxyRefs,
   externalOutboundTags,
   isGeneratedRule,
@@ -8,6 +10,7 @@ import {
   selectorMatches,
   type ExternalOutbounds,
   type OutboundLosses,
+  type OutboundName,
 } from '@/lib/xray/outbound-availability';
 import { syncObservatories } from './balancers/balancer-helpers';
 import { loopbackTagFor } from './balancers/balancer-loopback';
@@ -42,6 +45,8 @@ export interface DeletionImpact {
   chained: string[];
   /** What stays but stops, because only a switched-off outbound still carries what it names. */
   stopped: Omit<OutboundLosses, 'masterRules'>;
+  /** The outbound that becomes the default, when this changes which one it is. */
+  nextDefault: OutboundName | null;
 }
 
 export const emptyImpact = (): DeletionImpact => ({
@@ -53,6 +58,7 @@ export const emptyImpact = (): DeletionImpact => ({
   masterRules: 0,
   chained: [],
   stopped: { rules: [], balancers: [], outbounds: [] },
+  nextDefault: null,
 });
 
 /** What one edit takes away: the tags nothing carries afterwards, and the tags still there. */
@@ -276,6 +282,7 @@ export function planOutboundsDeletion(
   masterRules: readonly RuleTarget[] = [],
 ): DeletionImpact {
   const next = copyOf(tt);
+  const previousDefault = defaultOutboundEntry(next, external);
   const removal = takeOutbounds(next, indices, external);
   const impact = impactOf(next, removal, masterRules);
   const chained = (next.outbounds ?? [])
@@ -294,6 +301,7 @@ export function planOutboundsDeletion(
     masterRules: impact.masterRules + stoppedMasterRules,
     chained,
     stopped,
+    nextDefault: changedDefault(previousDefault, defaultOutboundEntry(next, external)),
   };
 }
 
