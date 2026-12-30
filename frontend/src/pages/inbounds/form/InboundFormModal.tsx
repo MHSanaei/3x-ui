@@ -58,6 +58,7 @@ import {
   createHysteriaTlsSettingsWithDefaultCert,
   createMasqueTlsSettingsWithDefaultCert,
 } from '@/lib/xray/inbound-tls-defaults';
+import { streamForProtocol, withOfferedSecurity } from '@/lib/xray/inbound-stream-switch';
 import { MASQUE_DEFAULT_PATH } from '@/schemas/protocols/stream/masque';
 import { NODE_ELIGIBLE_PROTOCOLS } from '@/lib/xray/node-protocols';
 import {
@@ -620,10 +621,8 @@ export default function InboundFormModal({
       } else if (isProxyInbound(next)) {
         setV('streamSettings', { network: 'tcp', security: 'none', tcpSettings: {} });
       } else {
-        const current = getV('streamSettings') as { network?: string } | undefined;
-        if (current?.network === 'hysteria' || current?.network === 'masque' || !current?.network) {
-          setV('streamSettings', { network: 'tcp', security: 'none', tcpSettings: {} });
-        }
+        const current = getV('streamSettings') as Record<string, unknown> | undefined;
+        setV('streamSettings', streamForProtocol(current, next, settings as { network?: string }));
       }
     });
     return () => sub.unsubscribe();
@@ -1032,23 +1031,17 @@ export default function InboundFormModal({
       'xdriveSettings',
     ];
     const current = (getV('streamSettings') as Record<string, unknown>) ?? {};
-    const cleaned: Record<string, unknown> = { ...current, network: next };
+    /* On XDRIVE the core would read the inbound's TLS as the storage API's client TLS. */
+    const cleaned = withOfferedSecurity(
+      { ...current, network: next },
+      {
+        protocol,
+        settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
+        streamSettings: { network: next },
+      },
+    );
     for (const k of ALL) {
       if (k !== `${next}Settings`) delete cleaned[k];
-    }
-    const capability = {
-      protocol,
-      settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
-      streamSettings: { network: next },
-    };
-    /* On XDRIVE the core would read the inbound's TLS as the storage API's client TLS. */
-    const keepsSecurity =
-      (cleaned.security === 'tls' && canEnableTls(capability)) ||
-      (cleaned.security === 'reality' && canEnableReality(capability));
-    if (!keepsSecurity) {
-      cleaned.security = 'none';
-      delete cleaned.tlsSettings;
-      delete cleaned.realitySettings;
     }
     if (next !== 'xdrive') {
       delete cleaned.address;

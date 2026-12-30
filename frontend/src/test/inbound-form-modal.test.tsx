@@ -833,6 +833,91 @@ describe('InboundFormModal', () => {
   });
 });
 
+describe('switching the protocol of a new inbound', () => {
+  const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+  async function pickTransport(label: string) {
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    const transport = screen.getByRole('combobox', { name: 'Transmission' });
+    const option = within(transport).getByRole('option', { name: label }) as HTMLOptionElement;
+    fireEvent.change(transport, { target: { value: option.value } });
+    await settle();
+  }
+
+  async function pickSecurity(name: string) {
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    fireEvent.click(screen.getByRole('radio', { name }));
+    await settle();
+  }
+
+  async function savedPayload() {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    fireEvent.click(primaryButton());
+    const isAdd = ([url]: unknown[]) => url === '/panel/api/inbounds/add';
+    await waitFor(() => expect(post.mock.calls.some(isAdd)).toBe(true));
+    return post.mock.calls.find(isAdd)![1] as { streamSettings: string; tag: string };
+  }
+
+  // These run outside Xray or without a transport and show no Security tab to fix a refusal on.
+  it.each(['mtproto', 'amneziawg', 'tuic', 'tun'])(
+    'leaves no unfinished TLS block behind on %s',
+    async (protocol) => {
+      renderModal();
+      await pickSecurity('TLS');
+      chooseProtocol(protocol);
+      await settle();
+
+      expect((await savedPayload()).streamSettings).toBe('');
+    },
+  );
+
+  it('tags an MTProto inbound as TCP after mKCP was picked', async () => {
+    renderModal();
+    await pickTransport('mKCP');
+    chooseProtocol('mtproto');
+    await settle();
+
+    expect((await savedPayload()).tag).toMatch(/^in-\d+-tcp$/);
+  });
+
+  // The server refuses XDRIVE outside VLESS, and the transport list does not offer it there.
+  it.each(['vmess', 'trojan', 'shadowsocks'])('moves %s off an XDRIVE stream', async (protocol) => {
+    renderModal();
+    await pickTransport('XDRIVE');
+    chooseProtocol(protocol);
+    await settle();
+
+    const stream = JSON.parse((await savedPayload()).streamSettings) as Record<string, unknown>;
+    expect(stream).toMatchObject({ network: 'tcp', security: 'none' });
+    expect(stream).not.toHaveProperty('xdriveSettings');
+  });
+
+  it('keeps the transport of a protocol that offers it too', async () => {
+    renderModal();
+    await pickTransport('gRPC');
+    fireEvent.change(await screen.findByLabelText('Service Name'), { target: { value: 'svc' } });
+    chooseProtocol('trojan');
+    await settle();
+
+    expect(JSON.parse((await savedPayload()).streamSettings)).toMatchObject({
+      network: 'grpc',
+      grpcSettings: { serviceName: 'svc' },
+    });
+  });
+
+  it('drops REALITY where the new protocol does not offer it', async () => {
+    renderModal();
+    await pickSecurity('Reality');
+    chooseProtocol('shadowsocks');
+    await settle();
+
+    const stream = JSON.parse((await savedPayload()).streamSettings) as Record<string, unknown>;
+    expect(stream).toMatchObject({ network: 'tcp', security: 'none' });
+    expect(stream).not.toHaveProperty('realitySettings');
+  });
+});
+
 describe('VLESS fallback safety', () => {
   it('disables adding fallbacks with server decryption and keeps removal available', async () => {
     vi.mocked(HttpUtil.get).mockResolvedValueOnce({
