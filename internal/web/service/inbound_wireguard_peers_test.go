@@ -157,3 +157,25 @@ func TestUpdateWireguardClientJudgesAChangedKey(t *testing.T) {
 		})
 	}
 }
+
+// Typed as a bare address it is one host to the panel, but the core reads prefixes only.
+func TestAddInboundStoresWireguardAddressesAsPrefixes(t *testing.T) {
+	const key = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
+	for _, list := range []string{"peers", "clients"} {
+		setupConflictDB(t)
+		row, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+			UserId: 1, Port: 46150, Protocol: model.WireGuard,
+			Settings: `{"secretKey":"` + key + `","` + list + `":[{"email":"a","enable":true,"publicKey":"` + key + `","allowedIPs":["10.0.0.2","fd00::2"]}]}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients, err := (&InboundService{}).GetClients(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"10.0.0.2/32", "fd00::2/128"}; !reflect.DeepEqual(clients[0].AllowedIPs, want) {
+			t.Errorf("%s: allowedIPs %v, want %v", list, clients[0].AllowedIPs, want)
+		}
+	}
+}

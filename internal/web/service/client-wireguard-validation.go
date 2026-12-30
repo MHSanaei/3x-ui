@@ -33,6 +33,24 @@ func checkWireguardPeer(client model.Client) error {
 	return nil
 }
 
+// prepareWireguardPeers checks the clients of an added inbound and gives a bare address its prefix, which
+// the core requires. A push is stored as its master has it, or the two would never match.
+func (s *InboundService) prepareWireguardPeers(clients []model.Client) error {
+	for i := range clients {
+		normalized, err := normalizeWireguardAllowedIPs(clients[i].AllowedIPs)
+		if err != nil {
+			return err
+		}
+		if err := checkWireguardPeer(clients[i]); err != nil {
+			return err
+		}
+		if len(normalized) > 0 && !s.FromNodeSync {
+			clients[i].AllowedIPs = normalized
+		}
+	}
+	return nil
+}
+
 // Attached devices keep their identity while the target inbound may allocate
 // addresses from a different configured subnet.
 func prepareWireguardDeviceAddresses(client *model.Client, inbound *model.Inbound) {

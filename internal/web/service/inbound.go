@@ -1883,6 +1883,11 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return inbound, false, err
 		}
 	}
+	if inbound.Protocol == model.WireGuard {
+		if err := s.prepareWireguardPeers(clients); err != nil {
+			return inbound, false, err
+		}
+	}
 	for _, traffic := range inbound.ClientStats {
 		if err := validateClientRenewal(model.Client{Reset: traffic.Reset, ResetDay: traffic.ResetDay, ResetWeekday: traffic.ResetWeekday}); err != nil {
 			return inbound, false, err
@@ -1948,11 +1953,6 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
 			if _, err := normalizeWireguardAllowedIPs(client.AllowedIPs); err != nil {
 				return inbound, false, err
-			}
-			if inbound.Protocol == model.WireGuard {
-				if err := checkWireguardPeer(client); err != nil {
-					return inbound, false, err
-				}
 			}
 		}
 	}
