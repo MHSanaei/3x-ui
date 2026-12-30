@@ -33,20 +33,37 @@ func checkWireguardPeer(client model.Client) error {
 	return nil
 }
 
-// prepareWireguardPeers checks the clients of an added inbound and gives a bare address its prefix, which
-// the core requires. A push is stored as its master has it, or the two would never match.
+// prepareWireguardPeers checks the clients of an added inbound, with their devices, and stores a bare
+// address with its prefix. A push stays as its master has it: a refused one would hold back every later one.
 func (s *InboundService) prepareWireguardPeers(clients []model.Client) error {
+	if s.FromNodeSync {
+		return nil
+	}
 	for i := range clients {
-		normalized, err := normalizeWireguardAllowedIPs(clients[i].AllowedIPs)
-		if err != nil {
+		for _, peer := range model.WireguardClients(clients[i]) {
+			if err := checkWireguardPeer(peer); err != nil {
+				return err
+			}
+		}
+		if err := completeWireguardAddresses(&clients[i].AllowedIPs); err != nil {
 			return err
 		}
-		if err := checkWireguardPeer(clients[i]); err != nil {
-			return err
+		for d := range clients[i].WireguardDevices {
+			if err := completeWireguardAddresses(&clients[i].WireguardDevices[d].AllowedIPs); err != nil {
+				return err
+			}
 		}
-		if len(normalized) > 0 && !s.FromNodeSync {
-			clients[i].AllowedIPs = normalized
-		}
+	}
+	return nil
+}
+
+func completeWireguardAddresses(addresses *[]string) error {
+	normalized, err := normalizeWireguardAllowedIPs(*addresses)
+	if err != nil {
+		return err
+	}
+	if len(normalized) > 0 {
+		*addresses = normalized
 	}
 	return nil
 }

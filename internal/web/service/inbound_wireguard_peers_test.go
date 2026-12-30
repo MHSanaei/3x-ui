@@ -184,6 +184,33 @@ func TestAddInboundStoresWireguardAddressesAsPrefixes(t *testing.T) {
 	}
 }
 
+func TestAddInboundChecksWireguardDevices(t *testing.T) {
+	const key, device = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=", "bMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
+	add := func(publicKey string) (*model.Inbound, error) {
+		setupConflictDB(t)
+		row, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+			UserId: 1, Port: 46150, Protocol: model.WireGuard,
+			Settings: `{"secretKey":"` + key + `","clients":[{"email":"a","enable":true,"publicKey":"` + key + `","allowedIPs":["10.0.0.2/32"],` +
+				`"wireguardDevices":[{"id":"d1","name":"phone","enable":true,"publicKey":"` + publicKey + `","allowedIPs":["10.0.0.3"]}]}]}`,
+		})
+		return row, err
+	}
+	if _, err := add("bMqLGdQxLgd9"); err == nil || !strings.Contains(err.Error(), "public key") {
+		t.Fatalf("a device with a short key: got %v", err)
+	}
+	row, err := add(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := (&InboundService{}).GetClients(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clients[0].WireguardDevices[0].AllowedIPs; !reflect.DeepEqual(got, []string{"10.0.0.3/32"}) {
+		t.Fatalf("device allowedIPs %v, want 10.0.0.3/32", got)
+	}
+}
+
 // The names of adopted peers have to pass the checks an operator's own names do.
 func TestAdoptedWireguardPeersGetUsableNames(t *testing.T) {
 	const a, b = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=", "bMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
