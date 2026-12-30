@@ -193,6 +193,31 @@ func TestSwitchingOnAnInboundXrayRefuses(t *testing.T) {
 	}
 }
 
+// The stored clients stay across a change of protocol, without the credential the new one needs.
+func TestAProtocolChangeNeedsClientsOfTheNewOne(t *testing.T) {
+	settings := map[model.Protocol][2]string{
+		model.VLESS:     {`{"decryption":"none","clients":[{"email":"a","enable":true,"id":"` + coreCheckUUID + `"}]}`, `{"network":"tcp"}`},
+		model.Trojan:    {`{"clients":[{"email":"a","enable":true,"password":"pw"}]}`, `{"network":"tcp"}`},
+		model.WireGuard: {`{"secretKey":"` + coreCheckKey + `","clients":[{"email":"a","enable":true,"publicKey":"` + coreCheckKey + `","allowedIPs":["10.0.0.2/32"]}]}`, ``},
+	}
+	for from, stored := range settings {
+		for to, posted := range settings {
+			t.Run(string(from)+" to "+string(to), func(t *testing.T) {
+				setupConflictDB(t)
+				service := &InboundService{}
+				row, _, err := service.AddInbound(&model.Inbound{UserId: 1, Port: 46150, Protocol: from, Settings: stored[0], StreamSettings: stored[1]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _, err = service.UpdateInbound(&model.Inbound{Id: row.Id, UserId: 1, Port: 46150, Protocol: to, Settings: posted[0], StreamSettings: posted[1]})
+				if refused := err != nil; refused != (from != to) {
+					t.Fatalf("got error %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestTheClientAPIJudgesANewID(t *testing.T) {
 	inbound := func(t *testing.T, id string) *model.Inbound {
 		return storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[{"email":"a","enable":true,"subId":"s","id":"`+id+`"}]}`, `{"network":"tcp"}`)

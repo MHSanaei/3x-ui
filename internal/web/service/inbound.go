@@ -2719,8 +2719,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	return needRestart, nil
 }
 
-// existing holds the stored clients, or none across a protocol switch.
-func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []model.Client) error {
+// existing holds the stored clients, or none across a protocol switch, where each needs the credential of
+// the new protocol.
+func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []model.Client, newProtocol bool) error {
 	if err := validateClientsRenewal(clients); err != nil {
 		return err
 	}
@@ -2728,6 +2729,11 @@ func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []
 		return err
 	}
 	for _, client := range clients {
+		if newProtocol {
+			if err := validateNewClientCredentials(protocol, client); err != nil {
+				return err
+			}
+		}
 		switch protocol {
 		case model.Hysteria, model.MASQUE, model.TUIC:
 			if err := validateClientProtocolCredentials(protocol, client); err != nil {
@@ -3028,7 +3034,8 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if inbound.Protocol == stored.Protocol {
 			sameProtocolClients = storedClients
 		}
-		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients); err != nil {
+		newProtocol := inbound.Protocol != stored.Protocol && !s.FromNodeSync
+		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients, newProtocol); err != nil {
 			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
 		clearFallbacks := s.ClearIncompatibleFallbacks && !s.FromNodeSync &&
