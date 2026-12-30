@@ -83,7 +83,7 @@ beforeEach(() => {
     if (url.endsWith('/realityWatch/status/1')) return watch(1, 'first', ['spare.test:443']);
     if (url.endsWith('/realityWatch/status/2')) return watch(2, 'second', []);
     if (url.endsWith('/getNewX25519Cert')) return deferred();
-    return new Msg(true, '', null);
+    return new Msg(true, '', url.endsWith('/fallbacks') ? [] : null);
   });
   vi.spyOn(HttpUtil, 'post').mockImplementation((url) =>
     /realityWatch\/switch|scanRealityTarget$|setting\/all$/.test(url)
@@ -93,6 +93,7 @@ beforeEach(() => {
 });
 
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+const saveButton = () => document.querySelector<HTMLElement>('.ant-modal-footer .ant-btn-primary')!;
 const target = () => document.querySelector<HTMLInputElement>('input[value$=".test:443"]')?.value;
 
 async function openForm(opened = first, tab = 'Security') {
@@ -204,4 +205,14 @@ describe('a reply that arrives after its inbound dialog was closed', () => {
     await act(async () => reply(certificate));
     await waitFor(() => expect(screen.getByDisplayValue('/late.pem')).toBeTruthy());
   });
+});
+
+it('saves a Vision inbound without a seed after another one was open', async () => {
+  const reopen = await openForm(first, 'Protocol');
+  await reopen(second);
+  fireEvent.click(saveButton());
+  const saved = () => vi.mocked(HttpUtil.post).mock.calls.find(([url]) => /update\/2$/.test(url));
+  await waitFor(() => expect(saved()).toBeDefined());
+  const { settings } = saved()![1] as { settings: string };
+  expect(JSON.parse(settings)).not.toHaveProperty('testseed');
 });
