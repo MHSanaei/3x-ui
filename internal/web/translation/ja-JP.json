@@ -714,7 +714,7 @@
         "realClientIpPresetOff": "オフ / 直接",
         "realClientIpPresetCloudflare": "Cloudflare CDN",
         "realClientIpPresetProxyProtocol": "L4 リレー / Spectrum (PROXY)",
-        "realClientIpTrustedHeaderTransportWarn": "Trusted X-Forwarded-For は WebSocket、HTTPUpgrade、XHTTP でのみ有効です。現在のトランスポートではこのヘッダーは無視されます。",
+        "realClientIpTrustedHeaderTransportWarn": "Trusted X-Forwarded-For は WebSocket、HTTPUpgrade、gRPC、XHTTP でのみ有効です。現在のトランスポートではこのヘッダーは無視されます。",
         "realClientIpProxyProtocolTransportWarn": "PROXY protocol はこのトランスポート（UDP）ではサポートされていません。TCP/RAW、WebSocket、HTTPUpgrade、gRPC、または XHTTP を使用してください。",
         "addressPortStrategy": "アドレス+ポート戦略",
         "tryDelayMs": "試行遅延 (ms)",

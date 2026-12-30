@@ -663,7 +663,7 @@
         "realClientIpPresetOff": "Mati / langsung",
         "realClientIpPresetCloudflare": "Cloudflare CDN",
         "realClientIpPresetProxyProtocol": "Relay L4 / Spectrum (PROXY)",
-        "realClientIpTrustedHeaderTransportWarn": "Trusted X-Forwarded-For hanya berlaku pada WebSocket, HTTPUpgrade, dan XHTTP. Pada transport saat ini header ini diabaikan.",
+        "realClientIpTrustedHeaderTransportWarn": "Trusted X-Forwarded-For hanya berlaku pada WebSocket, HTTPUpgrade, gRPC, dan XHTTP. Pada transport saat ini header ini diabaikan.",
         "realClientIpProxyProtocolTransportWarn": "PROXY protocol tidak didukung pada transport ini (UDP). Gunakan TCP/RAW, WebSocket, HTTPUpgrade, gRPC, atau XHTTP.",
         "addressPortStrategy": "Strategi alamat+port",
         "tryDelayMs": "Penundaan percobaan (ms)",

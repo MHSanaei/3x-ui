@@ -665,7 +665,7 @@
         "realClientIpPresetOff": "Vypnuté / priame pripojenie",
         "realClientIpPresetCloudflare": "Cloudflare CDN",
         "realClientIpPresetProxyProtocol": "Sprostredkovateľ L4 / Spectrum (PROXY)",
-        "realClientIpTrustedHeaderTransportWarn": "Dôveryhodná hlavička X-Forwarded-For sa používa iba pri WebSocket, HTTPUpgrade a XHTTP. Pri aktuálnom prenose sa ignoruje.",
+        "realClientIpTrustedHeaderTransportWarn": "Dôveryhodná hlavička X-Forwarded-For sa používa iba pri WebSocket, HTTPUpgrade, gRPC a XHTTP. Pri aktuálnom prenose sa ignoruje.",
         "realClientIpProxyProtocolTransportWarn": "Tento prenos (UDP) nepodporuje protokol PROXY. Použite TCP/RAW, WebSocket, HTTPUpgrade, gRPC alebo XHTTP.",
         "addressPortStrategy": "Spôsob výberu adresy a portu",
         "tryDelayMs": "Oneskorenie pokusu (ms)",
