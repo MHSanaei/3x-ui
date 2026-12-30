@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 )
@@ -36,6 +37,43 @@ func canonicalizeSettingsNames(inbound *model.Inbound) {
 	default:
 		canonicalizeSettingsUsers(inbound)
 	}
+}
+
+// adoptWireguardPeers makes clients of the peers a WireGuard inbound was posted with: the panel manages,
+// lists and exports clients only. A push keeps them, since its master names the clients.
+func (s *InboundService) adoptWireguardPeers(inbound *model.Inbound) error {
+	if inbound.Protocol != model.WireGuard || s.FromNodeSync {
+		return nil
+	}
+	var settings map[string]any
+	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil {
+		return nil
+	}
+	peers, _ := settings["peers"].([]any)
+	if clients, _ := settings["clients"].([]any); len(peers) == 0 || len(clients) > 0 {
+		return nil
+	}
+	var emails []string
+	if err := database.GetDB().Model(&model.ClientRecord{}).Pluck("email", &emails).Error; err != nil {
+		return err
+	}
+	used := make(map[string]struct{}, len(emails))
+	for _, email := range emails {
+		used[email] = struct{}{}
+	}
+	objects, _ := model.WireguardPeersToClients(inbound.Remark, peers, used)
+	if len(objects) != len(peers) {
+		// The build check names what is wrong with the peer.
+		return nil
+	}
+	delete(settings, "peers")
+	settings["clients"] = objects
+	out, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	inbound.Settings = string(out)
+	return nil
 }
 
 func canonicalizeTunnelTarget(inbound *model.Inbound) {

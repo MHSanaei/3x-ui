@@ -1773,6 +1773,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		inbound.Settings, _ = model.SettingsForOtherPanel(inbound.Settings)
 	}
 	canonicalizeSettingsNames(inbound)
+	if err := s.adoptWireguardPeers(inbound); err != nil {
+		return inbound, false, err
+	}
 	joined, err := s.takeJoinedClients(inbound, nil)
 	if err != nil {
 		return inbound, false, err

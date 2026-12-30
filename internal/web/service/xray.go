@@ -884,16 +884,18 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}
 
 		var mutated bool
-		if inbound.Protocol == model.WireGuard {
+		// Peers without a client list are the core's own, as a hot add hands them over.
+		_, managed := settings["clients"]
+		ownPeers, _ := settings["peers"].([]any)
+		if inbound.Protocol == model.WireGuard && (managed || len(wgPeers) > 0 || len(ownPeers) == 0) {
 			delete(settings, "clients")
 			if wgPeers == nil {
 				wgPeers = []any{}
 			}
 			settings["peers"] = wgPeers
 			mutated = true
-		} else {
-			_, hadClients := settings["clients"]
-			mutated = hadClients || len(finalClients) > 0
+		} else if inbound.Protocol != model.WireGuard {
+			mutated = managed || len(finalClients) > 0
 			if mutated {
 				settings["clients"] = finalClients
 			}
