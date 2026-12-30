@@ -1842,6 +1842,12 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if err := validateInboundCoreBuild(inbound, nil); err != nil {
 		return inbound, false, err
 	}
+	// A master also pushes what it stored before this check.
+	if !s.FromNodeSync {
+		if err := validateSingleUDPListener(inbound, nil); err != nil {
+			return inbound, false, err
+		}
+	}
 	dropUnusableMixedIP(inbound)
 	if err := s.validateNodeTrafficReset(inbound, nil); err != nil {
 		return inbound, false, err
@@ -2817,6 +2823,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		return inbound, false, err
 	}
 	if err := validateInboundCoreBuild(inbound, oldInbound); err != nil {
+		return inbound, false, err
+	}
+	if err := validateSingleUDPListener(inbound, oldInbound); err != nil {
 		return inbound, false, err
 	}
 	dropUnusableMixedIP(inbound)

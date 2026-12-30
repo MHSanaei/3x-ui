@@ -1418,6 +1418,61 @@ describe('Shadowsocks REALITY form', () => {
   });
 });
 
+// Both would open the port's UDP socket, and the core then loses a share of the connections.
+describe('Shadowsocks over a transport that runs on UDP', () => {
+  const kcp = { network: 'kcp', security: 'none', kcpSettings: {} };
+  const h3 = {
+    network: 'xhttp',
+    security: 'tls',
+    tlsSettings: { alpn: ['h3'], certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }] },
+    xhttpSettings: { path: '/' },
+  };
+
+  it.each([
+    ['mKCP', kcp, 'tcp,udp', false],
+    ['XHTTP over HTTP/3', h3, 'tcp,udp', false],
+    ['mKCP', kcp, 'tcp', true],
+  ])('over %s with %j on %s saves: %s', async (_name, streamSettings, network, saves) => {
+    messageError.mockClear();
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = new DBInbound({
+      id: 9,
+      port: 8443,
+      protocol: 'shadowsocks',
+      settings: { method: 'aes-256-gcm', password: 'p', network, clients: [] },
+      streamSettings,
+    });
+    renderWithProviders(
+      <InboundFormModal
+        open
+        mode="edit"
+        dbInbound={inbound}
+        dbInbounds={[inbound]}
+        availableNodes={[]}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    await settle();
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    expect(screen.queryAllByText(/already use this port for UDP/)).toHaveLength(saves ? 0 : 1);
+    fireEvent.click(primaryButton());
+    if (saves) {
+      await waitFor(() =>
+        expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/9', expect.anything()),
+      );
+      return;
+    }
+    await waitFor(() =>
+      expect(messageError).toHaveBeenCalledWith(
+        expect.stringContaining('already use this port for UDP'),
+      ),
+    );
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
 describe('AmneziaWG version preset on a saved inbound', () => {
   const keys = Wireguard.generateKeypair();
   const tunnel = {

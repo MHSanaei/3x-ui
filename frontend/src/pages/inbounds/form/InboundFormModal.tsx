@@ -44,6 +44,7 @@ import {
   canEnableTlsFlow,
   isProxyInbound,
   isSS2022,
+  opensUdpPortTwice,
 } from '@/lib/xray/protocol-capabilities';
 import {
   InboundDbFieldsSchema,
@@ -340,6 +341,14 @@ export default function InboundFormModal({
     streamSettings: { network, security, tlsSettings: { alpn: wAlpn } },
     settings: { network: wSsNetwork, allowedNetwork: wTunnelNetwork, udp: mixedUdpOn },
   });
+  const udpPortTaken = opensUdpPortTwice(
+    {
+      protocol,
+      settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
+      streamSettings: { network, security },
+    },
+    Array.isArray(wAlpn) ? wAlpn : [],
+  );
   const hasVlessDecryption =
     protocol === Protocols.VLESS && vlessDecryption !== '' && vlessDecryption !== 'none';
   const isFallbackHost =
@@ -673,6 +682,11 @@ export default function InboundFormModal({
     ) {
       setActiveTab('protocol');
       messageApi.error(t('pages.inbounds.form.shadowsocksRealityTcpOnly'));
+      return;
+    }
+    if (udpPortTaken) {
+      setActiveTab('protocol');
+      messageApi.error(t('pages.inbounds.form.shadowsocksUdpPortTaken'));
       return;
     }
     const session = sessionRef.current;
@@ -1102,6 +1116,14 @@ export default function InboundFormModal({
             ]}
           />
         </Form.Item>
+      )}
+      {udpPortTaken && (
+        <Alert
+          className="mb-12"
+          type="error"
+          showIcon
+          title={t('pages.inbounds.form.shadowsocksUdpPortTaken')}
+        />
       )}
 
       {/* Inbound Hysteria stream sub-form. The transport for hysteria

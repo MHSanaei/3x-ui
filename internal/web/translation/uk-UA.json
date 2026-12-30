@@ -742,6 +742,7 @@
         "spiderXHint": "Сід на клієнта — панель формує з нього унікальний шлях spx для кожного клієнта; перегенеруйте, щоб оновити шляхи всіх",
         "pathRegenerateHint": "Якщо змінити наявний шлях, перестануть працювати видані клієнтам посилання та правила зворотного проксі.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY вимагає, щоб мережа Shadowsocks була лише TCP. Рідний UDP не захищається REALITY.",
+        "shadowsocksUdpPortTaken": "mKCP та XHTTP поверх HTTP/3 вже використовують цей порт для UDP, тому Shadowsocks не може обслуговувати на ньому ще й UDP. Установіть для мережі Shadowsocks значення TCP.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY розповсюджується лише через JSON-підписку Xray. Експорт ss://, QR, Clash/Mihomo та інших URI пропускає цей inbound замість зниження захисту.",
         "getNewCert": "Отримати новий сертифікат",
         "mldsa65Seed": "mldsa65 Seed",

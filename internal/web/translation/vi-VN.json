@@ -793,6 +793,7 @@
         "spiderXHint": "Hạt giống theo từng client — bảng điều khiển suy ra đường dẫn spx riêng cho mỗi client từ đó; tạo lại để xoay đường dẫn của tất cả",
         "pathRegenerateHint": "Tạo lại đường dẫn hiện có sẽ làm hỏng các liên kết đã cấp cho client và các quy tắc reverse proxy.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY yêu cầu mạng Shadowsocks chỉ dùng TCP. UDP gốc không được REALITY bảo vệ.",
+        "shadowsocksUdpPortTaken": "mKCP và XHTTP qua HTTP/3 đã dùng cổng này cho UDP, nên Shadowsocks không thể phục vụ thêm UDP trên đó. Hãy đặt mạng Shadowsocks thành TCP.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY chỉ được phân phối qua đăng ký JSON của Xray. Các xuất ss://, QR, Clash/Mihomo và URI khác sẽ bỏ qua inbound này thay vì hạ cấp bảo vệ.",
         "getNewCert": "Lấy chứng chỉ mới",
         "mldsa65Seed": "mldsa65 Seed",

@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 
 	"gorm.io/gorm"
 )
@@ -43,19 +44,13 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 	// outright, Mixed via an additive udp boolean.
 	switch protocol {
 	case model.Shadowsocks, model.Tunnel:
-		key := "network"
-		if protocol == model.Tunnel {
-			key = "allowedNetwork"
-		}
-		if n, ok := settingsField(settings, key).(string); ok && n != "" {
+		if tcp, udp, ok := settingsNetworks(protocol, settings); ok {
 			bits = 0
-			for part := range strings.SplitSeq(n, ",") {
-				switch strings.TrimSpace(part) {
-				case "tcp":
-					bits |= stream
-				case "udp":
-					bits |= transportUDP
-				}
+			if tcp {
+				bits |= stream
+			}
+			if udp {
+				bits |= transportUDP
 			}
 		}
 	case model.Mixed:
@@ -71,6 +66,43 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 		bits = transportTCP
 	}
 	return bits
+}
+
+// settingsNetworks reads the list Shadowsocks and Tunnel keep in their settings; ok is false without one.
+func settingsNetworks(protocol model.Protocol, settings string) (tcp, udp, ok bool) {
+	key := "network"
+	if protocol == model.Tunnel {
+		key = "allowedNetwork"
+	}
+	list, _ := settingsField(settings, key).(string)
+	for part := range strings.SplitSeq(list, ",") {
+		switch strings.TrimSpace(part) {
+		case "tcp":
+			tcp = true
+		case "udp":
+			udp = true
+		}
+	}
+	return tcp, udp, list != ""
+}
+
+func opensUDPPortTwice(inbound *model.Inbound) bool {
+	if inbound.Protocol != model.Shadowsocks && inbound.Protocol != model.Tunnel {
+		return false
+	}
+	tcp, udp, _ := settingsNetworks(inbound.Protocol, inbound.Settings)
+	return tcp && udp && streamListener(inbound.StreamSettings) == transportUDP
+}
+
+// validateSingleUDPListener refuses native UDP beside a transport that is UDP itself: the core opens the
+// port twice and each socket gets packets meant for the other. A row stored that way stays editable.
+func validateSingleUDPListener(inbound, stored *model.Inbound) error {
+	if !opensUDPPortTwice(inbound) || (stored != nil && opensUDPPortTwice(stored)) {
+		return nil
+	}
+	return wirecodec.WithInboundConfigRejection(common.NewErrorf(
+		"mKCP or XHTTP over HTTP/3 already uses the port for UDP, so %s cannot serve UDP on it as well: set its network to \"tcp\"",
+		inbound.Protocol), wirecodec.InboundValidationFailed)
 }
 
 // streamListener is the socket a transport opens for the TCP side of a proxy, as the core's

@@ -71,6 +71,18 @@ export function transportListensOnUdp(
   return network === 'kcp' || network === 'quic';
 }
 
+// Shadowsocks opens a socket of its own for native UDP, which these transports already use.
+export function opensUdpPortTwice(
+  values: CapabilityProtocolSlice,
+  alpn: readonly string[],
+): boolean {
+  return (
+    values.protocol === 'shadowsocks' &&
+    values.settings?.network === 'tcp,udp' &&
+    transportListensOnUdp(values.streamSettings, alpn)
+  );
+}
+
 // Whether an inbound accepts no TCP connection at all, so nothing read from one applies to it.
 export function listensOnUdpOnly(
   values: CapabilityProtocolSlice,

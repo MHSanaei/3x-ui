@@ -742,6 +742,7 @@
         "spiderXHint": "各客戶端的種子——面板據此為每個客戶端衍生唯一的 spx 路徑；重新產生可輪換所有客戶端的路徑",
         "pathRegenerateHint": "重新產生現有路徑會使已分發的客戶端連結和反向代理規則失效。",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY 要求 Shadowsocks 網路僅使用 TCP。原生 UDP 不受 REALITY 保護。",
+        "shadowsocksUdpPortTaken": "mKCP 和基於 HTTP/3 的 XHTTP 已將此連接埠用於 UDP，因此 Shadowsocks 無法再在該連接埠上提供 UDP。請將 Shadowsocks 網路設為 TCP。",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY 僅透過 Xray JSON 訂閱分發。ss://、QR Code、Clash/Mihomo 及其他 URI 匯出會略過此 inbound，而不會降級保護。",
         "getNewCert": "取得新憑證",
         "mldsa65Seed": "mldsa65 Seed",

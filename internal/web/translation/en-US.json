@@ -786,6 +786,7 @@
         "spiderXHint": "Per-client seed — the panel derives a unique spx path for each client from it; regenerate to rotate everyone's paths",
         "pathRegenerateHint": "Regenerating an existing path will break deployed client links and reverse proxy rules.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY requires the Shadowsocks network to be TCP only. Native UDP is not protected by REALITY.",
+        "shadowsocksUdpPortTaken": "mKCP and XHTTP over HTTP/3 already use this port for UDP, so Shadowsocks can't serve UDP on it too. Set the Shadowsocks network to TCP.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY is distributed through the Xray JSON subscription only. ss://, QR, Clash/Mihomo and other URI exports omit this inbound instead of downgrading it.",
         "getNewCert": "Get New Cert",
         "mldsa65Seed": "mldsa65 Seed",

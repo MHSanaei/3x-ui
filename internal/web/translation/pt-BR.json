@@ -793,6 +793,7 @@
         "spiderXHint": "Semente por cliente — o painel deriva dela um caminho spx único para cada cliente; regenere para rotacionar os caminhos de todos",
         "pathRegenerateHint": "Gerar novamente um caminho existente quebrará os links de clientes já distribuídos e as regras do proxy reverso.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY exige que a rede do Shadowsocks seja somente TCP. UDP nativo não é protegido pelo REALITY.",
+        "shadowsocksUdpPortTaken": "mKCP e XHTTP sobre HTTP/3 já usam esta porta para UDP, então o Shadowsocks não pode oferecer UDP nela também. Defina a rede do Shadowsocks como TCP.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY é distribuído apenas pela assinatura JSON do Xray. Exportações ss://, QR, Clash/Mihomo e outras URIs omitem este inbound em vez de rebaixá-lo.",
         "getNewCert": "Obter novo certificado",
         "mldsa65Seed": "mldsa65 Seed",

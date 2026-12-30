@@ -784,6 +784,7 @@
         "spiderXHint": "دانه‌ی هر کاربر — پنل از روی آن مسیر spx یکتا برای هر کاربر می‌سازد؛ برای چرخش مسیر همه، دوباره تولید کنید",
         "pathRegenerateHint": "تولید دوباره‌ی مسیر موجود، لینک‌های داده‌شده به کاربران و قوانین پراکسی معکوس را از کار می‌اندازد.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY نیازمند شبکه Shadowsocks فقط TCP است. UDP بومی توسط REALITY محافظت نمی‌شود.",
+        "shadowsocksUdpPortTaken": "mKCP و XHTTP روی HTTP/3 از قبل این پورت را برای UDP استفاده می‌کنند، پس Shadowsocks نمی‌تواند هم‌زمان UDP را روی آن ارائه دهد. شبکه Shadowsocks را روی TCP بگذارید.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY فقط از طریق اشتراک JSON ‏Xray توزیع می‌شود. خروجی‌های ss://، QR، Clash/Mihomo و سایر URIها این inbound را حذف می‌کنند و آن را به حالت کم‌امن‌تر تبدیل نمی‌کنند.",
         "getNewCert": "دریافت گواهی جدید",
         "mldsa65Seed": "mldsa65 Seed",
