@@ -286,6 +286,11 @@ describe('an inbound stored in spellings only the core knows', () => {
     security: 'none',
     sockopt: value,
   });
+  const rawHttp = (type: string, request: Record<string, unknown>) => ({
+    network: 'tcp',
+    security: 'none',
+    tcpSettings: { header: { type, request } },
+  });
 
   it.each([
     ['blank security', { network: 'tcp', security: '' }, { security: 'none' }],
@@ -348,10 +353,39 @@ describe('an inbound stored in spellings only the core knows', () => {
       sockopt({ mark: 7, tproxy: '', domainStrategy: '', addressPortStrategy: '' }),
       sockopt({ mark: 7 }),
     ],
+    [
+      'curves in one string',
+      tls({ curvePreferences: 'X25519,CurveP256' }),
+      tls({ curvePreferences: ['X25519', 'CurveP256'] }),
+    ],
+    [
+      'an HTTP header as the core documents it',
+      rawHttp('HTTP', {
+        path: '/a,/b',
+        headers: { Host: ['a.test', 'b.test'], Pragma: 'no-cache' },
+      }),
+      rawHttp('http', {
+        path: ['/a', '/b'],
+        headers: { Host: ['a.test', 'b.test'], Pragma: ['no-cache'] },
+      }),
+    ],
+    [
+      'an HTTP header without a path',
+      rawHttp('http', { path: [] }),
+      rawHttp('http', { path: ['/'] }),
+    ],
   ])('opens and saves %s', (_name, streamSettings, want) => {
     const [form, wire] = save({ streamSettings });
     expect(form).toMatchObject({ streamSettings: want });
     expect(wire).toMatchObject({ stream: want });
+  });
+
+  it('saves QUIC choices in any letter case', () => {
+    const quic = (congestion: string, bbrProfile: string) => ({
+      finalmask: { quicParams: { congestion, bbrProfile } },
+    });
+    const [, wire] = save({ streamSettings: { network: 'kcp', ...quic('BBR', 'Aggressive') } });
+    expect(wire).toMatchObject({ stream: quic('bbr', 'aggressive') });
   });
 
   // Absent means 1.2 to 1.3 to the core, which is also what the form writes.

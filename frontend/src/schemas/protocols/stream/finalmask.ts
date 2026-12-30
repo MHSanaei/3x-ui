@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { coreEnum } from '@/schemas/primitives/core-enum';
+
 // xray-core's obfuscation layer under the transport. `settings` depends on `type` and stays an
 // open record here; FinalMaskForm knows each type's fields.
 
@@ -44,10 +46,11 @@ export const UdpMaskSchema = z.object({
 });
 export type UdpMask = z.infer<typeof UdpMaskSchema>;
 
-export const QuicCongestionSchema = z.enum(['reno', 'bbr', 'brutal', 'force-brutal']);
+// Absent or empty lets the carrier pick: Hysteria negotiates a rate, the others run BBR.
+export const QuicCongestionSchema = coreEnum(['', 'reno', 'bbr', 'brutal', 'force-brutal'], '');
 export type QuicCongestion = z.infer<typeof QuicCongestionSchema>;
 
-export const BbrProfileSchema = z.enum(['conservative', 'standard', 'aggressive']);
+export const BbrProfileSchema = coreEnum(['', 'conservative', 'standard', 'aggressive'], '');
 export type BbrProfile = z.infer<typeof BbrProfileSchema>;
 
 // udpHop declares the hop range advertised to clients as `mport`. xray-core
@@ -66,9 +69,8 @@ export type QuicUdpHop = z.infer<typeof QuicUdpHopSchema>;
 const zeroOr = (range: z.ZodNumber) => z.union([z.literal(0), range]).optional();
 
 export const QuicParamsSchema = z.object({
-  // Absent or empty lets the carrier pick: Hysteria negotiates a rate, the others run BBR.
-  congestion: z.union([QuicCongestionSchema, z.literal('')]).optional(),
-  bbrProfile: z.union([BbrProfileSchema, z.literal('')]).optional(),
+  congestion: QuicCongestionSchema.optional(),
+  bbrProfile: BbrProfileSchema.optional(),
   debug: z.boolean().optional(),
   brutalUp: z.string().optional(),
   brutalDown: z.string().optional(),

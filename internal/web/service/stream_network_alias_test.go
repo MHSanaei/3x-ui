@@ -89,6 +89,10 @@ func TestCanonicalizeStreamNetworkKey_TransportNames(t *testing.T) {
 			`{"network":"tcp","tlsSettings":{"alpn":"h2,http/1.1"}}`,
 			`{"network":"tcp","tlsSettings":{"alpn":["h2","http/1.1"]}}`,
 		},
+		"http header lists in one string": {
+			`{"network":"tcp","tcpSettings":{"header":{"type":"HTTP","request":{"path":"/a,/b","headers":{"Host":["a.test"],"Pragma":"no-cache"}},"response":{"headers":{"Pragma":"no-cache"}}}}}`,
+			`{"network":"tcp","tcpSettings":{"header":{"type":"http","request":{"path":["/a","/b"],"headers":{"Host":["a.test"],"Pragma":["no-cache"]}},"response":{"headers":{"Pragma":["no-cache"]}}}}}`,
+		},
 		"download stream": {
 			`{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"splithttp","splithttpSettings":{"path":"/d"}}}}`,
 			`{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"xhttp","xhttpSettings":{"path":"/d"}}}}`,

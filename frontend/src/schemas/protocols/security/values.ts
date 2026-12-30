@@ -15,7 +15,9 @@ function withLowerCase(value: unknown, key: string, blank: string): unknown {
 function canonicalTlsValues(tls: Json): Json {
   const out = { ...tls };
   for (const key of ['minVersion', 'maxVersion']) if (out[key] === '') delete out[key];
-  if (typeof out.alpn === 'string') out.alpn = asStringList(out.alpn);
+  for (const key of ['alpn', 'curvePreferences']) {
+    if (typeof out[key] === 'string') out[key] = asStringList(out[key]);
+  }
   if (Array.isArray(out.certificates)) {
     out.certificates = out.certificates.map((c) => withLowerCase(c, 'usage', 'encipherment'));
   }

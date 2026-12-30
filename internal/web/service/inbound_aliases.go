@@ -184,6 +184,44 @@ func useCanonicalSecurity(stream map[string]any) bool {
 	return changed
 }
 
+// useCanonicalHTTPHeader stores the lists of RAW's HTTP camouflage as lists: the core also reads each
+// as one string, where a link found no path.
+func useCanonicalHTTPHeader(header any) bool {
+	fields, _ := header.(map[string]any)
+	changed := false
+	if kind, _ := fields["type"].(string); kind != strings.ToLower(kind) {
+		fields["type"] = strings.ToLower(kind)
+		changed = true
+	}
+	for _, key := range []string{"request", "response"} {
+		message, _ := fields[key].(map[string]any)
+		headers, _ := message["headers"].(map[string]any)
+		if useStringList(message, "path") {
+			changed = true
+		}
+		for name := range headers {
+			if useStringList(headers, name) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// useStringList turns one comma-separated string into the list the core reads it as.
+func useStringList(fields map[string]any, key string) bool {
+	joined, ok := fields[key].(string)
+	if !ok {
+		return false
+	}
+	list := []any{}
+	for value := range strings.SplitSeq(joined, ",") {
+		list = append(list, value)
+	}
+	fields[key] = list
+	return true
+}
+
 func useCanonicalStreamNames(stream map[string]any) bool {
 	changed := useCanonicalSecurity(stream)
 	if method, _ := stream["method"].(string); method != "" {
@@ -202,6 +240,9 @@ func useCanonicalStreamNames(stream map[string]any) bool {
 			stream["tcpSettings"] = raw
 		}
 		delete(stream, "rawSettings")
+		changed = true
+	}
+	if tcp, _ := stream["tcpSettings"].(map[string]any); useCanonicalHTTPHeader(tcp["header"]) {
 		changed = true
 	}
 	if split, ok := stream["splithttpSettings"]; ok {

@@ -1,5 +1,7 @@
 import { canonicalizeStreamSecurity } from '@/schemas/protocols/security/values';
 
+import { canonicalizeHttpHeader } from './http-header';
+
 const NETWORK_ALIASES: Record<string, string> = {
   raw: 'tcp',
   splithttp: 'xhttp',
@@ -18,6 +20,10 @@ export function canonicalizeStreamNames(stream: Record<string, unknown>): void {
   // The core lets rawSettings replace tcpSettings, and xhttpSettings replace splithttpSettings.
   if (stream.rawSettings != null) stream.tcpSettings = stream.rawSettings;
   delete stream.rawSettings;
+  const raw = stream.tcpSettings;
+  if (raw && typeof raw === 'object' && 'header' in raw) {
+    stream.tcpSettings = { ...raw, header: canonicalizeHttpHeader(raw.header) };
+  }
   if (stream.xhttpSettings == null && stream.splithttpSettings != null) {
     stream.xhttpSettings = stream.splithttpSettings;
   }
