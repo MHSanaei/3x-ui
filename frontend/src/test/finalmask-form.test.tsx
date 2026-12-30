@@ -207,6 +207,40 @@ describe('FinalMaskForm carriers', () => {
     expect(listSelectOptions('finalmask_udp_0_type')).toContain('Noise');
   });
 
+  // The core reads the older names while the current one is empty, and a mask type in any case.
+  it.each([
+    [
+      'sudoku',
+      { password: 'p', custom_table: 'a', custom_tables: ['b'], padding_min: 3, padding_max: 9 },
+      { password: 'p', customTable: 'a', customTables: ['b'], paddingMin: 3, paddingMax: 9 },
+    ],
+    [
+      'sudoku',
+      { customTable: 'new', custom_table: 'old', paddingMin: 0, padding_min: 3 },
+      { customTable: 'new', paddingMin: 3 },
+    ],
+    ['Salamander', { password: 'p', packetSize: 800 }, { password: 'p', packetSize: '800-800' }],
+  ])('keeps what the core reads from a %s mask with %j', async (type, settings, kept) => {
+    const target = { protocol: 'vless', network: 'kcp', side: 'server' as const };
+    const { udp } = await savedAfterOpening(target, { tcp: [], udp: [{ type, settings }] });
+    expect(udp).toEqual([{ type: type.toLowerCase(), settings: kept }]);
+  });
+
+  it.each([
+    [
+      { length: 100, delay: 5 },
+      { lengths: ['100'], delays: ['5'] },
+    ],
+    [{ lengths: [], length: '10-20' }, { lengths: ['10-20'] }],
+  ])('keeps the sizes of a fragment mask with %j', async (sizes, kept) => {
+    const target = { protocol: 'vless', network: 'tcp', side: 'client' as const };
+    const value = { tcp: [{ type: 'Fragment', settings: { packets: 'tlshello', ...sizes } }] };
+    const { tcp } = await savedAfterOpening(target, value);
+    expect(tcp[0].type).toBe('fragment');
+    expect(tcp[0].settings).toMatchObject(kept);
+    expect(tcp[0].settings).not.toHaveProperty('length');
+  });
+
   it('keeps the UDP masks of a Shadowsocks server, which listens for UDP beside TCP', async () => {
     const udp = [{ type: 'salamander', settings: { password: 'secret' } }];
     const target = { protocol: 'shadowsocks', network: 'tcp', side: 'server' as const };
