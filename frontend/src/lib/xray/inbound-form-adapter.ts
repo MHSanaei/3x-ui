@@ -168,7 +168,8 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
       ? { clients: rawSettings.clients, server: resolveTuicServerSettings(rawSettings) }
       : rawSettings
   ) as InboundSettings['settings'];
-  let rawStream = coerceInboundJsonField(row.streamSettings);
+  // The inbound list still holds this object, and everything below writes into it.
+  let rawStream = structuredClone(coerceInboundJsonField(row.streamSettings));
   // A plain HTTP or Mixed inbound is stored without a stream; its form still offers TLS over TCP.
   if (isProxyInbound(protocol) && Object.keys(rawStream).length === 0)
     rawStream = { network: 'tcp', security: 'none' };
