@@ -143,6 +143,28 @@ func TestAddInboundRefusesAnIDXrayCannotRead(t *testing.T) {
 	}
 }
 
+func TestAddedShadowsocks2022ClientKeepsOneKey(t *testing.T) {
+	setupConflictDB(t)
+	row, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+		UserId: 1, Port: 46150, Protocol: model.Shadowsocks, StreamSettings: `{"network":"tcp"}`,
+		Settings: `{"method":"2022-blake3-aes-256-gcm","password":"` + coreCheckKey + `","network":"tcp","clients":[{"email":"a","enable":true,"password":"p"}]}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := (&InboundService{}).GetClients(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := (&ClientService{}).GetRecordByEmail(nil, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clients[0].Password == "p" || record.Password != clients[0].Password {
+		t.Fatalf("the inbound has key %q and the client record %q", clients[0].Password, record.Password)
+	}
+}
+
 func TestTheClientAPIJudgesANewID(t *testing.T) {
 	inbound := func(t *testing.T, id string) *model.Inbound {
 		return storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[{"email":"a","enable":true,"subId":"s","id":"`+id+`"}]}`, `{"network":"tcp"}`)

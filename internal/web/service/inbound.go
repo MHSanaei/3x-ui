@@ -1943,6 +1943,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	// the inbound method (e.g. an API caller supplied a wrong-size key).
 	if normalized, changed := normalizeShadowsocksClientKeys(inbound.Settings); changed {
 		inbound.Settings = normalized
+		if clients, err = s.GetClients(inbound); err != nil {
+			return inbound, false, err
+		}
 	}
 
 	// Secure client ID
