@@ -3,12 +3,14 @@ import type { TFunction } from 'i18next';
 import { flatServerSettings } from '@/lib/xray/flat-server';
 import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { isUdpOutbound } from '@/hooks/useXraySetting';
+import { isOutboundDisabled } from '@/lib/xray/outbound-availability';
 import type {
   OutboundTestMode,
   OutboundTestState,
   OutboundTrafficRow,
 } from '@/hooks/useXraySetting';
 
+import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
 import type { OutboundRow } from './outbounds-tab-types';
 
 /**
@@ -52,6 +54,26 @@ export function outboundAddresses(o: OutboundRow): string[] {
     default:
       return [];
   }
+}
+
+type RawOutbound = Record<string, unknown>;
+
+/** The outbounds of a pasted list or config, or null when it is neither. */
+export function outboundsToImport(parsed: unknown): RawOutbound[] | null {
+  const holder = parsed as { outbounds?: unknown } | null;
+  const entries = Array.isArray(parsed) ? parsed : holder?.outbounds;
+  if (!Array.isArray(entries)) return null;
+  if (entries.some((o) => !o || typeof o !== 'object' || Array.isArray(o))) return null;
+  // The panel makes a balancer's loopback itself, so one from an exported list would be a second.
+  return (entries as RawOutbound[]).filter((o) => !isBalancerLoopbackTag(String(o.tag ?? '')));
+}
+
+/** A tag that two enabled outbounds share, which keeps the core from starting. */
+export function sharedOutboundTag(outbounds: readonly unknown[]): string {
+  const tags = outbounds
+    .filter((o) => !isOutboundDisabled(o))
+    .map((o) => String((o as RawOutbound | null)?.tag ?? ''));
+  return tags.find((tag, index) => tag !== '' && tags.indexOf(tag) !== index) ?? '';
 }
 
 export function isUntestable(o: OutboundRow): boolean {

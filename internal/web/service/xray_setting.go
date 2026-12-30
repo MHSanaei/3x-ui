@@ -65,14 +65,33 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	// garbage the next read can't recover from without this same call.
 	newXraySettings = UnwrapXrayTemplateConfig(newXraySettings)
 	var sections struct {
-		Routing json.RawMessage `json:"routing"`
+		Routing   json.RawMessage `json:"routing"`
+		Outbounds json.RawMessage `json:"outbounds"`
 	}
 	if err := json.Unmarshal([]byte(newXraySettings), &sections); err == nil {
 		if err := xray.ValidateRouting(sections.Routing); err != nil {
 			return common.NewError("xray template", err)
 		}
+		if tag := duplicateOutboundTag(sections.Outbounds); tag != "" {
+			return common.NewErrorf("xray template: two enabled outbounds share the tag %q, and Xray does not start with that", tag)
+		}
 	}
 	return s.saveEditedTemplate(newXraySettings)
+}
+
+// duplicateOutboundTag returns a tag that more than one outbound of the generated config would carry.
+func duplicateOutboundTag(outbounds []byte) string {
+	seen := map[string]bool{}
+	for _, outbound := range readOutboundTargets(outbounds) {
+		if outbound.Tag == "" || outbound.switchedOff() {
+			continue
+		}
+		if seen[outbound.Tag] {
+			return outbound.Tag
+		}
+		seen[outbound.Tag] = true
+	}
+	return ""
 }
 
 // saveEditedTemplate stores a stored template after the panel's own edit of it. It lets a broken

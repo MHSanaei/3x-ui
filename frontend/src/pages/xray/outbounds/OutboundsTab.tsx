@@ -79,7 +79,11 @@ import type {
 import './OutboundsTab.css';
 
 import type { OutboundRow } from './outbounds-tab-types';
-import { originalOutboundIndex } from './outbounds-tab-helpers';
+import {
+  originalOutboundIndex,
+  outboundsToImport,
+  sharedOutboundTag,
+} from './outbounds-tab-helpers';
 import { useOutboundColumns } from './useOutboundColumns';
 import OutboundCardList from './OutboundCardList';
 import SubscriptionOutbounds from './SubscriptionOutbounds';
@@ -547,14 +551,14 @@ export default function OutboundsTab({
       messageApi.error(t('pages.xray.importInvalidJson'));
       return;
     }
-    const obj = parsed as { outbounds?: unknown };
-    const list = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(obj?.outbounds)
-        ? obj.outbounds
-        : null;
+    const list = outboundsToImport(parsed);
     if (!list) {
       messageApi.error(t('pages.xray.importInvalidJson'));
+      return;
+    }
+    const shared = sharedOutboundTag([...outbounds, ...list]);
+    if (shared) {
+      messageApi.error(`${t('pages.xray.outboundForm.tagDuplicate')}: ${shared}`);
       return;
     }
     mutate((tt) => {
