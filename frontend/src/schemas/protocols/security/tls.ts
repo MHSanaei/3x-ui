@@ -122,7 +122,8 @@ export const TlsStreamSettingsSchema = z.object({
   disableSystemRoot: z.boolean().default(false),
   enableSessionResumption: z.boolean().default(false),
   certificates: z.array(TlsCertSchema).default([]),
-  alpn: z.array(AlpnSchema).default(['h2', 'http/1.1']),
+  // Empty leaves the choice to the core, which offers h3 for Hysteria and MASQUE and h2 elsewhere.
+  alpn: z.array(AlpnSchema).default([]),
   echServerKeys: z.string().default(''),
   // Server-side TLS fields (xray-core TLSConfig top-level): survive the
   // panel-only `settings` strip and reach the runtime config. Optional so

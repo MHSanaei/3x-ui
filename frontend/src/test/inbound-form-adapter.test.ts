@@ -822,6 +822,29 @@ describe('keys only the core reads', () => {
   });
 });
 
+// The save writes every schema default into the row, so each has to be what the core does without it.
+describe('keys the stored row leaves out', () => {
+  it.each(['vless', 'hysteria', 'masque'])(
+    'leave the ALPN of a %s inbound to the core',
+    (protocol) => {
+      const tlsSettings = { certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }] };
+      const streamSettings = { network: 'tcp', security: 'tls', tcpSettings: {}, tlsSettings };
+      const row = { ...vlessRow, protocol, settings: {}, streamSettings };
+      const form = InboundFormSchema.parse(rawInboundToFormValues(row));
+      const saved = JSON.parse(formValuesToWirePayload(form).streamSettings);
+      expect(saved.tlsSettings.alpn).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['shadowsocks', { method: 'aes-256-gcm', password: 'p' }, { network: 'tcp' }],
+    ['tunnel', { rewriteAddress: 'a.test' }, { allowedNetwork: 'tcp' }],
+    ['mixed', { udp: true }, { auth: 'noauth' }],
+  ])('keep what the core does in a %s inbound', (protocol, settings, meaning) => {
+    expect(savedSettings(protocol, settings)).toMatchObject(meaning);
+  });
+});
+
 it.each(['http', 'mixed', 'tunnel'])('keeps the policy level of a %s inbound', (protocol) => {
   expect(savedSettings(protocol, { userLevel: 3 }).userLevel).toBe(3);
   expect(savedSettings(protocol, { userLevel: null })).not.toHaveProperty('userLevel');
