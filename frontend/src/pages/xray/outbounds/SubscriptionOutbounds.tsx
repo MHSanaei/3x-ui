@@ -6,7 +6,6 @@ import type { ColumnsType } from 'antd/es/table';
 
 import { SizeFormatter } from '@/utils';
 import { outboundLostVia, type OutboundAvailability } from '@/lib/xray/outbound-availability';
-import { OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { outboundTestKey } from '@/hooks/useXraySetting';
 import type {
   OutboundTestMode,
@@ -23,6 +22,7 @@ import {
   isUntestable,
   outboundAddresses,
   showSecurity,
+  showTransport,
   testModeLabel,
   testResult,
   trafficFor,
@@ -76,9 +76,7 @@ export default function SubscriptionOutbounds({
       <div className="protocol-line">
         <Tag color="green">{record.protocol}</Tag>
         <OutboundAvailabilityTag row={record} />
-        {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].includes(
-          record.protocol as never,
-        ) && (
+        {showTransport(record) && (
           <>
             <Tag>{record.streamSettings?.network}</Tag>
             {showSecurity(record.streamSettings?.security) && (

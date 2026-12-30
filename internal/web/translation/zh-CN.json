@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "选择要串联的出站",
         "dialerProxyHint": "让此出站通过另一个出站（按标签）拨号，以建立代理链。留空则直接连接。",
         "dialerProxyMissing": "没有带此标签的出站可供串联。",
+        "fragmentPacketsInvalid": "请使用 \"tlshello\" 或类似 1-3 的数据包范围",
         "targetStrategyHint": "连接前如何解析目标域名：AsIs（默认）原样发送，UseIP… 解析失败时回退，ForceIP… 必须解析成功。",
         "addressRequired": "地址为必填项",
         "portRequired": "端口为必填项",

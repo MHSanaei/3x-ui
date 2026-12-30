@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "Selecione uma saída para encadear",
         "dialerProxyHint": "Conecte esta saída através de outra saída (por tag) para criar uma cadeia de proxy. Deixe vazio para conectar diretamente.",
         "dialerProxyMissing": "Nenhuma saída com esta tag está disponível para encadear.",
+        "fragmentPacketsInvalid": "Use \"tlshello\" ou um intervalo de pacotes como 1-3",
         "targetStrategyHint": "Como o domínio de destino é resolvido antes de conectar: AsIs (padrão) envia sem resolver, UseIP… resolve com fallback, ForceIP… exige resolução.",
         "addressRequired": "Endereço é obrigatório",
         "portRequired": "Porta é obrigatória",

@@ -23,6 +23,7 @@ import { activateOnKey } from '@/utils/a11y';
 import { OutboundProtocols } from '@/schemas/primitives';
 import { isCertPinList } from '@/schemas/protocols/security/tls';
 import { TCP_MASK_PRESETS } from '@/lib/xray/finalmask-presets';
+import { isFragmentPackets } from '@/lib/xray/fragment-packets';
 import { upgradeLegacyUdpHop } from '@/lib/xray/udphop-mask';
 import { canonicalMasks } from '@/lib/xray/finalmask-aliases';
 import { upgradeLegacyXdnsMasks, XDNS_LEGACY_EDNS0 } from '@/lib/xray/xdns-mask';
@@ -1049,15 +1050,9 @@ function SudokuSettings({ fieldName }: { fieldName: number }) {
   );
 }
 
-// xray's fragment `packets` accepts "tlshello" or an arbitrary packet-number
-// range like "1-3" (#5075 — presets only covered the common cases).
+// Presets only cover the common ranges (#5075).
 function validateFragmentPackets(_rule: unknown, value: unknown): Promise<void> {
-  const str = typeof value === 'string' ? value.trim() : String(value ?? '').trim();
-  // Packets count from 1, and the core takes a lone number as a range of one.
-  const [from, to = from] = str.split('-').map(Number);
-  if (str === '' || str === 'tlshello' || (/^\d+(-\d+)?$/.test(str) && Math.min(from, to) > 0)) {
-    return Promise.resolve();
-  }
+  if (isFragmentPackets(value)) return Promise.resolve();
   return Promise.reject(new Error('Use "tlshello" or a packet range like 1-3'));
 }
 

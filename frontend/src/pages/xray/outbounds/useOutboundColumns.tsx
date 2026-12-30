@@ -21,7 +21,6 @@ import type { ColumnsType } from 'antd/es/table';
 import { SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { isOutboundDisabled } from '@/lib/xray/outbound-availability';
-import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
 import type {
   OutboundTestMode,
   OutboundTestState,
@@ -39,6 +38,7 @@ import {
   isUntestable,
   outboundAddresses,
   showSecurity,
+  showTransport,
   testModeLabel,
   testResult,
   trafficFor,
@@ -199,9 +199,7 @@ export function useOutboundColumns({
             <div className="protocol-line">
               <Tag color="green">{record.protocol}</Tag>
               {record.openvpnStatus && <OpenVPNStatusTag status={record.openvpnStatus} />}
-              {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].some(
-                (id) => isOutboundProtocol(record, id),
-              ) && (
+              {showTransport(record) && (
                 <>
                   <Tag>{record.streamSettings?.network}</Tag>
                   {showSecurity(record.streamSettings?.security) && (

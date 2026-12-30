@@ -1032,6 +1032,8 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     const strategy = values.settings.domainStrategy || values.targetStrategy;
     if (strategy && strategy !== 'AsIs') sockopt.domainStrategy = strategy;
     else delete sockopt.domainStrategy;
+    // Another protocol's choice outlives the switch to freedom, and the core refuses it there.
+    delete sockopt.addressPortStrategy;
     if (Object.keys(sockopt).length > 0) stream.sockopt = sockopt;
     else delete stream.sockopt;
     if (Object.keys(stream).length > 0) result.streamSettings = stream;

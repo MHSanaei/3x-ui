@@ -95,6 +95,17 @@ export function showSecurity(security?: string): boolean {
   return security === 'tls' || security === 'reality';
 }
 
+const TRANSPORT_TAG_PROTOCOLS = [
+  Protocols.VMess,
+  Protocols.VLESS,
+  Protocols.Trojan,
+  Protocols.Shadowsocks,
+];
+
+export function showTransport(o: OutboundRow): boolean {
+  return TRANSPORT_TAG_PROTOCOLS.some((id) => isOutboundProtocol(o, id));
+}
+
 export function effectiveTestMode(o: unknown, mode: OutboundTestMode): OutboundTestMode {
   return mode === 'tcp' && isUdpOutbound(o) ? 'http' : mode;
 }
