@@ -5,6 +5,7 @@ import {
   canEnableOutboundStream,
   canEnableOutboundTls,
 } from '@/lib/xray/protocol-capabilities';
+import { udpMaskChoice, XDNS_KCP_MTU } from '@/lib/xray/udp-mask-choice';
 import type { OutboundFormValues } from '@/schemas/forms/outbound-form';
 import { XDriveStreamSettingsSchema } from '@/schemas/protocols/stream/xdrive';
 
@@ -106,15 +107,20 @@ function runsCongestion(network: string, congestion: unknown): boolean {
   return name !== 'force-brutal' || network !== 'xdrive';
 }
 
-// Socket options and masks belong to no transport. What breaks the new one stays behind: mkcp-legacy
-// wraps mKCP packets alone, a storage API undoes only noise, and Xray refuses brutal on some.
-function carriedOver(stream: Record<string, unknown>, network: string): Record<string, unknown> {
+// Socket options and masks belong to no transport. What breaks the new one stays behind: masks its
+// form does not offer, mkcp-legacy off the mKCP packets it wraps, a congestion control Xray refuses.
+function carriedOver(
+  stream: Record<string, unknown>,
+  protocol: string,
+  network: string,
+): Record<string, unknown> {
   const kept: Record<string, unknown> = {};
   if (stream.sockopt) kept.sockopt = stream.sockopt;
   if (stream.finalmask) {
     const masks = { ...(stream.finalmask as { udp?: Mask[]; quicParams?: QuicParams }) };
+    const offered: (string | undefined)[] = udpMaskChoice(protocol, network, 'client').types;
     const works = ({ type }: Mask) =>
-      network === 'xdrive' ? type === 'noise' : network === 'kcp' || type !== 'mkcp-legacy';
+      offered.includes(type) && (network === 'kcp' || type !== 'mkcp-legacy');
     if (Array.isArray(masks.udp)) masks.udp = masks.udp.filter(works);
     if (!runsCongestion(network, masks.quicParams?.congestion)) {
       masks.quicParams = { ...masks.quicParams, congestion: undefined };
@@ -149,9 +155,13 @@ export function applyNetworkChange(
         : currentSecurity;
   const newStream: Record<string, unknown> = {
     ...newStreamSlice(next),
-    ...carriedOver(stream, next),
+    ...carriedOver(stream, protocol, next),
     security: newSecurity,
   };
+  const { udp } = (newStream.finalmask ?? {}) as { udp?: Mask[] };
+  if (next === 'kcp' && udp?.some(({ type }) => type === 'xdns')) {
+    newStream.kcpSettings = { ...(newStream.kcpSettings as object), mtu: XDNS_KCP_MTU };
+  }
   if (newSecurity === 'tls' && stream.tlsSettings) {
     const tls = stream.tlsSettings as { alpn?: string[] };
     const seeded = newTlsAlpn(protocol, stream.network as string);
@@ -183,9 +193,11 @@ export function streamForProtocol(
 ): Record<string, unknown> {
   const stream = prevStream ?? {};
   if (protocol === 'hysteria') {
-    return { ...hysteriaStreamSlice(), ...carriedOver(stream, 'hysteria') };
+    return { ...hysteriaStreamSlice(), ...carriedOver(stream, protocol, 'hysteria') };
   }
-  if (protocol === 'masque') return { ...masqueStreamSlice(), ...carriedOver(stream, 'masque') };
+  if (protocol === 'masque') {
+    return { ...masqueStreamSlice(), ...carriedOver(stream, protocol, 'masque') };
+  }
   if (protocol === 'wireguard' || !canEnableOutboundStream({ protocol })) {
     const kept: Record<string, unknown> = {};
     if (stream.sockopt) kept.sockopt = stream.sockopt;
@@ -194,12 +206,13 @@ export function streamForProtocol(
   }
   const network = (stream.network as string) ?? '';
   if (network && !networkOptionsFor(protocol).some(({ value }) => value === network)) {
-    return { ...newStreamSlice('tcp'), ...carriedOver(stream, 'tcp'), security: 'none' };
+    return { ...newStreamSlice('tcp'), ...carriedOver(stream, protocol, 'tcp'), security: 'none' };
   }
   const tls = stream.tlsSettings as { alpn?: unknown } | undefined;
   const alpn = newTlsAlpn(protocol, network);
+  const next = { ...stream, ...carriedOver(stream, protocol, network || 'tcp') };
   if (tls && alpn.length > 0 && !(Array.isArray(tls.alpn) && tls.alpn.length > 0)) {
-    return { ...stream, tlsSettings: { ...tls, alpn } };
+    return { ...next, tlsSettings: { ...tls, alpn } };
   }
-  return stream;
+  return next;
 }

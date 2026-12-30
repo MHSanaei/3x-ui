@@ -180,6 +180,37 @@ describe('OutboundFormModal: switching the transport', () => {
   const mkcp = { type: 'mkcp-legacy', settings: { header: 'dtls', value: '' } };
 
   const noise = { type: 'noise', settings: { noise: [{ rand: '10-20' }] } };
+  const xdns = {
+    type: 'xdns',
+    settings: { domains: ['t.example'], resolvers: ['udp://1.1.1.1:53'] },
+  };
+
+  // Beside a stream transport Shadowsocks sends QUIC-sized packets, which overflow an xDNS answer.
+  it('from mKCP to RAW leaves behind the masks Shadowsocks cannot use there', async () => {
+    const save = await openModal({
+      protocol: 'shadowsocks',
+      tag: 't',
+      settings: { address: 's.example', port: 443, method: 'aes-256-gcm', password: 'p' },
+      streamSettings: { network: 'kcp', finalmask: { udp: [xdns, noise, salamander] } },
+    });
+    await pickTransport('RAW');
+    const saved = (await save()).streamSettings as { finalmask: Raw };
+    expect(saved.finalmask.udp).toEqual([salamander]);
+  });
+
+  // At the default 1350 the DNS answers overflow and a transfer stalls.
+  it('from XHTTP to mKCP with xDNS starts at the packet size xDNS can carry', async () => {
+    const save = await openModal({
+      protocol: 'vless',
+      tag: 't',
+      settings: vlessServer,
+      streamSettings: { network: 'xhttp', finalmask: { udp: [xdns] } },
+    });
+    await pickTransport('mKCP');
+    const saved = (await save()).streamSettings as { finalmask: Raw; kcpSettings: Raw };
+    expect(saved.finalmask.udp).toMatchObject([{ type: 'xdns' }]);
+    expect(saved.kcpSettings.mtu).toBe(900);
+  });
 
   // Without its dialerProxy the outbound stops chaining and dials the server from the host itself.
   it.each([
@@ -268,6 +299,31 @@ describe('OutboundFormModal: switching the protocol', () => {
       network: 'hysteria',
       sockopt: masked.sockopt,
     });
+  });
+
+  it.each([
+    ['vless', 'hysteria', { network: 'kcp' }],
+    ['freedom', 'shadowsocks', {}],
+  ])('from %s leaves behind the masks %s cannot use', async (from, protocol, transport) => {
+    const salamander = { type: 'salamander', settings: { password: 'p' } };
+    const xdns = {
+      type: 'xdns',
+      settings: { domains: ['t.example'], resolvers: ['udp://1.1.1.1:53'] },
+    };
+    const save = await openModal({
+      ...stored,
+      protocol: from,
+      settings: from === 'vless' ? vlessServer : {},
+      streamSettings: { ...transport, finalmask: { udp: [xdns, salamander] } },
+    });
+    await switchProtocol(from, protocol);
+    setInput('Address', 'h.example');
+    if (protocol === 'shadowsocks') {
+      // The mask has a password of its own, further down the form.
+      fireEvent.change(screen.getAllByLabelText('Password')[0], { target: { value: 'server' } });
+    }
+    const saved = (await save()).streamSettings as { finalmask: Raw };
+    expect(saved.finalmask.udp).toEqual([salamander]);
   });
 
   it('leaves behind the settings only the previous protocol had', async () => {
