@@ -49,7 +49,7 @@ func TestNormalizeMtprotoXrayPort(t *testing.T) {
 
 	// Non-mtproto inbounds are left alone.
 	ib := &model.Inbound{Protocol: model.VLESS, Settings: `{"x":1}`}
-	if err := s.normalizeMtprotoXrayPort(ib, ""); err != nil {
+	if err := s.normalizeMtprotoXrayPort(database.GetDB(), ib, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ib.Settings != `{"x":1}` {
@@ -58,7 +58,7 @@ func TestNormalizeMtprotoXrayPort(t *testing.T) {
 
 	// Routing on with no existing port allocates a fresh one.
 	ib = &model.Inbound{Protocol: model.MTProto, Settings: `{"routeThroughXray":true}`}
-	if err := s.normalizeMtprotoXrayPort(ib, ""); err != nil {
+	if err := s.normalizeMtprotoXrayPort(database.GetDB(), ib, ""); err != nil {
 		t.Fatal(err)
 	}
 	if p := routeXrayPortOf(t, ib.Settings); p <= 0 {
@@ -68,7 +68,7 @@ func TestNormalizeMtprotoXrayPort(t *testing.T) {
 	// On update, the stored port wins over both a missing and a client-echoed
 	// value — the backend owns it, so no churn and no client override.
 	ib = &model.Inbound{Protocol: model.MTProto, Settings: `{"routeThroughXray":true,"routeXrayPort":99999}`}
-	if err := s.normalizeMtprotoXrayPort(ib, `{"routeThroughXray":true,"routeXrayPort":51000}`); err != nil {
+	if err := s.normalizeMtprotoXrayPort(database.GetDB(), ib, `{"routeThroughXray":true,"routeXrayPort":51000}`); err != nil {
 		t.Fatal(err)
 	}
 	if p := routeXrayPortOf(t, ib.Settings); p != 51000 {
@@ -78,7 +78,7 @@ func TestNormalizeMtprotoXrayPort(t *testing.T) {
 	// An already-present port (no old settings) is stable and not re-marshaled.
 	const stable = `{"routeThroughXray":true,"routeXrayPort":52000}`
 	ib = &model.Inbound{Protocol: model.MTProto, Settings: stable}
-	if err := s.normalizeMtprotoXrayPort(ib, ""); err != nil {
+	if err := s.normalizeMtprotoXrayPort(database.GetDB(), ib, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ib.Settings != stable {
@@ -87,7 +87,7 @@ func TestNormalizeMtprotoXrayPort(t *testing.T) {
 
 	// Turning routing off strips both the bridge port and the inert outbound.
 	ib = &model.Inbound{Protocol: model.MTProto, Settings: `{"routeThroughXray":false,"routeXrayPort":53000,"outboundTag":"warp"}`}
-	if err := s.normalizeMtprotoXrayPort(ib, ""); err != nil {
+	if err := s.normalizeMtprotoXrayPort(database.GetDB(), ib, ""); err != nil {
 		t.Fatal(err)
 	}
 	if p := routeXrayPortOf(t, ib.Settings); p != 0 {
@@ -214,6 +214,38 @@ func TestAnInboundCannotTakeAnMtprotoBridgePort(t *testing.T) {
 	}
 	if _, _, err := s.AddInbound(vless(bridge)); err != nil {
 		t.Fatalf("the port of a removed bridge is still refused: %v", err)
+	}
+}
+
+// v3.13.5 stored a clone disabled and on its source's bridge port. Switching it on is all the admin does.
+func TestEnablingAnMtprotoInboundSeparatesItsBridge(t *testing.T) {
+	setupConflictDB(t)
+	s := &InboundService{}
+	const routed = `{"clients":[],"routeThroughXray":true,"routeXrayPort":51234}`
+	var clone *model.Inbound
+	for port, enable := range map[int]bool{46150: true, 46151: false} {
+		row := &model.Inbound{
+			UserId: 1, Port: port, Tag: fmt.Sprintf("in-%d-tcp", port), Protocol: model.MTProto, Settings: routed,
+		}
+		if err := database.GetDB().Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := database.GetDB().Model(row).Update("enable", enable).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !enable {
+			clone = row
+		}
+	}
+	if _, err := s.SetInboundEnable(clone.Id, true); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.GetInbound(clone.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := routeXrayPortOf(t, stored.Settings); !stored.Enable || p <= 0 || p == 51234 {
+		t.Fatalf("enabled=%v with bridge port %d, want it on and off its source's port", stored.Enable, p)
 	}
 }
 

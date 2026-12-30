@@ -1680,7 +1680,7 @@ func freeUnreservedPort(reserved map[int]bool) (int, error) {
 // the caller refuses the save rather than storing a routed-but-portless inbound,
 // which would otherwise route no traffic and have its mtg metrics skipped (see
 // mtproto_job) — silently losing its accounting.
-func (s *InboundService) normalizeMtprotoXrayPort(inbound *model.Inbound, oldSettings string) error {
+func (s *InboundService) normalizeMtprotoXrayPort(db *gorm.DB, inbound *model.Inbound, oldSettings string) error {
 	if inbound.Protocol != model.MTProto {
 		return nil
 	}
@@ -1726,7 +1726,7 @@ func (s *InboundService) normalizeMtprotoXrayPort(inbound *model.Inbound, oldSet
 	if port <= 0 {
 		port = settingsRouteXrayPort(parsed)
 	}
-	reserved, err := localInboundPorts(database.GetDB(), inbound)
+	reserved, err := localInboundPorts(db, inbound)
 	if err != nil {
 		return err
 	}
@@ -1823,9 +1823,6 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		return inbound, false, err
 	}
 	s.normalizeMtprotoSecret(inbound)
-	if err := s.normalizeMtprotoXrayPort(inbound, ""); err != nil {
-		return inbound, false, err
-	}
 	if err := s.normalizeAmneziaWGSettings(inbound, nil); err != nil {
 		return inbound, false, err
 	}
@@ -1993,6 +1990,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			undone = switched.undone
 		}
 		clientEmails := clientEmailsFromClients(txClients)
+		if err := s.normalizeMtprotoXrayPort(tx, inbound, ""); err != nil {
+			return err
+		}
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -2542,8 +2542,16 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		if inbound.Enable == enable {
 			return nil
 		}
-		// A restored or hand-edited row may reach activation with unchecked ports.
+		update := map[string]any{"enable": enable}
+		// A restored, cloned or hand-edited row may reach activation with unchecked ports.
 		if enable && inbound.NodeID == nil {
+			settings := inbound.Settings
+			if err := s.normalizeMtprotoXrayPort(tx, inbound, settings); err != nil {
+				return err
+			}
+			if inbound.Settings != settings {
+				update["settings"] = inbound.Settings
+			}
 			conflict, err := checkPortConflictTx(tx, inbound, id)
 			if err != nil {
 				return err
@@ -2552,8 +2560,7 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 				return common.NewError(conflict.String())
 			}
 		}
-		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
-			Update("enable", enable).Error; err != nil {
+		if err := tx.Model(model.Inbound{}).Where("id = ?", id).Updates(update).Error; err != nil {
 			return err
 		}
 		changed = true
@@ -2821,7 +2828,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	// inbound keeps a stable egress port (reusing the one already stored).
 	oldProtocol := oldInbound.Protocol
 	oldRoutedMtproto := mtprotoRoutesThroughXray(oldInbound)
-	if err := s.normalizeMtprotoXrayPort(inbound, oldInbound.Settings); err != nil {
+	if err := s.normalizeMtprotoXrayPort(database.GetDB(), inbound, oldInbound.Settings); err != nil {
 		return inbound, false, err
 	}
 
