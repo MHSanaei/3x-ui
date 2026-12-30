@@ -1264,7 +1264,7 @@ func buildUserAccount(protocolName string, user map[string]any) (*serial.TypedMe
 
 		vlessAccount := &vless.Account{
 			Id:   userID,
-			Flow: userFlow,
+			Flow: VLESSFlow(userFlow),
 		}
 		// RemoveUser also drops the account's reverse outbound handler, and
 		// GetReverse only rebuilds it from the tag a re-added account carries.

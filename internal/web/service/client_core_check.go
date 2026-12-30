@@ -9,6 +9,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // clientCoreError says why the core cannot make a user of a client. It refuses its whole config over one,
@@ -30,18 +31,10 @@ func warnClientLeftOut(tag, email string, err error) {
 	logger.Warningf("Inbound %q: leaving out client %q, which Xray-core cannot read: %v", tag, email, err)
 }
 
-// coreClientFlow is the flow the core gets: it knows one, and refuses its whole config over any other.
-func coreClientFlow(flow string) string {
-	if strings.TrimSuffix(flow, "-udp443") == visionFlow {
-		return visionFlow
-	}
-	return ""
-}
-
 // keepReadableVlessFields drops from a client's stored settings what the core refuses beside a good ID.
 func keepReadableVlessFields(client map[string]any) {
 	flow, _ := client["flow"].(string)
-	if known := coreClientFlow(flow); known != "" {
+	if known := xray.VLESSFlow(flow); known != "" {
 		client["flow"] = known
 	} else {
 		delete(client, "flow")
