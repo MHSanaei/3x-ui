@@ -2943,18 +2943,23 @@ func escapeLinkFragment(fragment string, escape func(string) string) string {
 	return appendHappServerDescription(escape(name), description)
 }
 
-// splitServerDescription decodes a ?serverDescription=<base64> tail off a remark;
-// a malformed tail stays part of the name.
+// splitServerDescription decodes the last ?serverDescription=<base64> tail off a remark;
+// a malformed one stays part of the name, even when a valid tail follows it.
 func splitServerDescription(remark string) (name, description string) {
-	name, encoded, ok := strings.Cut(remark, "?serverDescription=")
-	if !ok || strings.ContainsAny(encoded, " \r\n\t#&") {
+	const marker = "?serverDescription="
+	at := strings.LastIndex(remark, marker)
+	if at < 0 {
+		return remark, ""
+	}
+	encoded := remark[at+len(marker):]
+	if strings.ContainsAny(encoded, " \r\n\t#&") {
 		return remark, ""
 	}
 	decoded, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(decoded) == 0 || !utf8.Valid(decoded) {
 		return remark, ""
 	}
-	return name, string(decoded)
+	return remark[:at], string(decoded)
 }
 
 // buildExternalProxyURLLinks is a thin adapter: it maps the legacy externalProxy

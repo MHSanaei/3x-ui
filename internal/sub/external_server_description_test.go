@@ -187,3 +187,17 @@ func TestExternalLinkServerDescriptionClash(t *testing.T) {
 		t.Fatalf("proxy names = %q, want [LTE]", names)
 	}
 }
+
+// A malformed tail stays in the name; it must not swallow the description the VMess key holds.
+func TestExternalVmessMalformedTailKeepsOwnDescription(t *testing.T) {
+	malformed := "VM?serverDescription=QmVybGl"
+	seedExternalLinks(t, model.ClientExternalLink{Value: vmessLinkFrom(t, map[string]any{"ps": "orig", "serverDescription": "Berlin"}), Remark: malformed})
+	links, _, _, _, err := NewSubService("").GetSubs("s1", "sub.example.com")
+	if err != nil || len(links) != 1 {
+		t.Fatalf("GetSubs = %q, %v, want one link", links, err)
+	}
+	vmess := decodeVmessLink(links[0])
+	if vmess["ps"] != malformed || vmess["serverDescription"] != "Berlin" {
+		t.Fatalf("ps = %q, serverDescription = %v, want %q and Berlin", vmess["ps"], vmess["serverDescription"], malformed)
+	}
+}
