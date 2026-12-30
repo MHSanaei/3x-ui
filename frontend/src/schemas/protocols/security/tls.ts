@@ -29,7 +29,14 @@ export const UtlsFingerprintSchema = z.enum([
 ]);
 export type UtlsFingerprint = z.infer<typeof UtlsFingerprintSchema>;
 
-export const TlsFingerprintSchema = z.union([UtlsFingerprintSchema, z.literal('')]);
+// The core takes any letter case and knows more versioned names (hellochrome_120, …) than the
+// form lists.
+export const StoredFingerprintSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value.toLowerCase() : value),
+  z.union([UtlsFingerprintSchema, z.string().regex(/^hello[a-z0-9_]+$/)]),
+);
+
+export const TlsFingerprintSchema = z.union([StoredFingerprintSchema, z.literal('')]);
 export type TlsFingerprint = z.infer<typeof TlsFingerprintSchema>;
 
 export const AlpnSchema = z.enum(['h3', 'h2', 'http/1.1']);

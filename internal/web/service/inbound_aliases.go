@@ -2,7 +2,9 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -22,23 +24,106 @@ var usersKey = map[model.Protocol]string{
 	model.MASQUE:      "clients",
 }
 
-// canonicalizeSettingsNames stores posted settings under the names every panel reader looks for.
+// canonicalizeSettingsNames stores posted settings under the names, and in the spellings, every
+// panel reader looks for.
 func canonicalizeSettingsNames(inbound *model.Inbound) {
-	if inbound.Protocol == model.Tunnel {
+	switch inbound.Protocol {
+	case model.Tunnel:
 		canonicalizeTunnelTarget(inbound)
-		return
+	case model.Shadowsocks:
+		canonicalizeSettingsUsers(inbound)
+		canonicalizeShadowsocksServer(inbound)
+	default:
+		canonicalizeSettingsUsers(inbound)
 	}
-	canonicalizeSettingsUsers(inbound)
 }
 
 func canonicalizeTunnelTarget(inbound *model.Inbound) {
 	var settings map[string]any
-	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil || !model.RenameTunnelKeys(settings) {
+	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil {
+		return
+	}
+	renamed := model.RenameTunnelKeys(settings)
+	if !useCanonicalNetworkList(settings, "allowedNetwork") && !renamed {
 		return
 	}
 	if out, err := json.MarshalIndent(settings, "", "  "); err == nil {
 		inbound.Settings = string(out)
 	}
+}
+
+// canonicalizeShadowsocksServer decodes only the server's own values: the client list can be long.
+func canonicalizeShadowsocksServer(inbound *model.Inbound) {
+	var settings map[string]json.RawMessage
+	var server map[string]any
+	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil {
+		return
+	}
+	own, _ := json.Marshal(map[string]json.RawMessage{"method": settings["method"], "network": settings["network"]})
+	if json.Unmarshal(own, &server) != nil {
+		return
+	}
+	respelled := useCanonicalShadowsocksMethod(server)
+	if !useCanonicalNetworkList(server, "network") && !respelled {
+		return
+	}
+	for key, value := range server {
+		if value != nil {
+			settings[key], _ = json.Marshal(value)
+		}
+	}
+	if out, err := json.MarshalIndent(settings, "", "  "); err == nil {
+		inbound.Settings = string(out)
+	}
+}
+
+// useCanonicalNetworkList turns the core's list, an array or one string in any order and letter case,
+// into the panel's "tcp", "udp" or "tcp,udp".
+func useCanonicalNetworkList(settings map[string]any, key string) bool {
+	var given []string
+	switch value := settings[key].(type) {
+	case string:
+		given = strings.Split(strings.ToLower(value), ",")
+	case []any:
+		for _, entry := range value {
+			name, _ := entry.(string)
+			given = append(given, strings.ToLower(name))
+		}
+	}
+	var names []string
+	for _, name := range []string{"tcp", "udp"} {
+		if slices.Contains(given, name) {
+			names = append(names, name)
+		}
+	}
+	canonical := strings.Join(names, ",")
+	if canonical == "" || settings[key] == any(canonical) {
+		return false
+	}
+	settings[key] = canonical
+	return true
+}
+
+// shadowsocksMethodAliases are names the core takes for a method that clients know by another one.
+var shadowsocksMethodAliases = map[string]string{
+	"aead_aes_128_gcm":        "aes-128-gcm",
+	"aead_aes_256_gcm":        "aes-256-gcm",
+	"aead_chacha20_poly1305":  "chacha20-ietf-poly1305",
+	"aead_xchacha20_poly1305": "xchacha20-ietf-poly1305",
+	"xchacha20-poly1305":      "xchacha20-ietf-poly1305",
+}
+
+func useCanonicalShadowsocksMethod(settings map[string]any) bool {
+	method, _ := settings["method"].(string)
+	canonical := strings.ToLower(method)
+	if alias, ok := shadowsocksMethodAliases[canonical]; ok {
+		canonical = alias
+	}
+	if canonical == method {
+		return false
+	}
+	settings["method"] = canonical
+	return true
 }
 
 // canonicalizeSettingsUsers stores a posted "users" list under the panel's own name. As in the core,
@@ -71,13 +156,36 @@ func isJSONNull(raw json.RawMessage) bool {
 }
 
 // canonicalizeStreamNetworkKey rewrites a stream to the names every panel reader looks for: "network"
-// for "method", tcp for raw, xhttp for splithttp, and so on. The core's own precedence decides.
+// for "method", tcp for raw, tls for TLS, and so on. The core's own precedence decides.
 func canonicalizeStreamNetworkKey(streamSettings string) string {
-	return canonicalizeStream(streamSettings, useCanonicalTransportNames)
+	return canonicalizeStream(streamSettings, useCanonicalStreamNames)
 }
 
-func useCanonicalTransportNames(stream map[string]any) bool {
+// useCanonicalSecurity matters beyond looks: a link for "TLS" was built as one without TLS.
+func useCanonicalSecurity(stream map[string]any) bool {
 	changed := false
+	if security, ok := stream["security"].(string); ok {
+		if canonical := cmp.Or(strings.ToLower(security), "none"); canonical != security {
+			stream["security"] = canonical
+			changed = true
+		}
+	}
+	tls, _ := stream["tlsSettings"].(map[string]any)
+	if alpn, ok := tls["alpn"].(string); ok {
+		names := []any{}
+		for name := range strings.SplitSeq(alpn, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, name)
+			}
+		}
+		tls["alpn"] = names
+		changed = true
+	}
+	return changed
+}
+
+func useCanonicalStreamNames(stream map[string]any) bool {
+	changed := useCanonicalSecurity(stream)
 	if method, _ := stream["method"].(string); method != "" {
 		stream["network"] = method
 		delete(stream, "method")
@@ -106,7 +214,7 @@ func useCanonicalTransportNames(stream map[string]any) bool {
 	xhttp, _ := stream["xhttpSettings"].(map[string]any)
 	extra, _ := xhttp["extra"].(map[string]any)
 	for _, settings := range []map[string]any{xhttp, extra} {
-		if download, ok := settings["downloadSettings"].(map[string]any); ok && useCanonicalTransportNames(download) {
+		if download, ok := settings["downloadSettings"].(map[string]any); ok && useCanonicalStreamNames(download) {
 			changed = true
 		}
 	}

@@ -31,12 +31,41 @@ function foldTunnelNames(settings: Record<string, unknown>): Record<string, unkn
     if (folded[old] != null && folded[old] !== 0) folded[renamed] = folded[old];
     delete folded[old];
   }
+  if ('allowedNetwork' in folded) folded.allowedNetwork = foldNetworkList(folded.allowedNetwork);
+  return folded;
+}
+
+// The core reads either list in any order and letter case, or as an array of names.
+function foldNetworkList(value: unknown): unknown {
+  const names = typeof value === 'string' ? value.split(',') : value;
+  if (!Array.isArray(names)) return value;
+  const given = names.map((name) => String(name).toLowerCase());
+  return ['tcp', 'udp'].filter((name) => given.includes(name)).join(',') || value;
+}
+
+const SS_METHOD_ALIASES: Record<string, string> = {
+  aead_aes_128_gcm: 'aes-128-gcm',
+  aead_aes_256_gcm: 'aes-256-gcm',
+  aead_chacha20_poly1305: 'chacha20-ietf-poly1305',
+  aead_xchacha20_poly1305: 'xchacha20-ietf-poly1305',
+  'xchacha20-poly1305': 'xchacha20-ietf-poly1305',
+};
+
+function foldShadowsocksValues(settings: Record<string, unknown>): Record<string, unknown> {
+  const folded = { ...settings };
+  if (typeof folded.method === 'string') {
+    const method = folded.method.toLowerCase();
+    folded.method = SS_METHOD_ALIASES[method] ?? method;
+  }
+  if ('network' in folded) folded.network = foldNetworkList(folded.network);
   return folded;
 }
 
 // Reads settings under every name the core accepts and returns the one the form edits.
 export function foldSettingsAliases(protocol: string, settings: unknown): unknown {
-  if (protocol !== 'tunnel') return foldUsersAlias(protocol, settings);
-  if (!settings || typeof settings !== 'object') return settings;
-  return foldTunnelNames(settings as Record<string, unknown>);
+  const folded = foldUsersAlias(protocol, settings);
+  if (!folded || typeof folded !== 'object') return folded;
+  if (protocol === 'tunnel') return foldTunnelNames(folded as Record<string, unknown>);
+  if (protocol === 'shadowsocks') return foldShadowsocksValues(folded as Record<string, unknown>);
+  return folded;
 }

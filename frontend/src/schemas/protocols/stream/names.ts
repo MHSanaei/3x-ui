@@ -1,3 +1,5 @@
+import { canonicalizeStreamSecurity } from '@/schemas/protocols/security/values';
+
 const NETWORK_ALIASES: Record<string, string> = {
   raw: 'tcp',
   splithttp: 'xhttp',
@@ -20,4 +22,5 @@ export function canonicalizeStreamNames(stream: Record<string, unknown>): void {
     stream.xhttpSettings = stream.splithttpSettings;
   }
   delete stream.splithttpSettings;
+  canonicalizeStreamSecurity(stream);
 }

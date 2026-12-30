@@ -81,8 +81,14 @@ func TestCanonicalizeStreamNetworkKey_TransportNames(t *testing.T) {
 			`{"network":"xhttp","xhttpSettings":{"path":"/a"},"splithttpSettings":{"path":"/b"}}`,
 			`{"network":"xhttp","xhttpSettings":{"path":"/a"}}`,
 		},
-		"mkcp":      {`{"network":"mkcp","kcpSettings":{"mtu":1350}}`, `{"network":"kcp","kcpSettings":{"mtu":1350}}`},
-		"websocket": {`{"network":"WebSocket","wsSettings":{"path":"/w"}}`, `{"network":"ws","wsSettings":{"path":"/w"}}`},
+		"mkcp":                        {`{"network":"mkcp","kcpSettings":{"mtu":1350}}`, `{"network":"kcp","kcpSettings":{"mtu":1350}}`},
+		"websocket":                   {`{"network":"WebSocket","wsSettings":{"path":"/w"}}`, `{"network":"ws","wsSettings":{"path":"/w"}}`},
+		"security in any letter case": {`{"network":"tcp","security":"TLS"}`, `{"network":"tcp","security":"tls"}`},
+		"blank security is none":      {`{"network":"tcp","security":""}`, `{"network":"tcp","security":"none"}`},
+		"alpn in one string": {
+			`{"network":"tcp","tlsSettings":{"alpn":"h2,http/1.1"}}`,
+			`{"network":"tcp","tlsSettings":{"alpn":["h2","http/1.1"]}}`,
+		},
 		"download stream": {
 			`{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"splithttp","splithttpSettings":{"path":"/d"}}}}`,
 			`{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"xhttp","xhttpSettings":{"path":"/d"}}}}`,

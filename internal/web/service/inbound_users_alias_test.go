@@ -100,3 +100,27 @@ func TestTunnelTakesTheOldNamesOfItsTarget(t *testing.T) {
 	}
 	check(updated.Settings)
 }
+
+// The core takes these spellings, but the port check read a list as TCP alone, and a link carried a
+// method name that clients do not know.
+func TestSettingsValuesAreStoredInThePanelsSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		protocol model.Protocol
+		in, want string
+	}{
+		{model.Shadowsocks, `{"method":"AEAD_AES_256_GCM","network":"UDP,tcp"}`, `{"method":"aes-256-gcm","network":"tcp,udp"}`},
+		{model.Shadowsocks, `{"method":"2022-BLAKE3-aes-128-gcm"}`, `{"method":"2022-blake3-aes-128-gcm"}`},
+		{model.Tunnel, `{"network":["tcp","udp"]}`, `{"allowedNetwork":"tcp,udp"}`},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			inbound := &model.Inbound{Protocol: tc.protocol, Settings: tc.in}
+			canonicalizeSettingsNames(inbound)
+			var got, want any
+			_ = json.Unmarshal([]byte(inbound.Settings), &got)
+			_ = json.Unmarshal([]byte(tc.want), &want)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %v\nwant %v", got, want)
+			}
+		})
+	}
+}

@@ -265,6 +265,115 @@ describe('core transport names in a stored inbound', () => {
   });
 });
 
+// The core reads these rows as written. The form refused to save them, a remark edit included.
+describe('an inbound stored in spellings only the core knows', () => {
+  const save = (row: Partial<RawInboundRow>) => {
+    const values = rawInboundToFormValues({ ...vlessRow, ...row });
+    const wire = formValuesToWirePayload(InboundFormSchema.parse(values));
+    return [
+      values,
+      { settings: JSON.parse(wire.settings), stream: JSON.parse(wire.streamSettings) },
+    ];
+  };
+  const certificates = [{ certificateFile: '/c.pem', keyFile: '/k.pem' }];
+  const tls = (tlsSettings: Record<string, unknown>) => ({
+    network: 'tcp',
+    security: 'tls',
+    tlsSettings: { certificates, ...tlsSettings },
+  });
+  const sockopt = (value: Record<string, unknown>) => ({
+    network: 'tcp',
+    security: 'none',
+    sockopt: value,
+  });
+
+  it.each([
+    ['blank security', { network: 'tcp', security: '' }, { security: 'none' }],
+    ['upper-case security', { ...tls({}), security: 'TLS' }, { security: 'tls' }],
+    ['alpn in one string', tls({ alpn: 'h2,http/1.1' }), tls({ alpn: ['h2', 'http/1.1'] })],
+    [
+      'certificate usage',
+      tls({ certificates: [{ ...certificates[0], usage: 'Encipherment' }] }),
+      tls({ certificates: [{ ...certificates[0], usage: 'encipherment' }] }),
+    ],
+    [
+      'fingerprint letter case',
+      tls({ settings: { fingerprint: 'Chrome' } }),
+      tls({ settings: { fingerprint: 'chrome' } }),
+    ],
+    [
+      'a fingerprint the form does not list',
+      tls({ settings: { fingerprint: 'hellochrome_120' } }),
+      tls({ settings: { fingerprint: 'hellochrome_120' } }),
+    ],
+    [
+      'a REALITY fingerprint',
+      {
+        network: 'tcp',
+        security: 'reality',
+        realitySettings: { target: 'a.test:443', settings: { fingerprint: 'HelloChrome_120' } },
+      },
+      { realitySettings: { settings: { fingerprint: 'hellochrome_120' } } },
+    ],
+    [
+      'a REALITY client without uTLS as the chrome the server stores',
+      {
+        network: 'tcp',
+        security: 'reality',
+        realitySettings: { target: 'a.test:443', settings: { fingerprint: 'HelloGolang' } },
+      },
+      { realitySettings: { settings: { fingerprint: 'chrome' } } },
+    ],
+    [
+      'an external proxy fingerprint',
+      {
+        network: 'tcp',
+        security: 'none',
+        externalProxy: [{ dest: 'cdn.test', fingerprint: 'hellochrome_120' }],
+      },
+      { externalProxy: [{ dest: 'cdn.test', fingerprint: 'hellochrome_120' }] },
+    ],
+    [
+      'xhttp mode',
+      { network: 'xhttp', security: 'none', xhttpSettings: { mode: '' } },
+      { xhttpSettings: { mode: 'auto' } },
+    ],
+    [
+      'sockopt letter case',
+      sockopt({ tproxy: 'TProxy', domainStrategy: 'useipv4', addressPortStrategy: 'srvportonly' }),
+      sockopt({ tproxy: 'tproxy', domainStrategy: 'UseIPv4', addressPortStrategy: 'SrvPortOnly' }),
+    ],
+    [
+      'blank sockopt values beside a set one',
+      sockopt({ mark: 7, tproxy: '', domainStrategy: '', addressPortStrategy: '' }),
+      sockopt({ mark: 7 }),
+    ],
+  ])('opens and saves %s', (_name, streamSettings, want) => {
+    const [form, wire] = save({ streamSettings });
+    expect(form).toMatchObject({ streamSettings: want });
+    expect(wire).toMatchObject({ stream: want });
+  });
+
+  // Absent means 1.2 to 1.3 to the core, which is also what the form writes.
+  it('saves blank TLS versions as the core reads them', () => {
+    const [, wire] = save({ streamSettings: tls({ minVersion: '', maxVersion: '' }) });
+    expect(wire).toMatchObject({ stream: tls({ minVersion: '1.2', maxVersion: '1.3' }) });
+  });
+
+  it.each([
+    [
+      'shadowsocks',
+      { method: 'AEAD_AES_256_GCM', network: 'UDP,tcp' },
+      { method: 'aes-256-gcm', network: 'tcp,udp' },
+    ],
+    ['tunnel', { network: ['tcp', 'udp'] }, { allowedNetwork: 'tcp,udp' }],
+  ])('opens and saves the settings of a %s inbound', (protocol, settings, want) => {
+    const [form, wire] = save({ protocol, settings, streamSettings: { network: 'tcp' } });
+    expect(form).toMatchObject({ settings: want });
+    expect(wire).toMatchObject({ settings: want });
+  });
+});
+
 describe('formValuesToWirePayload', () => {
   it('stringifies settings/streamSettings/sniffing with empty-array/default pruning', () => {
     const values = rawInboundToFormValues(vlessRow);

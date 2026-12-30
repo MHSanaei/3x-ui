@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { RealityStreamSettingsSchema } from './reality';
 import { TlsStreamSettingsSchema } from './tls';
+import { canonicalizeStreamSecurity } from './values';
 
 export * from './reality';
 export * from './tls';
@@ -23,14 +24,22 @@ export type Security = z.infer<typeof SecuritySchema>;
 
 // The inbound form swaps in a stricter tlsSettings; every other branch is shared.
 export function securitySettingsSchemaFor<T extends z.ZodType>(tlsSettings: T) {
-  return z.union([
-    z.discriminatedUnion('security', [
-      z.object({ security: z.literal('none') }),
-      z.object({ security: z.literal('tls'), tlsSettings }),
-      z.object({ security: z.literal('reality'), realitySettings: RealityStreamSettingsSchema }),
+  return z.preprocess(
+    (val) => {
+      if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
+      const stream = { ...(val as Record<string, unknown>) };
+      canonicalizeStreamSecurity(stream);
+      return stream;
+    },
+    z.union([
+      z.discriminatedUnion('security', [
+        z.object({ security: z.literal('none') }),
+        z.object({ security: z.literal('tls'), tlsSettings }),
+        z.object({ security: z.literal('reality'), realitySettings: RealityStreamSettingsSchema }),
+      ]),
+      z.object({ security: z.never().optional() }),
     ]),
-    z.object({ security: z.never().optional() }),
-  ]);
+  );
 }
 export const SecuritySettingsSchema = securitySettingsSchemaFor(TlsStreamSettingsSchema);
 export type SecuritySettings = z.infer<typeof SecuritySettingsSchema>;

@@ -1,32 +1,40 @@
 import { z } from 'zod';
 
-export const SockoptDomainStrategySchema = z.enum([
+import { coreEnum } from '@/schemas/primitives/core-enum';
+
+export const SockoptDomainStrategySchema = coreEnum(
+  [
+    'AsIs',
+    'UseIP',
+    'UseIPv6v4',
+    'UseIPv6',
+    'UseIPv4v6',
+    'UseIPv4',
+    'ForceIP',
+    'ForceIPv6v4',
+    'ForceIPv6',
+    'ForceIPv4v6',
+    'ForceIPv4',
+  ],
   'AsIs',
-  'UseIP',
-  'UseIPv6v4',
-  'UseIPv6',
-  'UseIPv4v6',
-  'UseIPv4',
-  'ForceIP',
-  'ForceIPv6v4',
-  'ForceIPv6',
-  'ForceIPv4v6',
-  'ForceIPv4',
-]);
+);
 export type SockoptDomainStrategy = z.infer<typeof SockoptDomainStrategySchema>;
 
-export const TproxyModeSchema = z.enum(['off', 'redirect', 'tproxy']);
+export const TproxyModeSchema = coreEnum(['off', 'redirect', 'tproxy'], 'off');
 export type TproxyMode = z.infer<typeof TproxyModeSchema>;
 
-export const AddressPortStrategySchema = z.enum([
+export const AddressPortStrategySchema = coreEnum(
+  [
+    'none',
+    'SrvPortOnly',
+    'SrvAddressOnly',
+    'SrvPortAndAddress',
+    'TxtPortOnly',
+    'TxtAddressOnly',
+    'TxtPortAndAddress',
+  ],
   'none',
-  'SrvPortOnly',
-  'SrvAddressOnly',
-  'SrvPortAndAddress',
-  'TxtPortOnly',
-  'TxtAddressOnly',
-  'TxtPortAndAddress',
-]);
+);
 export type AddressPortStrategy = z.infer<typeof AddressPortStrategySchema>;
 
 export const HappyEyeballsSchema = z.object({
