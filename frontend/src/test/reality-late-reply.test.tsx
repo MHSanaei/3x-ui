@@ -42,6 +42,20 @@ const plain = new DBInbound({
   ...first,
   streamSettings: { network: 'tcp', security: 'none', tcpSettings: {} },
 } as never);
+const tlsInbound = (id: number) =>
+  new DBInbound({
+    ...first,
+    id,
+    streamSettings: {
+      network: 'tcp',
+      security: 'tls',
+      tcpSettings: {},
+      tlsSettings: {
+        serverName: 'own.test',
+        certificates: [{ certificateFile: '/own.pem', keyFile: '/own.key' }],
+      },
+    },
+  } as never);
 const tuicInbound = (id: number) =>
   new DBInbound({
     id,
@@ -82,20 +96,23 @@ beforeEach(() => {
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/realityWatch/status/1')) return watch(1, 'first', ['spare.test:443']);
     if (url.endsWith('/realityWatch/status/2')) return watch(2, 'second', []);
-    if (url.endsWith('/getNewX25519Cert')) return deferred();
-    return new Msg(true, '', null);
+    if (/getNew(X25519Cert|mldsa65|VlessEnc)$/.test(url)) return deferred();
+    return new Msg(true, '', url.endsWith('/fallbacks') ? [] : null);
   });
   vi.spyOn(HttpUtil, 'post').mockImplementation((url) =>
-    /realityWatch\/switch|scanRealityTarget$|setting\/all$/.test(url)
+    /realityWatch\/switch|scanRealityTarget$|setting\/all$|getNewEchCert$|getCertHash$|update\/1$/.test(
+      url,
+    )
       ? deferred()
       : Promise.resolve(new Msg(true, '', null)),
   );
 });
 
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+const saveButton = () => document.querySelector<HTMLElement>('.ant-modal-footer .ant-btn-primary')!;
 const target = () => document.querySelector<HTMLInputElement>('input[value$=".test:443"]')?.value;
 
-async function openForm(opened = first, tab = 'Security') {
+async function openForm(opened = first, tab = 'Security', onClose = () => {}) {
   const queryClient = makeTestQueryClient();
   const ui = (dbInbound: DBInbound, open: boolean) => (
     <QueryClientProvider client={queryClient}>
@@ -107,7 +124,7 @@ async function openForm(opened = first, tab = 'Security') {
             dbInbound={dbInbound}
             dbInbounds={[first, second]}
             availableNodes={[]}
-            onClose={() => {}}
+            onClose={onClose}
             onSaved={() => {}}
           />
         </ThemeProvider>
@@ -131,6 +148,7 @@ async function openForm(opened = first, tab = 'Security') {
 describe('a reply that arrives after its inbound dialog was closed', () => {
   it('does not put the switched target into another inbound', async () => {
     const reopen = await openForm();
+    fireEvent.click(await screen.findByRole('button', { name: /Keep REALITY working/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
     await reopen(second);
     expect(target()).toBe('second.test:443');
@@ -143,6 +161,7 @@ describe('a reply that arrives after its inbound dialog was closed', () => {
   // Its form was loaded before the switch, so saving it would put the old target back.
   it('still puts the switched target into the same inbound opened again', async () => {
     const reopen = await openForm();
+    fireEvent.click(await screen.findByRole('button', { name: /Keep REALITY working/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
     await reopen(first);
     expect(target()).toBe('first.test:443');
@@ -187,6 +206,68 @@ describe('a reply that arrives after its inbound dialog was closed', () => {
     expect(screen.getByDisplayValue('key')).toBeTruthy();
   });
 
+  it.each([
+    [
+      'Get New Cert',
+      'Security',
+      realityInbound,
+      { privateKey: 'late-reply', publicKey: 'late-reply' },
+    ],
+    ['Get New Seed', 'Security', realityInbound, { seed: 'late-reply', verify: 'late-reply' }],
+    [
+      'Get New ECH Cert',
+      'Security',
+      tlsInbound,
+      { echServerKeys: 'late-reply', echConfigList: 'late-reply' },
+    ],
+    [
+      'Set Cert from Panel',
+      'Security',
+      tlsInbound,
+      { webCertFile: 'late-reply', webKeyFile: 'late-reply' },
+    ],
+    ["Fill from this inbound's certificate", 'Security', tlsInbound, ['late-reply']],
+    [
+      'Generate',
+      'Protocol',
+      realityInbound,
+      { auths: [{ id: 'x25519', decryption: 'late-reply', encryption: 'late-reply' }] },
+    ],
+  ])('does not put the reply to "%s" into another inbound', async (name, tab, inbound, obj) => {
+    const late = () => document.body.innerHTML.includes('late-reply');
+    const reopen = await openForm(inbound(1, 'first'), tab);
+    const button = () => screen.getByRole('button', { name: new RegExp(`${name}$`) });
+    fireEvent.click(button());
+    await settle();
+    await reopen(inbound(2, 'second'));
+    const waiting = document.querySelectorAll('.ant-btn-loading').length;
+    await act(async () => reply(new Msg(true, '', obj)));
+    await settle();
+    expect(late()).toBe(false);
+    expect(waiting).toBe(0);
+
+    fireEvent.click(button());
+    await act(async () => reply(new Msg(true, '', obj)));
+    await settle();
+    expect(late()).toBe(true);
+  });
+
+  it('leaves the dialog of another inbound open when a slower save finishes', async () => {
+    const onClose = vi.fn();
+    const reopen = await openForm(first, 'Security', onClose);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saveButton().className).toContain('ant-btn-loading'));
+    await reopen(second);
+    expect(saveButton().className).not.toContain('ant-btn-loading');
+
+    await act(async () => reply(new Msg(true, '', { id: 1 })));
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
   it('does not put the panel certificate into another TUIC inbound', async () => {
     const certificate = new Msg(true, '', { webCertFile: '/late.pem', webKeyFile: '/late.key' });
     const reopen = await openForm(tuicInbound(1), 'Protocol');
@@ -204,4 +285,40 @@ describe('a reply that arrives after its inbound dialog was closed', () => {
     await act(async () => reply(certificate));
     await waitFor(() => expect(screen.getByDisplayValue('/late.pem')).toBeTruthy());
   });
+});
+
+// A dead target takes the whole probe timeout, which is when the operator types another one.
+it.each([
+  ['Target', 'typed.test:443'],
+  ['Xver', '2'],
+])('drops the scan of a REALITY target whose %s was edited meanwhile', async (label, typed) => {
+  await openForm();
+  fireEvent.click(screen.getByRole('button', { name: /Scan$/ }));
+  await settle();
+  const edited = screen.getByLabelText<HTMLInputElement>(label);
+  fireEvent.change(edited, { target: { value: typed } });
+  await settle();
+  const scanned = {
+    target: 'scanned.test:443',
+    serverNames: ['scanned.test'],
+    certValid: true,
+    reason: 'scan-verdict',
+  };
+  await act(async () => reply(new Msg(true, '', scanned)));
+  await settle();
+
+  expect(edited.value).toBe(typed);
+  expect(document.body.innerHTML).not.toContain('scanned.test');
+  expect(document.body.innerHTML).not.toContain('scan-verdict');
+  expect(screen.getByRole('button', { name: /Scan$/ }).className).not.toContain('loading');
+});
+
+it('saves a Vision inbound without a seed after another one was open', async () => {
+  const reopen = await openForm(first, 'Protocol');
+  await reopen(second);
+  fireEvent.click(saveButton());
+  const saved = () => vi.mocked(HttpUtil.post).mock.calls.find(([url]) => /update\/2$/.test(url));
+  await waitFor(() => expect(saved()).toBeDefined());
+  const { settings } = saved()![1] as { settings: string };
+  expect(JSON.parse(settings)).not.toHaveProperty('testseed');
 });

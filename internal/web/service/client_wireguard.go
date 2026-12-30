@@ -335,6 +335,9 @@ func defaultWireguardClients(settingsJSON string, existing, clients []model.Clie
 			}
 			c.AllowedIPs = normalized
 		}
+		if err := checkWireguardPeer(*c); err != nil {
+			return err
+		}
 		others := append(append([]model.Client(nil), existing...), clients[:i]...)
 		if err := validateWireguardDevices(settingsJSON, others, c, crossInboundUsed); err != nil {
 			return err

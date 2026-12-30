@@ -338,7 +338,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
 						continue
 					}
-					if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+					if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 						logAttachError(result, "inbound %d: %v", ibId, err)
 						clientsToAdd = nil
 						break
@@ -448,7 +448,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
 					continue
 				}
-				if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+				if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 					logAttachError(result, "inbound %d: %v", ibId, err)
 					clientsToAdd = nil
 					break
@@ -1812,7 +1812,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 							clientOK = false
 							break
 						}
-						if err := validateClientRequiredCredentials(ib.Protocol, c); err != nil {
+						if err := s.validateNewClient(ib.Protocol, c); err != nil {
 							failClient(err)
 							clientOK = false
 							break
@@ -1945,7 +1945,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 							break
 						}
 					}
-					if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+					if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 						failClient(err)
 						clientOK = false
 						break

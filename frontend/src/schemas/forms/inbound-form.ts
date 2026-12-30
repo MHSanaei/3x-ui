@@ -1,6 +1,11 @@
 import { z } from 'zod';
 
-import { InboundPortSchema, SniffingSchema } from '@/schemas/primitives';
+import {
+  DEFAULT_SNIFFING,
+  InboundPortSchema,
+  SniffingSchema,
+  TRAFFIC_RESETS,
+} from '@/schemas/primitives';
 import { InboundSettingsSchema } from '@/schemas/protocols/inbound';
 import {
   TlsCertInlineSchema,
@@ -63,7 +68,7 @@ export const InboundStreamFormSchema = NetworkSettingsSchema.and(InboundSecurity
 );
 export type InboundStreamFormValues = z.infer<typeof InboundStreamFormSchema>;
 
-export const TrafficResetSchema = z.enum(['never', 'hourly', 'daily', 'weekly', 'monthly']);
+export const TrafficResetSchema = z.enum(TRAFFIC_RESETS);
 export type TrafficReset = z.infer<typeof TrafficResetSchema>;
 export const ShareAddrStrategySchema = z.enum(['node', 'listen', 'custom']);
 export type ShareAddrStrategy = z.infer<typeof ShareAddrStrategySchema>;
@@ -95,21 +100,26 @@ export const InboundFormBaseSchema = z.object({
   tag: z.string().default(''),
   expiryTime: z.number().int().default(0),
   clientStats: z.string().optional(),
-  sniffing: SniffingSchema.default({
-    enabled: false,
-    destOverride: ['http', 'tls', 'quic', 'fakedns'],
-    metadataOnly: false,
-    routeOnly: false,
-    ipsExcluded: [],
-    domainsExcluded: [],
-  }),
+  sniffing: SniffingSchema.default(DEFAULT_SNIFFING),
   streamSettings: InboundStreamFormSchema.optional(),
 });
 export type InboundFormBase = z.infer<typeof InboundFormBaseSchema>;
 
+// AntD's InputNumber reports a cleared field as null. Go reads null as an absent key, so the
+// form does too and each field falls back to its own default. Array slots keep their place.
+function withoutNullKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutNullKeys);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, v]) => v !== null)
+      .map(([k, v]) => [k, withoutNullKeys(v)]),
+  );
+}
+
 // Full form values = base + db fields + protocol-discriminated settings.
 // Consumers narrow on `.protocol` to access the matching settings branch.
-export const InboundFormSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema)
+const InboundFormFieldsSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema)
   .and(InboundSettingsSchema)
   .superRefine((form, ctx) => {
     const stream = form.streamSettings;
@@ -123,37 +133,37 @@ export const InboundFormSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema
         path: ['streamSettings', 'xhttpSettings', 'downloadSettings', ...field],
         message,
       });
-    if (xhttp.mode === 'stream-one')
-      issue([], 'Separate download is incompatible with stream-one.');
+    if (xhttp.mode === 'stream-one') issue([], 'pages.inbounds.form.xhttpDownloadStreamOne');
     if (!['xhttp', 'splithttp'].includes(String(down.method ?? down.network).toLowerCase()))
-      issue(['network'], 'Select XHTTP for the download transport.');
+      issue(['network'], 'pages.inbounds.form.xhttpDownloadNetwork');
     if (typeof down.address !== 'string' || !down.address.trim())
-      issue(['address'], 'Enter a download address.');
+      issue(['address'], 'pages.inbounds.form.xhttpDownloadAddress');
     if (
       typeof down.port !== 'number' ||
       !Number.isInteger(down.port) ||
       down.port < 1 ||
       down.port > 65535
     )
-      issue(['port'], 'Enter a port from 1 to 65535.');
+      issue(['port'], 'pages.inbounds.form.xhttpDownloadPort');
     const security = String(down.security ?? '').toLowerCase();
     if (!['', 'none', 'tls', 'reality'].includes(security))
-      issue(['security'], 'Select none, TLS or REALITY.');
+      issue(['security'], 'pages.inbounds.form.xhttpDownloadSecurity');
     if (security === 'reality') {
       const r = down.realitySettings as Record<string, unknown> | undefined;
       const key = r?.password || r?.publicKey;
       if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key))
         issue(
           ['realitySettings', r?.password || !r?.publicKey ? 'password' : 'publicKey'],
-          'Enter a 32-byte unpadded base64url REALITY public key.',
+          'pages.inbounds.form.realityPublicKeyInvalid',
         );
       if (
         r?.shortId != null &&
         (typeof r.shortId !== 'string' || !/^(?:[0-9a-fA-F]{2}){0,8}$/.test(r.shortId))
       )
-        issue(['realitySettings', 'shortId'], 'Enter up to 8 hexadecimal bytes.');
+        issue(['realitySettings', 'shortId'], 'pages.inbounds.form.realityShortIdInvalid');
     }
   });
+export const InboundFormSchema = z.preprocess(withoutNullKeys, InboundFormFieldsSchema);
 export type InboundFormValues = z.infer<typeof InboundFormSchema>;
 
 export const FallbackRowSchema = z.object({

@@ -5,6 +5,7 @@ import { Button, Form, Input, InputNumber, Space, Typography } from 'antd';
 import { Controller, useFormContext } from 'react-hook-form';
 
 import { FormField } from '@/components/form/rhf';
+import { VISION_SEED_DEFAULT } from '@/schemas/protocols/inbound/vless';
 import {
   VLESS_AUTH_LABEL_KEYS,
   VLESS_RTT_LABEL_KEYS,
@@ -21,6 +22,13 @@ interface VlessFieldsProps {
   getNewVlessEnc: (kind: VlessAuthKind, rttMode: VlessRttMode) => void;
   onChangeVlessRttMode: (mode: VlessRttMode) => void;
   clearVlessEnc: () => void;
+}
+
+// A stored seed may hold more than the four numbers the form shows.
+function withSeedSlot(seed: unknown[], slot: number, value: number | null): unknown[] {
+  const next = VISION_SEED_DEFAULT.map((def, i) => (seed[i] === undefined ? def : seed[i]));
+  next[slot] = value;
+  return [...next, ...seed.slice(next.length)];
 }
 
 export default function VlessFields({
@@ -102,29 +110,33 @@ export default function VlessFields({
       {visionCapable && (
         <Form.Item
           label={t('pages.inbounds.form.visionTestseed')}
-          extra="Applies only to clients using the xtls-rprx-vision flow; ignored otherwise."
+          extra={t('pages.inbounds.form.visionTestseedHint')}
         >
-          <Space.Compact block>
-            {[900, 500, 900, 256].map((def, i) => (
-              <Controller
-                key={i}
-                control={control}
-                name={`settings.testseed.${i}`}
-                defaultValue={def}
-                render={({ field }) => (
-                  <InputNumber
-                    aria-label={`${t('pages.inbounds.form.visionTestseed')} ${i + 1}`}
-                    min={i % 2}
-                    style={{ width: '25%' }}
-                    value={field.value as number}
-                    onChange={field.onChange}
-                    onBlur={field.onBlur}
-                    ref={field.ref}
-                  />
-                )}
-              />
-            ))}
-          </Space.Compact>
+          <Controller
+            control={control}
+            name="settings.testseed"
+            render={({ field }) => {
+              // Without a seed the core uses its own numbers, so they are shown and not stored.
+              const seed: unknown[] = Array.isArray(field.value)
+                ? field.value
+                : VISION_SEED_DEFAULT;
+              return (
+                <Space.Compact block>
+                  {VISION_SEED_DEFAULT.map((def, i) => (
+                    <InputNumber
+                      key={i}
+                      aria-label={`${t('pages.inbounds.form.visionTestseed')} ${i + 1}`}
+                      min={i % 2}
+                      style={{ width: '25%' }}
+                      value={(seed[i] === undefined ? def : seed[i]) as number | null}
+                      onChange={(n) => field.onChange(withSeedSlot(seed, i, n))}
+                      onBlur={field.onBlur}
+                    />
+                  ))}
+                </Space.Compact>
+              );
+            }}
+          />
         </Form.Item>
       )}
     </>

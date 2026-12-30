@@ -498,6 +498,9 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 		if converted, ok := WireguardClientsToPeers(settings); ok {
 			settings = converted
 		}
+		if readable, ok := dropUnreadableWireguardPeers(i.Tag, settings); ok {
+			settings = readable
+		}
 	case Hysteria:
 		if healed, ok := HealHysteriaVersion(settings); ok {
 			settings = healed

@@ -85,3 +85,38 @@ func TestSub_JSONKeepsFlowOnTcpTLS(t *testing.T) {
 		t.Fatalf("json outbound must keep the vision flow on tcp+tls:\n%s", out)
 	}
 }
+
+// The server runs such a client without a flow, and the client's own core refuses a link that names it.
+func TestSub_NoOutputNamesAFlowTheCoreDoesNotKnow(t *testing.T) {
+	seedSubDB(t)
+	ib := seedFlowInbound(t, "s1", "typo", 4603,
+		`{"network":"tcp","security":"tls","tlsSettings":{"serverName":"base.sni"}}`)
+	db := database.GetDB()
+	if err := db.Model(ib).Update("settings", strings.Replace(ib.Settings, "xtls-rprx-vision", "xtls-rprx-visoin", 1)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ClientInbound{}).Where("inbound_id = ?", ib.Id).Update("flow_override", "xtls-rprx-visoin").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	links, _, _, _, err := NewSubService("").GetSubs("s1", "req.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clash, _, err := NewSubClashService(false, "", false, NewSubService("")).GetClash("s1", "req.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, _, err := NewSubJsonService("", "", "", "", NewSubService("")).GetJson("s1", "req.example.com", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"raw": strings.Join(links, "\n"), "Clash": clash, "JSON": js} {
+		if !strings.Contains(out, "000000004603") {
+			t.Fatalf("%s: the client is not in the output:\n%s", name, out)
+		}
+		if strings.Contains(out, "flow") || strings.Contains(out, "visoin") {
+			t.Errorf("%s names the flow:\n%s", name, out)
+		}
+	}
+}

@@ -112,6 +112,21 @@ it('does not replace a new inbound opened while another was loading', async () =
   expect(form()).toBe('form: new');
 });
 
+it('leaves a slower action on another inbound behind once a form was opened', async () => {
+  // Loaded up front, so a dialog that does open would be on screen at once.
+  await import('@/components/feedback/TextModal');
+  const first = screen.getByRole('row', { name: /First/ });
+  fireEvent.click(within(first).getByRole('button', { name: /^more$/i }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Export Inbound' }));
+  await settle();
+  await edit('Second');
+  await load(2);
+  await vi.waitFor(() => expect(form()).toBe('form: Second'));
+  await load(1);
+  await settle();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('drops old selections, pending edits and delete confirmation before ID reuse', async () => {
   const oldRow = screen.getByRole('row', { name: /First/ });
   fireEvent.click(within(oldRow).getByRole('checkbox'));

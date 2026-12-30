@@ -7,7 +7,7 @@ import { DBInbound } from '@/models/dbinbound';
 import { HttpUtil, Msg } from '@/utils';
 
 import { CSRF_TOKEN } from './msw/handlers';
-import { renderWithProviders } from './test-utils';
+import { PageMessages, renderWithProviders } from './test-utils';
 
 function sourceInbound() {
   return new DBInbound({
@@ -279,7 +279,10 @@ describe('DetachClientsModal HTTP requests', () => {
     const detached = vi.fn();
     const close = vi.fn();
     const modal = renderWithProviders(
-      <DetachClientsModal open source={sourceInbound()} onClose={close} onDetached={detached} />,
+      <>
+        <PageMessages />
+        <DetachClientsModal open source={sourceInbound()} onClose={close} onDetached={detached} />
+      </>,
     );
     await screen.findByText('first@test');
     return { detached, close, unmount: modal.unmount };
