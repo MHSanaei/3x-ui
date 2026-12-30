@@ -409,8 +409,28 @@ function dnsRuleFromWire(raw: unknown): DnsRuleForm {
   };
 }
 
+// nonIPQuery and blockTypes as the rules the core builds from them. Beside `rules` it refuses them,
+// so those win. Mirrors legacyDNSOutboundRules in internal/database/db.go.
+function legacyDnsRules(raw: Raw): DnsRuleForm[] {
+  if (raw.nonIPQuery == null && raw.blockTypes == null) return [];
+  const mode = asString(raw.nonIPQuery).trim().toLowerCase();
+  const rule = (action: DnsRuleForm['action'], qType = '', rCode = 0): DnsRuleForm => ({
+    action,
+    qType,
+    domain: [],
+    rCode,
+  });
+  const refuse = (qType = '') => (mode === 'drop' ? rule('drop', qType) : rule('return', qType, 5));
+  const blocked = [raw.blockTypes ?? []].flat().join(',');
+  return [
+    ...(blocked ? [mode === 'skip' ? rule('drop', blocked) : refuse(blocked)] : []),
+    rule('hijack', '1,28'),
+    mode === 'skip' ? rule('direct') : refuse(),
+  ];
+}
+
 function dnsFromWire(raw: Raw): DnsOutboundFormSettings {
-  const rules = asArray(raw.rules).map(dnsRuleFromWire);
+  const rules = raw.rules == null ? legacyDnsRules(raw) : asArray(raw.rules).map(dnsRuleFromWire);
   return {
     rewriteNetwork: ((): DnsOutboundFormSettings['rewriteNetwork'] => {
       const s = asString(raw.rewriteNetwork ?? raw.network).toLowerCase();

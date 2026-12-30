@@ -96,18 +96,29 @@ export function masqueStreamSlice(): Record<string, unknown> {
   return { ...newStreamSlice('masque'), security: 'tls', tlsSettings };
 }
 
-// Network change cascade: swap the per-network sub-key (tcpSettings,
-// wsSettings, etc.) so the DU branch matches. Carry over the security mode
-// and its settings (tlsSettings/realitySettings, including SNI serverName)
-// when the new network still supports it; otherwise fall back to 'none'.
-// Dropping tlsSettings here silently wiped the spoofed SNI on save (#4791).
+type Mask = { type?: string };
+
+// Socket options and masks belong to no transport. A UDP mask stays behind where it breaks the
+// new one: mkcp-legacy wraps mKCP packets alone, and a storage API undoes nothing but noise.
+function carriedOver(stream: Record<string, unknown>, network: string): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  if (stream.sockopt) kept.sockopt = stream.sockopt;
+  if (stream.finalmask) {
+    const masks = stream.finalmask as { udp?: Mask[] };
+    const works = ({ type }: Mask) =>
+      network === 'xdrive' ? type === 'noise' : network === 'kcp' || type !== 'mkcp-legacy';
+    kept.finalmask = Array.isArray(masks.udp) ? { ...masks, udp: masks.udp.filter(works) } : masks;
+  }
+  return kept;
+}
+
+// Swaps the per-network settings and carries over what the new network can still use. Dropping
+// tlsSettings here silently wiped the spoofed SNI on save (#4791).
 export function applyNetworkChange(
   protocol: string,
   prevStream: Record<string, unknown> | undefined,
   next: string,
 ): Record<string, unknown> {
-  if (next === 'hysteria') return hysteriaStreamSlice();
-  if (next === 'masque') return masqueStreamSlice();
   const stream = prevStream ?? {};
   const currentSecurity = (stream.security as string) ?? 'none';
   const stillTls = canEnableOutboundTls({
@@ -124,7 +135,11 @@ export function applyNetworkChange(
       : currentSecurity === 'reality' && !stillReality
         ? 'none'
         : currentSecurity;
-  const newStream: Record<string, unknown> = { ...newStreamSlice(next), security: newSecurity };
+  const newStream: Record<string, unknown> = {
+    ...newStreamSlice(next),
+    ...carriedOver(stream, next),
+    security: newSecurity,
+  };
   if (newSecurity === 'tls' && stream.tlsSettings) {
     const tls = stream.tlsSettings as { alpn?: string[] };
     const seeded = newTlsAlpn(protocol, stream.network as string);
@@ -154,9 +169,11 @@ export function streamForProtocol(
   protocol: string,
   prevStream: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-  if (protocol === 'hysteria') return hysteriaStreamSlice();
-  if (protocol === 'masque') return masqueStreamSlice();
   const stream = prevStream ?? {};
+  if (protocol === 'hysteria') {
+    return { ...hysteriaStreamSlice(), ...carriedOver(stream, 'hysteria') };
+  }
+  if (protocol === 'masque') return { ...masqueStreamSlice(), ...carriedOver(stream, 'masque') };
   if (protocol === 'wireguard' || !canEnableOutboundStream({ protocol })) {
     const kept: Record<string, unknown> = {};
     if (stream.sockopt) kept.sockopt = stream.sockopt;
@@ -165,7 +182,7 @@ export function streamForProtocol(
   }
   const network = (stream.network as string) ?? '';
   if (network && !networkOptionsFor(protocol).some(({ value }) => value === network)) {
-    return { ...newStreamSlice('tcp'), security: 'none' };
+    return { ...newStreamSlice('tcp'), ...carriedOver(stream, 'tcp'), security: 'none' };
   }
   const tls = stream.tlsSettings as { alpn?: unknown } | undefined;
   const alpn = newTlsAlpn(protocol, network);
