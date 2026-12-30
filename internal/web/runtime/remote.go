@@ -1724,6 +1724,20 @@ func (r *Remote) GetWebCertFiles(ctx context.Context) (*WebCertFiles, error) {
 	return &files, nil
 }
 
+// GetCertHash asks the node for the pins of a certificate file on its own disk. A file of the
+// same name here is another certificate.
+func (r *Remote) GetCertHash(ctx context.Context, certFile string) ([]string, error) {
+	env, err := r.do(ctx, http.MethodPost, "panel/api/server/getCertHash", url.Values{"certFile": {certFile}})
+	if err != nil {
+		return nil, err
+	}
+	var hashes []string
+	if err := json.Unmarshal(env.Obj, &hashes); err != nil {
+		return nil, fmt.Errorf("decode certificate hashes: %w", err)
+	}
+	return hashes, nil
+}
+
 // GetDescendants fetches the node's read-only summaries of the nodes IT
 // manages, so this panel can surface them as transitive sub-nodes in a chained
 // topology (#4983). Best-effort: an old-build node without the endpoint returns

@@ -2887,6 +2887,24 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/nodes/certHash/:id',
+        summary:
+          "Compute the hex SHA-256 of a certificate file on the node (proxied to the node) for pinning (pinnedPeerCertSha256). The node reads only files its own inbounds or web settings reference. Used by the inbound form's certificate pin for a node-assigned inbound.",
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Node ID.' },
+          {
+            name: 'certFile',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Path to a certificate file on the node.',
+            pattern: '.*\\S.*',
+          },
+        ],
+        body: 'certFile=/root/cert.crt',
+        response: '{\n  "success": true,\n  "obj": [\n    "e8e2d3..."\n  ]\n}',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/nodes/add',
         summary:
           'Register a new remote node. Provide its URL, write-only apiToken, and optional remark / allowPrivateAddress flag. Responses expose hasApiToken only.',

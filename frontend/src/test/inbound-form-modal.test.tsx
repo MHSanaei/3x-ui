@@ -1005,6 +1005,27 @@ describe('switching the protocol of a new inbound', () => {
   });
 });
 
+// The master's file of the same name is another certificate: its pin locks every client out.
+it.each([
+  [null, { certificateFile: '/c.pem', keyFile: '/k.pem' }, '/panel/api/server/getCertHash'],
+  [3, { certificateFile: '/c.pem', keyFile: '/k.pem' }, '/panel/api/nodes/certHash/3'],
+  [3, { certificate: ['PEM'], key: ['KEY'] }, '/panel/api/server/getCertHash'],
+])('pins the certificate of an inbound on node %s from the host that has it', async (...args) => {
+  const [nodeId, certificate, url] = args;
+  const row = cloneLikeVlessInbound('203.0.113.9:8443');
+  row.nodeId = nodeId;
+  const tlsSettings = { serverName: 'a.test', certificates: [certificate] };
+  row.streamSettings = { network: 'tcp', security: 'tls', tcpSettings: {}, tlsSettings };
+  await renderCloneLikeEdit(row);
+  fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+  const post = vi.mocked(HttpUtil.post);
+  post.mockClear();
+  post.mockResolvedValueOnce({ success: true, msg: '', obj: ['ab'.repeat(32)] });
+  fireEvent.click(await screen.findByRole('button', { name: /Fill from this inbound's/ }));
+  await waitFor(() => expect(screen.getByText('ab'.repeat(32))).toBeTruthy());
+  expect(post.mock.calls.map(([called]) => called)).toEqual([url]);
+});
+
 describe('clearing an optional number', () => {
   const quic = { congestion: 'bbr', maxIdleTimeout: 30, maxIncomingStreams: 1024 };
   const tls = { serverName: 'a.test', certificates: [{ certificateFile: '/c', keyFile: '/k' }] };

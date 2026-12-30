@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -662,6 +664,29 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					_, err := master.ListInboundOptions(ctx)
 					return err
+				}, nil},
+				{"GetCertHash hashes the node's own file", []string{"GetCertHash"}, func() error {
+					srv := httptest.NewTLSServer(nil)
+					defer srv.Close()
+					certFile := filepath.Join(t.TempDir(), "node.pem")
+					block := &pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}
+					if err := os.WriteFile(certFile, pem.EncodeToMemory(block), 0o600); err != nil {
+						return err
+					}
+					settings := &service.SettingService{}
+					if err := settings.SetCertFile(certFile); err != nil {
+						return err
+					}
+					defer func() { _ = settings.SetCertFile("") }()
+					hashes, err := master.GetCertHash(ctx, certFile)
+					if err != nil {
+						return err
+					}
+					sum := sha256.Sum256(srv.Certificate().Raw)
+					if want := hex.EncodeToString(sum[:]); len(hashes) != 1 || hashes[0] != want {
+						return fmt.Errorf("hashes = %v, want [%s]", hashes, want)
+					}
+					return nil
 				}, nil},
 				{"inbound move requires enrollment and stores a disabled copy", []string{
 					"IdentifyInboundMovePeer", "CheckInboundMovePeer", "EnrollInboundMovePeer", "ReserveInboundMovePeer",

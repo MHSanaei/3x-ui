@@ -273,8 +273,11 @@ export function useSecurityActions({
       messageApi.warning(t('pages.inbounds.setDefaultCertEmpty'));
       return;
     }
+    // A path names a file on the host the inbound runs on; inline content is hashed right here.
     const msg = await request(() =>
-      HttpUtil.post('/panel/api/server/getCertHash', { certFile, certContent }),
+      certFile && typeof nodeId === 'number'
+        ? HttpUtil.post(`/panel/api/nodes/certHash/${nodeId}`, { certFile })
+        : HttpUtil.post('/panel/api/server/getCertHash', { certFile, certContent }),
     );
     if (!msg) return;
     if (!msg.success) {

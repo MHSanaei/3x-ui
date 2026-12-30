@@ -19338,6 +19338,73 @@
         }
       }
     },
+    "/panel/api/nodes/certHash/{id}": {
+      "post": {
+        "tags": [
+          "Nodes"
+        ],
+        "summary": "Compute the hex SHA-256 of a certificate file on the node (proxied to the node) for pinning (pinnedPeerCertSha256). The node reads only files its own inbounds or web settings reference. Used by the inbound form's certificate pin for a node-assigned inbound.",
+        "operationId": "post_panel_api_nodes_certHash_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Node ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "certFile": {
+                    "type": "string",
+                    "pattern": ".*\\S.*",
+                    "description": "Path to a certificate file on the node."
+                  }
+                },
+                "required": [
+                  "certFile"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    "e8e2d3..."
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/nodes/add": {
       "post": {
         "tags": [
