@@ -3,7 +3,13 @@ import { describe, expect, it } from 'vitest';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import { withHostEndpoints } from '@/lib/hosts/host-link';
 import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
-import { genAmneziaWGPeerConfigs, genWireguardPeerConfigs } from '@/lib/xray/inbound-link';
+import {
+  amneziawgConfigFromLink,
+  genAmneziaWGPeerConfigs,
+  genAmneziaWGPeerLinks,
+  genWireguardPeerConfigs,
+  genWireguardPeerLinks,
+} from '@/lib/xray/inbound-link';
 import { buildAmneziaWGClientConfig } from '@/pages/clients/amneziawgConfig';
 import { buildTuicClientConfig } from '@/pages/clients/tuicConfig';
 import { tunnelConfigEndpoints } from '@/pages/clients/tunnelEndpoints';
@@ -45,7 +51,7 @@ describe('inbounds page tunnel configs follow Hosts', () => {
       },
     });
     const peers = genWireguardPeerConfigs({
-      inbound: withHostEndpoints(inbound, 7, HOSTS, '', PANEL),
+      inbound: withHostEndpoints(inbound, 7, HOSTS, '', PANEL).inbound,
       remark: 'wg',
       fallbackHostname: PANEL,
     });
@@ -64,12 +70,240 @@ describe('inbounds page tunnel configs follow Hosts', () => {
       streamSettings: {},
     } as unknown as Inbound;
     const peers = genAmneziaWGPeerConfigs({
-      inbound: withHostEndpoints(inbound, 7, HOSTS, '', PANEL),
+      inbound: withHostEndpoints(inbound, 7, HOSTS, '', PANEL).inbound,
       remark: 'awg',
       fallbackHostname: PANEL,
     });
     expect(peers).toHaveLength(1);
     expect(endpointLines(peers[0])).toEqual(['edge.example.com:443', 'edge2.example.com:51821']);
+  });
+
+  it('expands host remark variables in WireGuard peer links and configs', () => {
+    const inbound = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      remark: 'wg',
+      settings: {
+        secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=',
+        peers: [],
+        clients: [
+          {
+            email: 'alice',
+            privateKey: 'QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=',
+            allowedIPs: ['10.0.0.2/32'],
+          },
+        ],
+      },
+    });
+    const hosts: HostRecord[] = [
+      { groupId: 'vars', inboundIds: [7], hosts: ['edge.example.com:443'], remark: '{{EMAIL}}' },
+    ];
+    const marked = withHostEndpoints(inbound, 7, hosts, '', PANEL);
+    const links = genWireguardPeerLinks({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    const configs = genWireguardPeerConfigs({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    expect(links.join('\n')).toContain('wg-alice-1');
+    expect(configs.join('\n')).toContain('# wg-alice-1');
+    expect([...links, ...configs].join('\n')).not.toContain('{{');
+  });
+
+  it('expands host remark variables in AmneziaWG peer links and configs', () => {
+    const inbound = {
+      port: 51821,
+      protocol: 'amneziawg',
+      remark: 'awg',
+      settings: {
+        server: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
+        clients: [{ email: 'alice', privateKey: 'clientPrivKey==', allowedIPs: ['10.8.1.2/32'] }],
+      },
+      streamSettings: {},
+    } as unknown as Inbound;
+    const hosts: HostRecord[] = [
+      { groupId: 'vars', inboundIds: [7], hosts: ['edge.example.com:443'], remark: '{EMAIL}' },
+    ];
+    const marked = withHostEndpoints(inbound, 7, hosts, '', PANEL);
+    const configs = genAmneziaWGPeerConfigs({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'awg',
+      fallbackHostname: PANEL,
+    }).flat();
+    const links = genAmneziaWGPeerLinks({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'awg',
+      fallbackHostname: PANEL,
+    })
+      .flat()
+      .map((link) => amneziawgConfigFromLink(link));
+    expect(configs.join('\n')).toContain('# awg-alice-1');
+    expect(links.join('\n')).toContain('# awg-alice-1');
+    expect([...links, ...configs].join('\n')).not.toContain('{EMAIL}');
+  });
+
+  it('expands the creation-time token in WireGuard peer remarks', () => {
+    const inbound = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      remark: 'wg',
+      settings: {
+        secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=',
+        peers: [],
+        clients: [
+          {
+            email: 'alice',
+            created_at: 1700000000000,
+            privateKey: 'QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=',
+            allowedIPs: ['10.0.0.2/32'],
+          },
+        ],
+      },
+    });
+    const hosts: HostRecord[] = [
+      {
+        groupId: 'vars',
+        inboundIds: [7],
+        hosts: ['edge.example.com:443'],
+        remark: '{{CREATED_UNIX}}',
+      },
+    ];
+    const marked = withHostEndpoints(inbound, 7, hosts, '', PANEL);
+    const links = genWireguardPeerLinks({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    expect(links.join('\n')).toContain('wg-1700000000-1');
+    expect(links.join('\n')).not.toContain('{{');
+  });
+
+  it('leaves identity tokens the settings schema lacks empty in fanout', () => {
+    const inbound = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      remark: 'wg',
+      settings: {
+        secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=',
+        peers: [],
+        clients: [
+          {
+            email: 'alice',
+            // Not part of WireguardClientSchema: Zod strips it on parse.
+            uuid: 'e79b9107-1607-4e6c-a496-d8f99e4f0dc5',
+            privateKey: 'QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=',
+            allowedIPs: ['10.0.0.2/32'],
+          },
+        ],
+      },
+    });
+    const hosts: HostRecord[] = [
+      {
+        groupId: 'vars',
+        inboundIds: [7],
+        hosts: ['edge.example.com:443'],
+        remark: '{{ID}}|{{EMAIL}}',
+      },
+    ];
+    const marked = withHostEndpoints(inbound, 7, hosts, '', PANEL);
+    const links = genWireguardPeerLinks({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    // The settings client schema carries no uuid, so {{ID}} drops and only the
+    // email survives — the documented peer-projection limitation.
+    expect(links.join('\n')).toContain('wg-alice-1');
+    expect(links.join('\n')).not.toContain('e79b9107');
+  });
+
+  it('keeps a legacy externalProxy remark literal in WireGuard fanout', () => {
+    const inbound = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      remark: 'wg',
+      settings: {
+        secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=',
+        peers: [],
+        clients: [
+          {
+            email: 'alice',
+            privateKey: 'QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=',
+            allowedIPs: ['10.0.0.2/32'],
+          },
+        ],
+      },
+      streamSettings: {
+        externalProxy: [
+          { forceTls: 'same', dest: 'legacy.example.com', port: 443, remark: '{{EMAIL}} | DE' },
+        ],
+      },
+    });
+    // A Host that does not match this inbound: nothing replaces the labels.
+    const otherHosts: HostRecord[] = [
+      { groupId: 'other', inboundIds: [99], hosts: ['elsewhere.example.com:443'], remark: 'CDN' },
+    ];
+    const marked = withHostEndpoints(inbound, 7, otherHosts, '', PANEL);
+    expect(marked.managedHostEndpoints).toBe(false);
+    const links = genWireguardPeerLinks({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    const configs = genWireguardPeerConfigs({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    expect(configs.join('\n')).toContain('# wg-{{EMAIL}} | DE-1');
+    expect(links.join('\n')).toContain(encodeURIComponent('wg-{{EMAIL}} | DE-1'));
+  });
+
+  it('keeps a legacy externalProxy remark literal in AmneziaWG fanout', () => {
+    const inbound = {
+      port: 51821,
+      protocol: 'amneziawg',
+      remark: 'awg',
+      settings: {
+        server: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
+        clients: [{ email: 'alice', privateKey: 'clientPrivKey==', allowedIPs: ['10.8.1.2/32'] }],
+      },
+      streamSettings: {
+        externalProxy: [
+          { forceTls: 'same', dest: 'legacy.example.com', port: 443, remark: '{EMAIL} | DE' },
+        ],
+      },
+    } as unknown as Inbound;
+    const marked = withHostEndpoints(inbound, 7, [], '', PANEL);
+    expect(marked.managedHostEndpoints).toBe(false);
+    const configs = genAmneziaWGPeerConfigs({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'awg',
+      fallbackHostname: PANEL,
+    }).flat();
+    const links = genAmneziaWGPeerLinks({
+      inbound: marked.inbound,
+      managedHostEndpoints: marked.managedHostEndpoints,
+      remark: 'awg',
+      fallbackHostname: PANEL,
+    })
+      .flat()
+      .map((link) => amneziawgConfigFromLink(link));
+    expect(configs.join('\n')).toContain('# awg-{EMAIL} | DE-1');
+    expect(links.join('\n')).toContain('# awg-{EMAIL} | DE-1');
   });
 });
 
@@ -102,6 +336,34 @@ describe('clients page tunnel configs follow Hosts', () => {
       buildAmneziaWGClientConfig(client, inbound, PANEL, '', '', ep),
     );
     expect(endpointLines(configs)).toEqual(['edge.example.com:443', 'edge2.example.com:51821']);
+  });
+
+  it('expands host remark variables in the WireGuard client config comment', () => {
+    const inbound = { id: 7, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
+    const cfg = buildWireguardClientConfig(client, inbound, PANEL, '', '', {
+      dest: 'edge.example.com',
+      port: 443,
+      remark: '{EMAIL}',
+    });
+    expect(cfg).toContain('# wg - alice - alice');
+    expect(cfg).not.toContain('{EMAIL}');
+  });
+
+  it('expands host remark variables in the AmneziaWG client config comment', () => {
+    const inbound = {
+      id: 7,
+      remark: 'awg',
+      protocol: 'amneziawg',
+      port: 51821,
+      awgServer: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
+    } as unknown as InboundOption;
+    const cfg = buildAmneziaWGClientConfig(client, inbound, PANEL, '', '', {
+      dest: 'edge.example.com',
+      port: 443,
+      remark: '{{EMAIL}}',
+    });
+    expect(cfg).toContain('# awg - alice - alice');
+    expect(cfg).not.toContain('{{');
   });
 
   it('keeps the inbound address when no Host applies to it', () => {

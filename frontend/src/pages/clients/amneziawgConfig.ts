@@ -4,6 +4,7 @@ import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/in
 import { effectiveMtu } from '@/lib/xray/amneziawg-obfuscation';
 import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
 import { AmneziaWGKeepAliveRangeSchema } from '@/schemas/primitives/keepalive';
+import { managedHostEndpointRemark } from '@/lib/remark/remarkVariables';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 
 // AmneziaWG clients are wire-identical to WireGuard clients (same
@@ -56,7 +57,8 @@ export function buildAmneziaWGClientConfig(
   const address = addressOverride || client.allowedIPs || '10.8.1.2/32';
   const endpoint = `${formatUrlHost(endpointHost)}:${hostEndpoint?.port || inbound?.port || ''}`;
   const inboundName = inbound ? formatInboundLabel(inbound.tag, inbound.remark) : '';
-  const remark = [inboundName, hostEndpoint?.remark, client.email, client.comment]
+  const hostRemark = managedHostEndpointRemark(hostEndpoint?.remark, client, inbound?.remark);
+  const remark = [inboundName, hostRemark, client.email, client.comment]
     .filter(Boolean)
     .join(' - ');
 

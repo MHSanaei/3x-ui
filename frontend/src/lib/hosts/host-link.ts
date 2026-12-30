@@ -127,17 +127,26 @@ export function hostLinksClosed(
   return HOST_LINK_PROTOCOLS.has(inbound.protocol) && allHostsExcluded(records, inboundId);
 }
 
+export interface WithHostEndpointsResult {
+  inbound: Inbound;
+  /** True when externalProxy holds the managed Host endpoints built here (their
+   * remarks are per-client templates); false means legacy labels stay literal. */
+  managedHostEndpoints: boolean;
+}
+
+// Render-only provenance for the tunnel fanout: the flag travels with the
+// in-memory inbound and is never persisted into stored stream settings.
 export function withHostEndpoints(
   inbound: Inbound,
   inboundId: number,
   records: HostRecord[],
   hostOverride: string,
   fallbackHostname: string,
-): Inbound {
-  if (!HOST_LINK_PROTOCOLS.has(inbound.protocol)) return inbound;
+): WithHostEndpointsResult {
+  if (!HOST_LINK_PROTOCOLS.has(inbound.protocol)) return { inbound, managedHostEndpoints: false };
   const defaultDest = resolveAddr(inbound, hostOverride, fallbackHostname);
   const endpoints = hostEndpointsFor(records, inboundId, inbound.port, defaultDest);
-  if (endpoints.length === 0) return inbound;
+  if (endpoints.length === 0) return { inbound, managedHostEndpoints: false };
   const externalProxy: ExternalProxyEntry[] = endpoints.map(({ dest, port, remark }) => ({
     forceTls: 'same',
     dest,
@@ -145,7 +154,10 @@ export function withHostEndpoints(
     remark,
   }));
   return {
-    ...inbound,
-    streamSettings: { ...inbound.streamSettings, externalProxy },
-  } as Inbound;
+    inbound: {
+      ...inbound,
+      streamSettings: { ...inbound.streamSettings, externalProxy },
+    } as Inbound,
+    managedHostEndpoints: true,
+  };
 }

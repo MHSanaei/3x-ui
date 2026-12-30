@@ -272,6 +272,47 @@ func TestGenHostRemark_GlobalTemplate(t *testing.T) {
 	}
 }
 
+// A host remark that contains variables expands per client; before this change
+// tokens stayed literal in {{HOST}} and on the no-template path.
+func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
+	// Template path: {{HOST}} carries the host remark with its variables expanded.
+	s, inbound, client := hostRemarkService("{{HOST}}")
+	if got := s.genHostRemark(inbound, client, "{{EMAIL}} - {{DAYS_LEFT}}d", ""); got != "john@example.com - 10d" {
+		t.Fatalf("host remark variables (template) = %q, want %q", got, "john@example.com - 10d")
+	}
+
+	// Single-brace UI tokens work in the host remark as they do in the template.
+	s1, inbound1, client1 := hostRemarkService("{{HOST}}")
+	if got := s1.genHostRemark(inbound1, client1, "{EMAIL}/{DATA_LEFT}", ""); got != "john@example.com/80.00GB" {
+		t.Fatalf("host remark single-brace = %q, want %q", got, "john@example.com/80.00GB")
+	}
+
+	// Fallback path: with no global template the expanded host remark is the name.
+	s2, inbound2, client2 := hostRemarkService("")
+	if got := s2.genHostRemark(inbound2, client2, "{{EMAIL}}-{{DAYS_LEFT}}d", ""); got != "john@example.com-10d" {
+		t.Fatalf("host remark variables (fallback) = %q, want %q", got, "john@example.com-10d")
+	}
+
+	// {{HOST}} inside the host remark is a self-reference, not recursion.
+	s3, inbound3, client3 := hostRemarkService("{{HOST}}")
+	if got := s3.genHostRemark(inbound3, client3, "A{{HOST}}B", ""); got != "DE" {
+		t.Fatalf("{{HOST}} self-reference = %q, want %q", got, "DE")
+	}
+}
+
+// Without a global template the host remark still follows the per-link policy:
+// usage renders on the first body link and is stripped from later ones.
+func TestHostRemarkFollowsLinkPolicyWithoutGlobalTemplate(t *testing.T) {
+	s, inbound, client := hostRemarkService("")
+	const tmpl = "{{INBOUND}}|⏳{{DAYS_LEFT}}d"
+	if got := s.genHostRemark(inbound, client, tmpl, ""); got != "DE|⏳10d" {
+		t.Fatalf("first body link = %q, want %q", got, "DE|⏳10d")
+	}
+	if got := s.genHostRemark(inbound, client, tmpl, ""); got != "DE" {
+		t.Fatalf("repeat body link = %q, want %q", got, "DE")
+	}
+}
+
 // A global template also drives non-host links via genRemark; {{HOST}} = the
 // legacy externalProxy remark passed as extra.
 func TestGenRemark_GlobalTemplate(t *testing.T) {
@@ -287,6 +328,133 @@ func TestGenRemark_NoTemplate_AppendsEmail(t *testing.T) {
 	got := s.genRemark(inbound, "john@example.com", "Relay", "")
 	if got != "DE-Relay-john@example.com" {
 		t.Fatalf("genRemark = %q, want %q", got, "DE-Relay-john@example.com")
+	}
+}
+
+// A legacy externalProxy label is stored data: a recognized token inside it
+// stays verbatim on every link; only a managed Host remark expands.
+func TestGenRemark_LegacyExternalProxyLabelStaysLiteral(t *testing.T) {
+	const label = "{EMAIL} | DE"
+
+	// Body, first and repeat links: {{HOST}} carries the label unchanged.
+	s, inbound, _ := hostRemarkService("{{HOST}}")
+	if got := s.genRemark(inbound, "john@example.com", label, ""); got != label {
+		t.Fatalf("legacy label (first body link) = %q, want %q", got, label)
+	}
+	if got := s.genRemark(inbound, "john@example.com", label, ""); got != label {
+		t.Fatalf("legacy label (repeat body link) = %q, want %q", got, label)
+	}
+
+	// Display context and the identity/info-node policies: still verbatim.
+	sd, inboundD, _ := hostRemarkService("{{HOST}}")
+	sd.subscriptionBody = false
+	if got := sd.genRemark(inboundD, "john@example.com", label, ""); got != label {
+		t.Fatalf("legacy label (display) = %q, want %q", got, label)
+	}
+	si, inboundI, _ := hostRemarkService("{{HOST}}")
+	si.showIdentityOnAllLinks = true
+	if got := si.genRemark(inboundI, "john@example.com", label, ""); got != label {
+		t.Fatalf("legacy label (showIdentityOnAllLinks) = %q, want %q", got, label)
+	}
+	si2, inboundI2, _ := hostRemarkService("{{HOST}}")
+	si2.subInfoNodeEnable = true
+	if got := si2.genRemark(inboundI2, "john@example.com", label, ""); got != label {
+		t.Fatalf("legacy label (info node) = %q, want %q", got, label)
+	}
+
+	// No global template: the fallback joins the label exactly as written.
+	s2, inbound2, _ := hostRemarkService("")
+	if got := s2.genRemark(inbound2, "john@example.com", label, ""); got != "DE-{EMAIL} | DE-john@example.com" {
+		t.Fatalf("legacy label (no template) = %q", got)
+	}
+
+	// Contrast: the same label on a managed Host expands per client.
+	s3, inbound3, client3 := hostRemarkService("{{HOST}}")
+	if got := s3.genHostRemark(inbound3, client3, label, ""); got != "john@example.com | DE" {
+		t.Fatalf("managed host label = %q, want %q", got, "john@example.com | DE")
+	}
+}
+
+// Golden vectors mirrored by the frontend's expandHostRemarkDisplay
+// (frontend/src/lib/remark/remarkVariables.ts) for panel display parity.
+func TestExpandHostRemarkDisplayGoldenVectors(t *testing.T) {
+	s, inbound, base := hostRemarkService("")
+	base.ID = "3f2a9c1b-aaaa-bbbb-cccc-1234567890ab"
+	base.SubID = "subABC"
+	base.CreatedAt = 1_700_000_000_000
+	base.Reset = 30
+
+	tests := []struct {
+		name   string
+		remark string
+		email  string // empty keeps the base client's email
+		want   string
+	}{
+		{"plain label keeps spaces and pipes", "A | B", "", "A | B"},
+		{"single-brace alias, display trims around the pipe", "{EMAIL} | DE", "", "john@example.com|DE"},
+		{"unknown token drops the segment", "{{NOPE}}", "", ""},
+		{"HOST self-reference drops the segment", "A{{HOST}}B", "", ""},
+		{"missing identity elides the hyphen", "{{INBOUND}}-{{COMMENT}}", "", "DE"},
+		{"usage tokens stripped, identity kept", "{{EMAIL}} 📊{{TRAFFIC_LEFT}}", "", "john@example.com"},
+		{"usage-only segment drops", "📊{{TRAFFIC_LEFT}}|{{EMAIL}}", "", "john@example.com"},
+		{"connection-only segment drops", "{{PROTOCOL}}|{{EMAIL}}", "", "john@example.com"},
+		{"creation timestamp", "{{CREATED_UNIX}}", "", "1700000000"},
+		{"unicode plus alias", "🌐{EMAIL}", "", "🌐john@example.com"},
+		{"expanded values are not re-scanned", "{{EMAIL}}", "a{B}|{{Y}}", "a{B}|{{Y}}"},
+		{"short id and sub id", "{{SHORT_ID}}/{{SUB_ID}}", "", "3f2a9c1b/subABC"},
+		{"missing reset day drops", "{{RESET_DAY}}", "", ""},
+		{"reset days present", "{{RESET_DAYS}}", "", "30"},
+		{"prototype key stays literal", "{constructor} {EMAIL}", "", "{constructor} john@example.com"},
+		{"__proto__ key stays literal", "{__proto__}|{{EMAIL}}", "", "{__proto__}|john@example.com"},
+		{"unknown single-brace literal kept", "{NOPE} {EMAIL}", "", "{NOPE} john@example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := base
+			if tt.email != "" {
+				client.Email = tt.email
+			}
+			ctx := s.newRemarkContext(inbound, client, "")
+			if got := s.expandHostRemark(tt.remark, ctx, displayRemoveTokens); got != tt.want {
+				t.Fatalf("expandHostRemark(%q) = %q, want %q", tt.remark, got, tt.want)
+			}
+		})
+	}
+}
+
+// Host-remark expansion under the identity/info-node link policies: identity
+// tokens survive showIdentityOnAllLinks; an emptied remark falls back.
+func TestGenHostRemark_IdentityPolicyModes(t *testing.T) {
+	// showIdentityOnAllLinks keeps EMAIL on every link — it is identity, not usage.
+	s, inbound, client := hostRemarkService("{{HOST}}")
+	s.showIdentityOnAllLinks = true
+	if got := s.genHostRemark(inbound, client, "{{EMAIL}}", ""); got != "john@example.com" {
+		t.Fatalf("showIdentity first link = %q", got)
+	}
+	if got := s.genHostRemark(inbound, client, "{{EMAIL}}", ""); got != "john@example.com" {
+		t.Fatalf("showIdentity repeat link = %q", got)
+	}
+
+	// Info-node mode strips usage and identity from the first link: the whole
+	// host remark empties, so the global template falls back to the inbound name.
+	s2, inbound2, client2 := hostRemarkService("{{HOST}}")
+	s2.subInfoNodeEnable = true
+	if got := s2.genHostRemark(inbound2, client2, "{{EMAIL}}|📊{{TRAFFIC_LEFT}}", ""); got != "DE" {
+		t.Fatalf("info node (global template) = %q", got)
+	}
+
+	// No global template: the emptied remark keeps the inbound-email fallback.
+	s3, inbound3, client3 := hostRemarkService("")
+	s3.subInfoNodeEnable = true
+	if got := s3.genHostRemark(inbound3, client3, "{{EMAIL}}|📊{{TRAFFIC_LEFT}}", ""); got != "DE-john@example.com" {
+		t.Fatalf("info node (no template) = %q", got)
+	}
+
+	// A token outside the stripped sets survives and keeps the name.
+	s4, inbound4, client4 := hostRemarkService("")
+	s4.subInfoNodeEnable = true
+	if got := s4.genHostRemark(inbound4, client4, "{{EMAIL}}|📊{{TRAFFIC_LEFT}}|{{INBOUND}}", ""); got != "DE" {
+		t.Fatalf("info node (INBOUND survives) = %q", got)
 	}
 }
 
@@ -381,8 +549,8 @@ func TestConnectionTokensOnEveryBodyLink(t *testing.T) {
 		ClientStats:    []xray.ClientTraffic{{Email: "john@x", Enable: true, Total: 100 * gb, Up: 30 * gb}},
 	}
 	client := model.Client{Email: "john@x"}
-	first := s.genTemplatedRemark(inbound, client, "", "ws")
-	second := s.genTemplatedRemark(inbound, client, "", "ws")
+	first := s.genTemplatedRemark(inbound, client, "", "ws", false)
+	second := s.genTemplatedRemark(inbound, client, "", "ws", false)
 	for _, want := range []string{"VLESS", "ws", "TLS"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("first body link %q missing %q", first, want)
@@ -409,8 +577,8 @@ func TestConnectionTokensMixedIntoUsageSegment(t *testing.T) {
 		ClientStats:    []xray.ClientTraffic{{Email: "john@x", Enable: true, Total: 100 * gb, Up: 30 * gb}},
 	}
 	client := model.Client{Email: "john@x"}
-	_ = s.genTemplatedRemark(inbound, client, "", "grpc")
-	second := s.genTemplatedRemark(inbound, client, "", "grpc")
+	_ = s.genTemplatedRemark(inbound, client, "", "grpc", false)
+	second := s.genTemplatedRemark(inbound, client, "", "grpc", false)
 	for _, want := range []string{"VLESS", "grpc", "REALITY"} {
 		if !strings.Contains(second, want) {
 			t.Fatalf("repeat body link %q missing connection token %q", second, want)
@@ -432,7 +600,7 @@ func TestConnectionTokensDisplayContextUnchanged(t *testing.T) {
 		StreamSettings: `{"network":"ws","security":"tls"}`,
 		ClientStats:    []xray.ClientTraffic{{Email: "john@x", Enable: true, Total: 100 * gb, Up: 30 * gb}},
 	}
-	if got := s.genTemplatedRemark(inbound, model.Client{Email: "john@x"}, "", "ws"); got != "DE" {
+	if got := s.genTemplatedRemark(inbound, model.Client{Email: "john@x"}, "", "ws", false); got != "DE" {
 		t.Fatalf("display remark = %q, want DE (connection after usage stripped outside the body)", got)
 	}
 }
@@ -448,13 +616,13 @@ func TestIdentityTokenBodyVsDisplay(t *testing.T) {
 	client := model.Client{Email: "john@x"}
 
 	body := &SubService{remarkTemplate: tmpl, subscriptionBody: true, usageShown: map[string]bool{}}
-	_ = body.genTemplatedRemark(inbound, client, "", "ws") // first link consumes the usage block
-	if second := body.genTemplatedRemark(inbound, client, "", "ws"); strings.Contains(second, "john@x") {
+	_ = body.genTemplatedRemark(inbound, client, "", "ws", false) // first link consumes the usage block
+	if second := body.genTemplatedRemark(inbound, client, "", "ws", false); strings.Contains(second, "john@x") {
 		t.Fatalf("repeat body link %q must drop the identity token", second)
 	}
 
 	display := &SubService{remarkTemplate: tmpl, subscriptionBody: false}
-	if got := display.genTemplatedRemark(inbound, client, "", "ws"); !strings.Contains(got, "john@x") {
+	if got := display.genTemplatedRemark(inbound, client, "", "ws", false); !strings.Contains(got, "john@x") {
 		t.Fatalf("display remark %q must keep the identity token", got)
 	}
 }
@@ -638,7 +806,7 @@ func TestInboundSecurity(t *testing.T) {
 func TestGenTemplatedRemark_SecurityFromStream(t *testing.T) {
 	s := &SubService{remarkTemplate: "{{INBOUND}} {{SECURITY}}", subscriptionBody: true}
 	inbound := &model.Inbound{Remark: "DE", StreamSettings: `{"network":"tcp","security":"reality"}`}
-	if got := s.genTemplatedRemark(inbound, model.Client{Email: "a@x"}, "", "tcp"); got != "DE REALITY" {
+	if got := s.genTemplatedRemark(inbound, model.Client{Email: "a@x"}, "", "tcp", false); got != "DE REALITY" {
 		t.Fatalf("genTemplatedRemark SECURITY = %q, want %q", got, "DE REALITY")
 	}
 }
@@ -706,8 +874,8 @@ func TestUsageOnFirstLinkOnly_SingleBracket(t *testing.T) {
 		}},
 	}
 	client := model.Client{Email: "alice@x"}
-	first := s.genTemplatedRemark(inbound, client, "", "ws")
-	second := s.genTemplatedRemark(inbound, client, "", "ws")
+	first := s.genTemplatedRemark(inbound, client, "", "ws", false)
+	second := s.genTemplatedRemark(inbound, client, "", "ws", false)
 	if !strings.Contains(first, "📊") {
 		t.Fatalf("first link should carry usage: %q", first)
 	}
@@ -731,8 +899,8 @@ func TestEmailOnFirstLinkOnly(t *testing.T) {
 		}},
 	}
 	client := model.Client{Email: "alice@x"}
-	first := s.genTemplatedRemark(inbound, client, "", "ws")
-	second := s.genTemplatedRemark(inbound, client, "", "ws")
+	first := s.genTemplatedRemark(inbound, client, "", "ws", false)
+	second := s.genTemplatedRemark(inbound, client, "", "ws", false)
 	if !strings.Contains(first, "alice@x") {
 		t.Fatalf("first link should carry email: %q", first)
 	}
@@ -771,10 +939,10 @@ func TestIdentityOnAllLinks(t *testing.T) {
 				showIdentityOnAllLinks: tt.enabled,
 			}
 			client := model.Client{Email: "alice@x"}
-			if got := s.genTemplatedRemark(inbound, client, "", "ws"); got != "DE-alice@x|alice@x|📊80.00GB|✅" {
+			if got := s.genTemplatedRemark(inbound, client, "", "ws", false); got != "DE-alice@x|alice@x|📊80.00GB|✅" {
 				t.Fatalf("first link = %q", got)
 			}
-			if got := s.genTemplatedRemark(inbound, client, "", "ws"); got != tt.wantSecond {
+			if got := s.genTemplatedRemark(inbound, client, "", "ws", false); got != tt.wantSecond {
 				t.Fatalf("second link = %q, want %q", got, tt.wantSecond)
 			}
 		})
@@ -790,17 +958,17 @@ func TestSharedSubIDRemark_FullInfoOncePerSubscription(t *testing.T) {
 	}
 	first := model.Client{Email: "first@example", SubID: "shared-sub"}
 	second := model.Client{Email: "second@example", SubID: "shared-sub"}
-	if got := s.genTemplatedRemark(&model.Inbound{Remark: "DE"}, first, "", "tcp"); got != "DE-first@example" {
+	if got := s.genTemplatedRemark(&model.Inbound{Remark: "DE"}, first, "", "tcp", false); got != "DE-first@example" {
 		t.Fatalf("first credential remark = %q", got)
 	}
-	if got := s.genTemplatedRemark(&model.Inbound{Remark: "FI"}, second, "", "tcp"); got != "FI" {
+	if got := s.genTemplatedRemark(&model.Inbound{Remark: "FI"}, second, "", "tcp", false); got != "FI" {
 		t.Fatalf("second credential with shared subId remark = %q, want identity suppressed", got)
 	}
 }
 
 func TestGenTemplatedRemarkPreservesConfiguredOuterWhitespace(t *testing.T) {
 	s := &SubService{remarkTemplate: "  {{INBOUND}}  ", subscriptionBody: true, usageShown: map[string]bool{}}
-	got := s.genTemplatedRemark(&model.Inbound{Remark: "DE"}, model.Client{Email: "user@example.test"}, "", "tcp")
+	got := s.genTemplatedRemark(&model.Inbound{Remark: "DE"}, model.Client{Email: "user@example.test"}, "", "tcp", false)
 	if got != "  DE  " {
 		t.Fatalf("remark = %q, want configured outer whitespace preserved", got)
 	}

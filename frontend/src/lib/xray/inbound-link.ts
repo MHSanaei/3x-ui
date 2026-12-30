@@ -1,6 +1,10 @@
 import { deriveWireguardPublicKey } from '@/utils';
 import { effectiveMtu } from '@/lib/xray/amneziawg-obfuscation';
 import { AmneziaWGKeepAliveRangeSchema } from '@/schemas/primitives/keepalive';
+import {
+  expandHostRemarkDisplay,
+  type HostRemarkDisplayContext,
+} from '@/lib/remark/remarkVariables';
 
 import type { Inbound } from '@/schemas/api/inbound';
 import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
@@ -293,13 +297,23 @@ export interface GenAmneziaWGFanoutInput {
   peerOffset?: number;
   hostOverride?: string;
   fallbackHostname: string;
+  /** True when externalProxy holds managed Host endpoints (withHostEndpoints):
+   * those remarks expand; legacy externalProxy labels stay literal. */
+  managedHostEndpoints?: boolean;
 }
 
 function amneziaWGFanout(
   input: GenAmneziaWGFanoutInput,
   render: (input: GenAmneziaWGLinkInput) => string,
 ): string[][] {
-  const { inbound, remark = '', peerOffset = 0, hostOverride = '', fallbackHostname } = input;
+  const {
+    inbound,
+    remark = '',
+    peerOffset = 0,
+    hostOverride = '',
+    fallbackHostname,
+    managedHostEndpoints = false,
+  } = input;
   if (inbound.protocol !== 'amneziawg') return [];
   const endpoints = tunnelEndpoints(inbound, resolveAddr(inbound, hostOverride, fallbackHostname));
   const settings = inbound.settings as AmneziawgInboundSettings;
@@ -310,7 +324,12 @@ function amneziaWGFanout(
         settings,
         address: e.address,
         port: e.port,
-        remark: tunnelPeerRemark(remark, e.remark, peerOffset + i, c),
+        remark: tunnelPeerRemark(
+          remark,
+          fanoutEndpointRemark(managedHostEndpoints, e.remark, c, inbound.remark ?? ''),
+          peerOffset + i,
+          c,
+        ),
         peerIndex: i,
       }),
     ),
@@ -550,6 +569,9 @@ export interface GenWireguardFanoutInput {
   peerOffset?: number;
   hostOverride?: string;
   fallbackHostname: string;
+  /** True when externalProxy holds managed Host endpoints (withHostEndpoints):
+   * those remarks expand; legacy externalProxy labels stay literal. */
+  managedHostEndpoints?: boolean;
 }
 
 // WireGuard is multi-client: each client is one accepted peer. The canonical
@@ -578,6 +600,27 @@ function tunnelEndpoints(
   return [{ address: addr, port: inbound.port, remark: '' }];
 }
 
+// Settings peers are a narrower projection than a full ClientRecord (Zod strips
+// unknown fields): {{ID}}, {{SHORT_ID}} and {{RESET_DAY}} stay empty here.
+function peerRemarkContext(peer: unknown): HostRemarkDisplayContext {
+  const p = (peer ?? {}) as Record<string, unknown>;
+  return {
+    email: typeof p.email === 'string' ? p.email : '',
+    subId: typeof p.subId === 'string' ? p.subId : '',
+    uuid: typeof p.uuid === 'string' ? p.uuid : typeof p.id === 'string' ? p.id : '',
+    comment: typeof p.comment === 'string' ? p.comment : '',
+    tgId: typeof p.tgId === 'number' || typeof p.tgId === 'string' ? p.tgId : 0,
+    reset: typeof p.reset === 'number' ? p.reset : 0,
+    resetDay: typeof p.resetDay === 'number' ? p.resetDay : 0,
+    createdAt:
+      typeof p.createdAt === 'number'
+        ? p.createdAt
+        : typeof p.created_at === 'number'
+          ? p.created_at
+          : undefined,
+  };
+}
+
 function tunnelPeerRemark(
   remark: string,
   endpointRemark: string,
@@ -588,11 +631,29 @@ function tunnelPeerRemark(
   return `${base}-${index + 1}${wgPeerCommentSuffix(peer)}`;
 }
 
+// Managed Host endpoints carry per-client remark templates; legacy
+// externalProxy labels are stored data and stay verbatim.
+function fanoutEndpointRemark(
+  managed: boolean,
+  remark: string,
+  peer: unknown,
+  inboundRemark: string,
+): string {
+  return managed ? expandHostRemarkDisplay(remark, peerRemarkContext(peer), inboundRemark) : remark;
+}
+
 function wireguardFanout(
   input: GenWireguardFanoutInput,
   render: (input: GenWireguardLinkInput) => string,
 ): string[][] {
-  const { inbound, remark = '', peerOffset = 0, hostOverride = '', fallbackHostname } = input;
+  const {
+    inbound,
+    remark = '',
+    peerOffset = 0,
+    hostOverride = '',
+    fallbackHostname,
+    managedHostEndpoints = false,
+  } = input;
   if (inbound.protocol !== 'wireguard') return [];
   const endpoints = tunnelEndpoints(inbound, resolveAddr(inbound, hostOverride, fallbackHostname));
   const baseSettings = inbound.settings as WireguardInboundSettings;
@@ -605,7 +666,12 @@ function wireguardFanout(
         settings,
         address: e.address,
         port: e.port,
-        remark: tunnelPeerRemark(remark, e.remark, peerOffset + i, p),
+        remark: tunnelPeerRemark(
+          remark,
+          fanoutEndpointRemark(managedHostEndpoints, e.remark, p, inbound.remark ?? ''),
+          peerOffset + i,
+          p,
+        ),
         peerIndex: i,
         finalmask: inbound.streamSettings?.finalmask,
         serverPublicKey,

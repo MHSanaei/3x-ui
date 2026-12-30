@@ -22,8 +22,16 @@ export function infoLinkInput(
   const baseInbound = inboundFromDb(dbInbound);
   if (hostLinksClosed(baseInbound, dbInbound.id, hosts)) return undefined;
   const fallbackHostname = preferPublicHost(window.location.hostname, publicHost);
+  const hostEndpoints = withHostEndpoints(
+    baseInbound,
+    dbInbound.id,
+    hosts,
+    nodeAddress,
+    fallbackHostname,
+  );
   return {
-    inbound: withHostEndpoints(baseInbound, dbInbound.id, hosts, nodeAddress, fallbackHostname),
+    inbound: hostEndpoints.inbound,
+    managedHostEndpoints: hostEndpoints.managedHostEndpoints,
     remark: dbInbound.remark,
     hostOverride: nodeAddress,
     fallbackHostname,

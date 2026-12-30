@@ -332,7 +332,7 @@ describe('audit hardening — #42.1 host-link :0 port rejection', () => {
       '',
       'panel.example.com',
     );
-    expect(got.streamSettings?.externalProxy).toEqual([
+    expect(got.inbound.streamSettings?.externalProxy).toEqual([
       { forceTls: 'same', dest: 'a.example.com', port: 4060, remark: '' },
       { forceTls: 'same', dest: 'b.example.com', port: 443, remark: '' },
     ]);

@@ -3,6 +3,7 @@ import type { HostEndpoint } from '@/lib/hosts/host-link';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
 import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
+import { managedHostEndpointRemark } from '@/lib/remark/remarkVariables';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 
 export function isWireguardClient(client: ClientRecord | null | undefined): boolean {
@@ -39,7 +40,8 @@ export function buildWireguardClientConfig(
   const address = addressOverride || client.allowedIPs || '10.0.0.2/32';
   const endpoint = `${formatUrlHost(endpointHost)}:${hostEndpoint?.port || inbound?.port || ''}`;
   const inboundName = inbound ? formatInboundLabel(inbound.tag, inbound.remark) : '';
-  const remark = [inboundName, hostEndpoint?.remark, client.email, client.comment]
+  const hostRemark = managedHostEndpointRemark(hostEndpoint?.remark, client, inbound?.remark);
+  const remark = [inboundName, hostRemark, client.email, client.comment]
     .filter(Boolean)
     .join(' - ');
   const lines = [
