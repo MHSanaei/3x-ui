@@ -1463,11 +1463,7 @@ describe('Shadowsocks over a transport that runs on UDP', () => {
     xhttpSettings: { path: '/' },
   };
 
-  it.each([
-    ['mKCP', kcp, 'tcp,udp', false],
-    ['XHTTP over HTTP/3', h3, 'tcp,udp', false],
-    ['mKCP', kcp, 'tcp', true],
-  ])('over %s with %j on %s saves: %s', async (_name, streamSettings, network, saves) => {
+  async function openStored(streamSettings: Record<string, unknown>, network: string) {
     messageError.mockClear();
     const post = vi.mocked(HttpUtil.post);
     post.mockClear();
@@ -1490,21 +1486,44 @@ describe('Shadowsocks over a transport that runs on UDP', () => {
       />,
     );
     await settle();
+    return post;
+  }
+
+  const alertText = /already use this port for UDP/;
+
+  it.each([
+    ['mKCP', kcp],
+    ['XHTTP over HTTP/3', h3],
+  ])('refuses an edit that adds UDP over %s', async (_name, streamSettings) => {
+    const post = await openStored(streamSettings, 'tcp');
     fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
-    expect(screen.queryAllByText(/already use this port for UDP/)).toHaveLength(saves ? 0 : 1);
+    expect(screen.queryByText(alertText)).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    const select = screen.getByRole('combobox', { name: 'Network' });
+    const both = within(select).getByRole('option', { name: 'TCP, UDP' }) as HTMLOptionElement;
+    fireEvent.change(select, { target: { value: both.value } });
+    await settle();
     fireEvent.click(primaryButton());
-    if (saves) {
-      await waitFor(() =>
-        expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/9', expect.anything()),
-      );
-      return;
-    }
     await waitFor(() =>
-      expect(messageError).toHaveBeenCalledWith(
-        expect.stringContaining('already use this port for UDP'),
-      ),
+      expect(messageError).toHaveBeenCalledWith(expect.stringMatching(alertText)),
     );
     expect(post).not.toHaveBeenCalled();
+  });
+
+  // Refusing these would keep an operator from renaming or switching off a stored inbound.
+  it.each([
+    ['mKCP', kcp],
+    ['XHTTP over HTTP/3', h3],
+  ])('warns about one stored over %s and still saves it', async (_name, streamSettings) => {
+    const post = await openStored(streamSettings, 'tcp,udp');
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    const alert = screen.getByText(alertText).closest('.ant-alert');
+    expect(alert?.className).toContain('ant-alert-warning');
+    fireEvent.click(primaryButton());
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/9', expect.anything()),
+    );
+    expect(messageError).not.toHaveBeenCalled();
   });
 });
 

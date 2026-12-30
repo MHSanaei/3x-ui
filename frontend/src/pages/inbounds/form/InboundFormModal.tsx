@@ -1,5 +1,5 @@
 import { NativeSelect } from '@/components/form/NativeSelect';
-import { useEffect, useRef, useState, useId } from 'react';
+import { useEffect, useMemo, useRef, useState, useId } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -35,7 +35,12 @@ import {
 } from '@/lib/xray/inbound-form-adapter';
 import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
 import { isShareHost } from '@/lib/xray/inbound-link';
-import { composeInboundTag, isAutoInboundTag, type InboundTagInput } from '@/lib/xray/inbound-tag';
+import {
+  composeInboundTag,
+  isAutoInboundTag,
+  tlsAlpn,
+  type InboundTagInput,
+} from '@/lib/xray/inbound-tag';
 import {
   canEnableReality,
   canEnableSniffing,
@@ -349,6 +354,24 @@ export default function InboundFormModal({
     },
     Array.isArray(wAlpn) ? wAlpn : [],
   );
+  // The core runs a stored one with fewer connections, so the other fields stay editable.
+  const storedUdpPortTaken = useMemo(() => {
+    if (mode !== 'edit' || !dbInbound) return false;
+    const {
+      protocol: storedProtocol,
+      settings,
+      streamSettings,
+    } = rawInboundToFormValues(dbInbound);
+    const storedNetwork = (settings as { network?: unknown }).network;
+    return opensUdpPortTwice(
+      {
+        protocol: storedProtocol,
+        settings: { network: typeof storedNetwork === 'string' ? storedNetwork : undefined },
+        streamSettings,
+      },
+      tlsAlpn(streamSettings),
+    );
+  }, [mode, dbInbound]);
   const hasVlessDecryption =
     protocol === Protocols.VLESS && vlessDecryption !== '' && vlessDecryption !== 'none';
   const isFallbackHost =
@@ -684,7 +707,7 @@ export default function InboundFormModal({
       messageApi.error(t('pages.inbounds.form.shadowsocksRealityTcpOnly'));
       return;
     }
-    if (udpPortTaken) {
+    if (udpPortTaken && !storedUdpPortTaken) {
       setActiveTab('protocol');
       messageApi.error(t('pages.inbounds.form.shadowsocksUdpPortTaken'));
       return;
@@ -1120,7 +1143,7 @@ export default function InboundFormModal({
       {udpPortTaken && (
         <Alert
           className="mb-12"
-          type="error"
+          type={storedUdpPortTaken ? 'warning' : 'error'}
           showIcon
           title={t('pages.inbounds.form.shadowsocksUdpPortTaken')}
         />
