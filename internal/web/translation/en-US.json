@@ -2833,7 +2833,8 @@
         "header": "Deleting this also updates your routing:",
         "ruleRemoved": "Rule {label} — removed (no destination left)",
         "ruleModified": "Rule {label} — kept (now uses {keeps})",
-        "balancerRemoved": "Balancer {tag} — removed (no targets left)"
+        "balancerRemoved": "Balancer {tag} — removed (no targets left)",
+        "chainUnlinked": "Outbound {tag} — kept (now connects directly)"
       },
       "balancer": {
         "balancerStrategy": "Strategy",

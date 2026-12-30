@@ -2833,7 +2833,8 @@
         "header": "Odstránenie upraví aj smerovanie:",
         "ruleRemoved": "Pravidlo {label} sa odstráni (nezostal žiadny cieľ)",
         "ruleModified": "Pravidlo {label} zostane zachované (použije {keeps})",
-        "balancerRemoved": "Vyvažovanie {tag} sa odstráni (nezostali žiadne ciele)"
+        "balancerRemoved": "Vyvažovanie {tag} sa odstráni (nezostali žiadne ciele)",
+        "chainUnlinked": "Odchádzajúce {tag} zostane zachované (bude sa pripájať priamo)"
       },
       "balancer": {
         "balancerStrategy": "Spôsob výberu",

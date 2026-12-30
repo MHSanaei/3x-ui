@@ -2703,7 +2703,8 @@
         "header": "حذف این مورد مسیریابی شما را هم به‌روز می‌کند:",
         "ruleRemoved": "قاعده {label} — حذف شد (مقصدی باقی نماند)",
         "ruleModified": "قاعده {label} — حفظ شد (اکنون از {keeps} استفاده می‌کند)",
-        "balancerRemoved": "بالانسر {tag} — حذف شد (هدفی باقی نماند)"
+        "balancerRemoved": "بالانسر {tag} — حذف شد (هدفی باقی نماند)",
+        "chainUnlinked": "خروجی {tag} — حفظ شد (اکنون مستقیم وصل می‌شود)"
       },
       "balancer": {
         "balancerStrategy": "استراتژی",

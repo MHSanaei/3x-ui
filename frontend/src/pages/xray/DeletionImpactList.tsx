@@ -20,6 +20,12 @@ export default function DeletionImpactList({ impact }: DeletionImpactListProps) 
   for (const balancer of impact.balancers) {
     lines.push(t('pages.xray.refCleanup.balancerRemoved', { tag: balancer.tag }));
   }
+  if (impact.masterRules > 0) {
+    lines.push(t('pages.xray.outbound.disableMasterRules', { n: impact.masterRules }));
+  }
+  for (const tag of impact.chained) {
+    lines.push(t('pages.xray.refCleanup.chainUnlinked', { tag }));
+  }
   if (impact.observatory) lines.push(t('pages.xray.observatory.deleteAlsoObservatory'));
   if (impact.burst) lines.push(t('pages.xray.observatory.deleteAlsoBurst'));
 

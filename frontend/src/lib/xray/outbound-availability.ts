@@ -75,21 +75,40 @@ export function keepOutboundSwitch<T extends object>(previous: unknown, next: T)
   return isOutboundDisabled(previous) ? { ...next, enabled: false } : next;
 }
 
-// xhttp downloadSettings and ECH carry their own sockopt, so the key is looked up at any depth.
-function lostDialerProxy(value: unknown, lost: ReadonlyMap<string, string>): string {
-  if (!value || typeof value !== 'object') return '';
-  for (const [key, child] of Object.entries(value)) {
-    if (key.toLowerCase() === 'dialerproxy' && typeof child === 'string' && lost.has(child)) {
-      return child;
-    }
-    const nested = lostDialerProxy(child, lost);
-    if (nested) return nested;
-  }
-  return '';
+export interface DialerProxyRef {
+  tag: string;
+  /** Points the reference at another tag, or drops it when there is none. */
+  set: (tag: string | undefined) => void;
 }
 
-const hasPrefix = (tags: Iterable<string>, prefix: string) =>
-  [...tags].some((tag) => tag.startsWith(prefix));
+// xhttp downloadSettings and ECH carry their own sockopt, so the key is looked up at any depth.
+export function dialerProxyRefs(value: unknown): DialerProxyRef[] {
+  if (!value || typeof value !== 'object') return [];
+  const holder = value as Raw;
+  return Object.entries(holder).flatMap(([key, child]) => {
+    if (key.toLowerCase() !== 'dialerproxy' || typeof child !== 'string') {
+      return dialerProxyRefs(child);
+    }
+    const set = (tag: string | undefined) => {
+      if (tag === undefined) delete holder[key];
+      else holder[key] = tag;
+    };
+    return [{ tag: child, set }];
+  });
+}
+
+const lostDialerProxy = (outbound: unknown, lost: ReadonlyMap<string, string>): string =>
+  dialerProxyRefs(outbound).find((ref) => lost.has(ref.tag))?.tag ?? '';
+
+/** A balancer or observer selector takes every outbound whose tag starts with it. */
+export const selectorMatches = (tags: Iterable<string>, selector: string): boolean =>
+  [...tags].some((tag) => tag.startsWith(selector));
+
+/** The tags the core knows besides the template's own outbounds. */
+export function externalOutboundTags(external: ExternalOutbounds): string[] {
+  const subscribed = [...list(external.before), ...list(external.after)].map((o) => text(o.tag));
+  return [...(external.reverseTags ?? []), ...subscribed].filter(Boolean);
+}
 
 export function resolveOutboundAvailability(
   settings: XraySettingsValue | null | undefined,
@@ -124,8 +143,10 @@ export function resolveOutboundAvailability(
     const fallback = text(balancer.fallbackTag);
     if (available.has(fallback)) return false;
     const selectors = names(balancer.selector);
-    if (selectors.some((selector) => hasPrefix(available, selector))) return false;
-    return lost.has(fallback) || selectors.some((selector) => hasPrefix(lost.keys(), selector));
+    if (selectors.some((selector) => selectorMatches(available, selector))) return false;
+    return (
+      lost.has(fallback) || selectors.some((selector) => selectorMatches(lost.keys(), selector))
+    );
   };
 
   for (let changed = true; changed;) {

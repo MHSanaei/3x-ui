@@ -2703,7 +2703,8 @@
         "header": "Al eliminar esto también se actualiza tu enrutamiento:",
         "ruleRemoved": "Regla {label} — eliminada (sin destino restante)",
         "ruleModified": "Regla {label} — conservada (ahora usa {keeps})",
-        "balancerRemoved": "Balanceador {tag} — eliminado (sin destinos restantes)"
+        "balancerRemoved": "Balanceador {tag} — eliminado (sin destinos restantes)",
+        "chainUnlinked": "Salida {tag} — conservada (ahora se conecta directamente)"
       },
       "balancer": {
         "balancerStrategy": "Estrategia",

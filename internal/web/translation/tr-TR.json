@@ -2703,7 +2703,8 @@
         "header": "Bunu silmek yönlendirmenizi de günceller:",
         "ruleRemoved": "Kural {label} — kaldırıldı (hedef kalmadı)",
         "ruleModified": "Kural {label} — korundu (artık {keeps} kullanıyor)",
-        "balancerRemoved": "Dengeleyici {tag} — kaldırıldı (hedef kalmadı)"
+        "balancerRemoved": "Dengeleyici {tag} — kaldırıldı (hedef kalmadı)",
+        "chainUnlinked": "Giden {tag} — korundu (artık doğrudan bağlanıyor)"
       },
       "balancer": {
         "balancerStrategy": "Strateji",

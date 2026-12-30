@@ -2703,7 +2703,8 @@
         "header": "Excluir isto também atualiza o seu roteamento:",
         "ruleRemoved": "Regra {label} — removida (sem destino restante)",
         "ruleModified": "Regra {label} — mantida (agora usa {keeps})",
-        "balancerRemoved": "Balanceador {tag} — removido (sem destinos restantes)"
+        "balancerRemoved": "Balanceador {tag} — removido (sem destinos restantes)",
+        "chainUnlinked": "Saída {tag} — mantida (agora se conecta diretamente)"
       },
       "balancer": {
         "balancerStrategy": "Estratégia",

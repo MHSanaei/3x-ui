@@ -2703,7 +2703,8 @@
         "header": "Xóa mục này cũng cập nhật định tuyến của bạn:",
         "ruleRemoved": "Quy tắc {label} — đã xóa (không còn đích đến)",
         "ruleModified": "Quy tắc {label} — giữ lại (giờ dùng {keeps})",
-        "balancerRemoved": "Balancer {tag} — đã xóa (không còn mục tiêu)"
+        "balancerRemoved": "Balancer {tag} — đã xóa (không còn mục tiêu)",
+        "chainUnlinked": "Outbound {tag} — giữ lại (giờ kết nối trực tiếp)"
       },
       "balancer": {
         "balancerStrategy": "Chiến lược",

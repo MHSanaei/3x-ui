@@ -6,6 +6,8 @@ import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import { HttpUtil, SizeFormatter, ObjectUtil, Wireguard } from '@/utils';
 import { FormField } from '@/components/form/rhf';
+import DeletionImpactList from '../DeletionImpactList';
+import type { DeletionImpact } from '../reference-cleanup';
 import './WarpModal.css';
 
 interface WarpModalProps {
@@ -14,6 +16,7 @@ interface WarpModalProps {
   onClose: () => void;
   onAddOutbound: (outbound: Record<string, unknown>) => void;
   onResetOutbound: (payload: { index: number; outbound: Record<string, unknown> }) => void;
+  planRemoveOutbound: (tag: string) => DeletionImpact;
   onRemoveOutbound: (tag: string) => void;
 }
 
@@ -160,10 +163,12 @@ export default function WarpModal({
   onClose,
   onAddOutbound,
   onResetOutbound,
+  planRemoveOutbound,
   onRemoveOutbound,
 }: WarpModalProps) {
   const { t } = useTranslation();
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [modal, modalContextHolder] = Modal.useModal();
   const [loading, setLoading] = useState(false);
   const [warpData, setWarpData] = useState<WarpData | null>(null);
   const [warpConfig, setWarpConfig] = useState<WarpConfig | null>(null);
@@ -345,6 +350,17 @@ export default function WarpModal({
     }
   }
 
+  function confirmDelete() {
+    modal.confirm({
+      title: `${t('pages.xray.warp.deleteAccount')}?`,
+      content: <DeletionImpactList impact={planRemoveOutbound('warp')} />,
+      okText: t('delete'),
+      okType: 'danger',
+      cancelText: t('cancel'),
+      onOk: delConfig,
+    });
+  }
+
   async function addMasqueOutbound() {
     setLoading(true);
     try {
@@ -392,6 +408,7 @@ export default function WarpModal({
   return (
     <>
       {messageContextHolder}
+      {modalContextHolder}
       <Modal open={open} title="Cloudflare WARP" footer={null} onCancel={onClose}>
         <FormProvider {...methods}>
           {dataFailed ? (
@@ -434,7 +451,7 @@ export default function WarpModal({
                 danger
                 className="mt-8"
                 icon={<DeleteOutlined aria-hidden />}
-                onClick={delConfig}
+                onClick={confirmDelete}
               >
                 {t('pages.xray.warp.deleteAccount')}
               </Button>

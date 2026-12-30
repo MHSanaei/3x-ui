@@ -157,11 +157,20 @@ describe('outbound deletion', () => {
     const tt = tpl({
       outbounds: [
         { tag: 'proxy-us' },
-        { tag: 'chain', streamSettings: { sockopt: { dialerProxy: 'proxy-us' } } },
+        {
+          tag: 'chain',
+          streamSettings: { sockopt: { dialerProxy: 'proxy-us' } },
+        },
       ],
       routing: {
         rules: [],
-        balancers: [{ tag: 'pool', selector: ['proxy-us', 'proxy-uk'], fallbackTag: 'proxy-us' }],
+        balancers: [
+          {
+            tag: 'pool',
+            selector: ['proxy-us', 'proxy-uk'],
+            fallbackTag: 'proxy-us',
+          },
+        ],
       },
     });
     applyOutboundDeletion(tt, 0);
@@ -215,7 +224,14 @@ describe('outbound deletion', () => {
     const tt = tpl({
       outbounds: [{ tag: 'proxy-us' }],
       routing: {
-        rules: [{ type: 'field', enabled: false, inboundTag: ['in'], outboundTag: 'proxy-us' }],
+        rules: [
+          {
+            type: 'field',
+            enabled: false,
+            inboundTag: ['in'],
+            outboundTag: 'proxy-us',
+          },
+        ],
         balancers: [],
       },
     });
@@ -241,12 +257,17 @@ describe('outbound deletion', () => {
   });
 
   it('removes a referenced outbound with no rules and reports an empty impact', () => {
-    const tt = tpl({ outbounds: [{ tag: 'lonely' }], routing: { rules: [], balancers: [] } });
+    const tt = tpl({
+      outbounds: [{ tag: 'lonely' }],
+      routing: { rules: [], balancers: [] },
+    });
     expect(planOutboundDeletion(tt, 0)).toEqual({
       rules: [],
       balancers: [],
       observatory: false,
       burst: false,
+      masterRules: 0,
+      chained: [],
     });
     applyOutboundDeletion(tt, 0);
     expect(tt.outbounds).toEqual([]);
@@ -358,7 +379,10 @@ describe('balancer deletion', () => {
 
   it('reports and removes the burst observer when deleting the last fallback balancer', () => {
     const tt = tpl({
-      routing: { rules: [], balancers: [{ tag: 'rf', selector: ['a'], fallbackTag: 'direct' }] },
+      routing: {
+        rules: [],
+        balancers: [{ tag: 'rf', selector: ['a'], fallbackTag: 'direct' }],
+      },
       burstObservatory: { subjectSelector: ['a'] },
     });
     expect(planBalancerDeletion(tt, 0).burst).toBe(true);
@@ -521,5 +545,143 @@ describe('deleting several outbounds at once', () => {
     });
     applyOutboundsDeletion(tt, [0, 2, 3]);
     expect(tt.outbounds).toEqual([{ tag: 'a' }]);
+  });
+});
+
+describe('deleting an outbound that shares its reach', () => {
+  const pool = (selector: string[], outbounds: unknown[]) =>
+    tpl({
+      outbounds,
+      routing: {
+        rules: [{ type: 'field', balancerTag: 'pool' }],
+        balancers: [{ tag: 'pool', selector }],
+      },
+    });
+
+  it.each([
+    { name: 'another own outbound', outbounds: [{ tag: 'hk' }, { tag: 'hk-2' }], external: {} },
+    {
+      name: 'a subscription outbound',
+      outbounds: [{ tag: 'hk' }],
+      external: { before: [{ tag: 'hk-sub' }] },
+    },
+    { name: 'a reverse portal', outbounds: [{ tag: 'hk' }], external: { reverseTags: ['hk-r'] } },
+  ])('keeps a selector that $name still answers', ({ outbounds, external }) => {
+    const tt = pool(['hk'], outbounds);
+    expect(planOutboundDeletion(tt, 0, external)).toMatchObject({ rules: [], balancers: [] });
+    applyOutboundDeletion(tt, 0, external);
+    expect(tt.routing!.balancers).toEqual([{ tag: 'pool', selector: ['hk'] }]);
+    expect(tt.routing!.rules).toHaveLength(1);
+  });
+
+  it('removes the balancer once nothing answers its prefix any more', () => {
+    const tt = pool(['hk-'], [{ tag: 'hk-1' }, { tag: 'de-1' }]);
+    expect(planOutboundDeletion(tt, 0).balancers).toEqual([
+      { tag: 'pool', reason: 'selectorEmptied' },
+    ]);
+    applyOutboundDeletion(tt, 0);
+    expect(tt.routing).toEqual({ rules: [], balancers: [] });
+  });
+
+  it('keeps a selector that matched nothing before the deletion either', () => {
+    const tt = pool(['later-'], [{ tag: 'hk-1' }, { tag: 'de-1' }]);
+    applyOutboundDeletion(tt, 0);
+    expect(tt.routing!.balancers![0].selector).toEqual(['later-']);
+  });
+
+  it('deletes only the chosen one of two outbounds with one tag', () => {
+    const tt = tpl({
+      outbounds: [
+        { tag: 'twin', protocol: 'vless' },
+        { tag: 'twin', protocol: 'trojan', enabled: false },
+        {
+          tag: 'chained',
+          streamSettings: { sockopt: { dialerProxy: 'twin' } },
+        },
+      ],
+      routing: {
+        rules: [{ type: 'field', outboundTag: 'twin' }],
+        balancers: [{ tag: 'pool', selector: ['twin'], fallbackTag: 'twin' }],
+      },
+    });
+    expect(planOutboundDeletion(tt, 1)).toMatchObject({
+      rules: [],
+      balancers: [],
+      chained: [],
+    });
+    applyOutboundDeletion(tt, 1);
+    expect(tt.outbounds!.map((o) => o?.protocol)).toEqual(['vless', undefined]);
+    expect(dialerProxyOf(tt, 'chained')).toBe('twin');
+    expect(tt.routing).toEqual({
+      rules: [{ type: 'field', outboundTag: 'twin' }],
+      balancers: [{ tag: 'pool', selector: ['twin'], fallbackTag: 'twin' }],
+    });
+  });
+});
+
+describe('what a deletion says about chains and master rules', () => {
+  it('names the outbounds that lose the hop, wherever it is set', () => {
+    const chain = (extra: Record<string, unknown>) => ({
+      protocol: 'vless',
+      ...extra,
+    });
+    const tt = tpl({
+      outbounds: [
+        chain({ tag: 'hop' }),
+        chain({
+          tag: 'plain',
+          streamSettings: { sockopt: { dialerProxy: 'hop' } },
+        }),
+        chain({
+          tag: 'split',
+          streamSettings: {
+            xhttpSettings: {
+              downloadSettings: { sockopt: { dialerproxy: 'hop' } },
+            },
+          },
+        }),
+        chain({
+          streamSettings: {
+            tlsSettings: { echSockopt: { dialerProxy: 'hop' } },
+          },
+        }),
+        chain({
+          tag: 'other',
+          streamSettings: { sockopt: { dialerProxy: 'plain' } },
+        }),
+      ],
+      routing: { rules: [], balancers: [] },
+    });
+    expect(planOutboundDeletion(tt, 0).chained).toEqual(['plain', 'split', 'vless']);
+    applyOutboundDeletion(tt, 0);
+    expect(JSON.stringify(tt.outbounds)).not.toContain('"hop"');
+    expect(dialerProxyOf(tt, 'other')).toBe('plain');
+  });
+
+  it('does not name a chained outbound that is deleted along with the hop', () => {
+    const tt = tpl({
+      outbounds: [
+        { tag: 'hop' },
+        { tag: 'plain', streamSettings: { sockopt: { dialerProxy: 'hop' } } },
+      ],
+      routing: { rules: [], balancers: [] },
+    });
+    expect(planOutboundsDeletion(tt, [0, 1]).chained).toEqual([]);
+  });
+
+  it('counts the master rules that lose their outbound or balancer', () => {
+    const master = [
+      { outboundTag: 'hop' },
+      { balancerTag: 'pool' },
+      { outboundTag: 'direct', balancerTag: 'pool' },
+      { outboundTag: 'direct' },
+    ];
+    const make = () =>
+      tpl({
+        outbounds: [{ tag: 'hop' }, { tag: 'direct' }],
+        routing: { rules: [], balancers: [{ tag: 'pool', selector: ['hop'] }] },
+      });
+    expect(planOutboundDeletion(make(), 0, {}, master).masterRules).toBe(2);
+    expect(planBalancerDeletion(make(), 0, master).masterRules).toBe(1);
   });
 });

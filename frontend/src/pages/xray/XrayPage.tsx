@@ -17,6 +17,7 @@ import {
   Spin,
 } from 'antd';
 
+import { useMasterRules } from '@/api/queries/useMasterRouting';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useUnsavedChangesGuard, type NavigationPredicate } from '@/hooks/useUnsavedChangesGuard';
@@ -30,6 +31,7 @@ import { setMessageInstance } from '@/utils/messageBus';
 
 import { BasicsTab } from './basics';
 import { propagateOutboundTagRename } from './basics/helpers';
+import { applyOutboundDeletion, emptyImpact, planOutboundDeletion } from './reference-cleanup';
 import { RoutingTab } from './routing';
 import { OutboundsTab } from './outbounds';
 import { BalancersTab } from './balancers';
@@ -83,6 +85,7 @@ export default function XrayPage() {
     resetToDefault,
   } = xs;
 
+  const masterRules = useMasterRules();
   const [warpOpen, setWarpOpen] = useState(false);
   const [nordOpen, setNordOpen] = useState(false);
   const [piaOpen, setPiaOpen] = useState(false);
@@ -142,16 +145,24 @@ export default function XrayPage() {
         payload.outbound,
       ) as never;
       if (payload.oldTag && payload.newTag) {
-        propagateOutboundTagRename(tt, payload.oldTag, payload.newTag);
+        propagateOutboundTagRename(tt, payload.oldTag, payload.newTag, externalOutbounds);
       }
     });
   }
+  const outboundIndexOf = (tt: XraySettingsValue, tag: string) =>
+    (tt.outbounds ?? []).findIndex((o) => o?.tag === tag);
+  function planRemoveOutboundByTag(tag: string) {
+    return templateSettings
+      ? planOutboundDeletion(
+          templateSettings,
+          outboundIndexOf(templateSettings, tag),
+          externalOutbounds,
+          masterRules,
+        )
+      : emptyImpact();
+  }
   function onRemoveOutboundByTag(tag: string) {
-    mutate((tt) => {
-      if (!tt.outbounds) return;
-      const idx = tt.outbounds.findIndex((o) => o?.tag === tag);
-      if (idx >= 0) tt.outbounds.splice(idx, 1);
-    });
+    mutate((tt) => applyOutboundDeletion(tt, outboundIndexOf(tt, tag), externalOutbounds));
   }
   const advancedText = useMemo(() => {
     if (advSettings === 'xraySetting') return xraySetting;
@@ -385,6 +396,7 @@ export default function XrayPage() {
           onClose={() => setWarpOpen(false)}
           onAddOutbound={onAddOutbound}
           onResetOutbound={onResetOutbound}
+          planRemoveOutbound={planRemoveOutboundByTag}
           onRemoveOutbound={onRemoveOutboundByTag}
         />
         <NordModal

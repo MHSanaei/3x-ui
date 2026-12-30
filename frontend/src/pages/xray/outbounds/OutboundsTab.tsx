@@ -51,12 +51,13 @@ import { propagateOutboundTagRename } from '../basics/helpers';
 import {
   planOutboundDeletion,
   applyOutboundDeletion,
+  emptyImpact,
   planOutboundsDeletion,
   applyOutboundsDeletion,
 } from '../reference-cleanup';
 import type { DeletionImpact } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
-import { useMasterRouting, type MasterRules } from '@/api/queries/useMasterRouting';
+import { useMasterRules } from '@/api/queries/useMasterRouting';
 import OutboundDisableImpactList from './OutboundDisableImpactList';
 import {
   keepOutboundSwitch,
@@ -259,7 +260,7 @@ export default function OutboundsTab({
     [templateSettings?.outbounds],
   );
 
-  const { data: masterRouting = [] } = useMasterRouting();
+  const masterRules = useMasterRules();
   const availability = useMemo(
     () => resolveOutboundAvailability(templateSettings, externalOutbounds),
     [templateSettings, externalOutbounds],
@@ -292,8 +293,8 @@ export default function OutboundsTab({
   const rowsRef = useRef<OutboundRow[]>([]);
   rowsRef.current = rows;
   // The memoized columns keep an older toggle, which must still see rules that load after the rows.
-  const masterRulesRef = useRef<MasterRules['rules']>([]);
-  masterRulesRef.current = masterRouting.flatMap((master) => master.rules);
+  const masterRulesRef = useRef(masterRules);
+  masterRulesRef.current = masterRules;
 
   const tagCounts = useMemo(
     () => outboundTagCounts(templateSettings?.outbounds),
@@ -398,7 +399,7 @@ export default function OutboundsTab({
         const oldTag = previous?.tag;
         tt.outbounds[editingIndex] = keepOutboundSwitch(previous, outbound) as never;
         if (oldTag && newTag && oldTag !== newTag) {
-          propagateOutboundTagRename(tt, oldTag, newTag);
+          propagateOutboundTagRename(tt, oldTag, newTag, externalOutbounds);
         }
       }
     });
@@ -408,8 +409,8 @@ export default function OutboundsTab({
   function confirmDelete(idx: number) {
     const target = originalOutboundIndex(rowsRef.current, idx);
     const impact = templateSettings
-      ? planOutboundDeletion(templateSettings, target)
-      : { rules: [], balancers: [], observatory: false, burst: false };
+      ? planOutboundDeletion(templateSettings, target, externalOutbounds, masterRulesRef.current)
+      : emptyImpact();
     modal.confirm({
       title: `${t('delete')} ${t('pages.xray.Outbounds')} #${idx + 1}?`,
       content: <DeletionImpactList impact={impact} />,
@@ -417,7 +418,7 @@ export default function OutboundsTab({
       okType: 'danger',
       cancelText: t('cancel'),
       onOk: () => {
-        mutate((tt) => applyOutboundDeletion(tt, target));
+        mutate((tt) => applyOutboundDeletion(tt, target, externalOutbounds));
       },
     });
   }
@@ -433,7 +434,7 @@ export default function OutboundsTab({
     setBulkConfirmation({
       snapshot: templateSettings,
       tags,
-      impact: planOutboundsDeletion(templateSettings, targets),
+      impact: planOutboundsDeletion(templateSettings, targets, externalOutbounds, masterRules),
     });
   }
   function applyBulkDelete() {
@@ -454,7 +455,7 @@ export default function OutboundsTab({
     setTemplateSettings((prev) => {
       if (prev !== confirmation.snapshot) return prev;
       const clone = JSON.parse(JSON.stringify(prev)) as XraySettingsValue;
-      applyOutboundsDeletion(clone, targets);
+      applyOutboundsDeletion(clone, targets, externalOutbounds);
       return clone;
     });
     setBulkConfirmation(null);
