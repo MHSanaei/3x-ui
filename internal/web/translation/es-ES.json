@@ -2703,6 +2703,7 @@
         "ruleRemoved": "Regla {label} — eliminada (sin destino restante)",
         "ruleModified": "Regla {label} — conservada (ahora usa {keeps})",
         "balancerRemoved": "Balanceador {tag} — eliminado (sin destinos restantes)",
+        "fallbackCleared": "Balanceador {tag} — conservado (ya sin respaldo)",
         "chainUnlinked": "Salida {tag} — conservada (ahora se conecta directamente)"
       },
       "balancer": {

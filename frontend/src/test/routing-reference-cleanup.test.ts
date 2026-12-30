@@ -264,6 +264,7 @@ describe('outbound deletion', () => {
     expect(planOutboundDeletion(tt, 0)).toEqual({
       rules: [],
       balancers: [],
+      fallbacks: [],
       observatory: false,
       burst: false,
       masterRules: 0,

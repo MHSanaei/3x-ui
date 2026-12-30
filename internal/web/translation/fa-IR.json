@@ -2703,6 +2703,7 @@
         "ruleRemoved": "قاعده {label} — حذف شد (مقصدی باقی نماند)",
         "ruleModified": "قاعده {label} — حفظ شد (اکنون از {keeps} استفاده می‌کند)",
         "balancerRemoved": "بالانسر {tag} — حذف شد (هدفی باقی نماند)",
+        "fallbackCleared": "بالانسر {tag} — حفظ شد (دیگر پشتیبان ندارد)",
         "chainUnlinked": "خروجی {tag} — حفظ شد (اکنون مستقیم وصل می‌شود)"
       },
       "balancer": {

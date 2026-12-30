@@ -2833,6 +2833,7 @@
         "ruleRemoved": "Pravidlo {label} sa odstráni (nezostal žiadny cieľ)",
         "ruleModified": "Pravidlo {label} zostane zachované (použije {keeps})",
         "balancerRemoved": "Vyvažovanie {tag} sa odstráni (nezostali žiadne ciele)",
+        "fallbackCleared": "Vyvažovanie {tag} zostane zachované (už bez náhradného cieľa)",
         "chainUnlinked": "Odchádzajúce {tag} zostane zachované (bude sa pripájať priamo)"
       },
       "balancer": {

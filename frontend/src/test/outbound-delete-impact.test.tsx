@@ -96,6 +96,36 @@ describe('deleting an outbound others rely on', () => {
     expect(saved.routing?.balancers).toEqual([{ tag: 'pool', selector: ['hk'] }]);
   });
 
+  // Balancer "eu" falls back to balancer "us" through its loopback, and Xray does not start on a
+  // rule for a balancer that is gone.
+  it('takes the fallback from a balancer whose backup goes with the outbound', async () => {
+    const backup = { type: 'field', inboundTag: ['_bl_us'], balancerTag: 'us' };
+    const loopback = { tag: '_bl_us', protocol: 'loopback', settings: { inboundTag: '_bl_us' } };
+    mockPanel({
+      outbounds: [socks('direct'), socks('eu-1'), socks('us-1'), loopback],
+      routing: {
+        rules: [backup, { type: 'field', network: 'tcp', balancerTag: 'eu' }],
+        balancers: [
+          { tag: 'eu', selector: ['eu-'], fallbackTag: '_bl_us' },
+          { tag: 'us', selector: ['us-'] },
+        ],
+      },
+    });
+    renderPage();
+
+    const row = (await screen.findByRole('switch', { name: 'Enabled us-1' })).closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: /more/i }));
+    fireEvent.click(await screen.findByText('Delete'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Balancer eu — kept (no fallback any more)')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+    const saved = await savedTemplate();
+    expect(saved.outbounds?.map((o) => o?.tag)).toEqual(['direct', 'eu-1']);
+    expect(saved.routing?.rules).toEqual([{ type: 'field', network: 'tcp', balancerTag: 'eu' }]);
+    expect(saved.routing?.balancers).toEqual([{ tag: 'eu', selector: ['eu-'], fallbackTag: '' }]);
+  });
+
   it('repairs what routed through WARP when its account is deleted', async () => {
     mockPanel({
       outbounds: [socks('direct'), socks('warp'), socks('chained', through('warp'))],

@@ -2703,6 +2703,7 @@
         "ruleRemoved": "ルール {label} — 削除（送信先が残っていません）",
         "ruleModified": "ルール {label} — 保持（現在は {keeps} を使用）",
         "balancerRemoved": "バランサー {tag} — 削除（対象が残っていません）",
+        "fallbackCleared": "バランサー {tag} — 保持（フォールバックはなくなります）",
         "chainUnlinked": "アウトバウンド {tag} — 保持（今後は直接接続します）"
       },
       "balancer": {

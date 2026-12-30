@@ -20,6 +20,9 @@ export default function DeletionImpactList({ impact }: DeletionImpactListProps) 
   for (const balancer of impact.balancers) {
     lines.push(t('pages.xray.refCleanup.balancerRemoved', { tag: balancer.tag }));
   }
+  for (const tag of impact.fallbacks) {
+    lines.push(t('pages.xray.refCleanup.fallbackCleared', { tag }));
+  }
   if (impact.masterRules > 0) {
     lines.push(t('pages.xray.outbound.disableMasterRules', { n: impact.masterRules }));
   }

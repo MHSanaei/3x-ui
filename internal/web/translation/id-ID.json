@@ -2703,6 +2703,7 @@
         "ruleRemoved": "Aturan {label} — dihapus (tidak ada tujuan tersisa)",
         "ruleModified": "Aturan {label} — dipertahankan (kini memakai {keeps})",
         "balancerRemoved": "Balancer {tag} — dihapus (tidak ada target tersisa)",
+        "fallbackCleared": "Balancer {tag} — dipertahankan (tidak lagi punya fallback)",
         "chainUnlinked": "Outbound {tag} — dipertahankan (kini terhubung langsung)"
       },
       "balancer": {

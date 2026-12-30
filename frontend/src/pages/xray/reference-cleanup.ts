@@ -7,6 +7,7 @@ import {
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
 import { syncObservatories } from './balancers/balancer-helpers';
+import { loopbackTagFor } from './balancers/balancer-loopback';
 
 // A dangling balancerTag stops the core and a dangling outboundTag closes the traffic it matches,
 // so a deletion repairs, in the same edit, everything that named what it removes.
@@ -28,6 +29,8 @@ export interface BalancerImpact {
 export interface DeletionImpact {
   rules: RuleImpact[];
   balancers: BalancerImpact[];
+  /** Balancers that stay but fall back to nothing from now on. */
+  fallbacks: string[];
   observatory: boolean;
   burst: boolean;
   /** How many rules pushed by a master panel lose their target. */
@@ -39,6 +42,7 @@ export interface DeletionImpact {
 export const emptyImpact = (): DeletionImpact => ({
   rules: [],
   balancers: [],
+  fallbacks: [],
   observatory: false,
   burst: false,
   masterRules: 0,
@@ -130,6 +134,9 @@ function ruleImpacts(tt: XraySettingsValue, removal: Removal): RuleImpact[] {
   return impacts;
 }
 
+const losesFallback = (balancer: BalancerObject, removal: Removal): boolean =>
+  typeof balancer?.fallbackTag === 'string' && removal.outbounds.has(balancer.fallbackTag);
+
 function applyCleanup(tt: XraySettingsValue, removal: Removal): void {
   if (tt.routing && Array.isArray(tt.routing.rules)) {
     const next: RuleObject[] = [];
@@ -154,9 +161,7 @@ function applyCleanup(tt: XraySettingsValue, removal: Removal): void {
       if (Array.isArray(balancer.selector)) {
         balancer.selector = keptSelector(balancer.selector, removal.outbounds, removal.remaining);
       }
-      if (typeof balancer.fallbackTag === 'string' && removal.outbounds.has(balancer.fallbackTag)) {
-        balancer.fallbackTag = '';
-      }
+      if (losesFallback(balancer, removal)) balancer.fallbackTag = '';
       survivors.push(balancer);
     }
     tt.routing.balancers = survivors;
@@ -191,6 +196,9 @@ function impactOf(
   return {
     rules: ruleImpacts(tt, removal),
     balancers: [],
+    fallbacks: balancerList(tt)
+      .filter((b) => losesFallback(b, removal) && !removal.balancers.has(b.tag))
+      .map((b) => b.tag),
     observatory: !!tt.observatory && !after.observatory,
     burst: !!tt.burstObservatory && !after.burstObservatory,
     masterRules: lostMasterRules(masterRules, removal),
@@ -231,14 +239,22 @@ function takeOutbounds(
 ): Removal {
   const doomed = new Set(indices);
   const tags = (tt.outbounds ?? []).map((_, index) => outboundTagAt(tt, index));
-  const kept = tags.filter((tag, index) => tag !== '' && !doomed.has(index));
-  const remaining = [...kept, ...externalOutboundTags(external)];
-  const outbounds = new Set(
-    tags.filter((tag, index) => tag !== '' && doomed.has(index) && !remaining.includes(tag)),
-  );
-  if (tt.outbounds) tt.outbounds = tt.outbounds.filter((_, index) => !doomed.has(index));
-  const balancers = new Set(balancersEmptiedBy(tt, outbounds, remaining));
-  return { outbounds, balancers, remaining };
+  const loopbacks = new Set<string>();
+  for (;;) {
+    const goes = (tag: string, index: number) => doomed.has(index) || loopbacks.has(tag);
+    const kept = tags.filter((tag, index) => tag !== '' && !goes(tag, index));
+    const remaining = [...kept, ...externalOutboundTags(external)];
+    const gone = tags.filter((tag, i) => tag !== '' && goes(tag, i) && !remaining.includes(tag));
+    const outbounds = new Set([...gone, ...loopbacks]);
+    const balancers = new Set(balancersEmptiedBy(tt, outbounds, remaining));
+    // A removed balancer is no longer reachable as a fallback either, which can empty another one.
+    const unreachable = [...balancers].map(loopbackTagFor).filter((tag) => !loopbacks.has(tag));
+    if (unreachable.length === 0) {
+      if (tt.outbounds) tt.outbounds = tt.outbounds.filter((_, i) => !goes(tags[i], i));
+      return { outbounds, balancers, remaining };
+    }
+    for (const tag of unreachable) loopbacks.add(tag);
+  }
 }
 
 /** Impact of deleting several outbounds in one edit; a balancer is removed only if all its targets go. */

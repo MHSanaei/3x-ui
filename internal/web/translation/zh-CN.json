@@ -2703,6 +2703,7 @@
         "ruleRemoved": "规则 {label} — 已移除（没有剩余出口）",
         "ruleModified": "规则 {label} — 已保留（现使用 {keeps}）",
         "balancerRemoved": "负载均衡器 {tag} — 已移除（没有剩余目标）",
+        "fallbackCleared": "负载均衡器 {tag} — 已保留（不再有备用）",
         "chainUnlinked": "出站 {tag} — 已保留（现在直接连接）"
       },
       "balancer": {
