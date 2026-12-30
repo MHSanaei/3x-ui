@@ -184,6 +184,55 @@ func TestAddInboundStoresWireguardAddressesAsPrefixes(t *testing.T) {
 	}
 }
 
+// Rows an upgrade converts, a master pushes or an older version stored never meet the check on an add. One
+// peer Xray cannot read must cost that peer, not every inbound of the panel.
+func TestGetXrayConfigLeavesOutAWireguardPeerXrayCannotRead(t *testing.T) {
+	const good, other = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=", "bMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
+	peers := []string{
+		`{"email":"ok","enable":true,"publicKey":"` + good + `","allowedIPs":["10.0.0.2/32"]}`,
+		`{"email":"bare","enable":true,"publicKey":"` + other + `","allowedIPs":["10.0.0.3","fd00::3"]}`,
+		`{"email":"short","enable":true,"publicKey":"aMqLGdQxLgd9","allowedIPs":["10.0.0.4/32"]}`,
+		`{"email":"keyless","enable":true,"allowedIPs":["10.0.0.5/32"]}`,
+		`{"email":"psk","enable":true,"publicKey":"` + good + `","preSharedKey":"aMqL","allowedIPs":["10.0.0.6/32"]}`,
+		`{"email":"host","enable":true,"publicKey":"` + good + `","allowedIPs":["laptop"]}`,
+	}
+	want := map[string]any{"a": []any{"10.0.0.2/32"}, "b": []any{"10.0.0.3/32", "fd00::3/128"}}
+	for _, list := range []string{"clients", "peers"} {
+		t.Run(list, func(t *testing.T) {
+			setupConflictDB(t)
+			row := &model.Inbound{
+				UserId: 1, Tag: "wg", Enable: true, Port: 46150, Protocol: model.WireGuard,
+				Settings: `{"secretKey":"` + good + `","` + list + `":[` + strings.Join(peers, ",") + `]}`,
+			}
+			if err := database.GetDB().Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if list == "clients" {
+				clients, err := (&InboundService{}).GetClients(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := (&ClientService{}).SyncInbound(database.GetDB(), row.Id, clients); err != nil {
+					t.Fatal(err)
+				}
+			}
+			config, err := (&XrayService{}).GetXrayConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, inbound := range config.InboundConfigs {
+				if inbound.Protocol == "wireguard" {
+					if got := wireguardPeersOf(t, inbound.Settings); !reflect.DeepEqual(got, want) {
+						t.Fatalf("peers %v, want %v", got, want)
+					}
+					return
+				}
+			}
+			t.Fatal("the WireGuard inbound is not in the config")
+		})
+	}
+}
+
 func TestAddInboundChecksWireguardDevices(t *testing.T) {
 	const key, device = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=", "bMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
 	add := func(publicKey string) (*model.Inbound, error) {
