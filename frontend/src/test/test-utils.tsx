@@ -1,9 +1,11 @@
-import type { ReactElement } from 'react';
+import { useEffect, type ReactElement } from 'react';
 import { render, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { message } from 'antd';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
+import { setMessageInstance } from '@/utils/messageBus';
 
 export function makeTestQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -18,6 +20,13 @@ export function renderWithProviders(ui: ReactElement, options?: { queryClient?: 
       </AntdRootConfig>
     </QueryClientProvider>,
   );
+}
+
+// The toast holder every panel page mounts for getMessage(); a dialog's toasts show only beside it.
+export function PageMessages() {
+  const [messages, holder] = message.useMessage();
+  useEffect(() => setMessageInstance(messages), [messages]);
+  return holder;
 }
 
 export function fieldLabels(): string[] {
