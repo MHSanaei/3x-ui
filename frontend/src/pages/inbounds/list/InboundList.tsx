@@ -54,7 +54,6 @@ export default function InboundList({
   dbInbounds,
   clientCount,
   clientCountsPending,
-  lastOnlineMap: _lastOnlineMap,
   inboundSpeed,
   expireDiff,
   trafficDiff,

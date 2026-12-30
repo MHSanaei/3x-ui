@@ -52,6 +52,7 @@ const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { useInbounds } from './useInbounds';
 import { summaryTableState } from './summaryQuery';
 import { InboundList } from './list';
+import type { GeneralAction, RowAction } from './list/types';
 import HeldInboundsNotice from './HeldInboundsNotice';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
@@ -62,24 +63,6 @@ const AttachClientsModal = lazy(() => import('./clients/AttachClientsModal'));
 const AttachExistingClientsModal = lazy(() => import('./clients/AttachExistingClientsModal'));
 const DetachClientsModal = lazy(() => import('./clients/DetachClientsModal'));
 const AddClientsToGroupModal = lazy(() => import('./clients/AddClientsToGroupModal'));
-
-type RowAction =
-  | 'move'
-  | 'edit'
-  | 'showInfo'
-  | 'export'
-  | 'subs'
-  | 'clipboard'
-  | 'delete'
-  | 'resetTraffic'
-  | 'delAllClients'
-  | 'attachClients'
-  | 'attachExisting'
-  | 'detachClients'
-  | 'addToGroup'
-  | 'clone';
-
-type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
 
 const subscriptionExportBatchSize = 4;
 
@@ -134,7 +117,6 @@ function InboundsPageView({
     onlineAttributionError,
     retryingOnlineAttribution,
     retryOnlineAttribution,
-    onlineClients,
     lastOnlineMap,
     inboundSpeed,
     totals,
@@ -682,8 +664,6 @@ function InboundsPageView({
             },
           });
           break;
-        default:
-          messageApi.info(`General action "${key}" — coming in a later 5f subphase`);
       }
     },
     [
@@ -801,8 +781,6 @@ function InboundsPageView({
         case 'move':
           setMoveTarget(target);
           break;
-        default:
-          messageApi.info(`Action "${key}" — coming in a later 5f subphase`);
       }
     },
     [
@@ -960,8 +938,6 @@ function InboundsPageView({
                       dbInbounds={dbInbounds}
                       clientCount={clientCount}
                       clientCountsPending={clientCountsPending}
-                      onlineClients={onlineClients}
-                      lastOnlineMap={lastOnlineMap}
                       inboundSpeed={inboundSpeed}
                       expireDiff={expireDiff}
                       trafficDiff={trafficDiff}

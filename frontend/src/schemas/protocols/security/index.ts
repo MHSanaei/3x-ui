@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { RealityStreamSettingsSchema } from './reality';
 import { TlsStreamSettingsSchema } from './tls';
 
-export * from './none';
 export * from './reality';
 export * from './tls';
 

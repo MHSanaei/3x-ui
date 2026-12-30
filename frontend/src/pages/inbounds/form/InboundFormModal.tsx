@@ -34,6 +34,7 @@ import {
   withoutClients,
 } from '@/lib/xray/inbound-form-adapter';
 import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
+import { isShareHost } from '@/lib/xray/inbound-link';
 import { composeInboundTag, isAutoInboundTag, type InboundTagInput } from '@/lib/xray/inbound-tag';
 import {
   canEnableReality,
@@ -119,8 +120,6 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 const PROTOCOL_OPTIONS = Object.values(Protocols).map((p) => ({ value: p, label: p }));
 const SHARE_ADDR_STRATEGIES = ['node', 'listen', 'custom'] as const;
-const SHARE_ADDR_HOSTNAME_RE =
-  /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
 
 function inboundPopupContainer(trigger?: HTMLElement): HTMLElement {
   return (
@@ -142,30 +141,6 @@ function loopInboundFocus(event: KeyboardEvent<HTMLDivElement>) {
     event.preventDefault();
     (event.shiftKey ? last : first).focus();
   }
-}
-
-function isValidShareAddrInput(value: string): boolean {
-  const v = value.trim();
-  if (v.length === 0) return true;
-  if (v.includes('://') || v.startsWith('//') || /[/?#@]/.test(v)) return false;
-  if (v.startsWith('[')) {
-    if (!v.endsWith(']')) return false;
-    try {
-      new URL(`http://${v}`);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  if (v.includes(':')) {
-    try {
-      new URL(`http://[${v}]`);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return SHARE_ADDR_HOSTNAME_RE.test(v);
 }
 
 interface RhfValidationIssue {
@@ -814,7 +789,8 @@ export default function InboundFormModal({
               tooltip={t('pages.inbounds.form.shareAddrHelp')}
               rules={{
                 validate: (value) =>
-                  isValidShareAddrInput(String(value ?? '')) ||
+                  String(value ?? '').trim() === '' ||
+                  isShareHost(String(value)) ||
                   t('pages.inbounds.form.shareAddrHelp'),
               }}
             >

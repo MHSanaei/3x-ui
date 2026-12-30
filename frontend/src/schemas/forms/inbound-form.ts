@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { InboundPortSchema, SniffingSchema } from '@/schemas/primitives';
+import { InboundPortSchema, SniffingSchema, TRAFFIC_RESETS } from '@/schemas/primitives';
 import { InboundSettingsSchema } from '@/schemas/protocols/inbound';
 import {
   TlsCertInlineSchema,
@@ -63,7 +63,7 @@ export const InboundStreamFormSchema = NetworkSettingsSchema.and(InboundSecurity
 );
 export type InboundStreamFormValues = z.infer<typeof InboundStreamFormSchema>;
 
-export const TrafficResetSchema = z.enum(['never', 'hourly', 'daily', 'weekly', 'monthly']);
+export const TrafficResetSchema = z.enum(TRAFFIC_RESETS);
 export type TrafficReset = z.infer<typeof TrafficResetSchema>;
 export const ShareAddrStrategySchema = z.enum(['node', 'listen', 'custom']);
 export type ShareAddrStrategy = z.infer<typeof ShareAddrStrategySchema>;

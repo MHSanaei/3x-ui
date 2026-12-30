@@ -42,8 +42,6 @@ function setup(isMobile: boolean) {
               dbInbounds={dbInbounds}
               clientCount={{}}
               clientCountsPending={false}
-              onlineClients={[]}
-              lastOnlineMap={{}}
               inboundSpeed={{}}
               expireDiff={0}
               trafficDiff={0}

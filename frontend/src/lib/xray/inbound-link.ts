@@ -384,6 +384,11 @@ function normalizeShareHost(host: string): string {
   return SHARE_HOSTNAME_RE.test(h) ? h : '';
 }
 
+/** Whether a share link can carry this host as its address. */
+export function isShareHost(host: string): boolean {
+  return normalizeShareHost(host) !== '';
+}
+
 function isShareableHost(host: string): boolean {
   const h = normalizeShareHost(host)
     .replace(/^\[|\]$/g, '')

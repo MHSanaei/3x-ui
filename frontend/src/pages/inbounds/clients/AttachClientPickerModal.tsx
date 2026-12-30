@@ -17,6 +17,11 @@ import type { ColumnsType } from 'antd/es/table';
 
 import { selectTagRender } from '@/components/form';
 import { formatInboundLabel } from '@/lib/inbounds/label';
+import type {
+  AttachCandidate as Candidate,
+  AttachCandidatePage as CandidatePage,
+  AttachSelectionResult as AttachResult,
+} from '@/generated/types';
 import type { DBInbound } from '@/models/dbinbound';
 import { HttpUtil, PromiseUtil } from '@/utils';
 import { getMessage } from '@/utils/messageBus';
@@ -24,31 +29,6 @@ import { isInboundMultiUser } from '../list';
 
 const PAGE_SIZE = 100;
 const CANDIDATES = '/panel/api/clients/attachCandidates';
-
-interface Candidate {
-  id: number;
-  email: string;
-  comment: string;
-  group: string;
-  enable: boolean;
-  alreadyAttached: boolean;
-  inScope: boolean;
-}
-
-interface CandidatePage {
-  items: Candidate[];
-  total: number;
-  eligible: number;
-  groups: string[];
-  scopeToken?: string;
-  maxId?: number;
-}
-
-interface AttachResult {
-  attached: number;
-  skipped: number;
-  errors: number;
-}
 
 interface FrozenSelection {
   token: string;
