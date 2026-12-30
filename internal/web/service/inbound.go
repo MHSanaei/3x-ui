@@ -1632,7 +1632,7 @@ func parseRouteXrayPort(settings string) int {
 }
 
 // localInboundPorts is every port this server's inbounds use: inbound's own, and for each other one its
-// public port and its loopback one. A disabled inbound listens on nothing yet, so a bind cannot tell.
+// public port, its loopback one and its forwards. A disabled one listens on nothing yet: a bind cannot tell.
 func localInboundPorts(db *gorm.DB, inbound *model.Inbound) (map[int]bool, error) {
 	var others []model.Inbound
 	err := db.Select("id", "port", "protocol", "settings").
@@ -1652,7 +1652,15 @@ func localInboundPorts(db *gorm.DB, inbound *model.Inbound) (map[int]bool, error
 		case model.TUIC:
 			ports[tuic.RelayPortForInbound(others[i].Id)] = true
 		case model.AmneziaWG:
+			if amneziawgKernelMode(&others[i]) {
+				continue
+			}
 			ports[amneziawgnet.SOCKSPortForInbound(others[i].Id)] = true
+			if instance, ok := amneziawg.InstanceFromInbound(&others[i]); ok {
+				for _, port := range amneziawgnet.ForwardedPorts(instance) {
+					ports[port] = true
+				}
+			}
 		}
 	}
 	return ports, nil

@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -247,6 +248,49 @@ func TestEnablingAnMtprotoInboundSeparatesItsBridge(t *testing.T) {
 	if p := routeXrayPortOf(t, stored.Settings); !stored.Enable || p <= 0 || p == 51234 {
 		t.Fatalf("enabled=%v with bridge port %d, want it on and off its source's port", stored.Enable, p)
 	}
+}
+
+// An AmneziaWG forward listens on every interface, so whichever of the two binds second gets nothing.
+func TestMtprotoBridgeAndAmneziaWGForwardDoNotShareAPort(t *testing.T) {
+	const port = 51234
+	bridge := func() *model.Inbound {
+		return &model.Inbound{
+			UserId: 1, Port: 46150, Protocol: model.MTProto, Enable: true, Remark: "tg",
+			Settings: fmt.Sprintf(`{"clients":[],"routeThroughXray":true,"routeXrayPort":%d}`, port),
+		}
+	}
+	forward := func(t *testing.T) *model.Inbound {
+		return &model.Inbound{
+			UserId: 1, Port: 51820, Protocol: model.AmneziaWG, Enable: true, Tag: "awg-fwd",
+			Settings: awgRelayWindowSettingsWithForward(t, "awg-fwd", strconv.Itoa(port)),
+		}
+	}
+	s := &InboundService{}
+
+	t.Run("a forward on a bridge", func(t *testing.T) {
+		setupConflictDB(t)
+		if _, _, err := s.AddInbound(bridge()); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := s.AddInbound(forward(t))
+		want := fmt.Sprintf("forwardedPorts collides with inbound 'tg' (#1)'s own internal relay port (%d)", port)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got error %v, want %q", err, want)
+		}
+	})
+	t.Run("a bridge on a forward", func(t *testing.T) {
+		setupConflictDB(t)
+		if _, _, err := s.AddInbound(forward(t)); err != nil {
+			t.Fatal(err)
+		}
+		added, _, err := s.AddInbound(bridge())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := routeXrayPortOf(t, added.Settings); p <= 0 || p == port {
+			t.Fatalf("the bridge got port %d, which a peer forwards", p)
+		}
+	})
 }
 
 // A TUIC or AmneziaWG inbound gets a loopback port from its id, which a bridge may hold already.
