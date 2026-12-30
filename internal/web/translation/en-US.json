@@ -851,7 +851,7 @@
         },
         "masque": {
           "addressPool": "Address pool",
-          "addressPoolDesc": "Tunnel addresses are leased from these prefixes — at most one IPv4 and one IPv6."
+          "addressPoolDesc": "Tunnel addresses are leased from these prefixes — at most one IPv4 and one IPv6. Enter the server's own address with the prefix length, such as 10.14.0.1/24."
         },
         "tunDesc": "Adapter type",
         "tunDescTooltip": "Windows only: the tunnel type a new Wintun adapter is created with. Empty means Wintun.",

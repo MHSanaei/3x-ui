@@ -850,7 +850,7 @@
         },
         "masque": {
           "addressPool": "Adres havuzu",
-          "addressPoolDesc": "Tünel adresleri bu öneklerden atanır — en fazla bir IPv4 ve bir IPv6."
+          "addressPoolDesc": "Tünel adresleri bu öneklerden atanır — en fazla bir IPv4 ve bir IPv6. Sunucunun kendi adresini önek uzunluğuyla girin, örneğin 10.14.0.1/24."
         },
         "tunDesc": "Bağdaştırıcı türü",
         "tunDescTooltip": "Yalnızca Windows: yeni bir Wintun bağdaştırıcısının oluşturulduğu tünel türü. Boş bırakılırsa Wintun.",

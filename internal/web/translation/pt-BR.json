@@ -850,7 +850,7 @@
         },
         "masque": {
           "addressPool": "Pool de endereços",
-          "addressPoolDesc": "Os endereços do túnel são atribuídos a partir destes prefixos — no máximo um IPv4 e um IPv6."
+          "addressPoolDesc": "Os endereços do túnel são atribuídos a partir destes prefixos — no máximo um IPv4 e um IPv6. Informe o endereço do próprio servidor com o tamanho do prefixo, por exemplo 10.14.0.1/24."
         },
         "tunDesc": "Tipo de adaptador",
         "tunDescTooltip": "Somente Windows: o tipo de túnel com que um novo adaptador Wintun é criado. Vazio significa Wintun.",

@@ -49,7 +49,11 @@ func inboundCoreBuildError(inbound *model.Inbound) error {
 	if err != nil {
 		return err
 	}
-	return xray.ValidateInboundConfig(raw, inbound.NodeID == nil)
+	bits := inboundTransports(inbound.Protocol, inbound.StreamSettings, inbound.Settings)
+	return xray.ValidateInboundStart(raw, inbound.NodeID == nil, xray.InboundSockets{
+		TCP: bits&transportTCP != 0, UDP: bits&transportUDP != 0,
+		UDPTransport: streamListener(inbound.StreamSettings) == transportUDP,
+	})
 }
 
 // templateInboundCoreBuildError judges a template inbound as GetXrayConfig emits it.

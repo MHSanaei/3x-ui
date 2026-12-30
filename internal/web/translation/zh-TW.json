@@ -850,7 +850,7 @@
         },
         "masque": {
           "addressPool": "位址池",
-          "addressPoolDesc": "通道位址從這些前綴中分配——最多一個 IPv4 與一個 IPv6。"
+          "addressPoolDesc": "通道位址從這些前綴中分配——最多一個 IPv4 與一個 IPv6。請輸入伺服器自身的位址及前綴長度，例如 10.14.0.1/24。"
         },
         "tunDesc": "介面卡類型",
         "tunDescTooltip": "僅限 Windows：新建 Wintun 介面卡時使用的通道類型，留空即為 Wintun。",

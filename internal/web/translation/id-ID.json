@@ -850,7 +850,7 @@
         },
         "masque": {
           "addressPool": "Kumpulan alamat",
-          "addressPoolDesc": "Alamat terowongan diberikan dari prefiks ini — maksimal satu IPv4 dan satu IPv6."
+          "addressPoolDesc": "Alamat terowongan diberikan dari prefiks ini — maksimal satu IPv4 dan satu IPv6. Masukkan alamat server sendiri beserta panjang prefiks, misalnya 10.14.0.1/24."
         },
         "tunDesc": "Jenis adaptor",
         "tunDescTooltip": "Khusus Windows: jenis tunnel untuk adaptor Wintun baru. Kosong berarti Wintun.",

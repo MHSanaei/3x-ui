@@ -850,7 +850,7 @@
         },
         "masque": {
           "addressPool": "Dải địa chỉ",
-          "addressPoolDesc": "Địa chỉ đường hầm được cấp từ các tiền tố này — tối đa một IPv4 và một IPv6."
+          "addressPoolDesc": "Địa chỉ đường hầm được cấp từ các tiền tố này — tối đa một IPv4 và một IPv6. Nhập địa chỉ của chính máy chủ kèm độ dài tiền tố, ví dụ 10.14.0.1/24."
         },
         "tunDesc": "Loại adapter",
         "tunDescTooltip": "Chỉ Windows: loại tunnel dùng khi tạo adapter Wintun mới. Để trống nghĩa là Wintun.",

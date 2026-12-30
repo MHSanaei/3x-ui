@@ -850,7 +850,7 @@
         },
         "masque": {
           "addressPool": "地址池",
-          "addressPoolDesc": "隧道地址从这些前缀中分配——最多一个 IPv4 和一个 IPv6。"
+          "addressPoolDesc": "隧道地址从这些前缀中分配——最多一个 IPv4 和一个 IPv6。请输入服务器自身的地址及前缀长度，例如 10.14.0.1/24。"
         },
         "tunDesc": "适配器类型",
         "tunDescTooltip": "仅限 Windows：新建 Wintun 适配器时使用的隧道类型，留空即为 Wintun。",

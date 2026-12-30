@@ -82,8 +82,8 @@ const SockoptObjectSchema = z.object({
   // throttled long-haul links.
   tcpMaxSeg: z.number().int().min(0).default(0),
   dialerProxy: z.string().default(''),
-  // Signed as xray-core accepts: Linux/macOS, a positive idle or interval wins
-  // over a negative counterpart; Windows branches on idle. Keep both values.
+  // A negative value turns keep-alive off. The core refuses a TCP listener whose
+  // two values have opposite signs, and so does the server on save.
   tcpKeepAliveInterval: z.int32().default(0),
   tcpKeepAliveIdle: z.int32().default(0),
   tcpUserTimeout: z.number().int().min(0).default(0),

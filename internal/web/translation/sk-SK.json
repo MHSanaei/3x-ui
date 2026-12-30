@@ -851,7 +851,7 @@
         },
         "masque": {
           "addressPool": "Rozsahy adries",
-          "addressPoolDesc": "Adresy tunelov sa prideľujú z týchto prefixov, najviac jednej IPv4 a jednej IPv6."
+          "addressPoolDesc": "Adresy tunelov sa prideľujú z týchto prefixov, najviac jednej IPv4 a jednej IPv6. Zadajte vlastnú adresu servera s dĺžkou prefixu, napríklad 10.14.0.1/24."
         },
         "tunDesc": "Typ adaptéra",
         "tunDescTooltip": "Iba pre Windows: typ tunela nového adaptéra Wintun. Prázdne pole znamená Wintun.",

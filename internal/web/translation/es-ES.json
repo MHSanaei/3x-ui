@@ -850,7 +850,7 @@
         },
         "masque": {
           "addressPool": "Pool de direcciones",
-          "addressPoolDesc": "Las direcciones del túnel se asignan de estos prefijos: como máximo uno IPv4 y uno IPv6."
+          "addressPoolDesc": "Las direcciones del túnel se asignan de estos prefijos: como máximo uno IPv4 y uno IPv6. Introduce la dirección del propio servidor con la longitud del prefijo, por ejemplo 10.14.0.1/24."
         },
         "tunDesc": "Tipo de adaptador",
         "tunDescTooltip": "Solo Windows: el tipo de túnel con el que se crea un adaptador Wintun nuevo. Vacío equivale a Wintun.",
