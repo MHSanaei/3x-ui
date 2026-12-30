@@ -7,8 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
+
+	"gorm.io/gorm"
 )
 
 func TestMtprotoRoutesThroughXray(t *testing.T) {
@@ -119,7 +123,18 @@ func TestRoutedMtprotoInboundsDoNotShareABridgePort(t *testing.T) {
 	if p := routeXrayPortOf(t, source.Settings); p != 51234 {
 		t.Fatalf("a free posted port must be kept, got %d", p)
 	}
-	for name, bridge := range map[string]int{"bridge of another inbound": 51234, "public port of another inbound": 46150} {
+	for id, protocol := range map[int]model.Protocol{810: model.TUIC, 820: model.AmneziaWG} {
+		row := &model.Inbound{Id: id, Tag: string(protocol), Port: 46100 + id, Protocol: protocol, Settings: `{"clients":[]}`}
+		if err := database.GetDB().Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, bridge := range map[string]int{
+		"bridge of another inbound":      51234,
+		"public port of another inbound": 46150,
+		"relay port of a TUIC inbound":   tuic.RelayPortForInbound(810),
+		"relay port of an AWG inbound":   amneziawgnet.SOCKSPortForInbound(820),
+	} {
 		clone := add(46151, bridge)
 		if p := routeXrayPortOf(t, clone.Settings); p <= 0 || p == bridge {
 			t.Fatalf("%s: the added inbound got bridge port %d", name, p)
@@ -144,6 +159,90 @@ func TestRoutedMtprotoInboundsDoNotShareABridgePort(t *testing.T) {
 	}
 	if p := routeXrayPortOf(t, edited.Settings); p <= 0 || p == 51234 {
 		t.Fatalf("the edited inbound still has bridge port %d", p)
+	}
+}
+
+// The panel picks the bridge port and shows it nowhere, so another inbound can be given the same one.
+// Xray then refuses the whole config, or does not start.
+func TestAnInboundCannotTakeAnMtprotoBridgePort(t *testing.T) {
+	setupConflictDB(t)
+	s := &InboundService{}
+	const bridge = 51234
+	source, _, err := s.AddInbound(&model.Inbound{
+		UserId: 1, Port: 46150, Protocol: model.MTProto, Remark: "tg",
+		Settings: fmt.Sprintf(`{"clients":[],"routeThroughXray":true,"routeXrayPort":%d}`, bridge),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vless := func(port int) *model.Inbound {
+		return &model.Inbound{UserId: 1, Port: port, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`}
+	}
+	want := fmt.Sprintf("port %d (tcp) already used by inbound 'tg' (#%d) on 127.0.0.1", bridge, source.Id)
+	refused := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: got error %v, want %q", what, err, want)
+		}
+	}
+
+	_, _, err = s.AddInbound(vless(bridge))
+	refused("add", err)
+
+	other, _, err := s.AddInbound(vless(46151))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Port = bridge
+	_, _, err = s.UpdateInbound(other)
+	refused("edit", err)
+
+	elsewhere := vless(bridge)
+	elsewhere.Listen = "192.0.2.1"
+	udp := vless(bridge)
+	udp.StreamSettings = `{"network":"kcp","security":"none","kcpSettings":{}}`
+	for name, free := range map[string]*model.Inbound{"another address": elsewhere, "UDP": udp} {
+		if conflict, err := s.checkPortConflict(free, 0); err != nil || conflict != nil {
+			t.Fatalf("%s does not collide with the bridge: %v, %v", name, conflict, err)
+		}
+	}
+
+	// With routing switched off the port is stored nowhere and free again.
+	source.Settings = `{"clients":[],"routeThroughXray":false}`
+	if _, _, err := s.UpdateInbound(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddInbound(vless(bridge)); err != nil {
+		t.Fatalf("the port of a removed bridge is still refused: %v", err)
+	}
+}
+
+// A TUIC or AmneziaWG inbound gets a loopback port from its id, which a bridge may hold already.
+func TestARelayPortOnAnMtprotoBridgeIsRefused(t *testing.T) {
+	for name, check := range map[string]struct {
+		port  int
+		check func(*gorm.DB, int) (*portConflictDetail, error)
+	}{
+		"tuic":      {tuic.RelayPortForInbound(77), checkTuicRelayReverseConflict},
+		"amneziawg": {amneziawgnet.SOCKSPortForInbound(77), checkAmneziawgnetSocksReverseConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupConflictDB(t)
+			bridge, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+				UserId: 1, Port: 46150, Protocol: model.MTProto,
+				Settings: fmt.Sprintf(`{"clients":[],"routeThroughXray":true,"routeXrayPort":%d}`, check.port),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conflict, err := check.check(database.GetDB(), 77)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if conflict == nil || conflict.InboundID != bridge.Id || conflict.Port != check.port || !conflict.Relay {
+				t.Fatalf("got conflict %+v, want relay port %d held by inbound %d", conflict, check.port, bridge.Id)
+			}
+		})
 	}
 }
 

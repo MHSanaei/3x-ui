@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -1628,10 +1629,10 @@ func parseRouteXrayPort(settings string) int {
 }
 
 // localInboundPorts is every port this server's inbounds use: inbound's own, and for each other one its
-// public port and its MTProto bridge. A disabled inbound listens on nothing yet, so a bind cannot tell.
+// public port and its loopback one. A disabled inbound listens on nothing yet, so a bind cannot tell.
 func localInboundPorts(db *gorm.DB, inbound *model.Inbound) (map[int]bool, error) {
 	var others []model.Inbound
-	err := db.Select("port", "protocol", "settings").
+	err := db.Select("id", "port", "protocol", "settings").
 		Where("node_id IS NULL AND id <> ?", inbound.Id).
 		Find(&others).Error
 	if err != nil {
@@ -1640,8 +1641,15 @@ func localInboundPorts(db *gorm.DB, inbound *model.Inbound) (map[int]bool, error
 	ports := map[int]bool{inbound.Port: true}
 	for i := range others {
 		ports[others[i].Port] = true
-		if mtprotoRoutesThroughXray(&others[i]) {
-			ports[parseRouteXrayPort(others[i].Settings)] = true
+		switch others[i].Protocol {
+		case model.MTProto:
+			if mtprotoRoutesThroughXray(&others[i]) {
+				ports[parseRouteXrayPort(others[i].Settings)] = true
+			}
+		case model.TUIC:
+			ports[tuic.RelayPortForInbound(others[i].Id)] = true
+		case model.AmneziaWG:
+			ports[amneziawgnet.SOCKSPortForInbound(others[i].Id)] = true
 		}
 	}
 	return ports, nil
