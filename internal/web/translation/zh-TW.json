@@ -664,7 +664,7 @@
         "realClientIpPresetCloudflare": "Cloudflare CDN",
         "realClientIpPresetProxyProtocol": "L4 中繼 / Spectrum (PROXY)",
         "realClientIpTrustedHeaderTransportWarn": "Trusted X-Forwarded-For 僅在 WebSocket、HTTPUpgrade 和 XHTTP 上生效。在目前的傳輸上此標頭將被忽略。",
-        "realClientIpProxyProtocolTransportWarn": "PROXY protocol 不支援此傳輸（mKCP）。請使用 TCP/RAW、WebSocket、HTTPUpgrade、gRPC 或 XHTTP。",
+        "realClientIpProxyProtocolTransportWarn": "PROXY protocol 不支援此傳輸（UDP）。請使用 TCP/RAW、WebSocket、HTTPUpgrade、gRPC 或 XHTTP。",
         "addressPortStrategy": "地址+連接埠策略",
         "tryDelayMs": "嘗試延遲 (ms)",
         "prioritizeIPv6": "IPv6 優先",

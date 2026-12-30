@@ -7,6 +7,7 @@ import { useFormContext, useWatch } from 'react-hook-form';
 import { selectTagRender } from '@/components/form';
 import { FormField } from '@/components/form/rhf';
 import { SockoptCustomField } from '@/lib/xray/forms/fields';
+import { listensOnUdpOnly } from '@/lib/xray/protocol-capabilities';
 import { TCP_CONGESTION_OPTION } from '@/schemas/primitives';
 
 /* Transport key that carries its own acceptProxyProtocol field (mirrored
@@ -39,6 +40,9 @@ export default function SockoptForm({
   const transportField = TRANSPORT_PROXY_FIELD[network];
   const sockAcceptPP = useWatch({ control, name: 'streamSettings.sockopt.acceptProxyProtocol' });
   const sockTrusted = useWatch({ control, name: 'streamSettings.sockopt.trustedXForwardedFor' });
+  const protocol = useWatch({ control, name: 'protocol' });
+  const security = useWatch({ control, name: 'streamSettings.security' });
+  const alpn = useWatch({ control, name: 'streamSettings.tlsSettings.alpn' });
   const transportAcceptPP = useWatch({
     control,
     name: transportField
@@ -49,7 +53,7 @@ export default function SockoptForm({
   /* Presets write the same sockopt fields the user could set by hand below,
      picking the mechanism xray-core actually honors for the chosen transport:
      CF-Connecting-IP via trustedXForwardedFor (ws/httpupgrade/xhttp/grpc) or the
-     PROXY-protocol header via acceptProxyProtocol (every transport but mKCP). */
+     PROXY-protocol header via acceptProxyProtocol (every listener on TCP). */
   const applyRealClientIpPreset = (preset: RealClientIpPreset) => {
     const sockopt = getValues('streamSettings.sockopt');
     const sockoptOn =
@@ -91,7 +95,11 @@ export default function SockoptForm({
       ? 'cloudflare'
       : 'off';
   const trustedMismatch = trusted.length > 0 && !TRUSTED_HEADER_NETWORKS.includes(network);
-  const proxyMismatch = proxyOn && network === 'kcp';
+  const udpOnly = listensOnUdpOnly(
+    { protocol, streamSettings: { network, security } },
+    Array.isArray(alpn) ? alpn : [],
+  );
+  const proxyMismatch = proxyOn && udpOnly;
 
   return (
     <>

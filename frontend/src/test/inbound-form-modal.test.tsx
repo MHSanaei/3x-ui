@@ -126,6 +126,32 @@ describe('InboundFormModal', () => {
     expect(screen.queryAllByText(/time zone Asia\/Tehran of the panel/)).toHaveLength(shown);
   });
 
+  // The core reads a PROXY header from TCP connections alone.
+  it.each([
+    ['wireguard', {}, 1],
+    ['hysteria', { network: 'hysteria', security: 'tls', tlsSettings: { alpn: ['h3'] } }, 1],
+    ['masque', { network: 'masque', security: 'tls', tlsSettings: { alpn: ['h3'] } }, 1],
+    ['masque', { network: 'masque', security: 'tls', tlsSettings: { alpn: ['h3', 'h2'] } }, 0],
+    ['vless', { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h3'] } }, 1],
+    ['vless', { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h2', 'h3'] } }, 0],
+    ['vless', { network: 'kcp', security: 'none' }, 1],
+    ['vless', { network: 'tcp', security: 'none' }, 0],
+  ])('warns that PROXY protocol does nothing on %s with %o', async (protocol, stream, shown) => {
+    await renderCloneLikeEdit(
+      new DBInbound({
+        id: 1,
+        port: 23456,
+        protocol,
+        enable: true,
+        settings: {},
+        streamSettings: JSON.stringify({ ...stream, sockopt: { acceptProxyProtocol: true } }),
+        sniffing: { enabled: false },
+        shareAddrStrategy: 'listen',
+      }),
+    );
+    expect(screen.queryAllByText(/PROXY protocol is not supported/)).toHaveLength(shown);
+  });
+
   it('field structure differs per protocol (not a vacuous snapshot loop)', async () => {
     renderModal();
     const protocols = listSelectOptions('protocol');
