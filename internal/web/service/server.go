@@ -1122,36 +1122,48 @@ func (s *ServerService) downloadXRayContext(ctx context.Context, version string)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	osName := runtime.GOOS
-	arch := runtime.GOARCH
-
-	switch osName {
-	case "darwin":
-		osName = "macos"
-	case "windows":
-		osName = "windows"
-	}
-
-	switch arch {
-	case "amd64":
-		arch = "64"
-	case "arm64":
-		arch = "arm64-v8a"
-	case "armv7":
-		arch = "arm32-v7a"
-	case "armv6":
-		arch = "arm32-v6"
-	case "armv5":
-		arch = "arm32-v5"
-	case "386":
-		arch = "32"
-	case "s390x":
-		arch = "s390x"
-	}
-
-	fileName := fmt.Sprintf("Xray-%s-%s.zip", osName, arch)
-	url := fmt.Sprintf("%s/%s/%s", xrayDownloadURL, version, fileName)
 	client := s.settingService.NewProxiedHTTPClient(60 * time.Second)
+	assetNames := xrayReleaseAssetNames(runtime.GOOS, runtime.GOARCH, xrayHostSupportsAMD64V3())
+	return s.downloadXRayRelease(ctx, client, version, assetNames)
+}
+
+// downloadXRayRelease tries each asset in order: an unavailable archive falls
+// through to the next asset, while a checksum failure aborts instead of
+// silently downgrading.
+func (s *ServerService) downloadXRayRelease(ctx context.Context, client *http.Client, version string, assetNames []string) (string, error) {
+	var lastErr error
+	for i, fileName := range assetNames {
+		url := fmt.Sprintf("%s/%s/%s", xrayDownloadURL, version, fileName)
+		path, err := fetchXrayArchive(ctx, client, url)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			lastErr = err
+			if i+1 < len(assetNames) {
+				logger.Warningf("Xray %s: %s unavailable (%v); falling back to %s", version, fileName, err, assetNames[i+1])
+			}
+			continue
+		}
+		// The .dgst sidecar is the integrity anchor: compare against it before
+		// installing so a corrupted or tampered asset is never run as xray.
+		want, err := s.fetchXrayDigestSHA256Context(ctx, client, url+".dgst")
+		if err == nil {
+			err = verifyXrayArchiveSHA256(path, want)
+		}
+		if err != nil {
+			_ = os.Remove(path)
+			return "", err
+		}
+		return path, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("download xray: no release asset configured")
+	}
+	return "", lastErr
+}
+
+func fetchXrayArchive(ctx context.Context, client *http.Client, url string) (string, error) {
 	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if reqErr != nil {
 		return "", reqErr
@@ -1188,31 +1200,29 @@ func (s *ServerService) downloadXRayContext(ctx context.Context, version string)
 	if n > maxXrayArchiveBytes {
 		return "", fmt.Errorf("download xray: archive exceeds %d bytes", maxXrayArchiveBytes)
 	}
+	if err := file.Close(); err != nil {
+		return "", err
+	}
+	ok = true
+	return path, nil
+}
 
-	// Verify the archive against the SHA2-256 published in the release's .dgst
-	// sidecar before installing it. TLS protects the transport, not the artifact;
-	// a corrupted or tampered asset must not be installed and run as xray.
-	want, err := s.fetchXrayDigestSHA256Context(ctx, client, url+".dgst")
+func verifyXrayArchiveSHA256(path, want string) error {
+	file, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return "", err
-	}
+	defer file.Close()
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, file); err != nil {
-		return "", err
+		return err
 	}
 	if got := hex.EncodeToString(hasher.Sum(nil)); !strings.EqualFold(got, want) {
 		// User-facing warning: the archive's SHA-256 does not match the official
-		// release checksum, so the download is corrupted or has been tampered
-		// with. Abort the install so a bad binary is never run, and tell the user
-		// to retry/re-download rather than proceed with a mismatched image.
-		return "", fmt.Errorf("Xray update aborted: the downloaded archive does not match the official SHA-256 checksum, so the image is corrupted or differs from the official release. Please exit and re-download the official image, then try again (expected %s, got %s)", want, got)
+		// release checksum: abort so a bad binary is never run.
+		return fmt.Errorf("Xray update aborted: the downloaded archive does not match the official SHA-256 checksum, so the image is corrupted or differs from the official release. Please exit and re-download the official image, then try again (expected %s, got %s)", want, got)
 	}
-
-	ok = true
-	return path, nil
+	return nil
 }
 
 // fetchXrayDigestSHA256 downloads the .dgst sidecar XTLS publishes next to each

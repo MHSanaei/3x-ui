@@ -169,6 +169,71 @@ verify_release_checksum "https://example.invalid/x-ui-linux-amd64.tar.gz" "$TEST
 	}
 }
 
+const (
+	x86_64V1CPUInfo = "processor\t: 0\nflags\t\t: fpu vme de pse tsc msr sse sse2\n"
+	x86_64V3CPUInfo = "processor\t: 0\nflags\t\t: fpu vme de pse tsc msr sse sse2 sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma movbe xsave lzcnt\n"
+)
+
+func x86_64V3Function(t *testing.T, script string) string {
+	t.Helper()
+	return strings.NewReplacer("/proc/cpuinfo", "$TEST_ROOT/cpuinfo").
+		Replace(scriptFunction(t, script, "is_x86_64_v3"))
+}
+
+func xrayV3ScriptHelpers(t *testing.T, script string) string {
+	t.Helper()
+	return x86_64V3Function(t, script) +
+		scriptFunction(t, script, "release_platforms") +
+		scriptFunction(t, script, "download_release_archive")
+}
+
+func TestIsX86_64V3(t *testing.T) {
+	bash := requireBash(t)
+	const required = "sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma movbe xsave"
+
+	for _, script := range []string{"install.sh", "update.sh"} {
+		t.Run(script, func(t *testing.T) {
+			fn := x86_64V3Function(t, script)
+			dir := realTempDir(t)
+			for _, tc := range []struct {
+				name  string
+				arch  string
+				flags string
+				want  string
+			}{
+				{name: "lzcnt satisfies the abm-or-lzcnt requirement", arch: "amd64", flags: required + " lzcnt", want: "yes"},
+				{name: "abm satisfies the abm-or-lzcnt requirement", arch: "amd64", flags: required + " abm", want: "yes"},
+				{name: "missing avx2 is not v3", arch: "amd64", flags: "sse4_2 popcnt cx16 avx bmi1 bmi2 f16c fma movbe xsave lzcnt", want: "no"},
+				{name: "missing both abm and lzcnt is not v3", arch: "amd64", flags: required, want: "no"},
+				{name: "non-amd64 is not v3 even with the flags", arch: "arm64", flags: required + " lzcnt", want: "no"},
+				{name: "cpuinfo without a flags line is not v3", arch: "amd64", flags: "", want: "no"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					cpuinfo := "processor\t: 0\n"
+					if tc.flags != "" {
+						cpuinfo += "flags\t\t: " + tc.flags + "\n"
+					}
+					if err := os.WriteFile(filepath.Join(dir, "cpuinfo"), []byte(cpuinfo), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					driver := `arch() { printf '%s\n' "$TEST_ARCH"; }
+` + fn + `
+if is_x86_64_v3; then printf 'yes'; else printf 'no'; fi
+`
+					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					defer cancel()
+					cmd := exec.CommandContext(ctx, bash, "-c", driver)
+					cmd.Env = append(filterEnv(os.Environ(), "TEST_"), "TEST_ROOT="+dir, "TEST_ARCH="+tc.arch)
+					out, err := cmd.CombinedOutput()
+					if err != nil || string(out) != tc.want {
+						t.Fatalf("is_x86_64_v3 = %q (err=%v), want %q\n%s", out, err, tc.want, out)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 	bash := requireBash(t)
 	updateBody := scriptFunction(t, "update.sh", "_fail") +
@@ -187,13 +252,15 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 			"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
 			"/usr/bin/x-ui", "$TEST_ROOT/bin/x-ui",
 			"/var/log/x-ui", "$TEST_ROOT/log",
-		).Replace(scriptFunction(t, "update.sh", "update_x-ui"))
+		).Replace(scriptFunction(t, "update.sh", "update_x-ui")) +
+		xrayV3ScriptHelpers(t, "update.sh")
 
 	cases := []struct {
 		name        string
 		tag         string
 		mode        string
 		tarImpl     string
+		cpuV3       bool
 		wantFail    bool
 		wantMsg     string
 		wantOldBin  bool
@@ -253,6 +320,21 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 			name: "v3.8.0 HTTP 404 checksum fails closed",
 			tag:  "v3.8.0", mode: "sha_404",
 			wantFail: true, wantMsg: "XUI_ALLOW_UNVERIFIED_UPDATE=true", wantOldBin: true,
+		},
+		{
+			name: "v3 CPU downloads the amd64-v3 asset",
+			tag:  "v3.8.0", mode: "v3_supported", cpuV3: true,
+			wantMsg: "Checksum verified:", wantStopped: true,
+		},
+		{
+			name: "missing amd64-v3 asset falls back to amd64 v1",
+			tag:  "v3.8.0", mode: "v3_fallback", cpuV3: true,
+			wantMsg: "falling back to amd64 (v1)", wantStopped: true,
+		},
+		{
+			name: "v3 checksum failure does not fall back to v1",
+			tag:  "v3.8.0", mode: "v3_bad_checksum", cpuV3: true,
+			wantFail: true, wantMsg: "Release checksum verification failed", wantOldBin: true,
 		},
 		{
 			name: "latest HTTP 404 checksum fails closed",
@@ -326,6 +408,13 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 				if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 					t.Fatal(err)
 				}
+			}
+			cpuinfo := x86_64V1CPUInfo
+			if tc.cpuV3 {
+				cpuinfo = x86_64V3CPUInfo
+			}
+			if err := os.WriteFile(filepath.Join(dir, "cpuinfo"), []byte(cpuinfo), 0o600); err != nil {
+				t.Fatal(err)
 			}
 			const oldBin = "#!/bin/bash\nprintf 'old-version\\n'\n"
 			const newBin = "#!/bin/bash\n[[ $1 == migrate ]] && exit 0\nprintf 'new-version\\n'\n"
@@ -427,6 +516,7 @@ curl_cmd=(fake_curl)
 xui_update_run_id=17
 xui_update_status_file="$TEST_ROOT/status.json"
 load_xui_env() { :; }
+arch() { printf 'amd64\n'; }
 tar() {
     if [[ "$TEST_MODE" == producer_failure && "$1" == -cf ]]; then
         command tar "$@"
@@ -458,6 +548,10 @@ fake_curl() {
                 *) printf '{\n  "url": "x",\n  "tag_name": "v3.8.0",\n  "body": "y",\n  "mentions_count": 3\n}\n' ;;
             esac ;;
         *.sha256)
+            if [[ "$TEST_MODE" == v3_bad_checksum && "$*" == *x-ui-linux-amd64-v3.tar.gz.sha256* ]]; then
+                printf 404
+                return 0
+            fi
             if [[ "$TEST_MODE" == sha_404 ]]; then
                 printf 404
                 return 0
@@ -471,6 +565,9 @@ fake_curl() {
             printf 200 ;;
         *)
             printf 'archive-download %s\n' "$*" >> "$TEST_ROOT/events"
+            if [[ "$TEST_MODE" == v3_fallback && "$*" == *x-ui-linux-amd64-v3.tar.gz* ]]; then
+                return 22
+            fi
             case "$TEST_MODE" in
                 corrupt) printf 'not-a-valid-gzip-archive' > "$2" ;;
                 interrupted) printf partial > "$2"; wait_for_interrupt ;;
@@ -576,6 +673,17 @@ fi
 					!strings.Contains(events, "https://github.com/MHSanaei/3x-ui/releases/download/v3.8.0/x-ui-linux-") ||
 					!strings.Contains(events, ".tar.gz") {
 					t.Errorf("latest response did not download the expected release URL: %q", events)
+				}
+			}
+			if strings.HasPrefix(tc.mode, "v3_") {
+				const v1URL = "https://github.com/MHSanaei/3x-ui/releases/download/v3.8.0/x-ui-linux-amd64.tar.gz"
+				const v3URL = "https://github.com/MHSanaei/3x-ui/releases/download/v3.8.0/x-ui-linux-amd64-v3.tar.gz"
+				if !strings.Contains(events, v3URL) {
+					t.Errorf("v3 attempt did not request %s: %q", v3URL, events)
+				}
+				usedV1 := strings.Contains(events, v1URL)
+				if usedV1 != (tc.mode == "v3_fallback") {
+					t.Errorf("%s: v1 asset requested = %t, want %t; events=%q", tc.mode, usedV1, tc.mode == "v3_fallback", events)
 				}
 			}
 			if got := readScriptState(t, dir, "x-ui/bin/custom.dat"); got != "custom-geodata" {
@@ -736,11 +844,13 @@ func TestInstallStagesArchiveBeforeRemovingExisting(t *testing.T) {
 			"/var/log/x-ui", "$TEST_ROOT/log",
 			"/etc/.git", "$TEST_ROOT/etc/.git",
 			"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
-		).Replace(scriptFunction(t, "install.sh", "install_x-ui"))
+		).Replace(scriptFunction(t, "install.sh", "install_x-ui")) +
+		xrayV3ScriptHelpers(t, "install.sh")
 
 	for _, tc := range []struct {
 		name       string
 		mode       string
+		cpuV3      bool
 		wantMsg    string
 		preStop    bool
 		wantBackup bool
@@ -763,6 +873,10 @@ func TestInstallStagesArchiveBeforeRemovingExisting(t *testing.T) {
 		{name: "failed backup enumeration retains the custom backup", mode: "find_failure", wantMsg: "backup retained at", wantBackup: true},
 		{name: "legacy archive need not bundle the separately downloaded CLI", mode: "legacy", wantMsg: "pre-v3.8.0", wantStart: true},
 		{name: "rolling release with valid checksum installs", mode: "rolling", wantMsg: "Checksum verified:", wantStart: true},
+		{name: "v3 CPU installs the amd64-v3 archive", mode: "v3_supported", cpuV3: true, wantMsg: "Checksum verified:", wantStart: true},
+		{name: "v3 CPU latest install uses the amd64-v3 archive", mode: "v3_latest", cpuV3: true, wantMsg: "Checksum verified:", wantStart: true},
+		{name: "missing amd64-v3 asset falls back to amd64 v1", mode: "v3_fallback", cpuV3: true, wantMsg: "falling back to amd64 (v1)", wantStart: true},
+		{name: "v3 checksum failure does not fall back to v1", mode: "v3_bad_checksum", cpuV3: true, wantMsg: "XUI_ALLOW_UNVERIFIED_UPDATE=true", preStop: true},
 		{name: "linked bin directory custom files are preserved", mode: "linked_bin", wantMsg: "Restored custom file", wantStart: true},
 		{name: "invalid redirect tag fails before download", mode: "bad_tag_redirect", wantMsg: "unexpected x-ui version: ../v3.8.0", preStop: true},
 		{name: "invalid API tag fails before download", mode: "bad_tag_api", wantMsg: "unexpected x-ui version: ../v3.8.0", preStop: true},
@@ -773,6 +887,13 @@ func TestInstallStagesArchiveBeforeRemovingExisting(t *testing.T) {
 				if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 					t.Fatal(err)
 				}
+			}
+			cpuinfo := x86_64V1CPUInfo
+			if tc.cpuV3 {
+				cpuinfo = x86_64V3CPUInfo
+			}
+			if err := os.WriteFile(filepath.Join(dir, "cpuinfo"), []byte(cpuinfo), 0o600); err != nil {
+				t.Fatal(err)
 			}
 			for name, content := range map[string]string{
 				"x-ui/x-ui":                 "existing-binary",
@@ -870,6 +991,7 @@ curl() {
     if [[ "$*" == *"releases/latest"* && "$*" == *"%{url_effective}"* ]]; then
         case "$TEST_MODE" in
             bad_tag_redirect) printf 'https://github.com/MHSanaei/3x-ui/releases/tag/../v3.8.0' ;;
+            v3_latest) printf 'https://github.com/MHSanaei/3x-ui/releases/tag/v3.8.0' ;;
             *) printf 'https://github.com/MHSanaei/3x-ui/releases/latest' ;;
         esac
         return 0
@@ -888,6 +1010,7 @@ curl() {
     done
     case "$args" in
         *.sha256*)
+            if [[ "$TEST_MODE" == v3_bad_checksum && "$args" == *x-ui-linux-amd64-v3.tar.gz.sha256* ]]; then printf 404; return 0; fi
             if [[ "$TEST_MODE" == legacy ]]; then printf 404; return 0; fi
             sha256sum "${out%.sha256}" > "$out"
             printf 200 ;;
@@ -899,6 +1022,7 @@ curl() {
             esac ;;
         *)
             printf 'archive-download %s\n' "$args" >> "$TEST_ROOT/downloads"
+            if [[ "$TEST_MODE" == v3_fallback && "$args" == *x-ui-linux-amd64-v3.tar.gz* ]]; then return 22; fi
             case "$TEST_MODE" in
                 corrupt) printf 'not-a-valid-gzip-archive' > "$out" ;;
                 interrupted) printf partial > "$out"; wait_for_interrupt ;;
@@ -911,6 +1035,7 @@ curl() {
 case "$TEST_MODE" in
     legacy) install_x-ui v3.7.0 ;;
     rolling) install_x-ui dev ;;
+    v3_latest) install_x-ui ;;
     bad_tag_redirect|bad_tag_api) install_x-ui ;;
     *) install_x-ui v3.8.0 ;;
 esac
@@ -922,7 +1047,9 @@ esac
 			cmd.Dir = dir
 			cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"), "TEST_ROOT="+dir, "TEST_MODE="+tc.mode)
 			out, err := runStagingScript(t, cmd, dir, tc.mode == "interrupted")
-			if (err == nil) != (tc.mode == "legacy" || tc.mode == "linked_bin" || tc.mode == "rolling") || !strings.Contains(string(out), tc.wantMsg) {
+			wantSuccess := tc.mode == "legacy" || tc.mode == "linked_bin" || tc.mode == "rolling" ||
+				tc.mode == "v3_supported" || tc.mode == "v3_fallback" || tc.mode == "v3_latest"
+			if (err == nil) != wantSuccess || !strings.Contains(string(out), tc.wantMsg) {
 				t.Fatalf("unexpected result, want message %q, got err=%v\n%s", tc.wantMsg, err, out)
 			}
 			if tc.mode == "interrupted" {
@@ -956,6 +1083,18 @@ esac
 				}
 			}
 			events := readScriptState(t, dir, "events")
+			if strings.HasPrefix(tc.mode, "v3_") {
+				const v1URL = "https://github.com/MHSanaei/3x-ui/releases/download/v3.8.0/x-ui-linux-amd64.tar.gz"
+				const v3URL = "https://github.com/MHSanaei/3x-ui/releases/download/v3.8.0/x-ui-linux-amd64-v3.tar.gz"
+				downloads := readScriptState(t, dir, "downloads")
+				if !strings.Contains(downloads, v3URL) {
+					t.Errorf("v3 attempt did not request %s: %q", v3URL, downloads)
+				}
+				usedV1 := strings.Contains(downloads, v1URL)
+				if usedV1 != (tc.mode == "v3_fallback") {
+					t.Errorf("%s: v1 asset requested = %t, want %t; downloads=%q", tc.mode, usedV1, tc.mode == "v3_fallback", downloads)
+				}
+			}
 			if tc.mode == "legacy" {
 				if target, err := os.Readlink(filepath.Join(dir, "x-ui/bin/owned.dat")); err != nil || target != "missing-release-target" {
 					t.Errorf("release's dangling symlink was overwritten: %q (%v)", target, err)

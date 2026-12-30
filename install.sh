@@ -38,6 +38,53 @@ arch() {
     esac
 }
 
+is_x86_64_v3() {
+    local flags="" line flag
+    [[ "$(arch)" == "amd64" ]] || return 1
+    [[ -r /proc/cpuinfo ]] || return 1
+    while IFS= read -r line; do
+        case "$line" in
+            flags*:*)
+                flags=" ${line#*:} "
+                break
+                ;;
+        esac
+    done < /proc/cpuinfo
+    [[ -n "$flags" ]] || return 1
+    for flag in sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma movbe xsave; do
+        [[ "$flags" == *" ${flag} "* ]] || return 1
+    done
+    [[ "$flags" == *" abm "* || "$flags" == *" lzcnt "* ]]
+}
+
+release_platforms() {
+    local platform
+    platform="$(arch)"
+    if [[ "${platform}" == "amd64" ]] && is_x86_64_v3; then
+        printf '%s\n' "amd64-v3" "amd64"
+    else
+        printf '%s\n' "${platform}"
+    fi
+}
+
+download_release_archive() {
+    local tag="$1" archive="$2" platform url
+    release_archive_url=""
+    while IFS= read -r platform; do
+        url="https://github.com/MHSanaei/3x-ui/releases/download/${tag}/x-ui-linux-${platform}.tar.gz"
+        rm -f -- "${archive}"
+        if curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o "${archive}" "${url}" && [[ -s "${archive}" ]]; then
+            release_archive_url="${url}"
+            return 0
+        fi
+        if [[ "${platform}" == "amd64-v3" ]]; then
+            echo -e "${yellow}No amd64-v3 release asset for ${tag}; falling back to amd64 (v1)${plain}" >&2
+        fi
+    done < <(release_platforms)
+    rm -f -- "${archive}"
+    return 1
+}
+
 echo "Arch: $(arch)"
 
 # Non-interactive mode: triggered explicitly via XUI_NONINTERACTIVE=1, or
@@ -2453,17 +2500,11 @@ install_x-ui() {
             exit 1
         fi
         echo -e "Got x-ui latest version: ${tag_version}, beginning the installation..."
-        curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o "${archive}" "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
-        if [[ $? -ne 0 ]]; then
+        if ! download_release_archive "${tag_version}" "${archive}"; then
             echo -e "${red}Downloading x-ui failed, please be sure that your server can access GitHub ${plain}"
             exit 1
         fi
-        if [[ ! -s "${archive}" ]]; then
-            rm -f "${archive}"
-            echo -e "${red}Downloaded x-ui release archive is empty${plain}"
-            exit 1
-        fi
-        verify_release_checksum "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" "${archive}" "latest" || exit 1
+        verify_release_checksum "${release_archive_url}" "${archive}" "latest" || exit 1
     else
         tag_version=$1
         # The rolling dev channel ships under a fixed, non-semver tag that is
@@ -2482,19 +2523,12 @@ install_x-ui() {
             fi
         fi
 
-        url="https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
         echo -e "Beginning to install x-ui ${tag_version}"
-        curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o "${archive}" "${url}"
-        if [[ $? -ne 0 ]]; then
+        if ! download_release_archive "${tag_version}" "${archive}"; then
             echo -e "${red}Download x-ui ${tag_version} failed, please check if the version exists ${plain}"
             exit 1
         fi
-        if [[ ! -s "${archive}" ]]; then
-            rm -f "${archive}"
-            echo -e "${red}Downloaded x-ui release archive is empty${plain}"
-            exit 1
-        fi
-        verify_release_checksum "${url}" "${archive}" "${tag_version}" || exit 1
+        verify_release_checksum "${release_archive_url}" "${archive}" "${tag_version}" || exit 1
     fi
     # x-ui.sh, x-ui.rc and the unit files must come from the same release as
     # the binary; only the rolling dev build tracks main.

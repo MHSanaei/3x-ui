@@ -465,6 +465,7 @@ fi
 			for name, value := range map[string]string{
 				distro.unit: "old unit\n", "x-ui/x-ui": binary, "release/x-ui/x-ui": binary,
 				"release/x-ui/x-ui.sh": "#!/bin/bash\n", "release/x-ui/x-ui.service": "new unit\n",
+				"cpuinfo": x86_64V1CPUInfo,
 			} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o700); err != nil {
 					t.Fatal(err)
@@ -484,6 +485,7 @@ XUI_ALLOW_UNVERIFIED_UPDATE=true
 curl_cmd=(fake_curl)
 require_repo_files() { :; }
 load_xui_env() { :; }
+arch() { printf 'amd64\n'; }
 setup_fail2ban() { :; }
 config_after_update() { :; }
 _xui_service_write_paths_dropin() { :; }
@@ -517,6 +519,7 @@ fake_curl() {
 				"/usr/bin/x-ui", "$TEST_ROOT/bin/x-ui",
 				"/var/log/x-ui", "$TEST_ROOT/log",
 			).Replace(scriptFunction(t, "update.sh", "update_x-ui"))
+			driver += xrayV3ScriptHelpers(t, "update.sh")
 			driver += "xui_update_run_id=1\nxui_update_status_file=\"$TEST_ROOT/status.json\"\ntrap _report_update_exit EXIT\nupdate_x-ui\n"
 
 			run := func(failMigration string) (string, error) {

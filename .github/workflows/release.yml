@@ -30,7 +30,9 @@ jobs:
       fail-fast: false
       matrix:
         platform:
+          # amd64-v3 builds the panel with GOAMD64=v3; the v1 amd64 archive stays.
           - amd64
+          - amd64-v3
           - arm64
           - armv7
           - armv6
@@ -75,6 +77,7 @@ jobs:
           # Use Bootlin prebuilt cross-toolchains (musl 1.2.5 in stable series)
           case "${{ matrix.platform }}" in
             amd64) BOOTLIN_ARCH="x86-64" ;;
+            amd64-v3) BOOTLIN_ARCH="x86-64"; export GOARCH=amd64; export GOAMD64=v3 ;;
             arm64) BOOTLIN_ARCH="aarch64" ;;
             armv7) BOOTLIN_ARCH="armv7-eabihf"; export GOARCH=arm GOARM=7 ;;
             armv6) BOOTLIN_ARCH="armv6-eabihf"; export GOARCH=arm GOARM=6 ;;
@@ -121,31 +124,39 @@ jobs:
 
           # Download dependencies
           Xray_URL="https://github.com/XTLS/Xray-core/releases/download/v26.12.22/"
-          if [ "${{ matrix.platform }}" == "amd64" ]; then
+          # Bundle binaries keep their GOARCH names (the panel looks them up that
+          # way), so amd64-v3 shares xray-linux-amd64 and mtg-linux-amd64 with amd64.
+          BIN_PLATFORM="${{ matrix.platform }}"
+          if [ "$BIN_PLATFORM" == "amd64-v3" ]; then
+            BIN_PLATFORM="amd64"
+          fi
+          # XTLS publishes no Linux amd64 v3 asset yet, so amd64-v3 bundles the
+          # v1 Xray core; switch to Xray-linux-64-v3.zip once upstream ships it.
+          if [ "$BIN_PLATFORM" == "amd64" ]; then
             fetch ${Xray_URL}Xray-linux-64.zip
             unzip Xray-linux-64.zip
             rm -f Xray-linux-64.zip
-          elif [ "${{ matrix.platform }}" == "arm64" ]; then
+          elif [ "$BIN_PLATFORM" == "arm64" ]; then
             fetch ${Xray_URL}Xray-linux-arm64-v8a.zip
             unzip Xray-linux-arm64-v8a.zip
             rm -f Xray-linux-arm64-v8a.zip
-          elif [ "${{ matrix.platform }}" == "armv7" ]; then
+          elif [ "$BIN_PLATFORM" == "armv7" ]; then
             fetch ${Xray_URL}Xray-linux-arm32-v7a.zip
             unzip Xray-linux-arm32-v7a.zip
             rm -f Xray-linux-arm32-v7a.zip
-          elif [ "${{ matrix.platform }}" == "armv6" ]; then
+          elif [ "$BIN_PLATFORM" == "armv6" ]; then
             fetch ${Xray_URL}Xray-linux-arm32-v6.zip
             unzip Xray-linux-arm32-v6.zip
             rm -f Xray-linux-arm32-v6.zip
-          elif [ "${{ matrix.platform }}" == "386" ]; then
+          elif [ "$BIN_PLATFORM" == "386" ]; then
             fetch ${Xray_URL}Xray-linux-32.zip
             unzip Xray-linux-32.zip
             rm -f Xray-linux-32.zip
-          elif [ "${{ matrix.platform }}" == "armv5" ]; then
+          elif [ "$BIN_PLATFORM" == "armv5" ]; then
             fetch ${Xray_URL}Xray-linux-arm32-v5.zip
             unzip Xray-linux-arm32-v5.zip
             rm -f Xray-linux-arm32-v5.zip
-          elif [ "${{ matrix.platform }}" == "s390x" ]; then
+          elif [ "$BIN_PLATFORM" == "s390x" ]; then
             fetch ${Xray_URL}Xray-linux-s390x.zip
             unzip Xray-linux-s390x.zip
             rm -f Xray-linux-s390x.zip
@@ -153,7 +164,7 @@ jobs:
           rm -f geoip.dat geosite.dat
           fetch https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
           fetch https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
-          mv xray xray-linux-${{ matrix.platform }}
+          mv xray xray-linux-${BIN_PLATFORM}
           # mtg-multi (MTProto sidecar) ships prebuilt release binaries whose
           # platform labels match our matrix, so download and unpack the matching
           # archive. Only the platforms the fork publishes are packaged — the tag
@@ -162,13 +173,13 @@ jobs:
           # github.com — the host the downloads need anyway — because api.github.com
           # has 503'd whole release runs while asset downloads kept working.
           case "${{ matrix.platform }}" in
-            amd64|arm64|armv7|armv6|386)
+            amd64|amd64-v3|arm64|armv7|armv6|386)
               MTG_MULTI_VER=$(curl -sf $CURL_RETRY -o /dev/null -w '%{redirect_url}' "https://github.com/mhsanaei/mtg-multi/releases/latest" | sed -n 's#.*/releases/tag/##p')
               if [ -z "$MTG_MULTI_VER" ]; then echo "could not resolve the latest mtg-multi release tag"; exit 1; fi
-              MTG_PKG="mtg-multi-${MTG_MULTI_VER#v}-linux-${{ matrix.platform }}"
+              MTG_PKG="mtg-multi-${MTG_MULTI_VER#v}-linux-${BIN_PLATFORM}"
               curl -sfLRO $CURL_RETRY "https://github.com/mhsanaei/mtg-multi/releases/download/${MTG_MULTI_VER}/${MTG_PKG}.tar.gz"
               tar -xzf "${MTG_PKG}.tar.gz"
-              mv "${MTG_PKG}/mtg-multi" "mtg-linux-${{ matrix.platform }}"
+              mv "${MTG_PKG}/mtg-multi" "mtg-linux-${BIN_PLATFORM}"
               rm -rf "${MTG_PKG}" "${MTG_PKG}.tar.gz"
               ;;
           esac
