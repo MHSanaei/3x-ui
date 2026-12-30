@@ -40,9 +40,11 @@ func (s *InboundService) prepareWireguardPeers(clients []model.Client) error {
 		return nil
 	}
 	for i := range clients {
-		for _, peer := range model.WireguardClients(clients[i]) {
-			if err := checkWireguardPeer(peer); err != nil {
-				return err
+		if clients[i].Enable {
+			for _, peer := range model.WireguardClients(clients[i]) {
+				if err := checkWireguardPeer(peer); err != nil {
+					return err
+				}
 			}
 		}
 		if err := completeWireguardAddresses(&clients[i].AllowedIPs); err != nil {

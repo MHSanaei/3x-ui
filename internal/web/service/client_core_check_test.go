@@ -165,6 +165,20 @@ func TestAddedShadowsocks2022ClientKeepsOneKey(t *testing.T) {
 	}
 }
 
+func TestAWireguardClientThatIsOffIsNotJudged(t *testing.T) {
+	setupConflictDB(t)
+	row, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+		UserId: 1, Port: 46150, Protocol: model.WireGuard,
+		Settings: `{"secretKey":"` + coreCheckKey + `","clients":[{"email":"on","enable":true,"publicKey":"` + coreCheckKey + `","allowedIPs":["10.0.0.2/32"]},{"email":"off","enable":false,"publicKey":"short","allowedIPs":["10.0.0.3/32"]}]}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clients, err := (&InboundService{}).GetClients(row); err != nil || len(clients) != 2 {
+		t.Fatalf("stored clients %v, %v", clients, err)
+	}
+}
+
 func TestTheClientAPIJudgesANewID(t *testing.T) {
 	inbound := func(t *testing.T, id string) *model.Inbound {
 		return storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[{"email":"a","enable":true,"subId":"s","id":"`+id+`"}]}`, `{"network":"tcp"}`)
