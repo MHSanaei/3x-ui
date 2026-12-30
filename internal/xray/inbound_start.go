@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,13 +53,13 @@ func ValidateInboundStart(inbound []byte, hosted bool, sockets InboundSockets) (
 	if _, err := proxyman.BuildSniffingRequest(receiver.SniffingSettings); err != nil {
 		return common.NewErrorf("sniffing: %v", err)
 	}
-	if err := checkProxyStart(built, receiver); err != nil {
+	if err := checkProxyStart(built, receiver, hosted); err != nil {
 		return err
 	}
 	return checkListenerStart(receiver, sockets)
 }
 
-func checkProxyStart(built *core.InboundHandlerConfig, receiver *proxyman.ReceiverConfig) error {
+func checkProxyStart(built *core.InboundHandlerConfig, receiver *proxyman.ReceiverConfig, hosted bool) error {
 	settings, err := built.ProxySettings.GetInstance()
 	if err != nil {
 		return err
@@ -85,7 +86,7 @@ func checkProxyStart(built *core.InboundHandlerConfig, receiver *proxyman.Receiv
 			}
 		}
 	case *tun.Config:
-		return checkTunAddresses(settings)
+		return checkTunAddresses(settings, hosted && runtime.GOOS == "windows")
 	case *vless.Config:
 		var lengths, gaps [][3]int
 		return encryption.ParsePadding(settings.Padding, &lengths, &gaps)
@@ -174,9 +175,10 @@ func checkMasqueAddress(address string) error {
 	return nil
 }
 
-func checkTunAddresses(config *tun.Config) error {
+// checkTunAddresses judges the DNS list for Windows alone, where the core parses it and panics on a name.
+func checkTunAddresses(config *tun.Config, onWindows bool) error {
 	isPrefix := func(value string) bool { _, err := netip.ParsePrefix(value); return err == nil }
-	isAddr := func(value string) bool { _, err := netip.ParseAddr(value); return err == nil }
+	isAddr := func(value string) bool { _, err := netip.ParseAddr(value); return err == nil || !onWindows }
 	for _, list := range []struct {
 		name, want string
 		values     []string

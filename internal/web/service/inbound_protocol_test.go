@@ -1,6 +1,7 @@
 package service
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -154,10 +155,15 @@ func TestTunGuidTheCoreRefusesIsRefusedAtSave(t *testing.T) {
 // Each of these lists is read when the TUN starts, and a value it cannot parse stops Xray there.
 func TestTunAddressTheCoreRefusesIsRefusedAtSave(t *testing.T) {
 	setupBulkDB(t)
+	// Only the core for Windows reads the DNS list.
+	dnsName := ""
+	if runtime.GOOS == "windows" {
+		dnsName = `TUN dns: "dns.google"`
+	}
 	tests := []struct{ name, settings, want string }{
 		{"gateway without a prefix length", `{"gateway":["10.0.0.1/16","10.0.0.1"]}`, `TUN gateway: "10.0.0.1"`},
 		{"blank route", `{"autoSystemRoutingTable":[""]}`, `TUN autoSystemRoutingTable: ""`},
-		{"DNS name", `{"dns":["dns.google"]}`, `TUN dns: "dns.google"`},
+		{"DNS name", `{"dns":["dns.google"]}`, dnsName},
 		{"both families", `{"gateway":["10.0.0.1/16","fc00::1/64"],"dns":["1.1.1.1","::1"],"autoSystemRoutingTable":["0.0.0.0/0","::/0"]}`, ""},
 	}
 	for i, tc := range tests {
