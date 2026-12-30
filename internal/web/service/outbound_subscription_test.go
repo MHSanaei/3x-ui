@@ -1755,3 +1755,51 @@ func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing
 		t.Fatalf("row outbounds = %s, want tags committed under the new changed- prefix", after.LastFetchedOutbounds)
 	}
 }
+
+// A native Xray JSON subscription flows through the same fetch pipeline as links:
+// the proxy outbound is kept with its advanced settings, built-ins and non-outbound
+// sections are dropped, and tags stay stable across refreshes (#7494).
+func TestOutboundSubscriptionRefreshParsesXrayJSON(t *testing.T) {
+	setupSettingTestDB(t)
+	const body = `{"log":{"loglevel":"warning"},"inbounds":[{"protocol":"dokodemo-door"}],"outbounds":[` +
+		`{"protocol":"vless","tag":"provider-name","settings":{"address":"json.example.com","port":443,"id":"00000000-0000-4000-8000-000000000000","encryption":"none"},` +
+		`"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"s.example.com","fingerprint":"chrome","publicKey":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc","shortId":"ab"}},"sockopt":{"tcpFastOpen":true}},` +
+		`{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"block"}],"routing":{"rules":[]},"dns":{}}`
+	id := serveOutboundSubscription(t, "test-", func(int) string { return body })
+
+	obs, err := (&OutboundSubscriptionService{}).Refresh(id)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if len(obs) != 1 {
+		t.Fatalf("expected the single proxy outbound, got %d: %v", len(obs), obs)
+	}
+	m := obs[0].(map[string]any)
+	tag, _ := m["tag"].(string)
+	if !strings.HasPrefix(tag, "test-") {
+		t.Fatalf("tag = %q, want the subscription prefix", tag)
+	}
+	settings, _ := m["settings"].(map[string]any)
+	if settings["address"] != "json.example.com" {
+		t.Fatalf("settings = %v, want the untouched vless settings", settings)
+	}
+	stream, _ := m["streamSettings"].(map[string]any)
+	reality, _ := stream["realitySettings"].(map[string]any)
+	if reality == nil || reality["serverName"] != "s.example.com" {
+		t.Fatalf("streamSettings = %v, want reality preserved", stream)
+	}
+	sockopt, _ := m["sockopt"].(map[string]any)
+	if sockopt == nil || sockopt["tcpFastOpen"] != true {
+		t.Fatalf("sockopt = %v, want tcpFastOpen preserved", sockopt)
+	}
+
+	// A refresh of the same document keeps the tag (and stores nothing new).
+	obs2, err := (&OutboundSubscriptionService{}).Refresh(id)
+	if err != nil {
+		t.Fatalf("second Refresh: %v", err)
+	}
+	tag2, _ := obs2[0].(map[string]any)["tag"].(string)
+	if tag2 != tag {
+		t.Fatalf("tag changed across refreshes: %q -> %q", tag, tag2)
+	}
+}
