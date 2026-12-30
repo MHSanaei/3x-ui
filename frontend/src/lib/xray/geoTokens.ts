@@ -30,11 +30,19 @@ export function tokenFor(file: string, code: string, kind: GeoKind): string {
  * user typed is what stays in the rule.
  */
 export function canonicalToken(token: string): string {
-  const lowered = token.trim().toLowerCase();
-  for (const [pattern, shorthand] of LONG_FORMS) {
-    if (pattern.test(lowered)) return lowered.replace(pattern, shorthand);
+  const trimmed = token.trim();
+  const database = /^(ext(?:-domain|-site|-ip)?):([^:]+):(.+)$/i.exec(trimmed);
+  if (database) {
+    // Category codes are case-insensitive, but Linux database filenames are not.
+    const normalized = `${database[1].toLowerCase()}:${database[2]}:${database[3].toLowerCase()}`;
+    for (const [pattern, shorthand] of LONG_FORMS) {
+      if (pattern.test(normalized)) return normalized.replace(pattern, shorthand);
+    }
+    return normalized;
   }
-  return lowered;
+  if (/^!*(geoip|geosite):/i.test(trimmed)) return trimmed.toLowerCase();
+  // Non-geodata matchers are opaque: e.g. regex \d and \D are different rules.
+  return trimmed;
 }
 
 export function selectionFromValue(value: string, known: ReadonlySet<string>): string[] {

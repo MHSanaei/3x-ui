@@ -135,6 +135,19 @@ describe('GeoBrowserModal selection', () => {
     ).toEqual(['geosite:cn', 'geosite:google']);
   });
 
+  it('preserves distinct regex matchers when adding a geodata category', async () => {
+    mockGeodata();
+    const user = userEvent.setup();
+    const onApply = vi.fn();
+    const value = String.raw`regexp:^\d+[.]example$, regexp:^\D+[.]example$`;
+    render(<GeoBrowserModal open kind="site" value={value} onApply={onApply} onClose={vi.fn()} />, {
+      wrapper,
+    });
+    await user.click(await checkboxFor('cn'));
+    await user.click(screen.getByRole('button', { name: /apply|применить/i }));
+    expect(onApply).toHaveBeenCalledWith(`${value}, geosite:cn`);
+  });
+
   it('drops a category from the field when its checkbox is cleared', async () => {
     mockGeodata();
     const user = userEvent.setup();

@@ -192,6 +192,22 @@ describe('mergeSelection', () => {
     expect(mergeSelection(value, selected, known)).toBe(expected);
   });
 
+  it('keeps regexes whose escapes differ only in case when adding a category', () => {
+    const value = String.raw`regexp:^\d+[.]example$, regexp:^\D+[.]example$`;
+    expect(mergeSelection(value, ['geosite:cn'], siteKnown)).toBe(`${value}, geosite:cn`);
+  });
+
+  it('does not confuse distinct case-sensitive database filenames', () => {
+    const known = new Set(['ext:Rules.dat:corp', 'ext:rules.dat:corp']);
+    expect(selectionFromValue('ext:Rules.dat:corp', new Set(['ext:rules.dat:corp']))).toEqual([]);
+    expect(mergeSelection('ext:Rules.dat:corp', ['ext:rules.dat:corp'], known)).toBe(
+      'ext:rules.dat:corp',
+    );
+    expect(
+      mergeSelection('ext:Rules.dat:corp', ['ext:Rules.dat:corp', 'ext:rules.dat:corp'], known),
+    ).toBe('ext:Rules.dat:corp, ext:rules.dat:corp');
+  });
+
   it('round-trips with selectionFromValue', () => {
     const value = mergeSelection(
       'google.com, geosite:blabla',
