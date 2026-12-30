@@ -72,6 +72,10 @@ export default function XrayPage() {
     externalOutbounds,
     subscriptionOutbounds,
     subscriptionOutboundTags,
+    subscriptionOutboundItems,
+    subscriptionUnlistedItems,
+    pendingSubscriptionSwitches,
+    setSubscriptionOutboundEnabled,
     outboundsTraffic,
     outboundTestStates,
     testingAll,
@@ -253,6 +257,10 @@ export default function XrayPage() {
             inboundTags={inboundTags}
             externalOutbounds={externalOutbounds}
             subscriptionOutbounds={subscriptionOutbounds}
+            subscriptionOutboundItems={subscriptionOutboundItems}
+            subscriptionUnlistedItems={subscriptionUnlistedItems}
+            pendingSubscriptionSwitches={pendingSubscriptionSwitches}
+            onToggleSubscriptionOutbound={setSubscriptionOutboundEnabled}
             subscriptionOutboundTags={subscriptionOutboundTags}
             openvpnEnabled={xs.openvpnEnabled}
             openvpnStatuses={xs.openvpnStatuses}

@@ -10,12 +10,12 @@ import (
 // A MASQUE outbound names its server flat in settings, like hysteria; without it the
 // outbound test has no endpoint to resolve and reports the outbound unreachable.
 func TestExtractOutboundEndpointsMasque(t *testing.T) {
-	got := extractOutboundEndpoints(map[string]any{
+	got := Endpoints(map[string]any{
 		"protocol": "masque",
 		"settings": map[string]any{"address": "masque.example.com", "port": float64(8443)},
 	})
 	if want := []string{"masque.example.com:8443"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("extractOutboundEndpoints() = %v, want %v", got, want)
+		t.Fatalf("Endpoints() = %v, want %v", got, want)
 	}
 }
 
@@ -44,7 +44,7 @@ func TestOutboundEndpointsIPv6DialAddresses(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.protocol+"/"+tt.host, func(t *testing.T) {
 			ob := endpointOutbound("probe", tt.protocol, tt.host, 8443)
-			endpoints := extractOutboundEndpoints(ob)
+			endpoints := Endpoints(ob)
 			if len(endpoints) != 1 {
 				t.Fatalf("endpoints = %v, want one dial address", endpoints)
 			}

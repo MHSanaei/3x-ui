@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,12 +142,18 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 	// - show them as read-only items in the Outbounds tab
 	// - let users pick them in balancers and routing rules
 	// These are not part of the editable template; they are injected at runtime.
-	if prepend, appendList, err := a.OutboundSubscriptionService.ActiveOutboundsSplit(); err == nil && len(prepend)+len(appendList) > 0 {
-		xrayResponse["subscriptionOutbounds"] = slices.Concat(prepend, appendList)
-		xrayResponse["subscriptionPrependCount"] = len(prepend)
-	}
-	if subTags, err := a.OutboundSubscriptionService.AllActiveOutboundTags(); err == nil && len(subTags) > 0 {
-		xrayResponse["subscriptionOutboundTags"] = subTags
+	if panel, err := a.OutboundSubscriptionService.PanelOutbounds(); err == nil {
+		if len(panel.Outbounds) > 0 {
+			xrayResponse["subscriptionOutbounds"] = panel.Outbounds
+			xrayResponse["subscriptionOutboundItems"] = panel.Items
+			xrayResponse["subscriptionPrependCount"] = panel.Prepended
+		}
+		if tags := panel.Tags(); len(tags) > 0 {
+			xrayResponse["subscriptionOutboundTags"] = tags
+		}
+		if len(panel.Unlisted) > 0 {
+			xrayResponse["subscriptionUnlistedItems"] = panel.Unlisted
+		}
 	}
 	if reverseTags, err := a.InboundService.GetRunningReverseTags(); err == nil {
 		xrayResponse["runningReverseTags"] = reverseTags
@@ -196,7 +201,11 @@ func (a *XraySettingController) openVPNPreflight(c *gin.Context) {
 // outbounds or routing rules changed, with a process restart otherwise.
 func (a *XraySettingController) updateSetting(c *gin.Context) {
 	xraySetting := c.PostForm("xraySetting")
-	if err := a.XraySettingService.SaveXraySetting(xraySetting); err != nil {
+	switches, err := service.ParseSubscriptionSwitches(c.PostForm("subscriptionSwitches"))
+	if err == nil {
+		err = a.XraySettingService.SaveXraySettingWithSwitches(xraySetting, switches)
+	}
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
 		return
 	}

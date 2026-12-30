@@ -23,7 +23,13 @@ const socks = (tag: string, extra: object = {}) => ({
 });
 const through = (tag: string) => ({ streamSettings: { sockopt: { dialerProxy: tag } } });
 
-const panel = {} as { template: XraySettingsValue | null; setTemplate: SetTemplate };
+const panel = {} as {
+  template: XraySettingsValue | null;
+  setTemplate: SetTemplate;
+  save: () => Promise<void>;
+  reload: () => Promise<void>;
+  dirty: boolean;
+};
 const probes: Array<{ tested: string[]; all: string[] }> = [];
 
 function mockPanel(xraySetting: object, more: object = {}) {
@@ -51,6 +57,9 @@ function Panel({ isMobile = false, tab = 'outbounds' }: { isMobile?: boolean; ta
   useEffect(() => {
     panel.template = xs.templateSettings;
     panel.setTemplate = xs.setTemplateSettings;
+    panel.save = xs.saveAll;
+    panel.reload = xs.fetchAll;
+    panel.dirty = !xs.saveDisabled;
   });
   if (!xs.templateSettings) return null;
   if (tab === 'routing') {
@@ -74,6 +83,10 @@ function Panel({ isMobile = false, tab = 'outbounds' }: { isMobile?: boolean; ta
       inboundTags={[]}
       externalOutbounds={xs.externalOutbounds}
       subscriptionOutbounds={xs.subscriptionOutbounds}
+      subscriptionOutboundItems={xs.subscriptionOutboundItems}
+      subscriptionUnlistedItems={xs.subscriptionUnlistedItems}
+      pendingSubscriptionSwitches={xs.pendingSubscriptionSwitches}
+      onToggleSubscriptionOutbound={xs.setSubscriptionOutboundEnabled}
       subscriptionOutboundTags={xs.subscriptionOutboundTags}
       isMobile={isMobile}
       onResetTraffic={vi.fn()}
@@ -224,6 +237,179 @@ describe('outbound enable switch', () => {
       fireEvent.click(screen.getByRole('button', { name: /Test all/ }));
     });
     await waitFor(() => expect(probes.flatMap((probe) => probe.tested)).toEqual(['a', 'sub-2']));
+  });
+});
+
+describe('switch of an imported outbound', () => {
+  const item = (key?: string, issue?: string) => ({ subscriptionId: 7, key, issue });
+  const imported = (outbounds: object[], items: object[], more: object = {}) => ({
+    subscriptionOutbounds: outbounds,
+    subscriptionOutboundItems: items,
+    subscriptionOutboundTags: outbounds.map((o) => (o as { tag: string }).tag),
+    ...more,
+  });
+  const checked = async (tag: string) => (await toggle(tag)).getAttribute('aria-checked');
+  const saved = () =>
+    vi
+      .mocked(HttpUtil.post)
+      .mock.calls.filter(([url]) => url === '/panel/api/xray/update')
+      .map(([, data]) => (data as { subscriptionSwitches?: string }).subscriptionSwitches);
+
+  it.each([false, true])(
+    'saves the switch of its own row and leaves the template alone (mobile: %s)',
+    async (isMobile) => {
+      const template = { outbounds: [socks('a')] };
+      const items = [item('k1'), item('k2')];
+      mockPanel(template, imported([socks('sub-1'), socks('sub-2')], items));
+      renderWithProviders(<Panel isMobile={isMobile} />);
+
+      fireEvent.click(await toggle('sub-2'));
+      await waitFor(() => expect(panel.dirty).toBe(true));
+      expect(await checked('sub-2')).toBe('false');
+      expect(within(await container('sub-2')).getByText('Disabled')).toBeTruthy();
+      expect(within(await container('sub-1')).queryByText('Disabled')).toBeNull();
+      expect(panel.template).toEqual(template);
+
+      const off = socks('sub-2', { enabled: false });
+      mockPanel(template, imported([socks('sub-1'), off], items));
+      await act(() => panel.save());
+      expect(saved()).toEqual([JSON.stringify([{ subscriptionId: 7, key: 'k2', enabled: false }])]);
+      await waitFor(() => expect(panel.dirty).toBe(false));
+      expect(await checked('sub-2')).toBe('false');
+
+      // Someone else turns it on: the saved draft must not turn it off again.
+      mockPanel(template, imported([socks('sub-1'), socks('sub-2')], items));
+      await act(() => panel.reload());
+      await waitFor(async () => expect(await checked('sub-2')).toBe('true'));
+      expect(panel.dirty).toBe(false);
+      await act(() => panel.save());
+      expect(saved().slice(1)).toEqual([undefined]);
+    },
+  );
+
+  it('follows an outbound that a refresh moved, and forgets one that is gone', async () => {
+    const template = { outbounds: [socks('a')] };
+    mockPanel(template, imported([socks('sub-1'), socks('sub-2')], [item('k1'), item('k2')]));
+    renderWithProviders(<Panel />);
+    fireEvent.click(await toggle('sub-2'));
+    await waitFor(() => expect(panel.dirty).toBe(true));
+
+    mockPanel(template, imported([socks('sub-2'), socks('sub-1')], [item('k2'), item('k1')]));
+    await act(() => panel.reload());
+    await waitFor(() => expect(screen.getAllByRole('switch')).toHaveLength(3));
+    expect([await checked('sub-1'), await checked('sub-2')]).toEqual(['true', 'false']);
+
+    mockPanel(template, imported([socks('sub-1')], [item('k1')]));
+    await act(() => panel.reload());
+    await waitFor(() => expect(screen.queryByText('sub-2')).toBeNull());
+    expect(panel.dirty).toBe(false);
+  });
+
+  it('asks before cutting off what depends on it', async () => {
+    const routing = {
+      rules: [{ type: 'field', ruleTag: 'streaming', outboundTag: 'sub-1' }],
+      balancers: [{ tag: 'pool', selector: ['sub-'] }],
+    };
+    mockPanel(
+      { outbounds: [socks('a'), socks('c', through('sub-1'))], routing },
+      imported([socks('sub-1')], [item('k1')], { subscriptionPrependCount: 1 }),
+    );
+    renderWithProviders(<Panel />);
+
+    fireEvent.click(await toggle('sub-1'));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual([
+      'Rule streaming is skipped',
+      'Balancer pool is out of use (no targets left)',
+      'Outbound c is out of use (it connects through this one)',
+      'The default outbound becomes a',
+    ]);
+    expect(panel.dirty).toBe(false);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(panel.dirty).toBe(true));
+    expect(within(await container('c')).getByText('Unavailable')).toBeTruthy();
+
+    fireEvent.click(await toggle('sub-1'));
+    await waitFor(() => expect(panel.dirty).toBe(false));
+    expect(within(await container('c')).queryByText('Unavailable')).toBeNull();
+  });
+
+  it('keeps the last running outbound on', async () => {
+    mockPanel(
+      { outbounds: [socks('a', { enabled: false })] },
+      imported([socks('sub-1')], [item('k1')]),
+    );
+    renderWithProviders(<Panel />);
+    fireEvent.click(await toggle('sub-1'));
+    expect(await screen.findByText('At least one outbound must stay enabled.')).toBeTruthy();
+    expect(panel.dirty).toBe(false);
+  });
+
+  it('is locked for an ambiguous outbound, unless that is off and can be enabled', async () => {
+    mockPanel(
+      { outbounds: [socks('a')] },
+      imported(
+        [socks('twin'), socks('legacy'), socks('held', { enabled: false })],
+        [item('k1', 'repeated'), item(undefined, 'unknown'), item('k3', 'repeated')],
+      ),
+    );
+    renderWithProviders(<Panel />);
+    expect(await toggle('twin')).toHaveProperty('disabled', true);
+    expect(await toggle('legacy')).toHaveProperty('disabled', true);
+    expect(await toggle('held')).toHaveProperty('disabled', false);
+
+    // The lock guards what is stored, so an unsaved switch can still be taken back.
+    fireEvent.click(await toggle('held'));
+    await waitFor(() => expect(panel.dirty).toBe(true));
+    expect(await toggle('held')).toHaveProperty('disabled', false);
+    fireEvent.click(await toggle('held'));
+    await waitFor(() => expect(panel.dirty).toBe(false));
+
+    fireEvent.mouseEnter((await toggle('twin')).parentElement!);
+    expect(await screen.findByText(/lists this server more than once/)).toBeTruthy();
+    fireEvent.mouseEnter((await toggle('legacy')).parentElement!);
+    expect(await screen.findByText(/has no stored identity yet/)).toBeTruthy();
+  });
+});
+
+describe('a disabled outbound the provider no longer lists', () => {
+  const routing = { rules: [{ type: 'field', outboundTag: 'sub-old' }], balancers: [] };
+  const template = { outbounds: [socks('a'), socks('c', through('sub-old'))], routing };
+  const subscriptionUnlistedItems = [{ subscriptionId: 7, key: 'k9', tag: 'sub-old' }];
+
+  it.each([false, true])('can be enabled, which frees its tag (mobile: %s)', async (isMobile) => {
+    mockPanel(template, { subscriptionUnlistedItems });
+    renderWithProviders(<Panel isMobile={isMobile} />);
+    const row = await container('sub-old');
+    expect(within(row).getByText('Disabled')).toBeTruthy();
+    expect(within(row).getByText('Not in the subscription')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'Check' })).toBeNull();
+    expect(within(await container('c')).getByText('Unavailable')).toBeTruthy();
+
+    fireEvent.click(await toggle('sub-old'));
+    await waitFor(() => expect(panel.dirty).toBe(true));
+    expect((await toggle('sub-old')).getAttribute('aria-checked')).toBe('true');
+    expect(within(await container('c')).queryByText('Unavailable')).toBeNull();
+
+    fireEvent.click(await toggle('sub-old'));
+    await waitFor(() => expect(panel.dirty).toBe(false));
+    fireEvent.click(await toggle('sub-old'));
+    await waitFor(() => expect(panel.dirty).toBe(true));
+    mockPanel(template);
+    await act(() => panel.save());
+    expect(HttpUtil.post).toHaveBeenCalledWith(
+      '/panel/api/xray/update',
+      expect.objectContaining({
+        subscriptionSwitches: JSON.stringify([{ subscriptionId: 7, key: 'k9', enabled: true }]),
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText('sub-old')).toBeNull());
+    expect(panel.dirty).toBe(false);
   });
 });
 

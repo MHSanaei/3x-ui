@@ -494,6 +494,254 @@
     }
   },
   {
+    "name": "a disabled subscription outbound takes its chain and its balancer with it",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "end",
+        "protocol": "freedom",
+        "streamSettings": {
+          "sockopt": {
+            "dialerProxy": "sub-1"
+          }
+        }
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "sub-"
+        ]
+      }
+    ],
+    "prepend": [
+      {
+        "tag": "sub-1",
+        "protocol": "freedom",
+        "enabled": false
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "end",
+        "sub-1"
+      ],
+      "balancers": [
+        "pool"
+      ],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "another subscription outbound keeps the balancer of a disabled one",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "sub-"
+        ]
+      }
+    ],
+    "append": [
+      {
+        "tag": "sub-1",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "sub-2",
+        "protocol": "freedom"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "sub-1"
+      ],
+      "balancers": [],
+      "running": [
+        "direct",
+        "sub-2"
+      ]
+    }
+  },
+  {
+    "name": "a disabled outbound that left its subscription still loses its balancer",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "sub-"
+        ]
+      }
+    ],
+    "disabledTags": [
+      "sub-1"
+    ],
+    "want": {
+      "outbounds": [
+        "sub-1"
+      ],
+      "balancers": [
+        "pool"
+      ],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "an imported outbound with the loopback prefix can be disabled",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "exit",
+        "protocol": "freedom",
+        "streamSettings": {
+          "sockopt": {
+            "dialerProxy": "_bl_-hk"
+          }
+        }
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "_bl_-"
+        ]
+      }
+    ],
+    "append": [
+      {
+        "tag": "_bl_-hk",
+        "protocol": "vless",
+        "enabled": false
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "_bl_-hk",
+        "exit"
+      ],
+      "balancers": [
+        "pool"
+      ],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a generated balancer loopback cannot be disabled",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "off",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "_bl_us",
+        "protocol": "Loopback",
+        "enabled": false,
+        "settings": {
+          "inboundTag": "_bl_us"
+        }
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "off"
+      ],
+      "balancers": [],
+      "running": [
+        "direct",
+        "_bl_us"
+      ]
+    }
+  },
+  {
+    "name": "only a generated loopback is fed by its balancer",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "off",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "_bl_us",
+        "protocol": "loopback",
+        "settings": {
+          "inboundTag": "_bl_us"
+        }
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "us",
+        "selector": [
+          "off"
+        ]
+      }
+    ],
+    "rules": [
+      {
+        "inboundTag": [
+          "_bl_us",
+          "_bl_-hk"
+        ],
+        "balancerTag": "us"
+      }
+    ],
+    "append": [
+      {
+        "tag": "_bl_-hk",
+        "protocol": "vless"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "_bl_us",
+        "off"
+      ],
+      "balancers": [
+        "us"
+      ],
+      "running": [
+        "direct",
+        "_bl_-hk"
+      ]
+    }
+  },
+  {
     "name": "the switch counts in any letter case",
     "outbounds": [
       {
