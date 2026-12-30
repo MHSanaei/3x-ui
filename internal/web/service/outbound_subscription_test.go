@@ -677,7 +677,8 @@ func TestOutboundSubscriptionFetchErrorsKeepTheURLSecret(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
 	const token = "s3cr3t-token"
-	sub := &model.OutboundSubscription{Url: closed.URL + "/sub/" + token + "?key=" + token, AllowPrivate: true, TagPrefix: "p-"}
+	address := strings.Replace(closed.URL, "http://", "http://me:"+token+"@", 1) + "/sub/" + token + "?key=" + token
+	sub := &model.OutboundSubscription{Url: address, AllowPrivate: true, TagPrefix: "p-"}
 	if err := database.GetDB().Create(sub).Error; err != nil {
 		t.Fatalf("seed subscription: %v", err)
 	}
@@ -1904,6 +1905,27 @@ func TestOutboundSubscriptionEditOfTheSourceIsFetchedOnTheNextRun(t *testing.T) 
 				t.Fatalf("RefreshAllEnabled refreshed %d (%v), want %d", refreshed, err, tc.wantRefreshed)
 			}
 		})
+	}
+}
+
+func TestOutboundSubscriptionFetchesWithTheCredentialsInItsURL(t *testing.T) {
+	setupSettingTestDB(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, _ := r.BasicAuth(); user != "me" || password != "p@ss" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte("vless://00000000-0000-4000-8000-000000000000@1.1.1.1:443?security=tls&type=tcp#Node"))
+	}))
+	defer server.Close()
+	svc := &OutboundSubscriptionService{}
+	address := strings.Replace(server.URL, "http://", "http://me:p%40ss@", 1)
+	sub, err := svc.Create("", address, "p-", "", true, 600, true, false, false)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if tags, _ := refreshOutboundTags(t, sub.Id); !slices.Equal(tags, []string{"p-node"}) {
+		t.Fatalf("tags = %v, want [p-node]", tags)
 	}
 }
 
