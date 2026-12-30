@@ -2575,7 +2575,7 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		}
 		update := map[string]any{"enable": enable}
 		if enable {
-			if err := inboundCoreBuildError(inbound); err != nil {
+			if err := storedInboundCoreError(inbound); err != nil {
 				return common.NewErrorf("Xray-core refuses this inbound: %v", err)
 			}
 		}

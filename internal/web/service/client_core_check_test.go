@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -190,6 +191,38 @@ func TestSwitchingOnAnInboundXrayRefuses(t *testing.T) {
 	}
 	if stored, err := service.GetInbound(row.Id); err != nil || stored.Enable {
 		t.Fatalf("stored enable = %v, %v", stored.Enable, err)
+	}
+}
+
+// The config build repairs these rows, so they run until something switches them off: an admin, or a
+// traffic limit whose reset then uses the same switch.
+func TestSwitchingOnAnInboundTheConfigBuildRepairs(t *testing.T) {
+	plain := `{"decryption":"none","clients":[]}`
+	for name, row := range map[string][2]string{
+		"XMC mask without profiles":        {plain, `{"network":"tcp","finalmask":{"tcp":[{"type":"xmc","settings":{"password":"pw","usernames":["Dream"]}}]}}`},
+		"xDNS domains as strings":          {plain, `{"network":"kcp","kcpSettings":{},"finalmask":{"udp":[{"type":"xdns","settings":{"domains":["t.example.com:txt"]}}]}}`},
+		"brutal under XHTTP":               {plain, `{"network":"xhttp","xhttpSettings":{"path":"/"},"finalmask":{"quicParams":{"congestion":"brutal","brutalUp":"10 mbps"}}}`},
+		"XHTTP posts from size 0":          {plain, `{"network":"xhttp","xhttpSettings":{"path":"/","scMaxEachPostBytes":"0-100"}}`},
+		"no fallbacks beside a decryption": {`{"decryption":"mlkem768x25519plus.native.600s.` + strings.TrimSuffix(coreCheckKey, "=") + `","fallbacks":[],"clients":[]}`, `{"network":"tcp"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := storeInboundWithClients(t, model.VLESS, row[0], row[1])
+			config, err := (&XrayService{}).GetXrayConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := slices.IndexFunc(config.InboundConfigs, func(ib xray.InboundConfig) bool { return ib.Tag == "stored" })
+			if at < 0 {
+				t.Fatal("the inbound is not in the config")
+			}
+			emittedUsers(t, &config.InboundConfigs[at])
+			service := &InboundService{}
+			for _, enable := range []bool{false, true} {
+				if _, err := service.SetInboundEnable(row.Id, enable); err != nil {
+					t.Fatalf("switch to %v: %v", enable, err)
+				}
+			}
+		})
 	}
 }
 
