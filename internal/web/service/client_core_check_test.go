@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/op/go-logging"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -344,5 +347,76 @@ func TestTheClientAPIJudgesANewID(t *testing.T) {
 	}
 	if record, err := (&ClientService{}).GetRecordByEmail(nil, "a"); err != nil || !reflect.DeepEqual([]any{record.UUID, record.Enable}, []any{coreCheckUUID, true}) {
 		t.Errorf("record after the repair: %+v, %v", record, err)
+	}
+}
+
+// The core runs without a flow it does not know, so the panel would show a client as Vision that is not.
+func TestAFlowXrayDoesNotKnow(t *testing.T) {
+	const typo = "xtls-rprx-visoin"
+	unknown := `unknown flow "` + typo + `"`
+	clients := func(flow string) string {
+		return `{"decryption":"none","clients":[{"email":"a","enable":true,"subId":"s","id":"` + coreCheckUUID + `","flow":"` + flow + `"}]}`
+	}
+	add := func(stream string, push bool) error {
+		setupConflictDB(t)
+		_, _, err := (&InboundService{FromNodeSync: push}).AddInbound(&model.Inbound{UserId: 1, Port: 46150, Protocol: model.VLESS, Settings: clients(typo), StreamSettings: stream})
+		return err
+	}
+	if err := add(coreCheckTLS, false); err == nil || !strings.Contains(err.Error(), unknown) {
+		t.Errorf("an added inbound: got %v", err)
+	}
+	if err := add(`{"network":"ws"}`, false); err != nil {
+		t.Errorf("an inbound that uses no flow: %v", err)
+	}
+	if err := add(coreCheckTLS, true); err != nil {
+		t.Errorf("a push, which has to go in anyway: %v", err)
+	}
+
+	update := func(flow string, enable bool) error {
+		_, err := (&ClientService{}).UpdateByEmail(&InboundService{}, "a", model.Client{Email: "a", SubID: "s", ID: coreCheckUUID, Enable: enable, Flow: flow}, 0)
+		return err
+	}
+	row := storeInboundWithClients(t, model.VLESS, clients(visionFlow), coreCheckTLS)
+	create := func(push bool) error {
+		_, err := (&ClientService{FromNodeSync: push}).Create(&InboundService{}, &ClientCreatePayload{Client: model.Client{Email: "b", SubID: "t", Enable: true, ID: coreCheckUUID, Flow: typo}, InboundIds: []int{row.Id}})
+		return err
+	}
+	for what, err := range map[string]error{"create": create(false), "update": update(typo, true)} {
+		if err == nil || !strings.Contains(err.Error(), unknown) {
+			t.Errorf("%s: got %v", what, err)
+		}
+	}
+	if err := create(true); err != nil {
+		t.Errorf("create by a master: %v", err)
+	}
+	storeInboundWithClients(t, model.VLESS, clients(typo), coreCheckTLS)
+	if err := update(typo, false); err != nil {
+		t.Errorf("disable one stored with it: %v", err)
+	}
+	if err := update(visionFlow, true); err != nil {
+		t.Errorf("repair one stored with it: %v", err)
+	}
+}
+
+func TestADroppedFlowIsLogged(t *testing.T) {
+	logger.InitLogger(logging.WARNING)
+	row := storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[{"email":"dropped-flow","enable":true,"id":"`+coreCheckUUID+`","flow":"xtls-rprx-direct"}]}`, coreCheckTLS)
+	for when, build := range map[string]func() error{
+		"next start": func() error { _, err := (&XrayService{}).GetXrayConfig(); return err },
+		"hot add": func() error {
+			_, err := (&InboundService{}).buildInboundForLocalRuntime(database.GetDB(), row)
+			return err
+		},
+	} {
+		logged := func() int {
+			return strings.Count(strings.Join(logger.GetLogs(10000, "warning"), "\n"), `client "dropped-flow" runs without its flow "xtls-rprx-direct"`)
+		}
+		before := logged()
+		if err := build(); err != nil {
+			t.Fatal(err)
+		}
+		if got := logged() - before; got != 1 {
+			t.Errorf("%s: %d warnings, want 1", when, got)
+		}
 	}
 }

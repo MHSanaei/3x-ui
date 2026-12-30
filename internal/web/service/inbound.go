@@ -1950,6 +1950,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 
 	// Secure client ID
 	ssMethod := shadowsocksMethodOf(inbound)
+	usesFlow := inboundCanEnableTlsFlow(string(inbound.Protocol), inbound.StreamSettings, inbound.Settings)
 	for _, client := range clients {
 		if err := validateClientProtocolCredentials(inbound.Protocol, client); err != nil {
 			return inbound, false, err
@@ -1958,6 +1959,11 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		if client.Enable && !s.FromNodeSync {
 			if err := checkNewClientID(inbound.Protocol, client); err != nil {
 				return inbound, false, err
+			}
+			if usesFlow {
+				if err := checkNewClientFlow(inbound.Protocol, client); err != nil {
+					return inbound, false, err
+				}
 			}
 			if inbound.Protocol == model.Shadowsocks {
 				if err := checkShadowsocksPassword(ssMethod, client); err != nil {
@@ -3907,7 +3913,7 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 			continue
 		}
 		if built.Protocol == model.VLESS {
-			keepReadableVlessFields(c)
+			keepReadableVlessFields(built.Tag, email, c)
 		}
 		if built.Protocol == model.TUIC {
 			delete(c, "traffic_id")

@@ -820,9 +820,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 				warnClientLeftOut(inbound.Tag, c.Email, err)
 				continue
 			}
-			flow := xray.VLESSFlow(c.Flow)
-			if !flowAllowed {
-				flow = ""
+			flow := ""
+			if flowAllowed {
+				flow = knownFlow(inbound.Tag, c.Email, c.Flow)
 			}
 			entry := map[string]any{"email": c.Email}
 			switch inbound.Protocol {
