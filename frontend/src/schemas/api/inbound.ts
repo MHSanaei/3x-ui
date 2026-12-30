@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { InboundPortSchema, SniffingSchema } from '@/schemas/primitives';
+import { DEFAULT_SNIFFING, InboundPortSchema, SniffingSchema } from '@/schemas/primitives';
 import { InboundSettingsSchema } from '@/schemas/protocols/inbound';
 import { SecuritySettingsSchema } from '@/schemas/protocols/security';
 import { NetworkSettingsSchema, StreamExtrasSchema } from '@/schemas/protocols/stream';
@@ -23,14 +23,7 @@ export const InboundCoreSchema = z.object({
   tag: z.string().default(''),
   shareAddrStrategy: z.enum(['node', 'listen', 'custom']).default('node'),
   shareAddr: z.string().default(''),
-  sniffing: SniffingSchema.default({
-    enabled: false,
-    destOverride: ['http', 'tls', 'quic', 'fakedns'],
-    metadataOnly: false,
-    routeOnly: false,
-    ipsExcluded: [],
-    domainsExcluded: [],
-  }),
+  sniffing: SniffingSchema.default(DEFAULT_SNIFFING),
   streamSettings: StreamSettingsSchema.optional(),
   clientStats: z.string().optional(),
 });

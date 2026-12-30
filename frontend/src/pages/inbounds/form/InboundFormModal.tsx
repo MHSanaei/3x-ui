@@ -69,7 +69,7 @@ import {
   vlessEncryptionRttMode,
   type VlessRttMode,
 } from '@/lib/xray/vless-encryption';
-import { SniffingSchema } from '@/schemas/primitives/sniffing';
+import { DEFAULT_SNIFFING } from '@/schemas/primitives/sniffing';
 import { TcpStreamSettingsSchema } from '@/schemas/protocols/stream/tcp';
 import { KcpStreamSettingsSchema } from '@/schemas/protocols/stream/kcp';
 import { WsStreamSettingsSchema } from '@/schemas/protocols/stream/ws';
@@ -198,7 +198,7 @@ function buildAddModeValues(): InboundFormValues {
       security: 'none',
       tcpSettings: TcpStreamSettingsSchema.parse({ header: { type: 'none' } }),
     },
-    sniffing: SniffingSchema.parse({}),
+    sniffing: DEFAULT_SNIFFING,
     port: RandomUtil.randomInteger(10000, 60000),
     listen: '',
     tag: '',

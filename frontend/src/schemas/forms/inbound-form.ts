@@ -1,6 +1,11 @@
 import { z } from 'zod';
 
-import { InboundPortSchema, SniffingSchema, TRAFFIC_RESETS } from '@/schemas/primitives';
+import {
+  DEFAULT_SNIFFING,
+  InboundPortSchema,
+  SniffingSchema,
+  TRAFFIC_RESETS,
+} from '@/schemas/primitives';
 import { InboundSettingsSchema } from '@/schemas/protocols/inbound';
 import {
   TlsCertInlineSchema,
@@ -95,14 +100,7 @@ export const InboundFormBaseSchema = z.object({
   tag: z.string().default(''),
   expiryTime: z.number().int().default(0),
   clientStats: z.string().optional(),
-  sniffing: SniffingSchema.default({
-    enabled: false,
-    destOverride: ['http', 'tls', 'quic', 'fakedns'],
-    metadataOnly: false,
-    routeOnly: false,
-    ipsExcluded: [],
-    domainsExcluded: [],
-  }),
+  sniffing: SniffingSchema.default(DEFAULT_SNIFFING),
   streamSettings: InboundStreamFormSchema.optional(),
 });
 export type InboundFormBase = z.infer<typeof InboundFormBaseSchema>;

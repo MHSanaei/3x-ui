@@ -27,6 +27,7 @@ import {
   normalizeStreamSettingsForWire,
 } from '@/lib/xray/stream-wire-normalize';
 import { canEnableSniffing, isProxyInbound } from '@/lib/xray/protocol-capabilities';
+import { sniffingFromWire } from '@/lib/xray/sniffing-wire';
 import { tlsCertUsesFiles } from '@/schemas/protocols/security/tls';
 import { canonicalRealityValues } from '@/schemas/protocols/security/reality';
 import {
@@ -202,7 +203,7 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
       }
     }
   }
-  const sniffing = coerceInboundJsonField(row.sniffing) as unknown as Sniffing;
+  const sniffing = sniffingFromWire(coerceInboundJsonField(row.sniffing));
 
   return {
     remark: row.remark ?? '',

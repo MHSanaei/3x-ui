@@ -845,6 +845,38 @@ describe('keys the stored row leaves out', () => {
   });
 });
 
+describe('stored sniffing', () => {
+  const open = (sniffing: unknown) =>
+    rawInboundToFormValues({ ...vlessRow, sniffing: JSON.stringify(sniffing) });
+  const saved = (sniffing: unknown) =>
+    JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(open(sniffing))).sniffing);
+
+  it('overrides no destination when it is on without a list', () => {
+    expect(saved({ enabled: true })).toEqual({ enabled: true, destOverride: [] });
+  });
+
+  it('shows the destinations that switching it on stores', () => {
+    const form = open({ enabled: false });
+    expect(form.sniffing.destOverride).toEqual(['http', 'tls', 'quic', 'fakedns']);
+  });
+
+  it('reads the other spellings the core takes', () => {
+    const destOverride = ['HTTP', 'ssl', 'fakedns+others', 'fakedns'];
+    expect(saved({ enabled: true, destOverride }).destOverride).toEqual(['http', 'tls', 'fakedns']);
+    expect(saved({ enabled: true, destOverride: 'http,tls' }).destOverride).toEqual([
+      'http',
+      'tls',
+    ]);
+  });
+
+  it('keeps an enabled reverse sniffing of a client without a list as it is', () => {
+    const reverse = { tag: 'r', sniffing: { enabled: true } };
+    const clients = [{ id: '8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02', email: 'a@b', reverse }];
+    const settings = savedSettings('vless', { clients, decryption: 'none' });
+    expect(settings.clients[0].reverse.sniffing.destOverride).toEqual([]);
+  });
+});
+
 it.each(['http', 'mixed', 'tunnel'])('keeps the policy level of a %s inbound', (protocol) => {
   expect(savedSettings(protocol, { userLevel: 3 }).userLevel).toBe(3);
   expect(savedSettings(protocol, { userLevel: null })).not.toHaveProperty('userLevel');

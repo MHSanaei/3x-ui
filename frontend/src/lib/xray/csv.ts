@@ -7,6 +7,13 @@ export function splitCsv(value?: string): string[] {
     .filter(Boolean);
 }
 
+// xray-core's StringList: an array taken as it is, or one string split on every comma.
+export function asStringList(value: unknown): string[] {
+  if (typeof value === 'string') return splitCsv(value);
+  if (!Array.isArray(value)) return [];
+  return value.map((entry) => (typeof entry === 'string' ? entry : ''));
+}
+
 // Splits a matcher list at its commas, except those inside `{m,n}`, a backslash escape
 // or, in a `regexp:` entry, a group, a character class or a `\Q...\E` literal.
 export function splitMatcherCsv(value?: string): string[] {
