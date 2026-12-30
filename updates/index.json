@@ -3,6 +3,16 @@
   "branch": "test",
   "builds": [
     {
+      "commit": "3b54cfe556bde683c88c62db2f9b3bbceb78205b",
+      "sourceCommit": "bba05724b62e4f2e70acb7bcca703c165465ba7f",
+      "version": "3.13.5",
+      "message": "Merge tag 'v3.13.5' into upgrade/3.13.5",
+      "builtAt": "2026-12-30T19:17:12Z",
+      "bundle": "updates/x-ui-linux-amd64-bundle.tar.gz",
+      "bundleSha256": "37bc848df0223f2398161a29f3f5118916979f67dff17eb43a6b266cccbf3a0e",
+      "bundleSize": 60952690
+    },
+    {
       "commit": "8bbcd5e7c2487353fd2755be2f86cbceb38e4eca",
       "sourceCommit": "c345cd8f56eae0ba8093c1e7e23f8d44b6deeee1",
       "version": "3.13.0",
@@ -194,16 +204,6 @@
       "archive": "updates/x-ui-linux-amd64.gz",
       "sha256": "c2976a528758db8bb772db8f7f58665b4b34ac9b53d40b52ca92d65009f946dd",
       "size": 28979911
-    },
-    {
-      "commit": "0bd1b5930b878c1315c9a949dbf997f8b4d7ed93",
-      "sourceCommit": "324ee9206766f76403b070cd92b77d37c930af1e",
-      "version": "3.12.0",
-      "message": "docs(panel): describe empty branch channels",
-      "builtAt": "2026-12-07T20:43:47Z",
-      "archive": "updates/x-ui-linux-amd64.gz",
-      "sha256": "0647bf734a84a23d28cd8a508a62c3d5756d4af25020990cbf9a9626405948de",
-      "size": 28956367
     }
   ]
 }
