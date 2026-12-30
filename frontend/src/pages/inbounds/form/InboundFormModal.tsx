@@ -301,7 +301,10 @@ export default function InboundFormModal({
     addAllFallbacks,
   } = useInboundFallbacks(dbInbound, dbInbounds, availableNodes, wNodeId);
 
-  const selectableNodes = (availableNodes || []).filter((n) => n.enable);
+  // A disabled node takes no new inbound, but it still hosts the one being edited.
+  const selectableNodes = (availableNodes || []).filter(
+    (n) => n.enable || n.id === dbInbound?.nodeId,
+  );
   const protocol = (useWatch({ control, name: 'protocol' }) ?? '') as string;
   const isNodeEligible = !!NODE_ELIGIBLE_PROTOCOLS[protocol];
   /*

@@ -280,6 +280,13 @@ describe('InboundFormModal', () => {
     rerender(modal([node], true));
     await flush();
     expect(selectedStrategy()).toBe('Node address');
+    cleanup();
+
+    // A node that is only switched off still hosts its inbound.
+    render(modal([{ id: 1, name: 'arm2', enable: false, status: 'offline' } as never], true));
+    await flush();
+    expect(selectedStrategy()).toBe('Node address');
+    expect(screen.getByText('arm2 (offline)')).toBeTruthy();
   });
 
   it('surfaces a Reality validation error and switches to its tab', async () => {
