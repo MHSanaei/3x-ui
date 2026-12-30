@@ -26,7 +26,7 @@ import type { XraySettingsValue } from '@/hooks/useXraySetting';
 import { XRAY_ROUTE_PATHS } from '@/routes/panelRoutes';
 import AppSidebar from '@/layouts/AppSidebar';
 import { JsonEditor } from '@/components/form';
-import { parseJsonObject } from '@/lib/xray/json-error';
+import { parseJsonArray, parseTemplateJson } from '@/lib/xray/json-error';
 import { setMessageInstance } from '@/utils/messageBus';
 
 import { BasicsTab } from './basics';
@@ -48,6 +48,14 @@ import './XrayPage.css';
 const SECTION_SLUGS = ['basic', 'routing', 'outbound', 'balancer', 'dns', 'advanced'];
 
 type AdvKey = 'xraySetting' | 'inboundSettings' | 'outboundSettings' | 'routingRuleSettings';
+
+const ADVANCED_JSON = 'Advanced JSON';
+
+interface AdvancedDraft {
+  text: string;
+  error: string;
+  base: XraySettingsValue | null;
+}
 
 export default function XrayPage() {
   const { t } = useTranslation();
@@ -90,6 +98,10 @@ export default function XrayPage() {
   const [nordOpen, setNordOpen] = useState(false);
   const [piaOpen, setPiaOpen] = useState(false);
   const [advSettings, setAdvSettings] = useState<AdvKey>('xraySetting');
+  // What the open partial view holds while it does not read; an edit elsewhere replaces it.
+  const [advDraft, setAdvDraft] = useState<AdvancedDraft | null>(null);
+  const unreadDraft = advDraft?.base === templateSettings ? advDraft : null;
+  const dirty = !saveDisabled || unreadDraft !== null;
   const location = useLocation();
   const navigate = useNavigate();
   const shouldBlockNavigation = useCallback<NavigationPredicate>(
@@ -102,7 +114,7 @@ export default function XrayPage() {
     [],
   );
   const { modalHolder: unsavedModalHolder, confirmLeave } = useUnsavedChangesGuard({
-    dirty: !saveDisabled,
+    dirty,
     shouldBlock: shouldBlockNavigation,
   });
   const pathSection =
@@ -189,32 +201,34 @@ export default function XrayPage() {
       setXraySetting(next);
       return;
     }
-    let parsed;
-    try {
-      parsed = JSON.parse(next);
-    } catch {
-      return;
-    }
+    const parsed = parseJsonArray(next, ADVANCED_JSON);
+    setAdvDraft(parsed.ok ? null : { text: next, error: parsed.error, base: templateSettings });
+    if (!parsed.ok) return;
     mutate((tt) => {
       switch (advSettings) {
         case 'inboundSettings':
-          tt.inbounds = parsed;
+          tt.inbounds = parsed.value as XraySettingsValue['inbounds'];
           break;
         case 'outboundSettings':
-          tt.outbounds = parsed;
+          tt.outbounds = parsed.value as XraySettingsValue['outbounds'];
           break;
         case 'routingRuleSettings':
           if (!tt.routing) tt.routing = {};
-          tt.routing.rules = parsed;
+          tt.routing.rules = parsed.value as NonNullable<XraySettingsValue['routing']>['rules'];
           break;
       }
     });
   }
 
+  function advancedJsonReads(): boolean {
+    const parsed = parseTemplateJson(xraySetting, ADVANCED_JSON);
+    const error = unreadDraft?.error ?? (parsed.ok ? '' : parsed.error);
+    if (error) messageApi.error(error);
+    return !error;
+  }
+
   function onSaveAll() {
-    const parsed = parseJsonObject(xraySetting, 'Advanced JSON');
-    if (!parsed.ok) {
-      messageApi.error(parsed.error);
+    if (!advancedJsonReads()) {
       navigate('/xray#advanced');
       return;
     }
@@ -304,7 +318,9 @@ export default function XrayPage() {
               buttonStyle="solid"
               size={isMobile ? 'small' : 'middle'}
               style={{ margin: '12px 0' }}
-              onChange={(e) => setAdvSettings(e.target.value)}
+              onChange={(e) => {
+                if (advancedJsonReads()) setAdvSettings(e.target.value);
+              }}
             >
               <Radio.Button value="xraySetting">{t('pages.xray.completeTemplate')}</Radio.Button>
               <Radio.Button value="inboundSettings">{t('pages.xray.Inbounds')}</Radio.Button>
@@ -312,7 +328,7 @@ export default function XrayPage() {
               <Radio.Button value="routingRuleSettings">{t('pages.xray.Routings')}</Radio.Button>
             </Radio.Group>
             <JsonEditor
-              value={advancedText}
+              value={unreadDraft?.text ?? advancedText}
               onChange={onAdvancedTextChange}
               minHeight="420px"
               maxHeight="720px"
@@ -368,7 +384,7 @@ export default function XrayPage() {
                       <Row className="header-row">
                         <Col xs={24} sm={10} className="header-actions">
                           <Space>
-                            <Button type="primary" disabled={saveDisabled} onClick={onSaveAll}>
+                            <Button type="primary" disabled={!dirty} onClick={onSaveAll}>
                               {t('pages.xray.save')}
                             </Button>
                           </Space>

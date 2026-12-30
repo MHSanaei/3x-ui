@@ -13,6 +13,7 @@ import {
   runningOutbounds,
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
+import { parseTemplateJson } from '@/lib/xray/json-error';
 import { dialsOverQuic } from '@/lib/xray/protocol-capabilities';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import {
@@ -291,16 +292,14 @@ export function useXraySetting(): UseXraySettingResult {
   const setXraySetting = useCallback((next: string) => {
     setXraySettingState(next);
     if (syncingRef.current) return;
-    try {
-      const parsed = JSON.parse(next);
-      // The tabs get the shapes a load gives them, not every one the core accepts.
-      const known = XraySettingsValueSchema.safeParse(parsed);
-      syncingRef.current = true;
-      setTemplateSettingsState(known.success ? known.data : parsed);
-      syncingRef.current = false;
-    } catch {
-      /* ignore — wait for user to finish */
-    }
+    // Text that does not read yet is still being typed; the save names what is wrong with it.
+    const parsed = parseTemplateJson(next, '');
+    if (!parsed.ok) return;
+    // The tabs get the shapes a load gives them, not every one the core accepts.
+    const known = XraySettingsValueSchema.safeParse(parsed.value);
+    syncingRef.current = true;
+    setTemplateSettingsState(known.success ? known.data : (parsed.value as XraySettingsValue));
+    syncingRef.current = false;
   }, []);
 
   const setTemplateSettings: SetTemplate = useCallback((nextOrFn) => {

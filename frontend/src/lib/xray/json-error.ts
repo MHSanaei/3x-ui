@@ -59,18 +59,46 @@ export function formatSafeJsonParseError(prefix: string, raw: string, error: unk
   return `${prefix}: ${category}`;
 }
 
-export function parseJsonObject(
-  raw: string,
-  prefix: string,
-): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
-  let parsed: unknown;
+type ParsedJson<T> = { ok: true; value: T } | { ok: false; error: string };
+
+function parseJson(raw: string, prefix: string): ParsedJson<unknown> {
   try {
-    parsed = JSON.parse(raw);
+    return { ok: true, value: JSON.parse(raw) };
   } catch (error) {
     return { ok: false, error: formatSafeJsonParseError(prefix, raw, error) };
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+}
+
+export function parseJsonObject(raw: string, prefix: string): ParsedJson<Record<string, unknown>> {
+  const parsed = parseJson(raw, prefix);
+  if (!parsed.ok) return parsed;
+  const { value } = parsed;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { ok: false, error: `${prefix}: Expected a JSON object` };
   }
-  return { ok: true, value: parsed as Record<string, unknown> };
+  return { ok: true, value: value as Record<string, unknown> };
+}
+
+export function parseJsonArray(raw: string, prefix: string): ParsedJson<unknown[]> {
+  const parsed = parseJson(raw, prefix);
+  if (!parsed.ok) return parsed;
+  if (!Array.isArray(parsed.value)) {
+    return { ok: false, error: `${prefix}: Expected a JSON array` };
+  }
+  return { ok: true, value: parsed.value };
+}
+
+/** An Xray template whose lists are lists, which is all the tabs need to show it. */
+export function parseTemplateJson(
+  raw: string,
+  prefix: string,
+): ParsedJson<Record<string, unknown>> {
+  const parsed = parseJsonObject(raw, prefix);
+  if (!parsed.ok) return parsed;
+  const { inbounds, outbounds, routing } = parsed.value;
+  const { rules, balancers } = (routing ?? {}) as Record<string, unknown>;
+  const lists = { inbounds, outbounds, 'routing.rules': rules, 'routing.balancers': balancers };
+  const wrong = Object.entries(lists).find(([, list]) => list != null && !Array.isArray(list));
+  if (wrong) return { ok: false, error: `${prefix}: Expected a JSON array in ${wrong[0]}` };
+  return parsed;
 }
