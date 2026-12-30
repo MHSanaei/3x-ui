@@ -10,8 +10,11 @@ function canonicalMessage(message: unknown): unknown {
   if (!isObject(message)) return message;
   const out = { ...message };
   if ('path' in out) out.path = asList(out.path);
-  // The core serves "/" for an empty list.
-  if (Array.isArray(out.path) && out.path.length === 0) out.path = ['/'];
+  if (Array.isArray(out.path)) {
+    // The core serves "/" for an empty list, and the path field leaves a blank entry behind.
+    const paths = out.path.filter((path) => path !== '');
+    out.path = paths.length > 0 ? paths : ['/'];
+  }
   if (isObject(out.headers)) {
     out.headers = Object.fromEntries(
       Object.entries(out.headers).map(([name, value]) => [name, asList(value)]),

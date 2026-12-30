@@ -14,6 +14,15 @@ export function asStringList(value: unknown): string[] {
   return value.map((entry) => (typeof entry === 'string' ? entry : ''));
 }
 
+/** An input bound to a list. It keeps a comma just typed as an empty last entry, dropped on save. */
+export const typedListTransform = {
+  input: (value: unknown) => (Array.isArray(value) ? value.join(',') : value),
+  output: (raw: unknown) =>
+    String(raw ?? '')
+      .split(',')
+      .map((entry) => entry.trim()),
+};
+
 // Splits a matcher list at its commas, except those inside `{m,n}`, a backslash escape
 // or, in a `regexp:` entry, a group, a character class or a `\Q...\E` literal.
 export function splitMatcherCsv(value?: string): string[] {

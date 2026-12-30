@@ -1418,6 +1418,41 @@ describe('Shadowsocks REALITY form', () => {
   });
 });
 
+it('lets a second HTTP path be typed after a comma', async () => {
+  const post = vi.mocked(HttpUtil.post);
+  post.mockClear();
+  const header = { type: 'http', request: { path: ['/a'], headers: {} } };
+  const inbound = new DBInbound({
+    id: 9,
+    port: 8443,
+    protocol: 'vless',
+    settings: { clients: [], decryption: 'none' },
+    streamSettings: { network: 'tcp', security: 'none', tcpSettings: { header } },
+  });
+  renderWithProviders(
+    <InboundFormModal
+      open
+      mode="edit"
+      dbInbound={inbound}
+      dbInbounds={[inbound]}
+      availableNodes={[]}
+      onClose={() => {}}
+      onSaved={() => {}}
+    />,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+  const path = screen.getByLabelText<HTMLInputElement>('Request path');
+  for (const typed of [',', '/', 'b', ',']) {
+    fireEvent.change(path, { target: { value: path.value + typed } });
+  }
+  expect(path.value).toBe('/a,/b,');
+  fireEvent.click(primaryButton());
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  const saved = JSON.parse((post.mock.calls[0][1] as { streamSettings: string }).streamSettings);
+  expect(saved.tcpSettings.header.request.path).toEqual(['/a', '/b']);
+});
+
 // Both would open the port's UDP socket, and the core then loses a share of the connections.
 describe('Shadowsocks over a transport that runs on UDP', () => {
   const kcp = { network: 'kcp', security: 'none', kcpSettings: {} };
