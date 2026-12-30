@@ -23,9 +23,11 @@ import (
 const (
 	repoIndexPath     = "updates/index.json"
 	repoArchivePath   = "updates/x-ui-linux-amd64.gz"
+	repoBundlePath    = "updates/x-ui-linux-amd64-bundle.tar.gz"
 	repoIndexLimit    = 1 << 20
 	repoBranchesLimit = 1 << 20
 	repoArchiveLimit  = 200 << 20
+	repoBundleLimit   = 300 << 20
 	repoCacheTTL      = 2 * time.Minute
 	panelBackupLimit  = 5
 
@@ -49,9 +51,12 @@ type RepoBuild struct {
 	Version      string `json:"version"`
 	Message      string `json:"message,omitempty"`
 	BuiltAt      string `json:"builtAt,omitempty"`
-	Archive      string `json:"archive"`
-	SHA256       string `json:"sha256"`
+	Archive      string `json:"archive,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
 	Size         int64  `json:"size,omitempty"`
+	Bundle       string `json:"bundle,omitempty"`
+	BundleSHA256 string `json:"bundleSha256,omitempty"`
+	BundleSize   int64  `json:"bundleSize,omitempty"`
 }
 
 // RepoIndex is the per-branch build list the publisher commits under updates/.
@@ -269,23 +274,44 @@ func validateRepoBuild(build RepoBuild) (RepoBuild, error) {
 	build.SourceCommit = strings.ToLower(strings.TrimSpace(build.SourceCommit))
 	build.SHA256 = strings.ToLower(strings.TrimSpace(build.SHA256))
 	build.Archive = strings.TrimSpace(build.Archive)
+	build.BundleSHA256 = strings.ToLower(strings.TrimSpace(build.BundleSHA256))
+	build.Bundle = strings.TrimSpace(build.Bundle)
 	if !validRepoCommit(build.Commit) {
 		return build, fmt.Errorf("invalid build commit")
 	}
 	if build.SourceCommit != "" && !validRepoCommit(build.SourceCommit) {
 		return build, fmt.Errorf("invalid source commit")
 	}
-	if !repoSHARe.MatchString(build.SHA256) {
-		return build, fmt.Errorf("invalid archive checksum")
+	if err := validateRepoArtifact("archive", build.Archive, build.SHA256, build.Size, repoArchiveLimit); err != nil {
+		return build, err
 	}
-	clean := filepath.ToSlash(filepath.Clean(build.Archive))
-	if clean != build.Archive || !strings.HasPrefix(clean, "updates/") || strings.Contains(clean, "..") {
-		return build, fmt.Errorf("invalid archive path")
+	if err := validateRepoArtifact("bundle", build.Bundle, build.BundleSHA256, build.BundleSize, repoBundleLimit); err != nil {
+		return build, err
 	}
-	if build.Size < 0 || build.Size > repoArchiveLimit {
-		return build, fmt.Errorf("invalid archive size")
+	if build.Archive == "" && build.Bundle == "" {
+		return build, fmt.Errorf("build has no installable artifact")
 	}
 	return build, nil
+}
+
+func validateRepoArtifact(kind, path, checksum string, size, limit int64) error {
+	if path == "" && checksum == "" && size == 0 {
+		return nil
+	}
+	if path == "" {
+		return fmt.Errorf("invalid %s path", kind)
+	}
+	if !repoSHARe.MatchString(checksum) {
+		return fmt.Errorf("invalid %s checksum", kind)
+	}
+	clean := filepath.ToSlash(filepath.Clean(path))
+	if clean != path || !strings.HasPrefix(clean, "updates/") || strings.Contains(clean, "..") {
+		return fmt.Errorf("invalid %s path", kind)
+	}
+	if size < 0 || size > limit {
+		return fmt.Errorf("invalid %s size", kind)
+	}
+	return nil
 }
 
 func shortRepoCommit(commit string) string {
@@ -399,7 +425,7 @@ func (s *PanelService) GetRepoUpdateInfo(selected string) (*RepoUpdateInfo, erro
 	}
 	info.Previous = readBuildMeta(previousBuildMetaPath())
 	if info.Previous != nil {
-		if _, err := os.Stat(previousBinaryPath()); err == nil {
+		if rollbackPayloadAvailable() {
 			info.RollbackAvailable = true
 		}
 	}
@@ -453,4 +479,8 @@ func findRepoBuild(branch, commit string) (RepoBuild, error) {
 
 func repoArchiveURL(build RepoBuild) string {
 	return repoRawURL(build.Commit, build.Archive)
+}
+
+func repoBundleURL(build RepoBuild) string {
+	return repoRawURL(build.Commit, build.Bundle)
 }

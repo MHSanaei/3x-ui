@@ -13,6 +13,7 @@
 # Ignore temporary files
 tmp/
 *.tar.gz
+!updates/x-ui-linux-amd64-bundle.tar.gz
 
 # Ignore build and distribution directories
 backup/

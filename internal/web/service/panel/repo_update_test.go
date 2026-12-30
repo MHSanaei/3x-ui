@@ -23,14 +23,45 @@ func TestValidateRepoBuildRejectsTraversalAndBadChecksum(t *testing.T) {
 	if _, err := validateRepoBuild(valid); err != nil {
 		t.Fatalf("valid build rejected: %v", err)
 	}
+	bundle := RepoBuild{
+		Commit:       valid.Commit,
+		Version:      valid.Version,
+		Bundle:       repoBundlePath,
+		BundleSHA256: strings.Repeat("b", 64),
+		BundleSize:   2048,
+	}
+	if _, err := validateRepoBuild(bundle); err != nil {
+		t.Fatalf("bundle-only build rejected: %v", err)
+	}
+	both := bundle
+	both.Archive, both.SHA256, both.Size = valid.Archive, valid.SHA256, valid.Size
+	if _, err := validateRepoBuild(both); err != nil {
+		t.Fatalf("build with binary and bundle rejected: %v", err)
+	}
 	for _, mutate := range []func(*RepoBuild){
 		func(b *RepoBuild) { b.Archive = "updates/../x-ui" },
 		func(b *RepoBuild) { b.Archive = "/etc/passwd" },
 		func(b *RepoBuild) { b.SHA256 = "abc" },
 		func(b *RepoBuild) { b.Commit = "not-a-commit" },
 		func(b *RepoBuild) { b.Size = repoArchiveLimit + 1 },
+		func(b *RepoBuild) {
+			b.Bundle = "updates/../bundle.tar.gz"
+			b.BundleSHA256 = strings.Repeat("b", 64)
+		},
+		func(b *RepoBuild) { b.BundleSHA256 = "" },
+		func(b *RepoBuild) { b.Bundle = "" },
+		func(b *RepoBuild) {
+			b.Bundle = repoBundlePath
+			b.BundleSHA256 = strings.Repeat("b", 64)
+			b.BundleSize = repoBundleLimit + 1
+		},
+		func(b *RepoBuild) {
+			b.Archive, b.SHA256, b.Size = "", "", 0
+			b.Bundle, b.BundleSHA256, b.BundleSize = "", "", 0
+		},
 	} {
 		bad := valid
+		bad.Bundle, bad.BundleSHA256, bad.BundleSize = bundle.Bundle, bundle.BundleSHA256, bundle.BundleSize
 		mutate(&bad)
 		if _, err := validateRepoBuild(bad); err == nil {
 			t.Errorf("validateRepoBuild(%+v) accepted an invalid build", bad)
@@ -75,8 +106,7 @@ func TestPanelBackupRotationKeepsNewestFive(t *testing.T) {
 }
 
 func TestRestartScriptParses(t *testing.T) {
-	script := restartScript(42, "/usr/local/x-ui/x-ui", "/usr/local/x-ui/updates/previous-x-ui",
-		"/usr/local/x-ui/updates/previous.json", "/usr/local/x-ui/updates/current.json",
+	script := restartScript(42, "/usr/local/x-ui/updates/.pending-42", "files/0000",
 		"/etc/x-ui/update-status.json", "x-ui", 42)
 	path := filepath.Join(t.TempDir(), "restart.sh")
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {

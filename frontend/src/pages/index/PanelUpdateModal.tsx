@@ -16,9 +16,12 @@ export interface RepoBuild {
   version: string;
   message?: string;
   builtAt?: string;
-  archive: string;
-  sha256: string;
+  archive?: string;
+  sha256?: string;
   size?: number;
+  bundle?: string;
+  bundleSha256?: string;
+  bundleSize?: number;
 }
 
 export interface RepoUpdateInfo {
