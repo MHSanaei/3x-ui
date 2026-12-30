@@ -285,6 +285,32 @@ describe('a reply that arrives after its inbound dialog was closed', () => {
   });
 });
 
+// A dead target takes the whole probe timeout, which is when the operator types another one.
+it.each([
+  ['Target', 'typed.test:443'],
+  ['Xver', '2'],
+])('drops the scan of a REALITY target whose %s was edited meanwhile', async (label, typed) => {
+  await openForm();
+  fireEvent.click(screen.getByRole('button', { name: /Scan$/ }));
+  await settle();
+  const edited = screen.getByLabelText<HTMLInputElement>(label);
+  fireEvent.change(edited, { target: { value: typed } });
+  await settle();
+  const scanned = {
+    target: 'scanned.test:443',
+    serverNames: ['scanned.test'],
+    certValid: true,
+    reason: 'scan-verdict',
+  };
+  await act(async () => reply(new Msg(true, '', scanned)));
+  await settle();
+
+  expect(edited.value).toBe(typed);
+  expect(document.body.innerHTML).not.toContain('scanned.test');
+  expect(document.body.innerHTML).not.toContain('scan-verdict');
+  expect(screen.getByRole('button', { name: /Scan$/ }).className).not.toContain('loading');
+});
+
 it('saves a Vision inbound without a seed after another one was open', async () => {
   const reopen = await openForm(first, 'Protocol');
   await reopen(second);

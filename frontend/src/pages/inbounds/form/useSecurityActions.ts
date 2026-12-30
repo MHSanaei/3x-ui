@@ -104,6 +104,13 @@ export function useSecurityActions({
     }
   };
 
+  const scannedFields = () =>
+    JSON.stringify(
+      ['target', 'serverNames', 'xver'].map((key) =>
+        getValues(`streamSettings.realitySettings.${key}`),
+      ),
+    );
+
   const scanRealityTarget = async (allowPrivate = false) => {
     const target = (
       (getValues('streamSettings.realitySettings.target') as string | undefined) ?? ''
@@ -121,6 +128,7 @@ export function useSecurityActions({
     const serverNames =
       (getValues('streamSettings.realitySettings.serverNames') as string[] | undefined) ?? [];
     const sni = (serverNames.find((n) => typeof n === 'string' && n.trim() !== '') ?? '').trim();
+    const scanned = scannedFields();
     setScanning(true);
     try {
       const msg = await HttpUtil.post<RealityScanResult>(
@@ -128,8 +136,8 @@ export function useSecurityActions({
         { target, sni, xver, allowPrivate },
         { silent: true },
       );
-      // The dialog may have been closed and opened for another inbound during the scan.
-      if (sessionRef.current !== sessionKey) return;
+      // During the scan the dialog may have opened another inbound, or the operator typed on.
+      if (sessionRef.current !== sessionKey || scannedFields() !== scanned) return;
       if (!msg?.success || !msg.obj) {
         setScanResult(null);
         messageApi.error(msg?.msg || t('pages.inbounds.toasts.scanRealityTargetError'));
