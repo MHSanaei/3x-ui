@@ -3,6 +3,7 @@ import type { BalancerObject, RuleObject } from '@/schemas/routing';
 import {
   dialerProxyRefs,
   externalOutboundTags,
+  isGeneratedRule,
   selectorMatches,
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
@@ -76,9 +77,9 @@ function balancerTagAt(tt: XraySettingsValue, index: number): string {
   return typeof b?.tag === 'string' ? b.tag : '';
 }
 
-function ruleLabel(rule: RuleObject, index: number): string {
+function ruleLabel(rule: RuleObject, row: number): string {
   const tag = typeof rule.ruleTag === 'string' ? rule.ruleTag.trim() : '';
-  return tag || `#${index + 1}`;
+  return tag || `#${row}`;
 }
 
 // A selector entry is a tag prefix; it goes only when all it matched is deleted.
@@ -122,13 +123,17 @@ function classifyRule(
 
 function ruleImpacts(tt: XraySettingsValue, removal: Removal): RuleImpact[] {
   const impacts: RuleImpact[] = [];
+  let row = 0;
   ruleList(tt).forEach((rule, index) => {
+    if (isGeneratedRule(rule)) return;
+    row += 1;
     const verdict = classifyRule(rule, removal);
     if (!verdict) return;
+    const label = ruleLabel(rule, row);
     impacts.push(
       verdict.keeps
-        ? { index, label: ruleLabel(rule, index), fate: 'modified', keeps: verdict.keeps }
-        : { index, label: ruleLabel(rule, index), fate: 'removed' },
+        ? { index, label, fate: 'modified', keeps: verdict.keeps }
+        : { index, label, fate: 'removed' },
     );
   });
   return impacts;

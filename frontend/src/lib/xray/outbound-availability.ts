@@ -56,6 +56,10 @@ const list = (value: unknown): Raw[] =>
 
 const isLoopback = (tag: string) => tag.startsWith(BALANCER_LOOPBACK_PREFIX);
 
+/** A rule the panel wrote for a balancer fallback; the routing table neither shows nor numbers it. */
+export const isGeneratedRule = (rule: unknown): boolean =>
+  names((rule as Raw | null)?.inboundTag).some(isLoopback);
+
 // The config builder reads the switch in any letter case, the last spelling winning.
 const switchKeys = (outbound: Raw) =>
   Object.keys(outbound).filter((key) => key.toLowerCase() === 'enabled');
@@ -267,10 +271,8 @@ export function planOutboundDisable(
   const before = resolveOutboundAvailability(settings, external);
   const after = resolveOutboundAvailability(next, external);
 
-  // Rules are numbered the way the routing table shows them, without the generated ones.
-  const shown = list(settings.routing?.rules).filter(
-    (rule) => !(Array.isArray(rule.inboundTag) && rule.inboundTag.map(text).some(isLoopback)),
-  );
+  // Rules are numbered the way the routing table shows them.
+  const shown = list(settings.routing?.rules).filter((rule) => !isGeneratedRule(rule));
   const stops = (rule: RuleTarget) =>
     !lostRuleTarget(rule, before) && !!lostRuleTarget(rule, after);
   const rules = shown.flatMap((rule, i) =>

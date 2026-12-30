@@ -299,6 +299,22 @@ describe('outbound deletion', () => {
     expect(JSON.stringify(tt)).toBe(before);
   });
 
+  // The routing table hides the generated rules, so "#2" in the dialog has to be its second row.
+  it('names rules by their number in the routing table and leaves generated ones out', () => {
+    const tt = tpl({
+      outbounds: [{ tag: 'a' }, { tag: '_bl_pool', protocol: 'loopback' }],
+      routing: {
+        rules: [
+          { type: 'field', inboundTag: ['_bl_pool'], balancerTag: 'pool' },
+          { type: 'field', inboundTag: ['in'], outboundTag: 'direct' },
+          { type: 'field', inboundTag: ['in'], outboundTag: 'a' },
+        ],
+        balancers: [{ tag: 'pool', selector: ['a'] }],
+      },
+    });
+    expect(planOutboundDeletion(tt, 0).rules.map((r) => r.label)).toEqual(['#2']);
+  });
+
   it('predicts the surviving rule count exactly (plan/apply parity)', () => {
     const make = () =>
       tpl({
