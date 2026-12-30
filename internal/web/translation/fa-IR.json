@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "بارگذاری سابسکریپشن‌ها ناموفق بود",
         "toastUrlRequired": "آدرس سابسکریپشن الزامی است",
         "toastAdded": "سابسکریپشن افزوده شد",
-        "toastAddFailed": "افزودن سابسکریپشن ناموفق بود",
         "toastRefreshed": "تازه‌سازی شد",
         "toastRefreshFailed": "تازه‌سازی ناموفق بود",
-        "toastDeleted": "حذف شد",
-        "toastDeleteFailed": "حذف ناموفق بود"
+        "toastDeleted": "حذف شد"
       },
       "pia": {
         "menu": "PIA",

@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "فشل تحميل الاشتراكات",
         "toastUrlRequired": "رابط الاشتراك مطلوب",
         "toastAdded": "تمت إضافة الاشتراك",
-        "toastAddFailed": "فشلت إضافة الاشتراك",
         "toastRefreshed": "تم التحديث",
         "toastRefreshFailed": "فشل التحديث",
-        "toastDeleted": "تم الحذف",
-        "toastDeleteFailed": "فشل الحذف"
+        "toastDeleted": "تم الحذف"
       },
       "pia": {
         "menu": "PIA",

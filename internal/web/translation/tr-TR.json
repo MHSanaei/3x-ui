@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "Abonelikler yüklenemedi",
         "toastUrlRequired": "Abonelik URL'si gereklidir",
         "toastAdded": "Abonelik eklendi",
-        "toastAddFailed": "Abonelik eklenemedi",
         "toastRefreshed": "Yenilendi",
         "toastRefreshFailed": "Yenileme başarısız",
-        "toastDeleted": "Silindi",
-        "toastDeleteFailed": "Silme işlemi başarısız"
+        "toastDeleted": "Silindi"
       },
       "pia": {
         "menu": "PIA",

@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "加载订阅失败",
         "toastUrlRequired": "订阅 URL 为必填项",
         "toastAdded": "订阅已添加",
-        "toastAddFailed": "添加订阅失败",
         "toastRefreshed": "已刷新",
         "toastRefreshFailed": "刷新失败",
-        "toastDeleted": "已删除",
-        "toastDeleteFailed": "删除失败"
+        "toastDeleted": "已删除"
       },
       "pia": {
         "menu": "PIA",

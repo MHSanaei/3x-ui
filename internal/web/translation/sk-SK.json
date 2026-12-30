@@ -2772,11 +2772,9 @@
         "toastLoadFailed": "Nepodarilo sa načítať odbery",
         "toastUrlRequired": "Zadajte URL odberu",
         "toastAdded": "Odber bol pridaný",
-        "toastAddFailed": "Nepodarilo sa pridať odber",
         "toastRefreshed": "Obnovené",
         "toastRefreshFailed": "Obnovenie zlyhalo",
-        "toastDeleted": "Odstránené",
-        "toastDeleteFailed": "Odstránenie zlyhalo"
+        "toastDeleted": "Odstránené"
       },
       "pia": {
         "menu": "PIA",

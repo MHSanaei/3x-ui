@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "No se pudieron cargar las suscripciones",
         "toastUrlRequired": "La URL de suscripción es obligatoria",
         "toastAdded": "Suscripción añadida",
-        "toastAddFailed": "No se pudo añadir la suscripción",
         "toastRefreshed": "Actualizada",
         "toastRefreshFailed": "Error al actualizar",
-        "toastDeleted": "Eliminada",
-        "toastDeleteFailed": "Error al eliminar"
+        "toastDeleted": "Eliminada"
       },
       "pia": {
         "menu": "PIA",

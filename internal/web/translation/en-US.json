@@ -2772,11 +2772,9 @@
         "toastLoadFailed": "Failed to load subscriptions",
         "toastUrlRequired": "Subscription URL is required",
         "toastAdded": "Subscription added",
-        "toastAddFailed": "Failed to add subscription",
         "toastRefreshed": "Refreshed",
         "toastRefreshFailed": "Refresh failed",
-        "toastDeleted": "Deleted",
-        "toastDeleteFailed": "Delete failed"
+        "toastDeleted": "Deleted"
       },
       "pia": {
         "menu": "PIA",

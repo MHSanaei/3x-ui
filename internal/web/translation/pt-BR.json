@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "Falha ao carregar as assinaturas",
         "toastUrlRequired": "A URL da assinatura é obrigatória",
         "toastAdded": "Assinatura adicionada",
-        "toastAddFailed": "Falha ao adicionar a assinatura",
         "toastRefreshed": "Atualizado",
         "toastRefreshFailed": "Falha na atualização",
-        "toastDeleted": "Excluído",
-        "toastDeleteFailed": "Falha ao excluir"
+        "toastDeleted": "Excluído"
       },
       "pia": {
         "menu": "PIA",

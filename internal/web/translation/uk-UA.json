@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "Не вдалося завантажити підписки",
         "toastUrlRequired": "Потрібен URL підписки",
         "toastAdded": "Підписку додано",
-        "toastAddFailed": "Не вдалося додати підписку",
         "toastRefreshed": "Оновлено",
         "toastRefreshFailed": "Не вдалося оновити",
-        "toastDeleted": "Видалено",
-        "toastDeleteFailed": "Не вдалося видалити"
+        "toastDeleted": "Видалено"
       },
       "pia": {
         "menu": "PIA",

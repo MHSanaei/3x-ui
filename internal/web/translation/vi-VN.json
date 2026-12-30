@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "Không thể tải danh sách đăng ký",
         "toastUrlRequired": "URL đăng ký là bắt buộc",
         "toastAdded": "Đã thêm đăng ký",
-        "toastAddFailed": "Không thể thêm đăng ký",
         "toastRefreshed": "Đã cập nhật",
         "toastRefreshFailed": "Cập nhật thất bại",
-        "toastDeleted": "Đã xóa",
-        "toastDeleteFailed": "Xóa thất bại"
+        "toastDeleted": "Đã xóa"
       },
       "pia": {
         "menu": "PIA",

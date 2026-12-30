@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "サブスクリプションの読み込みに失敗しました",
         "toastUrlRequired": "サブスクリプションURLは必須です",
         "toastAdded": "サブスクリプションを追加しました",
-        "toastAddFailed": "サブスクリプションの追加に失敗しました",
         "toastRefreshed": "更新しました",
         "toastRefreshFailed": "更新に失敗しました",
-        "toastDeleted": "削除しました",
-        "toastDeleteFailed": "削除に失敗しました"
+        "toastDeleted": "削除しました"
       },
       "pia": {
         "menu": "PIA",

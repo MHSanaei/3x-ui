@@ -2642,11 +2642,9 @@
         "toastLoadFailed": "Gagal memuat langganan",
         "toastUrlRequired": "URL langganan wajib diisi",
         "toastAdded": "Langganan ditambahkan",
-        "toastAddFailed": "Gagal menambahkan langganan",
         "toastRefreshed": "Disegarkan",
         "toastRefreshFailed": "Gagal menyegarkan",
-        "toastDeleted": "Dihapus",
-        "toastDeleteFailed": "Gagal menghapus"
+        "toastDeleted": "Dihapus"
       },
       "pia": {
         "menu": "PIA",
