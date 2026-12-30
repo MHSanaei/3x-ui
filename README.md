@@ -89,7 +89,11 @@ To install the rolling **dev** build (latest per-commit pre-release from `main`,
 bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh) dev-latest
 ```
 
-During installation a random username, password, and access path are generated. After installation, run `x-ui` to open the management menu, where you can start/stop the service, view or reset your login credentials, manage SSL certificates, and more.
+During installation a random username, password, and access path are generated and printed once, when the install finishes. Save them.
+
+After installation, run `x-ui` to open the management menu, where you can start/stop the service, reset your login credentials, manage SSL certificates, and more.
+
+> **Lost your username or password?** They cannot be displayed again — `View Current Settings` reports the port and access path, not the credentials. Run `x-ui`, choose **Reset Username & Password**, and press Enter at both prompts to generate new random ones; they are printed to the terminal. You do not need to log in to the panel first.
 
 Every release asset is published with a `.sha256` sum next to it. Both `install.sh` and the updater verify the archive against that sum and abort on a mismatch.
 
