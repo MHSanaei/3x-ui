@@ -4,6 +4,7 @@ import {
   Alert,
   AutoComplete,
   Button,
+  Flex,
   Input,
   Modal,
   Pagination,
@@ -338,12 +339,13 @@ export default function AttachClientPickerModal({
           ) : (
             <Alert type="info" title={t('pages.inbounds.attachClientsNoTargets')} />
           ))}
-        <Space wrap>
+        <Flex wrap gap="small">
           <Input.Search
             allowClear
             aria-label={t('search')}
             value={search}
             placeholder={t('pages.inbounds.attachClientsSearchPlaceholder')}
+            style={{ flex: '0 1 360px' }}
             onChange={(e) => {
               setLoading(true);
               setPage(1);
@@ -369,7 +371,7 @@ export default function AttachClientPickerModal({
               }}
             />
           )}
-        </Space>
+        </Flex>
         <Space wrap>
           <Button
             size="small"

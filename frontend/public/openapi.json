@@ -13815,7 +13815,7 @@
             "name": "search",
             "in": "query",
             "required": false,
-            "description": "Match email and either comment (with a source) or group.",
+            "description": "Match email or comment, and also group when there is no source.",
             "schema": {
               "type": "string"
             }
