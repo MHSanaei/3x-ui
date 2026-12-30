@@ -823,6 +823,30 @@ describe('InboundFormModal', () => {
     });
   });
 
+  it.each([
+    ['the blank row itself', 1, 1, ['1.1.1.1', '9.9.9.9']],
+    ['a row after a blank one', 0, 2, ['8.8.8.8']],
+  ])('removes the TUN address row that was clicked: %s', async (_, blank, removed, saved) => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const seed = cloneLikeVlessInbound('203.0.113.9:8443');
+    const settings = { name: 'xray0', mtu: 1500, dns: ['1.1.1.1', '8.8.8.8', '9.9.9.9'] };
+    await renderCloneLikeEdit(
+      new DBInbound({ ...seed, protocol: 'tun', settings, streamSettings: {} }),
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    const rows = screen.getAllByLabelText('DNS');
+    fireEvent.change(rows[blank], { target: { value: '' } });
+    const list = rows[0].closest<HTMLElement>('.ant-form-item')!;
+    fireEvent.click(within(list).getAllByRole('button', { name: 'Remove' })[removed]);
+    fireEvent.click(primaryButton());
+
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { settings: string };
+    expect(JSON.parse(payload.settings).dns).toEqual(saved);
+  });
+
   // Clients and enable change through their own endpoints; the server keeps the
   // stored ones, so the edit form must neither send nor validate its stale copy.
   // The editor saves the whole form, so a form left on the old target undid the switch.
