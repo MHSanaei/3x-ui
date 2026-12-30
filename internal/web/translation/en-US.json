@@ -2748,7 +2748,7 @@
         "intervalHint": "Default 10 minutes. The background job checks frequently; each subscription only re-fetches when its own interval has passed.",
         "enabled": "Enabled",
         "allowPrivate": "Allow private address",
-        "allowPrivateHint": "Permit localhost / LAN / private IPs for this subscription's URL. Off by default for security — enable only for a trusted local source.",
+        "allowPrivateHint": "Permit localhost / LAN / private IPs for this subscription's URL and for the servers it lists. Off by default for security — enable only for a trusted local source.",
         "prepend": "Before manual outbounds",
         "prependHint": "Place this subscription's outbounds before your manual ones, so one can become the default.",
         "preview": "Preview",

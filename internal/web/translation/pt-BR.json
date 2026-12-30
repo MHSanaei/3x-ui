@@ -2618,7 +2618,7 @@
         "intervalHint": "Padrão de 10 minutos. A tarefa em segundo plano verifica com frequência; cada assinatura só é buscada novamente quando o seu próprio intervalo é atingido.",
         "enabled": "Ativado",
         "allowPrivate": "Permitir endereço privado",
-        "allowPrivateHint": "Permite localhost / LAN / IPs privados para a URL desta assinatura. Desativado por padrão por segurança — ative apenas para uma fonte local confiável.",
+        "allowPrivateHint": "Permite localhost / LAN / IPs privados para a URL desta assinatura e para os servidores que ela contém. Desativado por padrão por segurança — ative apenas para uma fonte local confiável.",
         "prepend": "Antes das saídas manuais",
         "prependHint": "Coloca as saídas desta assinatura antes das suas saídas configuradas manualmente, para que uma delas possa se tornar a padrão.",
         "preview": "Pré-visualizar",

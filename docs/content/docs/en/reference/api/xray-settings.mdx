@@ -8,10 +8,10 @@ _openapi:
     - ./public/openapi.json
   toc:
     - depth: 2
-      title: Return the Xray config template (JSON string), available inbound tags,
-        client reverse tags, and the configured outbound test URL in one
-        response.
-      url: '#return-the-xray-config-template-json-string-available-inbound-tags-client-reverse-tags-and-the-configured-outbound-test-url-in-one-response'
+      title: Return the Xray config template, available inbound tags, client reverse
+        tags, and the configured outbound test URL. `obj` is one JSON string
+        that holds them all.
+      url: '#return-the-xray-config-template-available-inbound-tags-client-reverse-tags-and-the-configured-outbound-test-url-obj-is-one-json-string-that-holds-them-all'
     - depth: 2
       title: Return the built-in default Xray config shipped with the panel (identical
         to /panel/api/setting/getDefaultJsonConfig).
@@ -119,8 +119,8 @@ _openapi:
       url: '#check-routing-tokens-against-the-databases-on-disk-and-return-only-the-ones-that-do-not-resolve-plain-domains-and-cidrs-are-ignored-each-issue-carries-a-reason-syntax-filemissing-or-categorymissing'
     - depth: 2
       title: List all outbound subscriptions (remote URLs that supply additional
-        outbounds), newest first.
-      url: '#list-all-outbound-subscriptions-remote-urls-that-supply-additional-outbounds-newest-first'
+        outbounds), in the order they are merged into the config.
+      url: '#list-all-outbound-subscriptions-remote-urls-that-supply-additional-outbounds-in-the-order-they-are-merged-into-the-config'
     - depth: 2
       title: Create an outbound subscription. The URL is fetched, parsed into
         outbounds with stable tags, and merged additively into the running Xray
@@ -151,10 +151,10 @@ _openapi:
       url: '#preview-a-subscription-url-fetch-and-parse-it-into-outbounds-without-persisting-anything'
   structuredData:
     headings:
-      - content: Return the Xray config template (JSON string), available inbound tags,
-          client reverse tags, and the configured outbound test URL in one
-          response.
-        id: return-the-xray-config-template-json-string-available-inbound-tags-client-reverse-tags-and-the-configured-outbound-test-url-in-one-response
+      - content: Return the Xray config template, available inbound tags, client reverse
+          tags, and the configured outbound test URL. `obj` is one JSON string
+          that holds them all.
+        id: return-the-xray-config-template-available-inbound-tags-client-reverse-tags-and-the-configured-outbound-test-url-obj-is-one-json-string-that-holds-them-all
       - content: Return the built-in default Xray config shipped with the panel
           (identical to /panel/api/setting/getDefaultJsonConfig).
         id: return-the-built-in-default-xray-config-shipped-with-the-panel-identical-to-panelapisettinggetdefaultjsonconfig
@@ -240,8 +240,8 @@ _openapi:
           issue carries a reason: syntax, fileMissing or categoryMissing.'
         id: check-routing-tokens-against-the-databases-on-disk-and-return-only-the-ones-that-do-not-resolve-plain-domains-and-cidrs-are-ignored-each-issue-carries-a-reason-syntax-filemissing-or-categorymissing
       - content: List all outbound subscriptions (remote URLs that supply additional
-          outbounds), newest first.
-        id: list-all-outbound-subscriptions-remote-urls-that-supply-additional-outbounds-newest-first
+          outbounds), in the order they are merged into the config.
+        id: list-all-outbound-subscriptions-remote-urls-that-supply-additional-outbounds-in-the-order-they-are-merged-into-the-config
       - content: Create an outbound subscription. The URL is fetched, parsed into
           outbounds with stable tags, and merged additively into the running
           Xray config.

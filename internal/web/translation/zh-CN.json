@@ -2618,7 +2618,7 @@
         "intervalHint": "默认 10 分钟。后台任务会频繁检查；每个订阅仅在自身间隔到期后才重新拉取。",
         "enabled": "启用",
         "allowPrivate": "允许私有地址",
-        "allowPrivateHint": "允许此订阅 URL 使用 localhost / 局域网（LAN）/ 私有 IP 地址。出于安全考虑默认关闭，仅在使用可信的本地来源时才开启。",
+        "allowPrivateHint": "允许此订阅的 URL 及其中的服务器使用 localhost / 局域网（LAN）/ 私有 IP 地址。出于安全考虑默认关闭，仅在使用可信的本地来源时才开启。",
         "prepend": "置于手动出站之前",
         "prependHint": "将此订阅的出站排在手动配置的出站之前，使其中之一可成为默认出站。",
         "preview": "预览",

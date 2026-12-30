@@ -22687,7 +22687,7 @@
         "tags": [
           "Xray Settings"
         ],
-        "summary": "Return the Xray config template (JSON string), available inbound tags, client reverse tags, and the configured outbound test URL in one response.",
+        "summary": "Return the Xray config template, available inbound tags, client reverse tags, and the configured outbound test URL. `obj` is one JSON string that holds them all.",
         "operationId": "post_panel_api_xray",
         "responses": {
           "200": {
@@ -22708,12 +22708,7 @@
                 },
                 "example": {
                   "success": true,
-                  "obj": {
-                    "xraySetting": "{...raw xray config...}",
-                    "inboundTags": "[\"in-443-tcp\"]",
-                    "clientReverseTags": "[]",
-                    "outboundTestUrl": "https://www.google.com/generate_204"
-                  }
+                  "obj": "{\"xraySetting\":{\"outbounds\":[{\"tag\":\"direct\",\"protocol\":\"freedom\"}]},\"inboundTags\":[\"in-443-tcp\"],\"clientReverseTags\":[],\"outboundTestUrl\":\"https://www.google.com/generate_204\"}"
                 }
               }
             }
@@ -22876,7 +22871,7 @@
             "name": "action",
             "in": "path",
             "required": true,
-            "description": "data — return Warp stats. del — delete Warp data. config — return current config. reg — register (sends keys). regMasque — register a separate device enrolled for MASQUE and return its warp key pair, addresses and endpoint. changeIp — rotate the endpoint. license — set a Warp+ key. interval — set automatic rotation in hours.",
+            "description": "data — return Warp stats. del — delete Warp data. config — return current config. reg — register (sends keys). regMasque — register a separate device enrolled for MASQUE and return its warp key pair, addresses and endpoint. changeIp — rotate the endpoint. license — set a Warp+ key. interval — set automatic rotation in days.",
             "schema": {
               "type": "string"
             }
@@ -22903,7 +22898,7 @@
                   },
                   "interval": {
                     "type": "integer",
-                    "description": "Non-negative hours between automatic rotations. Required when action=interval; 0 disables rotation."
+                    "description": "Non-negative days between automatic rotations. Required when action=interval; 0 disables rotation."
                   }
                 }
               }
@@ -24117,7 +24112,7 @@
         "tags": [
           "Xray Settings"
         ],
-        "summary": "List all outbound subscriptions (remote URLs that supply additional outbounds), newest first.",
+        "summary": "List all outbound subscriptions (remote URLs that supply additional outbounds), in the order they are merged into the config.",
         "operationId": "get_panel_api_xray_outbound_subs",
         "responses": {
           "200": {
@@ -24184,7 +24179,7 @@
                   "allowPrivate": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Allow the URL to point at a private/internal/loopback address. Default false."
+                    "description": "Allow the URL, and the servers the subscription lists, to be at a private/internal/loopback address. Default false."
                   },
                   "allowInsecure": {
                     "type": "boolean",
@@ -24282,7 +24277,7 @@
                   "allowPrivate": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Allow the URL to point at a private/internal/loopback address. Default false."
+                    "description": "Allow the URL, and the servers the subscription lists, to be at a private/internal/loopback address. Default false."
                   },
                   "allowInsecure": {
                     "type": "boolean",

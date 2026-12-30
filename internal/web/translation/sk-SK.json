@@ -2748,7 +2748,7 @@
         "intervalHint": "Predvolene 10 minút. Úloha na pozadí kontroluje odbery často, ale každý znova načíta až po uplynutí jeho vlastného intervalu.",
         "enabled": "Zapnutý",
         "allowPrivate": "Povoliť súkromnú adresu",
-        "allowPrivateHint": "Povoliť localhost, LAN a súkromné IP v URL tohto odberu. Z bezpečnostných dôvodov je to predvolene vypnuté. Zapnite iba pre dôveryhodný miestny zdroj.",
+        "allowPrivateHint": "Povoliť localhost, LAN a súkromné IP v URL tohto odberu a v serveroch, ktoré obsahuje. Z bezpečnostných dôvodov je to predvolene vypnuté. Zapnite iba pre dôveryhodný miestny zdroj.",
         "prepend": "Pred ručne pridané výstupy",
         "prependHint": "Umiestniť výstupy tohto odberu pred ručne pridané výstupy, aby sa niektorý mohol stať predvoleným.",
         "preview": "Ukážka",

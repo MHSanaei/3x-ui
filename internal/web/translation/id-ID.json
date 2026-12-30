@@ -2618,7 +2618,7 @@
         "intervalHint": "Default 10 menit. Tugas latar belakang memeriksa secara berkala; setiap langganan hanya diambil ulang ketika intervalnya sendiri telah terlewati.",
         "enabled": "Aktif",
         "allowPrivate": "Izinkan alamat privat",
-        "allowPrivateHint": "Izinkan localhost / LAN / IP privat untuk URL langganan ini. Nonaktif secara default demi keamanan — aktifkan hanya untuk sumber lokal yang tepercaya.",
+        "allowPrivateHint": "Izinkan localhost / LAN / IP privat untuk URL langganan ini dan server di dalamnya. Nonaktif secara default demi keamanan — aktifkan hanya untuk sumber lokal yang tepercaya.",
         "prepend": "Sebelum outbound manual",
         "prependHint": "Tempatkan outbound dari langganan ini sebelum outbound manual Anda, sehingga salah satunya dapat menjadi default.",
         "preview": "Pratinjau",

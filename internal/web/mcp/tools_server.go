@@ -55,7 +55,7 @@ type vpnOutboundInput struct {
 	PrivateKey  string `json:"private_key,omitempty" jsonschema:"warp reg: WireGuard private key"`
 	PublicKey   string `json:"public_key,omitempty" jsonschema:"warp reg: WireGuard public key"`
 	License     string `json:"license,omitempty" jsonschema:"warp license: Warp+ key"`
-	Interval    *int   `json:"interval,omitempty" jsonschema:"warp interval: hours between IP rotations, e.g. 24; 0 disables"`
+	Interval    *int   `json:"interval,omitempty" jsonschema:"warp interval: days between IP rotations, e.g. 7; 0 disables"`
 	CountryID   string `json:"country_id,omitempty" jsonschema:"nord servers: id from countries, e.g. 81"`
 	Token       string `json:"token,omitempty" jsonschema:"nord reg: access token"`
 	Key         string `json:"key,omitempty" jsonschema:"nord setKey: NordLynx private key"`
