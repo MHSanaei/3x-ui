@@ -4,6 +4,7 @@ import {
   canEnableTls,
   type CapabilityProtocolSlice,
 } from '@/lib/xray/protocol-capabilities';
+import { defaultTlsAlpn } from '@/lib/xray/inbound-tls-defaults';
 
 type Stream = Record<string, unknown>;
 
@@ -15,12 +16,31 @@ const OWN_TRANSPORT: Record<string, string> = {
   xdrive: 'vless',
 };
 
-/** Drops a TLS or REALITY block the target does not offer: its form has no control to repair it. */
-export function withOfferedSecurity(stream: Stream, target: CapabilityProtocolSlice): Stream {
-  const offered =
-    (stream.security === 'tls' && canEnableTls(target)) ||
-    (stream.security === 'reality' && canEnableReality(target));
-  if (offered) return stream;
+interface Origin {
+  protocol: string;
+  network?: string;
+}
+
+// An ALPN list still at the old default follows the transport; one the operator chose stays, unless
+// the new transport speaks HTTP/1.1 only.
+function carriedAlpn(alpn: unknown, from: Origin, target: CapabilityProtocolSlice): unknown {
+  const next = defaultTlsAlpn(target.streamSettings?.network, target.protocol);
+  const untouched =
+    Array.isArray(alpn) && alpn.join() === defaultTlsAlpn(from.network, from.protocol).join();
+  return untouched || !next.includes('h2') ? next : alpn;
+}
+
+/** Carries TLS or REALITY to another protocol or transport, or clears it where it is not offered. */
+export function carrySecurity(
+  stream: Stream,
+  from: Origin,
+  target: CapabilityProtocolSlice,
+): Stream {
+  if (stream.security === 'reality' && canEnableReality(target)) return stream;
+  if (stream.security === 'tls' && canEnableTls(target)) {
+    const tls = (stream.tlsSettings ?? {}) as Stream;
+    return { ...stream, tlsSettings: { ...tls, alpn: carriedAlpn(tls.alpn, from, target) } };
+  }
   const { tlsSettings: _tls, realitySettings: _reality, ...rest } = stream;
   return { ...rest, security: 'none' };
 }
@@ -28,6 +48,7 @@ export function withOfferedSecurity(stream: Stream, target: CapabilityProtocolSl
 /** What is left of a new inbound's stream once another protocol is picked for it. */
 export function streamForProtocol(
   current: Stream | undefined,
+  from: string,
   protocol: string,
   settings?: CapabilityProtocolSlice['settings'],
 ): Stream | undefined {
@@ -35,5 +56,6 @@ export function streamForProtocol(
   const network = typeof current?.network === 'string' ? current.network : '';
   const owner = OWN_TRANSPORT[network];
   if (!current || !network || (owner && owner !== protocol)) return { ...PLAIN_TCP };
-  return withOfferedSecurity(current, { protocol, settings, streamSettings: { network } });
+  const target = { protocol, settings, streamSettings: { network } };
+  return carrySecurity(current, { protocol: from, network }, target);
 }

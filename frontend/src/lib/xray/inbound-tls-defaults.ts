@@ -15,6 +15,12 @@ function defaultCertificate(): Record<string, unknown> {
   };
 }
 
+// WebSocket and the core's HTTP proxy speak HTTP/1.1 only: offering them h2 makes the server
+// negotiate it (see issue #6782).
+export function defaultTlsAlpn(network = '', protocol = ''): string[] {
+  return network === 'ws' || isProxyInbound(protocol) ? ['http/1.1'] : ['h2', 'http/1.1'];
+}
+
 export function createTlsSettingsWithDefaultCert(
   network?: string,
   protocol = '',
@@ -27,11 +33,7 @@ export function createTlsSettingsWithDefaultCert(
       : {};
   settings.fingerprint = 'chrome';
   tls.settings = settings;
-  /* WebSocket and the core's HTTP proxy speak HTTP/1.1 only: the schema default ALPN
-   * ['h2','http/1.1'] makes the server negotiate h2 (see issue #6782). */
-  if (network === 'ws' || isProxyInbound(protocol)) {
-    tls.alpn = ['http/1.1'];
-  }
+  tls.alpn = defaultTlsAlpn(network, protocol);
   return tls;
 }
 

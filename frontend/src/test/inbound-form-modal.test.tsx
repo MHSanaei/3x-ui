@@ -414,6 +414,46 @@ describe('InboundFormModal', () => {
     expect(stream).not.toHaveProperty('realitySettings');
   });
 
+  // WebSocket pins http/1.1. Left behind on gRPC, that list makes the server refuse h2 to clients
+  // that insist on it, while a list the operator chose must survive the switch.
+  it.each([
+    { stored: 'tcp', alpn: ['h2', 'http/1.1'], via: ['WebSocket'], want: ['http/1.1'] },
+    {
+      stored: 'tcp',
+      alpn: ['h2', 'http/1.1'],
+      via: ['WebSocket', 'gRPC'],
+      want: ['h2', 'http/1.1'],
+    },
+    { stored: 'ws', alpn: ['http/1.1'], via: ['XHTTP'], want: ['h2', 'http/1.1'] },
+    { stored: 'tcp', alpn: ['h3', 'h2'], via: ['XHTTP'], want: ['h3', 'h2'] },
+  ])('takes ALPN $alpn on $stored through $via to $want', async ({ stored, alpn, via, want }) => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    const certificates = [{ certificateFile: '/c.pem', keyFile: '/k.pem' }];
+    inbound.streamSettings = {
+      network: stored,
+      security: 'tls',
+      [`${stored}Settings`]: {},
+      tlsSettings: { serverName: 'example.com', certificates, alpn },
+    };
+    await renderCloneLikeEdit(inbound);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    for (const label of via) {
+      const transport = screen.getByRole('combobox', { name: 'Transmission' });
+      const option = within(transport).getByRole('option', { name: label }) as HTMLOptionElement;
+      fireEvent.change(transport, { target: { value: option.value } });
+      await act(async () => {});
+    }
+    fireEvent.click(primaryButton());
+
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { streamSettings: string };
+    expect(JSON.parse(payload.streamSettings).tlsSettings.alpn).toEqual(want);
+  });
+
   // xray-core runs MASQUE only on its own transport behind TLS, and leases tunnel
   // addresses from settings.address; picking the protocol must seed all three.
   it('adds a MASQUE inbound on its own transport with TLS and an address pool', async () => {
@@ -904,6 +944,20 @@ describe('switching the protocol of a new inbound', () => {
       network: 'grpc',
       grpcSettings: { serviceName: 'svc' },
     });
+  });
+
+  it('offers h2 again on leaving a proxy inbound, which speaks HTTP/1.1 only', async () => {
+    renderModal();
+    chooseProtocol('http');
+    await settle();
+    await pickSecurity('TLS');
+    chooseProtocol('trojan');
+    await settle();
+    fireEvent.change(await screen.findByLabelText('Public Key'), { target: { value: '/c.pem' } });
+    fireEvent.change(screen.getByLabelText('Private Key'), { target: { value: '/k.pem' } });
+
+    const stream = JSON.parse((await savedPayload()).streamSettings);
+    expect(stream.tlsSettings.alpn).toEqual(['h2', 'http/1.1']);
   });
 
   it('drops REALITY where the new protocol does not offer it', async () => {

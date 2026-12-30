@@ -58,7 +58,7 @@ import {
   createHysteriaTlsSettingsWithDefaultCert,
   createMasqueTlsSettingsWithDefaultCert,
 } from '@/lib/xray/inbound-tls-defaults';
-import { streamForProtocol, withOfferedSecurity } from '@/lib/xray/inbound-stream-switch';
+import { carrySecurity, streamForProtocol } from '@/lib/xray/inbound-stream-switch';
 import { MASQUE_DEFAULT_PATH } from '@/schemas/protocols/stream/masque';
 import { NODE_ELIGIBLE_PROTOCOLS } from '@/lib/xray/node-protocols';
 import {
@@ -581,10 +581,13 @@ export default function InboundFormModal({
    */
   useEffect(() => {
     if (mode === 'edit') return;
+    let previous = getV('protocol') as string;
     /* eslint-disable-next-line react-hooks/incompatible-library */
     const sub = methods.watch((_value, { name, type }) => {
-      if (name !== 'protocol' || type !== 'change') return;
+      const from = previous;
       const next = getV('protocol') as string;
+      previous = next;
+      if (name !== 'protocol' || type !== 'change') return;
       const settings = createDefaultInboundSettings(next) ?? undefined;
       setV('settings', settings);
       if (!NODE_ELIGIBLE_PROTOCOLS[next]) {
@@ -622,7 +625,10 @@ export default function InboundFormModal({
         setV('streamSettings', { network: 'tcp', security: 'none', tcpSettings: {} });
       } else {
         const current = getV('streamSettings') as Record<string, unknown> | undefined;
-        setV('streamSettings', streamForProtocol(current, next, settings as { network?: string }));
+        setV(
+          'streamSettings',
+          streamForProtocol(current, from, next, settings as { network?: string }),
+        );
       }
     });
     return () => sub.unsubscribe();
@@ -1032,8 +1038,9 @@ export default function InboundFormModal({
     ];
     const current = (getV('streamSettings') as Record<string, unknown>) ?? {};
     /* On XDRIVE the core would read the inbound's TLS as the storage API's client TLS. */
-    const cleaned = withOfferedSecurity(
+    const cleaned = carrySecurity(
       { ...current, network: next },
+      { protocol, network },
       {
         protocol,
         settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
@@ -1069,12 +1076,6 @@ export default function InboundFormModal({
         );
         cleaned.finalmask = { ...fm, udp };
       }
-    }
-    /* WebSocket needs HTTP/1.1 for its handshake; the TLS default
-     * ALPN ['h2','http/1.1'] makes the server negotiate h2 (see #6782). */
-    if (next === 'ws' && cleaned.security === 'tls') {
-      const tls = (cleaned.tlsSettings as Record<string, unknown> | undefined) ?? {};
-      cleaned.tlsSettings = { ...tls, alpn: ['http/1.1'] };
     }
     setV('streamSettings', cleaned);
   };
