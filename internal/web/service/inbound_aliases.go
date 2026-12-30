@@ -222,6 +222,21 @@ func useStringList(fields map[string]any, key string) bool {
 	return true
 }
 
+// nameDefaultTransport names the RAW transport the core runs when a stream names none. Tunnel and
+// WireGuard inbounds offer no choice, and theirs stays unnamed.
+func nameDefaultTransport(protocol model.Protocol, stream map[string]any) bool {
+	switch protocol {
+	case model.VMESS, model.VLESS, model.Trojan, model.Shadowsocks:
+	default:
+		return false
+	}
+	if len(stream) == 0 || stream["network"] != nil {
+		return false
+	}
+	stream["network"] = "tcp"
+	return true
+}
+
 func useCanonicalStreamNames(stream map[string]any) bool {
 	changed := useCanonicalSecurity(stream)
 	if method, _ := stream["method"].(string); method != "" {
@@ -240,6 +255,10 @@ func useCanonicalStreamNames(stream map[string]any) bool {
 			stream["tcpSettings"] = raw
 		}
 		delete(stream, "rawSettings")
+		changed = true
+	}
+	if stream["network"] == nil && stream["tcpSettings"] != nil {
+		stream["network"] = "tcp"
 		changed = true
 	}
 	if tcp, _ := stream["tcpSettings"].(map[string]any); useCanonicalHTTPHeader(tcp["header"]) {

@@ -998,6 +998,9 @@ func (s *InboundService) normalizeStreamSettings(inbound *model.Inbound) {
 		return
 	}
 	inbound.StreamSettings = canonicalizeStreamNetworkKey(inbound.StreamSettings)
+	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, func(stream map[string]any) bool {
+		return nameDefaultTransport(inbound.Protocol, stream)
+	})
 	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, upgradeStreamLegacyXdns)
 	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, streamcompat.ReplaceRefusedValues)
 	inbound.StreamSettings = canonicalizeXDriveService(inbound.StreamSettings)

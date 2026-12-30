@@ -153,6 +153,11 @@ export function canEnableStream(values: { protocol: string }): boolean {
   return STREAM_PROTOCOLS.includes(values.protocol);
 }
 
+// Whether the panel offers a choice of transport, so a stream that names none means the core's RAW.
+export function hasTransportChoice(protocol: string): boolean {
+  return TLS_ELIGIBLE_PROTOCOLS.includes(protocol);
+}
+
 export function canEnableOutboundStream(values: { protocol: string }): boolean {
   return canEnableStream(values) || PROXY_OUTBOUND_PROTOCOLS.includes(values.protocol);
 }

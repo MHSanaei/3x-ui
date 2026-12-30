@@ -26,7 +26,11 @@ import {
   dropEmptyFinalMask,
   normalizeStreamSettingsForWire,
 } from '@/lib/xray/stream-wire-normalize';
-import { canEnableSniffing, isProxyInbound } from '@/lib/xray/protocol-capabilities';
+import {
+  canEnableSniffing,
+  hasTransportChoice,
+  isProxyInbound,
+} from '@/lib/xray/protocol-capabilities';
 import { sniffingFromWire } from '@/lib/xray/sniffing-wire';
 import { tlsCertUsesFiles } from '@/schemas/protocols/security/tls';
 import { canonicalRealityValues } from '@/schemas/protocols/security/reality';
@@ -134,8 +138,9 @@ const NETWORK_SETTINGS_KEY: Record<string, string> = {
   masque: 'masqueSettings',
 };
 
-function healStreamNetworkKey(stream: Record<string, unknown>): void {
+function healStreamNetworkKey(stream: Record<string, unknown>, protocol: string): void {
   canonicalizeStreamNames(stream);
+  if (stream.network == null && hasTransportChoice(protocol)) stream.network = 'tcp';
   const network = typeof stream.network === 'string' ? stream.network : '';
   const key = NETWORK_SETTINGS_KEY[network];
   if (!key) return;
@@ -176,7 +181,7 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
   const streamSettings =
     Object.keys(rawStream).length > 0 ? (rawStream as StreamSettings) : undefined;
   if (streamSettings) {
-    healStreamNetworkKey(streamSettings as unknown as Record<string, unknown>);
+    healStreamNetworkKey(streamSettings as unknown as Record<string, unknown>, protocol);
     liftLegacyXDriveService(streamSettings as unknown as Record<string, unknown>);
     synthesizeTlsCertUseFile(streamSettings as unknown as Record<string, unknown>);
     const streamRecord = streamSettings as unknown as Record<string, unknown>;

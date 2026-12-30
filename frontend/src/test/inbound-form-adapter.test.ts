@@ -374,6 +374,16 @@ describe('an inbound stored in spellings only the core knows', () => {
       rawHttp('http', { path: [] }),
       rawHttp('http', { path: ['/'] }),
     ],
+    [
+      'a transport the core takes for raw because none is named',
+      { security: 'none', rawSettings: { acceptProxyProtocol: true } },
+      { network: 'tcp', tcpSettings: { acceptProxyProtocol: true } },
+    ],
+    [
+      'TLS without a named transport',
+      { ...tls({}), network: undefined },
+      { network: 'tcp', security: 'tls', tcpSettings: {} },
+    ],
   ])('opens and saves %s', (_name, streamSettings, want) => {
     const [form, wire] = save({ streamSettings });
     expect(form).toMatchObject({ streamSettings: want });
@@ -386,6 +396,25 @@ describe('an inbound stored in spellings only the core knows', () => {
     });
     const [, wire] = save({ streamSettings: { network: 'kcp', ...quic('BBR', 'Aggressive') } });
     expect(wire).toMatchObject({ stream: quic('bbr', 'aggressive') });
+  });
+
+  // The JSON tab writes into the open form, past the reading of the stored row.
+  it('keeps raw settings pasted without a transport name', () => {
+    const [form] = save({ streamSettings: { network: 'tcp' } });
+    const pasted = { ...form, streamSettings: { tcpSettings: { acceptProxyProtocol: true } } };
+    expect(InboundFormSchema.parse(pasted)).toMatchObject({
+      streamSettings: { network: 'tcp', tcpSettings: { acceptProxyProtocol: true } },
+    });
+  });
+
+  it('leaves a tunnel without a transport as it is', () => {
+    const [, wire] = save({
+      protocol: 'tunnel',
+      settings: {},
+      streamSettings: { sockopt: { tproxy: 'tproxy' } },
+    });
+    expect(wire).toHaveProperty('stream.sockopt.tproxy', 'tproxy');
+    expect(wire).not.toHaveProperty('stream.network');
   });
 
   // Absent means 1.2 to 1.3 to the core, which is also what the form writes.

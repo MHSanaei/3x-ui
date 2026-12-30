@@ -20,6 +20,8 @@ export function canonicalizeStreamNames(stream: Record<string, unknown>): void {
   // The core lets rawSettings replace tcpSettings, and xhttpSettings replace splithttpSettings.
   if (stream.rawSettings != null) stream.tcpSettings = stream.rawSettings;
   delete stream.rawSettings;
+  // Without a name the core runs RAW, and these are the settings it reads for it.
+  if (stream.network == null && stream.tcpSettings != null) stream.network = 'tcp';
   const raw = stream.tcpSettings;
   if (raw && typeof raw === 'object' && 'header' in raw) {
     stream.tcpSettings = { ...raw, header: canonicalizeHttpHeader(raw.header) };
