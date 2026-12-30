@@ -25,6 +25,29 @@ describe('link-label parseLinkParts', () => {
     expect(parts && linkMetaText(parts)).toBe('Germany-john@example.com:443');
   });
 
+  it.each([
+    { net: false, tls: 'tls' },
+    { net: 'tcp', tls: 1 },
+    { net: ['tcp'], tls: {} },
+  ])('does not crash on non-string VMess metadata: %j', (metadata) => {
+    const payload = {
+      v: '2',
+      ps: 'imported',
+      add: 'example.test',
+      port: '443',
+      id: '00000000-0000-4000-8000-000000000001',
+      ...metadata,
+    };
+    const parts = parseLinkParts(`vmess://${btoa(JSON.stringify(payload))}`);
+    expect(parts).toEqual({
+      protocol: 'Vmess',
+      network: typeof metadata.net === 'string' ? metadata.net.toUpperCase() : '',
+      security: typeof metadata.tls === 'string' ? metadata.tls.toUpperCase() : '',
+      remark: 'imported',
+      port: '443',
+    });
+  });
+
   it('returns null for an unparseable scheme', () => {
     expect(parseLinkParts('not-a-link')).toBeNull();
   });
