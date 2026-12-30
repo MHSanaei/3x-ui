@@ -162,15 +162,33 @@ func TestTunAddressTheCoreRefusesIsRefusedAtSave(t *testing.T) {
 	}
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+			_, _, added := (&InboundService{}).AddInbound(&model.Inbound{
 				Enable: true, Port: 18540 + i, Protocol: model.Protocol("tun"), Settings: tc.settings,
 			})
-			if tc.want == "" && err != nil {
-				t.Fatalf("AddInbound = %v, want it saved", err)
-			}
-			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-				t.Fatalf("AddInbound = %v, want one containing %q", err, tc.want)
+			template := (&XraySettingService{}).CheckXrayConfig(`{"inbounds":[{"tag":"tun-in","protocol":"tun","settings":` + tc.settings + `}]}`)
+			for where, err := range map[string]error{"AddInbound": added, "CheckXrayConfig": template} {
+				if tc.want == "" && err != nil {
+					t.Errorf("%s = %v, want it saved", where, err)
+				}
+				if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+					t.Errorf("%s = %v, want one containing %q", where, err, tc.want)
+				}
 			}
 		})
+	}
+}
+
+func TestATunStoredWithABadAddressStaysEditable(t *testing.T) {
+	const bad = `{"name":"xray9","gateway":["10.0.0.1"]}`
+	row := storeInboundWithClients(t, "tun", bad, "")
+	edit := func(remark, settings string) error {
+		_, _, err := (&InboundService{}).UpdateInbound(&model.Inbound{Id: row.Id, UserId: 1, Port: row.Port, Tag: row.Tag, Protocol: "tun", Remark: remark, Settings: settings})
+		return err
+	}
+	if err := edit("renamed", bad); err != nil {
+		t.Errorf("a new remark: %v", err)
+	}
+	if err := edit("renamed", `{"name":"xray9","gateway":["10.0.0.2"]}`); err == nil || !strings.Contains(err.Error(), `TUN gateway: "10.0.0.2"`) {
+		t.Errorf("another bad address: got %v", err)
 	}
 }

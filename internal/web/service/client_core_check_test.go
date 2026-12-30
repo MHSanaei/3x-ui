@@ -181,16 +181,27 @@ func TestAWireguardClientThatIsOffIsNotJudged(t *testing.T) {
 }
 
 func TestSwitchingOnAnInboundXrayRefuses(t *testing.T) {
-	row := storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[]}`, `{"network":"kcp","kcpSettings":{},"finalmask":{"udp":[{"type":"xdns","settings":{"domains":[]}}]}}`)
-	if err := database.GetDB().Model(row).Update("enable", false).Error; err != nil {
-		t.Fatal(err)
-	}
-	service := &InboundService{}
-	if _, err := service.SetInboundEnable(row.Id, true); err == nil || !strings.Contains(err.Error(), "empty domains") {
-		t.Fatalf("got error %v, want the core's reason", err)
-	}
-	if stored, err := service.GetInbound(row.Id); err != nil || stored.Enable {
-		t.Fatalf("stored enable = %v, %v", stored.Enable, err)
+	for name, tc := range map[string]struct {
+		protocol               model.Protocol
+		settings, stream, want string
+	}{
+		"xDNS without a domain":          {model.VLESS, `{"decryption":"none","clients":[]}`, `{"network":"kcp","kcpSettings":{},"finalmask":{"udp":[{"type":"xdns","settings":{"domains":[]}}]}}`, "empty domains"},
+		"TUN gateway without its prefix": {"tun", `{"name":"xray9","gateway":["10.0.0.1"]}`, ``, `TUN gateway: "10.0.0.1"`},
+		"TUN route without its prefix":   {"tun", `{"name":"xray9","autoSystemRoutingTable":["1.2.3.4"]}`, ``, `TUN autoSystemRoutingTable: "1.2.3.4"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := storeInboundWithClients(t, tc.protocol, tc.settings, tc.stream)
+			if err := database.GetDB().Model(row).Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			service := &InboundService{}
+			if _, err := service.SetInboundEnable(row.Id, true); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got error %v, want the core's reason", err)
+			}
+			if stored, err := service.GetInbound(row.Id); err != nil || stored.Enable {
+				t.Fatalf("stored enable = %v, %v", stored.Enable, err)
+			}
+		})
 	}
 }
 

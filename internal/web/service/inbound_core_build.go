@@ -102,6 +102,10 @@ func templateInboundCoreBuildError(inbound xray.InboundConfig) error {
 	if err != nil {
 		return err
 	}
+	// A TUN listens on nothing, so its start needs no sockets to judge.
+	if strings.EqualFold(inbound.Protocol, "tun") {
+		return xray.ValidateInboundStart(raw, true, xray.InboundSockets{})
+	}
 	return xray.ValidateInboundConfig(raw, true)
 }
 

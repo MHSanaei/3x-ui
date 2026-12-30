@@ -17,6 +17,7 @@ import (
 	"github.com/xtls/xray-core/proxy/dokodemo"
 	"github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/proxy/masque"
+	"github.com/xtls/xray-core/proxy/tun"
 	"github.com/xtls/xray-core/proxy/vless/encryption"
 	vless "github.com/xtls/xray-core/proxy/vless/inbound"
 	"github.com/xtls/xray-core/proxy/wireguard"
@@ -83,6 +84,8 @@ func checkProxyStart(built *core.InboundHandlerConfig, receiver *proxyman.Receiv
 				return err
 			}
 		}
+	case *tun.Config:
+		return checkTunAddresses(settings)
 	case *vless.Config:
 		var lengths, gaps [][3]int
 		return encryption.ParsePadding(settings.Padding, &lengths, &gaps)
@@ -167,6 +170,27 @@ func checkMasqueAddress(address string) error {
 	}
 	if prefix.Addr() == network.Addr() || prefix.Addr().Is4() && !network.Contains(prefix.Addr().Next()) {
 		return common.NewErrorf("the MASQUE pool %s needs the server's own address in it, such as %s/%d", address, first, prefix.Bits())
+	}
+	return nil
+}
+
+func checkTunAddresses(config *tun.Config) error {
+	isPrefix := func(value string) bool { _, err := netip.ParsePrefix(value); return err == nil }
+	isAddr := func(value string) bool { _, err := netip.ParseAddr(value); return err == nil }
+	for _, list := range []struct {
+		name, want string
+		values     []string
+		valid      func(string) bool
+	}{
+		{"gateway", "an address with a prefix length", config.Gateway, isPrefix},
+		{"dns", "an IP address", config.DNS, isAddr},
+		{"autoSystemRoutingTable", "an address with a prefix length", config.AutoSystemRoutingTable, isPrefix},
+	} {
+		for _, value := range list.values {
+			if !list.valid(value) {
+				return common.NewErrorf("TUN %s: %q is not %s", list.name, value, list.want)
+			}
+		}
 	}
 	return nil
 }
