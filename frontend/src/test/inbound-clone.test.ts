@@ -112,6 +112,25 @@ describe('buildClonePayload', () => {
     expect(JSON.parse(payload.sniffing)).toEqual({ enabled: true });
   });
 
+  // Without them a clone of a hidden inbound showed up in subscriptions once it was enabled.
+  it('keeps the subscription and traffic-reset options of its source', () => {
+    const options = {
+      subSortIndex: 7,
+      excludeFromSub: true,
+      disableFlow: true,
+      trafficReset: 'monthly',
+      trafficResetDay: 15,
+      preserveClientTraffic: true,
+    };
+    const source = Object.assign(sourceInbound(), options, { up: 5, down: 6, total: 7 });
+    expect(buildClonePayload(source, 23456, null)).toMatchObject({
+      ...options,
+      up: 0,
+      down: 0,
+      total: 0,
+    });
+  });
+
   it('survives malformed settings JSON with an empty client list fallback', () => {
     const broken = sourceInbound();
     broken.settings = '{not json';
