@@ -4,6 +4,8 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,12 +14,15 @@ import (
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy/dokodemo"
+	"github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/proxy/masque"
 	"github.com/xtls/xray-core/proxy/vless/encryption"
 	vless "github.com/xtls/xray-core/proxy/vless/inbound"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/realm"
+	hysteriatransport "github.com/xtls/xray-core/transport/internet/hysteria"
 )
 
 // InboundSockets names the sockets an inbound opens. UDPTransport is set when its transport, rather than
@@ -56,8 +61,21 @@ func checkProxyStart(built *core.InboundHandlerConfig, receiver *proxyman.Receiv
 	if err != nil {
 		return err
 	}
+	stream := receiver.StreamSettings
 	switch settings := settings.(type) {
+	case *hysteria.ServerConfig:
+		if err := checkOwnTransport(stream, "hysteria", "Hysteria"); err != nil {
+			return err
+		}
+		return checkMasquerade(stream)
+	case *dokodemo.Config:
+		if len(settings.AllowedNetworks) == 0 {
+			return common.NewError("the Tunnel accepts no network: set allowedNetwork to tcp, udp or both")
+		}
 	case *masque.ServerConfig:
+		if err := checkOwnTransport(stream, "masque", "MASQUE"); err != nil {
+			return err
+		}
 		for _, address := range settings.Address {
 			if err := checkMasqueAddress(address); err != nil {
 				return err
@@ -70,6 +88,9 @@ func checkProxyStart(built *core.InboundHandlerConfig, receiver *proxyman.Receiv
 		if listen := listenDomain(receiver); listen != "" {
 			return common.NewErrorf("WireGuard listens on an IP address only, not on %q", listen)
 		}
+		if _, err := wireguard.ParseKey(settings.SecretKey); err != nil {
+			return common.NewError("the WireGuard private key is not 32 bytes long")
+		}
 		for _, address := range settings.Endpoint {
 			if _, err := netip.ParseAddr(address); err == nil {
 				continue
@@ -77,6 +98,40 @@ func checkProxyStart(built *core.InboundHandlerConfig, receiver *proxyman.Receiv
 			if _, err := netip.ParsePrefix(address); err != nil {
 				return common.NewErrorf("the WireGuard address %q is neither an IP address nor a prefix", address)
 			}
+		}
+	}
+	return nil
+}
+
+func checkOwnTransport(stream *internet.StreamConfig, transport, name string) error {
+	if stream.GetProtocolName() != transport {
+		return common.NewErrorf("%s runs on its own transport only: set the network to %q", name, transport)
+	}
+	if len(stream.GetSecuritySettings()) == 0 {
+		return common.NewErrorf("%s needs TLS", name)
+	}
+	return nil
+}
+
+func checkMasquerade(stream *internet.StreamConfig) error {
+	for _, transport := range stream.GetTransportSettings() {
+		settings, err := transport.Settings.GetInstance()
+		if err != nil {
+			return err
+		}
+		config, ok := settings.(*hysteriatransport.Config)
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(config.MasqType) {
+		case "", "404", "file", "string":
+		case "proxy":
+			target, err := url.Parse(config.MasqUrl)
+			if err != nil || !slices.Contains([]string{"", "http", "https", "unix"}, target.Scheme) {
+				return common.NewErrorf("the masquerade URL %q has to start with http:// or https://", config.MasqUrl)
+			}
+		default:
+			return common.NewErrorf("unknown masquerade type %q", config.MasqType)
 		}
 	}
 	return nil
@@ -120,9 +175,10 @@ func checkListenerStart(receiver *proxyman.ReceiverConfig, sockets InboundSocket
 		return nil
 	}
 	stream := receiver.StreamSettings
+	// Multiplied as the core does, where two huge values overflow to a negative one.
 	if options := stream.GetSocketSettings(); sockets.TCP && options != nil &&
-		int64(options.TcpKeepAliveIdle)*int64(options.TcpKeepAliveInterval) < 0 {
-		return common.NewErrorf("sockopt: TcpKeepAliveIdle %d and TcpKeepAliveInterval %d need the same sign",
+		options.TcpKeepAliveIdle*options.TcpKeepAliveInterval < 0 {
+		return common.NewErrorf("sockopt: TcpKeepAliveIdle %d and TcpKeepAliveInterval %d do not go together: give both the same sign",
 			options.TcpKeepAliveIdle, options.TcpKeepAliveInterval)
 	}
 	if sockets.UDP {

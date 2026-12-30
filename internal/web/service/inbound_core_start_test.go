@@ -14,6 +14,7 @@ func TestInboundCoreBuildErrorKnowsWhatTheCoreRefusesAtStart(t *testing.T) {
 		vless = `{"clients":[],"decryption":"none"}`
 		ss    = `{"clients":[],"method":"aes-256-gcm","password":"p","network":"udp"}`
 		wg    = `{"secretKey":"GOqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=","peers":[]}`
+		hyst  = `{"version":2,"clients":[]}`
 		h3    = `{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h3"]},"xhttpSettings":{"path":"/"}}`
 		masq  = `{"network":"masque","security":"tls","tlsSettings":{"alpn":["h3"]},"masqueSettings":{}}`
 	)
@@ -21,6 +22,9 @@ func TestInboundCoreBuildErrorKnowsWhatTheCoreRefusesAtStart(t *testing.T) {
 		return `{"network":"` + network + `","finalmask":{"udp":[` + udp + `]}}`
 	}
 	pool := func(address string) string { return `{"clients":[],"address":["` + address + `"]}` }
+	masquerade := func(security, masquerade string) string {
+		return `{"network":"hysteria","security":"` + security + `","tlsSettings":{"alpn":["h3"]},"hysteriaSettings":{"version":2,"masquerade":` + masquerade + `}}`
+	}
 	keepAlive := func(network string) string {
 		return `{"network":"` + network + `","sockopt":{"tcpKeepAliveIdle":-1,"tcpKeepAliveInterval":30}}`
 	}
@@ -59,6 +63,18 @@ func TestInboundCoreBuildErrorKnowsWhatTheCoreRefusesAtStart(t *testing.T) {
 		"WireGuard address without digits": {model.Inbound{Protocol: model.WireGuard, Settings: strings.Replace(wg, `"peers"`, `"address":["x"],"peers"`, 1)}, `"x"`},
 		"WireGuard on localhost":           {model.Inbound{Protocol: model.WireGuard, Listen: "localhost", Settings: wg}, "localhost"},
 		"mKCP on localhost":                {model.Inbound{Protocol: model.VLESS, Listen: "localhost", Settings: vless, StreamSettings: `{"network":"kcp"}`}, ""},
+
+		"Hysteria masquerade without a scheme": {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: masquerade("tls", `{"type":"proxy","url":"127.0.0.1:8080"}`)}, `"127.0.0.1:8080"`},
+		"Hysteria masquerade at a host name":   {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: masquerade("tls", `{"type":"proxy","url":"localhost:8080"}`)}, `"localhost:8080"`},
+		"Hysteria masquerade at a URL":         {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: masquerade("tls", `{"type":"proxy","url":"http://127.0.0.1:8080"}`)}, ""},
+		"Hysteria masquerade at a socket":      {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: masquerade("tls", `{"type":"proxy","url":"unix:///run/web.sock"}`)}, ""},
+		"Hysteria masquerade left at a URL":    {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: masquerade("tls", `{"type":"","url":"127.0.0.1:8080"}`)}, ""},
+		"Hysteria masquerade of no known type": {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: masquerade("tls", `{"type":"page"}`)}, `"page"`},
+		"Hysteria without TLS":                 {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: masquerade("none", `{}`)}, "TLS"},
+		"Hysteria over another transport":      {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: `{"network":"tcp"}`}, "transport"},
+		"MASQUE without TLS":                   {model.Inbound{Protocol: model.MASQUE, Settings: pool("10.20.0.1/24"), StreamSettings: strings.Replace(masq, `"tls"`, `"none"`, 1)}, "TLS"},
+		"a WireGuard key cut short":            {model.Inbound{Protocol: model.WireGuard, Settings: `{"secretKey":"GOqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu","peers":[]}`}, "32"},
+		"a Tunnel for no network":              {model.Inbound{Protocol: model.Tunnel, Settings: `{"rewriteAddress":"1.1.1.1","rewritePort":53,"allowedNetwork":[]}`}, "network"},
 
 		"a broken expression in the sniffing exclusions": {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: `{"network":"tcp"}`, Sniffing: `{"enabled":true,"destOverride":["http"],"domainsExcluded":["regexp:("]}`}, "error parsing regexp"},
 		"a padding the core refuses":                     {model.Inbound{Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"mlkem768x25519plus.native.600s.0-0-0.AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"}`, StreamSettings: `{"network":"tcp"}`}, "first padding length"},
