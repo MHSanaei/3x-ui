@@ -177,3 +177,45 @@ func TestMixedProxyLinksFollowHosts(t *testing.T) {
 		})
 	}
 }
+
+// An HTTPS proxy is the only thing a client can use on a Mixed inbound behind TLS: neither the
+// SOCKS links nor Telegram's can say that the connection is encrypted.
+func TestMixedProxyLinksUnderTLS(t *testing.T) {
+	const settings = `{"auth":"password","accounts":[{"user":"u","pass":"p"}]}`
+	const tls = `{"network":"tcp","security":"tls","tlsSettings":{}}`
+	https := func(address string) []service.MixedProxyLink {
+		return []service.MixedProxyLink{{Account: 1, HTTP: "https://u:p@" + address}}
+	}
+	for _, tc := range []struct {
+		name, stream string
+		hosts        []*model.Host
+		want         []service.MixedProxyEndpoint
+	}{
+		{"on the inbound", tls, nil, []service.MixedProxyEndpoint{{Address: "proxy.test:1080", Links: https("proxy.test:1080")}}},
+		{
+			"on a Host in front of it", "",
+			[]*model.Host{{Id: 1, InboundId: mixedTestInboundId, Address: "cdn.test", Port: 443, Security: "tls"}},
+			[]service.MixedProxyEndpoint{{Address: "cdn.test:443", Links: https("cdn.test:443")}},
+		},
+		{
+			"taken off by a Host", tls,
+			[]*model.Host{{Id: 1, InboundId: mixedTestInboundId, Address: "lan.test", Security: "none"}},
+			[]service.MixedProxyEndpoint{{Address: "lan.test:1080", Links: []service.MixedProxyLink{{
+				Account: 1, Socks5: "socks5://u:p@lan.test:1080", Socks5h: "socks5h://u:p@lan.test:1080", HTTP: "http://u:p@lan.test:1080",
+				Telegram: "https://t.me/socks?server=lan.test&port=1080&user=u&pass=p", Plain: "lan.test:1080:u:p",
+			}}}},
+		},
+		{
+			"REALITY of a fallback master", `{"security":"reality"}`, nil,
+			[]service.MixedProxyEndpoint{{Address: "proxy.test:1080", Links: []service.MixedProxyLink{}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound := mixedInbound(settings)
+			inbound.StreamSettings = tc.stream
+			if got := mixedService(tc.hosts...).mixedProxyLinks(inbound).Endpoints; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("endpoints =\n%+v\nwant\n%+v", got, tc.want)
+			}
+		})
+	}
+}

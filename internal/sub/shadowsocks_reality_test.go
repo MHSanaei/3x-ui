@@ -121,8 +121,9 @@ func TestShadowsocksRealityHostOverrides(t *testing.T) {
 
 	plain := *inbound
 	plain.StreamSettings = `{"network":"tcp","security":"none","externalProxy":[{"forceTls":"same","dest":"same.example","port":443},{"forceTls":"none","dest":"none.example","port":443},{"forceTls":"tls","dest":"tls.example","port":443}]}`
-	if proxies := clashSvc.getProxies(&SubService{}, &plain, client, ""); len(proxies) != 3 {
-		t.Fatalf("plain Shadowsocks host overrides = %d proxies, want 3", len(proxies))
+	// The TLS endpoint has no mihomo form: its ss proxy knows TLS only inside a plugin.
+	if proxies := clashSvc.getProxies(&SubService{}, &plain, client, ""); len(proxies) != 2 {
+		t.Fatalf("plain Shadowsocks host overrides = %d proxies, want 2", len(proxies))
 	}
 }
 

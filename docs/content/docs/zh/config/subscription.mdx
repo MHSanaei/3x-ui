@@ -63,6 +63,10 @@ Clash 格式自动识别默认使用 `(?i)(clash|mihomo|rabbit-hole)` 匹配器�
 继续返回 YAML。它不区分旧版客户端与 Mihomo 系客户端；Clash for Windows 用户
 必须使用 `/clash-legacy/<sub-id>` 获取兼容配置。
 
+Clash / Mihomo 配置只列出 Mihomo 能够连接的节点。基于 XHTTP 的 VMess、Trojan 和 Shadowsocks，
+基于 gRPC 或普通 TLS 的 Shadowsocks，以及需要客户端还原 `finalmask`（例如 `sudoku`、`header-custom`
+或 `xmc`）的入站都不会列出。这些节点请使用原始链接或 JSON 格式。
+
 ### Base64 与 JSON
 
 **Base64** 内容只是用换行符连接的分享链接，经标准 base64 编码（通过 `subEncrypt` 开关控制）。**JSON** 内容则将每个客户端包装为一份完整的 Xray 客户端配置 —— 一套固定的骨架（绑定到 127.0.0.1 的本地 SOCKS/HTTP 入站、DNS、路由、策略）加上一个指向该入站的 `proxy` 出站。3x-ui **对单个客户端输出单个配置对象，对多个客户端输出数组**，使用扁平的出站 `settings` 形式（`address`/`port`/`id`，`level: 8`），并从 `streamSettings` 中剥离 `sockopt`。

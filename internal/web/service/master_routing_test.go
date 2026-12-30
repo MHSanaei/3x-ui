@@ -83,10 +83,10 @@ func TestMasterRoutingRunsAfterTheStatsRuleAndBeforeLocalRules(t *testing.T) {
 
 	before := ruleSummary(builtRoutingRules(t))
 	// A later GUID first: the merge order must not depend on arrival order.
-	if _, err := svc.Accept(masterB, []byte(`[{"type":"field","domain":["b.example"],"outboundTag":"direct"}]`)); err != nil {
+	if _, err := svc.AcceptContext(t.Context(), masterB, []byte(`[{"type":"field","domain":["b.example"],"outboundTag":"direct"}]`)); err != nil {
 		t.Fatalf("accept from B: %v", err)
 	}
-	hash, err := svc.Accept(masterA, []byte(`[{"type":"field","domain":["a.example"],"outboundTag":"blocked"},{"type":"field","enabled":false,"domain":["off.example"],"outboundTag":"blocked"}]`))
+	hash, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"type":"field","domain":["a.example"],"outboundTag":"blocked"},{"type":"field","enabled":false,"domain":["off.example"],"outboundTag":"blocked"}]`))
 	if err != nil {
 		t.Fatalf("accept from A: %v", err)
 	}
@@ -135,6 +135,23 @@ func TestMergeMasterRoutingKeepsAStatsRuleThatIsNotFirst(t *testing.T) {
 	}
 }
 
+// A ruleTag only names a rule, but the core refuses the whole config when two rules share one,
+// and neither the master nor this node's admin can see the tags the other side uses.
+func TestMergeMasterRoutingDropsARuleTagAlreadyInUse(t *testing.T) {
+	router := json_util.RawMessage(`{"rules":[{"ruleTag":"ads","port":"1","outboundTag":"direct"}]}`)
+	merged, err := mergeMasterRouting(router, directOutbound, []model.MasterRouting{
+		{MasterGuid: masterA, Rules: `[{"ruleTag":"ads","port":"2","outboundTag":"direct"},{"ruleTag":"games","port":"3","outboundTag":"direct"}]`},
+		{MasterGuid: masterB, Rules: `[{"ruleTag":"games","port":"4","outboundTag":"direct"}]`},
+	})
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	want := `{"rules":[{"outboundTag":"direct","port":"2"},{"outboundTag":"direct","port":"3","ruleTag":"games"},{"outboundTag":"direct","port":"4"},{"outboundTag":"direct","port":"1","ruleTag":"ads"}]}`
+	if string(merged) != want {
+		t.Fatalf("merged = %s\nwant     %s", merged, want)
+	}
+}
+
 func TestMergeMasterRoutingFailsClosedOnAStoredPolicyItCannotRead(t *testing.T) {
 	_, err := mergeMasterRouting(json_util.RawMessage(`{"rules":[]}`), directOutbound, []model.MasterRouting{{MasterGuid: masterA, Rules: `{broken`}})
 	if err == nil || err.Error() != "routing rules from master "+masterA+" are unreadable" {
@@ -148,20 +165,26 @@ func TestMasterRoutingRefusesRulesThisNodeCannotRun(t *testing.T) {
 	svc := &MasterRoutingService{}
 
 	t.Run("an outbound this node does not have", func(t *testing.T) {
-		_, err := svc.Accept(masterA, []byte(`[{"domain":["a.example"],"outboundTag":"warp"}]`))
+		_, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"domain":["a.example"],"outboundTag":"warp"}]`))
 		if err == nil || err.Error() != `outbound "warp" does not exist on this node` {
 			t.Fatalf("error = %v", err)
 		}
 	})
 	t.Run("a balancer this node does not have", func(t *testing.T) {
-		_, err := svc.Accept(masterA, []byte(`[{"network":"tcp","balancerTag":"lb"}]`))
+		_, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"network":"tcp","balancerTag":"lb"}]`))
 		if err == nil || err.Error() != `balancer "lb" does not exist on this node` {
 			t.Fatalf("error = %v", err)
 		}
 	})
 	t.Run("a master without an identity", func(t *testing.T) {
-		_, err := svc.Accept("  ", []byte(`[{"network":"tcp","outboundTag":"direct"}]`))
+		_, err := svc.AcceptContext(t.Context(), "  ", []byte(`[{"network":"tcp","outboundTag":"direct"}]`))
 		if err == nil || err.Error() != "masterGuid is required" {
+			t.Fatalf("error = %v", err)
+		}
+	})
+	t.Run("a rule that panics the core", func(t *testing.T) {
+		_, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"ruleTag":"ads","attrs":{":path":"*"},"outboundTag":"direct"}]`))
+		if err == nil || !strings.HasPrefix(err.Error(), `routing rule #1 (ads): attrs ":path"`) {
 			t.Fatalf("error = %v", err)
 		}
 	})
@@ -172,7 +195,7 @@ func TestMasterRoutingRefusesRulesThisNodeCannotRun(t *testing.T) {
 		testRoutingRulesWithCore = func([]map[string]any, []string) error {
 			return errors.New("illegal domain rule: geosite:nope")
 		}
-		_, err := svc.Accept(masterA, []byte(`[{"domain":["geosite:nope"],"outboundTag":"blocked"}]`))
+		_, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"domain":["geosite:nope"],"outboundTag":"blocked"}]`))
 		if err == nil || err.Error() != "the node's Xray refused the rules: illegal domain rule: geosite:nope" {
 			t.Fatalf("error = %v", err)
 		}
@@ -220,7 +243,7 @@ func TestMasterRoutingDownloadsAGeofileTheRulesNameBeforeAskingTheCore(t *testin
 			t.Cleanup(func() { testRoutingRulesWithCore = previous })
 			svc := &MasterRoutingService{}
 
-			_, err := svc.Accept(masterA, []byte(rules))
+			_, err := svc.AcceptContext(t.Context(), masterA, []byte(rules))
 			if tc.wantErr == "" {
 				if err != nil || !slices.Equal(onDisk, []string{"iran ranges"}) {
 					t.Fatalf("Accept = %v with the core seeing %q, want the downloaded database", err, onDisk)
@@ -241,11 +264,11 @@ func TestMasterRoutingTestsOnlyAChangedPolicyAndClearsOnAnEmptyOne(t *testing.T)
 	svc := &MasterRoutingService{}
 	policy := []byte(`[{"domain":["a.example"],"outboundTag":"blocked"}]`)
 
-	first, err := svc.Accept(masterA, policy)
+	first, err := svc.AcceptContext(t.Context(), masterA, policy)
 	if err != nil {
 		t.Fatalf("first accept: %v", err)
 	}
-	second, err := svc.Accept(masterA, policy)
+	second, err := svc.AcceptContext(t.Context(), masterA, policy)
 	if err != nil || second != first {
 		t.Fatalf("repeat accept = %q, %v; want %q", second, err, first)
 	}
@@ -267,11 +290,11 @@ func TestMasterRoutingTestsOnlyAChangedPolicyAndClearsOnAnEmptyOne(t *testing.T)
 	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", string(edited)); err != nil {
 		t.Fatalf("save template: %v", err)
 	}
-	if _, err := svc.Accept(masterA, policy); err == nil || err.Error() != `outbound "blocked" does not exist on this node` {
+	if _, err := svc.AcceptContext(t.Context(), masterA, policy); err == nil || err.Error() != `outbound "blocked" does not exist on this node` {
 		t.Fatalf("repeat accept after the outbound was removed: %v", err)
 	}
 
-	hash, err := svc.Accept(masterA, []byte(`[{"enabled":false,"domain":["a.example"],"outboundTag":"blocked"}]`))
+	hash, err := svc.AcceptContext(t.Context(), masterA, []byte(`[{"enabled":false,"domain":["a.example"],"outboundTag":"blocked"}]`))
 	if err != nil || hash != "" {
 		t.Fatalf("clear = %q, %v; want an empty hash", hash, err)
 	}
@@ -286,7 +309,7 @@ func TestMasterRoutingRemoveDropsOneMaster(t *testing.T) {
 	coreAccepts(t)
 	svc := &MasterRoutingService{}
 	for _, guid := range []string{masterA, masterB} {
-		if _, err := svc.Accept(guid, []byte(`[{"domain":["a.example"],"outboundTag":"blocked"}]`)); err != nil {
+		if _, err := svc.AcceptContext(t.Context(), guid, []byte(`[{"domain":["a.example"],"outboundTag":"blocked"}]`)); err != nil {
 			t.Fatalf("accept %s: %v", guid, err)
 		}
 	}
@@ -374,7 +397,7 @@ func TestMasterRoutingRuleDoesNotOutliveItsTarget(t *testing.T) {
 			initRoutingDB(t)
 			coreAccepts(t)
 			editTemplate(t, tc.before)
-			if _, err := (&MasterRoutingService{}).Accept(masterA, []byte(tc.policy)); err != nil {
+			if _, err := (&MasterRoutingService{}).AcceptContext(t.Context(), masterA, []byte(tc.policy)); err != nil {
 				t.Fatalf("accept: %v", err)
 			}
 			editTemplate(t, tc.after)

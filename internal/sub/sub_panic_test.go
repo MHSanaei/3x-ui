@@ -103,8 +103,9 @@ func TestGetClashEmitsPinnedCertSha256(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetClash: %v", err)
 	}
-	if !strings.Contains(out, "pin-sha256") {
-		t.Fatalf("Clash proxy dropped the pinned cert sha256:\n%s", out)
+	// mihomo reads the pin from "fingerprint"; it has no "pin-sha256" key.
+	if !strings.Contains(out, "fingerprint: "+pinColonA) || strings.Contains(out, "pin-sha256") {
+		t.Fatalf("want the pin as fingerprint %s:\n%s", pinColonA, out)
 	}
 }
 

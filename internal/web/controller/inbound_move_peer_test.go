@@ -66,8 +66,13 @@ func TestInboundMovePeerBindsReservationsToAuthenticatedIdentity(t *testing.T) {
 	request := runtime.InboundMovePeerRequest{
 		Peer: identity.Obj, CoordinatorGUID: uuid.NewString(), CoordinatorIncarnation: strings.Repeat("a", 64),
 		OperationID: uuid.NewString(), Epoch: 17, InboundID: 12, Role: inboundmove.Source,
-		Resource: "tag:inbound-12", SnapshotDigest: strings.Repeat("b", 64),
+		Resource: "tag:inbound-12", SnapshotDigest: strings.Repeat("b", 64), KeepDisabled: true,
 	}
+	source := &model.Inbound{UserId: 1, Tag: "inbound-12", Port: 4412, Protocol: model.VLESS, Settings: `{"clients":[]}`}
+	if err := db.Create(source).Error; err != nil {
+		t.Fatal(err)
+	}
+	request.ExpectedLocalID = source.Id
 	if w := call(http.MethodPost, "/reserve", "source-credential", request); w.Code != http.StatusConflict {
 		t.Fatalf("wire request enrolled an unknown coordinator: status %d", w.Code)
 	}
@@ -83,6 +88,12 @@ func TestInboundMovePeerBindsReservationsToAuthenticatedIdentity(t *testing.T) {
 	}
 	if w := call(http.MethodPost, "/reserve", "other-credential", request); w.Code != http.StatusForbidden {
 		t.Fatalf("different credential received migration authority: %d", w.Code)
+	}
+	// Every step of such a move is refused, so the reservation would only have locked the inbound.
+	running := request
+	running.KeepDisabled = false
+	if w := call(http.MethodPost, "/reserve", "source-credential", running); w.Code != http.StatusBadRequest {
+		t.Fatalf("a move without a pause was reserved: %d %s", w.Code, w.Body.String())
 	}
 	if w := call(http.MethodPost, "/reserve", "source-credential", request); w.Code != http.StatusOK {
 		t.Fatalf("enrolled reserve failed: %d %s", w.Code, w.Body.String())
@@ -100,7 +111,7 @@ func TestInboundMovePeerBindsReservationsToAuthenticatedIdentity(t *testing.T) {
 	intent := inboundmove.ParticipantIntent{
 		Participant: inboundmove.ParticipantRequest{
 			OperationID: request.OperationID, CoordinatorGUID: request.CoordinatorGUID, Epoch: request.Epoch, InboundID: request.InboundID,
-			Role: request.Role, Resource: request.Resource, SnapshotDigest: request.SnapshotDigest, Authority: authority,
+			Role: request.Role, Resource: request.Resource, SnapshotDigest: request.SnapshotDigest, Authority: authority, KeepDisabled: true, ExpectedLocalID: source.Id,
 		},
 		Step: inboundmove.CaptureSource, RequestDigest: step.RequestDigest,
 	}
@@ -192,7 +203,7 @@ func TestInboundMovePeerOverPinnedHTTPS(t *testing.T) {
 	req := runtime.InboundMovePeerRequest{
 		Peer: peer, CoordinatorGUID: uuid.NewString(), CoordinatorIncarnation: strings.Repeat("a", 64),
 		OperationID: uuid.NewString(), Epoch: 8, InboundID: 5, Role: inboundmove.Destination,
-		Resource: "tag:destination", SnapshotDigest: strings.Repeat("b", 64),
+		Resource: "tag:destination", SnapshotDigest: strings.Repeat("b", 64), KeepDisabled: true,
 	}
 	if err := inboundmove.EnrollPeer(t.Context(), db, req.CoordinatorGUID, model.InboundMoveAuthority{
 		CoordinatorIncarnation: req.CoordinatorIncarnation, ParticipantIncarnation: peer.Incarnation,

@@ -13,6 +13,7 @@ import { supportsTcpTlsCertProbe } from '@/lib/xray/protocol-capabilities';
 import { CertPinListSchema } from '@/schemas/protocols/security/tls';
 
 import { ALPN_OPTIONS, UTLS_OPTIONS } from '../outbound-form-constants';
+import { EchSockoptFields, TlsHandshakeFields, TrustedCaFields } from './tls-client-keys';
 
 const PINNED_CERT_PATH = 'streamSettings.tlsSettings.pinnedPeerCertSha256';
 
@@ -180,9 +181,11 @@ export default function TlsForm({ open = true, sessionKey = 0 }: TlsFormProps) {
       <FormField label="ALPN" name={['streamSettings', 'tlsSettings', 'alpn']}>
         <Select mode="multiple" tagRender={selectTagRender} options={ALPN_OPTIONS} />
       </FormField>
+      <TlsHandshakeFields />
       <FormField label="ECH" name={['streamSettings', 'tlsSettings', 'echConfigList']}>
         <Input />
       </FormField>
+      <EchSockoptFields />
       <FormField
         label={t('pages.xray.outboundForm.verifyPeerName')}
         name={['streamSettings', 'tlsSettings', 'verifyPeerCertByName']}
@@ -210,6 +213,7 @@ export default function TlsForm({ open = true, sessionKey = 0 }: TlsFormProps) {
       >
         <Switch />
       </FormField>
+      <TrustedCaFields />
     </>
   );
 }

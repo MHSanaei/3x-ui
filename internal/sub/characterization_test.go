@@ -206,7 +206,7 @@ func TestShadowsocksTcpHttpHeaderUsesObfsLocalPlugin(t *testing.T) {
 // Hysteria generator stays on its own path (hex pinSHA256, not pcs) and is NOT
 // folded into the unified builder. Pin hex is derived, so Contains is used.
 func TestChar_C6_HysteriaExternalProxy(t *testing.T) {
-	// base64 of 32 zero bytes -> a valid pin shape for hysteriaPinHex.
+	// base64 of 32 zero bytes -> a valid pin shape for certPinHex.
 	pin := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	stream := `{
 		"security":"tls",

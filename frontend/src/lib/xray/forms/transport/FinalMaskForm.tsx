@@ -20,15 +20,11 @@ import type { NamePath } from 'antd/es/form/interface';
 import { selectTagRender } from '@/components/form/SelectTag';
 import { RandomUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
-import { OutboundProtocols, UTLS_FINGERPRINT } from '@/schemas/primitives';
+import { OutboundProtocols } from '@/schemas/primitives';
+import { isCertPinList } from '@/schemas/protocols/security/tls';
 import { TCP_MASK_PRESETS } from '@/lib/xray/finalmask-presets';
 import { upgradeLegacyUdpHop } from '@/lib/xray/udphop-mask';
 import { upgradeLegacyXdnsMasks, XDNS_LEGACY_EDNS0 } from '@/lib/xray/xdns-mask';
-
-const UTLS_FINGERPRINT_OPTIONS = Object.values(UTLS_FINGERPRINT).map((value) => ({
-  value,
-  label: value,
-}));
 
 export interface FinalMaskFormProps {
   name: NamePath;
@@ -42,9 +38,69 @@ export interface FinalMaskFormProps {
   // udphop and turn run only on the dialing side (the core refuses them on a listener), so a server
   // keeps its hop range in quicParams.udpHop; filter is the listener-only counterpart.
   side?: 'server' | 'client';
+  // The mask wants a packet size that lives beside the finalmask, in kcpSettings.
+  onKcpMtu?: (mtu: number) => void;
 }
 
-const TCP_NETWORKS = ['raw', 'tcp', 'httpupgrade', 'ws', 'grpc', 'xhttp', 'xdrive'];
+const TCP_NETWORKS = ['raw', 'tcp', 'httpupgrade', 'ws', 'grpc', 'xhttp', 'xdrive', 'masque'];
+const XDNS_KCP_MTU = 900;
+
+const UDP_MASK_LABELS = {
+  salamander: 'Salamander',
+  'mkcp-legacy': 'mKCP Legacy',
+  xdns: 'xDNS',
+  xicmp: 'xICMP',
+  realm: 'Realm',
+  'header-custom': 'Header Custom',
+  noise: 'Noise',
+  sudoku: 'Sudoku',
+  udphop: 'UDP Hop',
+  turn: 'TURN relay',
+  filter: 'Filter (source IPs)',
+} as const;
+type UdpMask = keyof typeof UDP_MASK_LABELS;
+
+interface UdpMaskChoice {
+  types: UdpMask[];
+  initial: UdpMask;
+}
+
+// What each carrier was seen to work with on core 26.12.22: QUIC packets overflow xDNS answers, a
+// Shadowsocks listener takes noise for a client, and a storage API undoes no mask at all.
+function udpMaskChoice(
+  protocol: string,
+  network: string,
+  side: 'server' | 'client',
+): UdpMaskChoice {
+  const oneSided: UdpMask[] = side === 'client' ? ['udphop', 'turn'] : ['filter'];
+  const all: UdpMask[] = [
+    'salamander',
+    'mkcp-legacy',
+    'xdns',
+    'xicmp',
+    'realm',
+    'header-custom',
+    'noise',
+    'sudoku',
+    ...oneSided,
+  ];
+  const without = (...excluded: UdpMask[]) => all.filter((type) => !excluded.includes(type));
+  switch (protocol) {
+    case 'freedom':
+      return { types: all, initial: 'turn' };
+    case 'wireguard':
+      return { types: all, initial: 'salamander' };
+    case 'hysteria':
+    case 'masque':
+      return { types: without('xdns', 'xicmp'), initial: 'salamander' };
+  }
+  if (network === 'xdrive') return { types: ['noise'], initial: 'noise' };
+  if (protocol === 'shadowsocks' && network !== 'kcp' && network !== 'xhttp') {
+    return { types: without('xdns', 'xicmp', 'realm', 'noise'), initial: 'salamander' };
+  }
+  return { types: all, initial: 'mkcp-legacy' };
+}
+
 const DEFAULT_GECKO_PACKET_SIZE = { min: 512, max: 1200 };
 // Xray-core caps the Gecko output packet size at its internal buffer (2048)
 // and needs 1 <= min <= max; mirror those bounds so the panel rejects what
@@ -292,6 +348,7 @@ export default function FinalMaskForm({
   form,
   showAll = false,
   side = 'client',
+  onKcpMtu,
 }: FinalMaskFormProps) {
   const uid = useId();
   const base = asPath(name);
@@ -343,15 +400,17 @@ export default function FinalMaskForm({
   // core runs both its TCP and its UDP sockets through the masks.
   const isFreedom = protocol === 'freedom';
   const showTcp = showAll || isFreedom || (!isWireguard && TCP_NETWORKS.includes(network));
-  // xhttp's HTTP/3 dial runs the UDP masks too, which is where a client's udphop lives.
+  // These carry the stream over QUIC, always or once h3 is negotiated.
+  const isQuic = isHysteria || (!isFreedom && ['xhttp', 'masque', 'xdrive'].includes(network));
   const showUdp =
     showAll ||
-    isHysteria ||
+    isQuic ||
     isWireguard ||
     isFreedom ||
     network === 'kcp' ||
-    (side === 'client' && network === 'xhttp');
-  const showQuic = showAll || isHysteria || (!isFreedom && network === 'xhttp');
+    // Its native UDP runs beside the stream transport, through the same masks.
+    protocol === 'shadowsocks';
+  const showQuic = showAll || isQuic;
   const quicParams = Form.useWatch([...base, 'quicParams'], { form, preserve: true });
   const hasQuicParams = quicParams != null;
 
@@ -364,12 +423,9 @@ export default function FinalMaskForm({
         <UdpMasksList
           base={base}
           form={form}
-          isHysteria={isHysteria}
-          isWireguard={isWireguard}
-          isFreedom={isFreedom}
-          network={network}
-          allowDialMasks={side === 'client'}
-          allowFilter={side === 'server'}
+          choice={udpMaskChoice(protocol, network, side)}
+          warnLinkLoss={isHysteria && side === 'server'}
+          onKcpMtu={network === 'kcp' ? onKcpMtu : undefined}
         />
       )}
       {showQuic && (
@@ -387,8 +443,9 @@ export default function FinalMaskForm({
             <QuicParamsForm
               base={[...base, 'quicParams']}
               form={form}
-              showUdpHop={side === 'server'}
-              allowBrutal={isHysteria || showAll}
+              showUdpHop={side === 'server' && network !== 'xdrive'}
+              negotiatesRate={isHysteria || showAll}
+              allowForceBrutal={network !== 'xdrive'}
             />
           )}
         </>
@@ -904,7 +961,7 @@ function XmcPaddings({
   );
 }
 
-const FILTER_MASK_OPTION = { value: 'filter', label: 'Filter (source IPs)' };
+const FILTER_MASK_OPTION = { value: 'filter', label: UDP_MASK_LABELS.filter };
 const FILTER_ALLOWED_HINT = 'Only these sources may connect; empty allows every source';
 const FILTER_BLOCKED_HINT = 'These sources are dropped before any other mask runs';
 
@@ -986,8 +1043,19 @@ function SudokuSettings({ fieldName }: { fieldName: number }) {
       <Form.Item label="Password" name={[fieldName, 'settings', 'password']}>
         <Input />
       </Form.Item>
-      <Form.Item label="ASCII" name={[fieldName, 'settings', 'ascii']}>
-        <Input />
+      <Form.Item
+        label="ASCII"
+        name={[fieldName, 'settings', 'ascii']}
+        getValueProps={(value) => ({
+          value: /^(prefer_)?ascii$/i.test(value ?? '') ? 'prefer_ascii' : '',
+        })}
+      >
+        <NativeSelect
+          options={[
+            { value: '', label: 'Prefer entropy' },
+            { value: 'prefer_ascii', label: 'Prefer ASCII' },
+          ]}
+        />
       </Form.Item>
       <Form.Item label="Custom Table" name={[fieldName, 'settings', 'customTable']}>
         <Input />
@@ -1014,7 +1082,9 @@ function SudokuSettings({ fieldName }: { fieldName: number }) {
 // range like "1-3" (#5075 — presets only covered the common cases).
 function validateFragmentPackets(_rule: unknown, value: unknown): Promise<void> {
   const str = typeof value === 'string' ? value.trim() : String(value ?? '').trim();
-  if (str.length === 0 || str === 'tlshello' || /^\d+-\d+$/.test(str)) {
+  // Packets count from 1, and the core takes a lone number as a range of one.
+  const [from, to = from] = str.split('-').map(Number);
+  if (str === '' || str === 'tlshello' || (/^\d+(-\d+)?$/.test(str) && Math.min(from, to) > 0)) {
     return Promise.resolve();
   }
   return Promise.reject(new Error('Use "tlshello" or a packet range like 1-3'));
@@ -1323,7 +1393,7 @@ function HeaderCustomGroups({
                               group.name,
                               item.name,
                             ]}
-                            delayMode="number"
+                            showDelay
                             allowVariables
                             onRemove={() => removeItem(item.name)}
                           />
@@ -1344,21 +1414,15 @@ function HeaderCustomGroups({
 function UdpMasksList({
   base,
   form,
-  isHysteria,
-  isWireguard,
-  isFreedom,
-  network,
-  allowDialMasks,
-  allowFilter,
+  choice,
+  warnLinkLoss,
+  onKcpMtu,
 }: {
   base: (string | number)[];
   form: FormInstance;
-  isHysteria: boolean;
-  isWireguard: boolean;
-  isFreedom: boolean;
-  network: string;
-  allowDialMasks: boolean;
-  allowFilter: boolean;
+  choice: UdpMaskChoice;
+  warnLinkLoss: boolean;
+  onKcpMtu?: (mtu: number) => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -1371,11 +1435,9 @@ function UdpMasksList({
               size="small"
               icon={<PlusOutlined aria-hidden />}
               aria-label={t('add')}
-              onClick={() => {
-                let def = isHysteria || isWireguard ? 'salamander' : 'mkcp-legacy';
-                if (isFreedom) def = 'turn';
-                add({ type: def, settings: defaultUdpMaskSettings(def) });
-              }}
+              onClick={() =>
+                add({ type: choice.initial, settings: defaultUdpMaskSettings(choice.initial) })
+              }
             />
           </Form.Item>
           {fields.map((field, mIdx) => (
@@ -1385,11 +1447,9 @@ function UdpMasksList({
               displayIndex={mIdx + 1}
               form={form}
               listPath={[...base, 'udp']}
-              isHysteria={isHysteria}
-              isWireguard={isWireguard}
-              network={network}
-              allowDialMasks={allowDialMasks}
-              allowFilter={allowFilter}
+              types={choice.types}
+              warnLinkLoss={warnLinkLoss}
+              onKcpMtu={onKcpMtu}
               onRemove={() => remove(field.name)}
             />
           ))}
@@ -1399,63 +1459,40 @@ function UdpMasksList({
   );
 }
 
+// A hysteria2:// link names no mask but Salamander; the server runs noise and filter alone.
+const HYSTERIA_LINK_MASKS = ['salamander', 'noise', 'filter'];
+const LINK_LOSS_HINT =
+  'hysteria2:// links and Clash cannot name this mask; only a JSON subscription carries it to the client';
+
 function UdpMaskItem({
   fieldName,
   displayIndex,
   form,
   listPath,
-  isHysteria,
-  isWireguard,
-  network,
-  allowDialMasks,
-  allowFilter,
+  types,
+  warnLinkLoss,
+  onKcpMtu,
   onRemove,
 }: {
   fieldName: number;
   displayIndex: number;
   form: FormInstance;
   listPath: (string | number)[];
-  isHysteria: boolean;
-  isWireguard: boolean;
-  network: string;
-  allowDialMasks: boolean;
-  allowFilter: boolean;
+  types: UdpMask[];
+  warnLinkLoss: boolean;
+  onKcpMtu?: (mtu: number) => void;
   onRemove: () => void;
 }) {
   const absolutePath = [...listPath, fieldName];
   const { t } = useTranslation();
+  const maskType = Form.useWatch([...absolutePath, 'type'], form) as string | undefined;
+  const linkLosesMask =
+    warnLinkLoss && maskType !== undefined && !HYSTERIA_LINK_MASKS.includes(maskType);
 
-  const onTypeChange = (v: string) => {
+  const onTypeChange = (v: UdpMask) => {
     form.setFieldValue([...absolutePath, 'settings'], defaultUdpMaskSettings(v));
-    if (network === 'kcp') {
-      const kcpMtuPath = [...listPath.slice(0, -1), 'kcpSettings', 'mtu'];
-      form.setFieldValue(kcpMtuPath, v === 'xdns' ? 900 : 1350);
-    }
+    if (v === 'xdns') onKcpMtu?.(XDNS_KCP_MTU);
   };
-
-  const dialOptions = allowDialMasks
-    ? [
-        { value: 'udphop', label: 'UDP Hop' },
-        { value: 'turn', label: 'TURN relay' },
-      ]
-    : [];
-  const filterOption = allowFilter ? [FILTER_MASK_OPTION] : [];
-  const options = isHysteria
-    ? [{ value: 'salamander', label: 'Salamander (Hysteria2)' }, ...dialOptions, ...filterOption]
-    : [
-        // Salamander is the mask xray-core's own wireguard finalmask example
-        // uses; it stays hysteria-only elsewhere to keep legacy parity.
-        ...(isWireguard ? [{ value: 'salamander', label: 'Salamander' }] : []),
-        { value: 'mkcp-legacy', label: 'mKCP Legacy' },
-        { value: 'xdns', label: 'xDNS' },
-        { value: 'xicmp', label: 'xICMP' },
-        { value: 'realm', label: 'Realm' },
-        { value: 'header-custom', label: 'Header Custom' },
-        { value: 'noise', label: 'Noise' },
-        { value: 'sudoku', label: 'Sudoku' },
-        ...dialOptions,
-        ...filterOption,
-      ];
 
   return (
     <div>
@@ -1471,8 +1508,15 @@ function UdpMaskItem({
         />
       </Divider>
 
-      <Form.Item label="Type" name={[fieldName, 'type']}>
-        <NativeSelect onChange={onTypeChange} options={options} />
+      <Form.Item
+        label="Type"
+        name={[fieldName, 'type']}
+        extra={linkLosesMask && <Typography.Text type="warning">{LINK_LOSS_HINT}</Typography.Text>}
+      >
+        <NativeSelect
+          onChange={onTypeChange}
+          options={types.map((value) => ({ value, label: UDP_MASK_LABELS[value] }))}
+        />
       </Form.Item>
 
       <Form.Item
@@ -1591,36 +1635,8 @@ function UdpMaskItem({
                 <Divider plain style={{ margin: '8px 0' }}>
                   TLS (optional)
                 </Divider>
-                <Form.Item
-                  label="Server Name"
-                  name={[fieldName, 'settings', 'tlsConfig', 'serverName']}
-                >
-                  <Input placeholder="SNI for the realm server (leave empty to skip TLS)" />
-                </Form.Item>
-                <Form.Item label="ALPN" name={[fieldName, 'settings', 'tlsConfig', 'alpn']}>
-                  <Select
-                    mode="multiple"
-                    tagRender={selectTagRender}
-                    style={{ width: '100%' }}
-                    options={[
-                      { value: 'h3', label: 'h3' },
-                      { value: 'h2', label: 'h2' },
-                      { value: 'http/1.1', label: 'http/1.1' },
-                    ]}
-                  />
-                </Form.Item>
-                <Form.Item
-                  label="Fingerprint"
-                  name={[fieldName, 'settings', 'tlsConfig', 'fingerprint']}
-                >
-                  <Select allowClear style={{ width: '100%' }} options={UTLS_FINGERPRINT_OPTIONS} />
-                </Form.Item>
-                <Form.Item
-                  label="Allow Insecure"
-                  name={[fieldName, 'settings', 'tlsConfig', 'allowInsecure']}
-                  valuePropName="checked"
-                >
-                  <Switch />
+                <Form.Item noStyle name={[fieldName, 'settings', 'tlsConfig']}>
+                  <RealmTlsInput />
                 </Form.Item>
               </>
             );
@@ -1648,6 +1664,76 @@ function UdpMaskItem({
         }}
       </Form.Item>
     </div>
+  );
+}
+
+// tlsConfig is a whole tlsSettings object. It is edited as one value, so the keys without an input
+// here stay; there is none for a fingerprint, which this plain TLS client never reads.
+function RealmTlsInput({
+  value,
+  onChange,
+}: {
+  value?: Record<string, unknown>;
+  onChange?: (next: Record<string, unknown> | undefined) => void;
+}) {
+  const uid = useId();
+  const set = (key: string, next: string | string[]) => {
+    const { [key]: _previous, ...rest } = value ?? {};
+    const tls = next.length > 0 ? { ...rest, [key]: next } : rest;
+    onChange?.(Object.keys(tls).length > 0 ? tls : undefined);
+  };
+  const text = (key: string) => {
+    const stored = value?.[key];
+    return typeof stored === 'string' ? stored : '';
+  };
+  const pinsValid = isCertPinList(text('pinnedPeerCertSha256'));
+  return (
+    <>
+      <Form.Item label="Server Name" htmlFor={`${uid}-sni`}>
+        <Input
+          id={`${uid}-sni`}
+          value={text('serverName')}
+          onChange={(e) => set('serverName', e.target.value)}
+          placeholder="SNI for the realm server; empty uses its host"
+        />
+      </Form.Item>
+      <Form.Item label="ALPN" htmlFor={`${uid}-alpn`}>
+        <Select
+          id={`${uid}-alpn`}
+          mode="multiple"
+          tagRender={selectTagRender}
+          style={{ width: '100%' }}
+          value={Array.isArray(value?.alpn) ? (value.alpn as string[]) : []}
+          onChange={(next: string[]) => set('alpn', next)}
+          options={[
+            { value: 'h3', label: 'h3' },
+            { value: 'h2', label: 'h2' },
+            { value: 'http/1.1', label: 'http/1.1' },
+          ]}
+        />
+      </Form.Item>
+      <Form.Item
+        label="Pinned Cert SHA-256"
+        htmlFor={`${uid}-pins`}
+        validateStatus={pinsValid ? undefined : 'error'}
+        help={pinsValid ? undefined : 'Use 64 hex digits per pin, separated by commas'}
+      >
+        <Input
+          id={`${uid}-pins`}
+          value={text('pinnedPeerCertSha256')}
+          onChange={(e) => set('pinnedPeerCertSha256', e.target.value)}
+          placeholder="Trusts a self-signed realm server"
+        />
+      </Form.Item>
+      <Form.Item label="Verify Cert by Name" htmlFor={`${uid}-vcn`}>
+        <Input
+          id={`${uid}-vcn`}
+          value={text('verifyPeerCertByName')}
+          onChange={(e) => set('verifyPeerCertByName', e.target.value)}
+          placeholder="example.com"
+        />
+      </Form.Item>
+    </>
   );
 }
 
@@ -2276,7 +2362,8 @@ function NoiseItemList({
                   fieldName={item.name}
                   form={form}
                   absoluteItemPath={[...absoluteSettingsPath, 'noise', item.name]}
-                  delayMode="string"
+                  showDelay
+                  isNoise
                   onRemove={() => remove(item.name)}
                 />
               </div>
@@ -2363,14 +2450,16 @@ function ItemEditor({
   fieldName,
   form,
   absoluteItemPath,
-  delayMode,
+  showDelay = false,
+  isNoise = false,
   allowVariables = false,
   onRemove: _onRemove,
 }: {
   fieldName: number;
   form: FormInstance;
   absoluteItemPath: (string | number)[];
-  delayMode?: 'number' | 'string';
+  showDelay?: boolean;
+  isNoise?: boolean;
   allowVariables?: boolean;
   onRemove?: () => void;
 }) {
@@ -2399,7 +2488,7 @@ function ItemEditor({
     if (v === 'base64') {
       form.setFieldValue([...absoluteItemPath, 'packet'], RandomUtil.randomBase64());
     } else if (v === 'array') {
-      form.setFieldValue([...absoluteItemPath, 'rand'], delayMode === 'string' ? '1-8192' : 0);
+      form.setFieldValue([...absoluteItemPath, 'rand'], isNoise ? '1-8192' : 0);
       form.setFieldValue([...absoluteItemPath, 'packet'], undefined);
     } else {
       form.setFieldValue([...absoluteItemPath, 'packet'], '');
@@ -2419,7 +2508,11 @@ function ItemEditor({
         </Form.Item>
       )}
       {kind === 'bytes' && (
-        <Form.Item label="Type" name={[fieldName, 'type']}>
+        <Form.Item
+          label="Type"
+          name={[fieldName, 'type']}
+          getValueProps={(value) => ({ value: value || 'array' })}
+        >
           <NativeSelect
             onChange={onTypeChange}
             options={[
@@ -2428,19 +2521,14 @@ function ItemEditor({
               { value: 'hex', label: 'Hex' },
               { value: 'base64', label: 'Base64' },
               // Only the noise mask parses tag expressions (xray-core 26.9.30, #6862).
-              ...(delayMode === 'string' ? [{ value: 'exp', label: 'Expression' }] : []),
+              ...(isNoise ? [{ value: 'exp', label: 'Expression' }] : []),
             ]}
           />
         </Form.Item>
       )}
 
-      {delayMode === 'number' && (
+      {showDelay && (
         <Form.Item label="Delay (ms)" name={[fieldName, 'delay']}>
-          <InputNumber min={0} />
-        </Form.Item>
-      )}
-      {delayMode === 'string' && (
-        <Form.Item label="Delay" name={[fieldName, 'delay']}>
           <Input placeholder="10-20" />
         </Form.Item>
       )}
@@ -2492,15 +2580,23 @@ function ItemEditor({
         {({ getFieldValue }) => {
           if (kind !== 'bytes') return null;
           const type = getFieldValue([...absoluteItemPath, 'type']) as string | undefined;
-          if (type === 'array') {
+          if (!type || type === 'array') {
+            const packet: unknown = getFieldValue([...absoluteItemPath, 'packet']);
+            if (Array.isArray(packet) && packet.length > 0) {
+              return (
+                <Form.Item
+                  label="Packet"
+                  name={[fieldName, 'packet']}
+                  getValueProps={(bytes) => ({ value: JSON.stringify(bytes) })}
+                >
+                  <Input readOnly />
+                </Form.Item>
+              );
+            }
             return (
               <>
                 <Form.Item label="Rand" name={[fieldName, 'rand']}>
-                  {delayMode === 'string' ? (
-                    <Input placeholder="0 or 1-8192" />
-                  ) : (
-                    <InputNumber min={0} />
-                  )}
+                  {isNoise ? <Input placeholder="0 or 1-8192" /> : <InputNumber min={0} />}
                 </Form.Item>
                 {/* Cleared must become undefined, not '': xray parses an
                     explicit "" as the range 0-0 (all-zero fill bytes), while
@@ -2570,12 +2666,14 @@ function QuicParamsForm({
   base,
   form,
   showUdpHop,
-  allowBrutal,
+  negotiatesRate,
+  allowForceBrutal,
 }: {
   base: (string | number)[];
   form: FormInstance;
   showUdpHop: boolean;
-  allowBrutal: boolean;
+  negotiatesRate: boolean;
+  allowForceBrutal: boolean;
 }) {
   const uid = useId();
   const congestion = Form.useWatch([...base, 'congestion'], form) as string | undefined;
@@ -2583,21 +2681,31 @@ function QuicParamsForm({
     | Record<string, unknown>
     | undefined;
   const hasUdpHop = udpHop != null;
+  const usesBbr = congestion !== 'reno' && congestion !== 'force-brutal';
+  // Hysteria negotiates a rate unless reno or bbr is named, and runs BBR when it gets none.
+  const usesRate =
+    congestion === 'force-brutal' || (negotiatesRate && usesBbr && congestion !== 'bbr');
 
   return (
     <>
-      <Form.Item label="Congestion" name={[...base, 'congestion']}>
+      <Form.Item
+        label="Congestion"
+        name={[...base, 'congestion']}
+        getValueProps={(value) => ({ value: value ?? '' })}
+        normalize={(value) => value || undefined}
+      >
         <NativeSelect
           options={[
+            { value: '', label: 'Auto' },
             { value: 'reno', label: 'Reno' },
             { value: 'bbr', label: 'BBR' },
-            // Hysteria negotiates its rate; xray-core 26.12.22 (#7564) refuses it on XHTTP.
-            ...(allowBrutal ? [{ value: 'brutal', label: 'Brutal' }] : []),
-            { value: 'force-brutal', label: 'Force Brutal' },
+            // xray-core 26.12.22 (#7564) refuses it on XHTTP, where no rate is negotiated.
+            ...(negotiatesRate ? [{ value: 'brutal', label: 'Brutal' }] : []),
+            ...(allowForceBrutal ? [{ value: 'force-brutal', label: 'Force Brutal' }] : []),
           ]}
         />
       </Form.Item>
-      {congestion === 'bbr' && (
+      {usesBbr && (
         <Form.Item label="BBR Profile" name={[...base, 'bbrProfile']}>
           <Select
             allowClear
@@ -2614,22 +2722,25 @@ function QuicParamsForm({
         <Switch />
       </Form.Item>
 
-      {(congestion === 'brutal' || congestion === 'force-brutal') && (
-        <>
-          <Form.Item label="Brutal Up" name={[...base, 'brutalUp']}>
-            <Input placeholder="e.g. 60 mbps" />
-          </Form.Item>
-          <Form.Item label="Brutal Down" name={[...base, 'brutalDown']}>
-            <Input placeholder="e.g. 100 mbps" />
-          </Form.Item>
-          <Form.Item
-            label="Brutal Disable Loss Comp"
-            name={[...base, 'brutalDisableLossCompensation']}
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-        </>
+      {usesRate && (
+        <Form.Item label="Brutal Up" name={[...base, 'brutalUp']}>
+          <Input placeholder="e.g. 60 mbps" />
+        </Form.Item>
+      )}
+      {/* Hysteria announces it to the other end whatever runs on this one. */}
+      {(usesRate || negotiatesRate) && (
+        <Form.Item label="Brutal Down" name={[...base, 'brutalDown']}>
+          <Input placeholder="e.g. 100 mbps" />
+        </Form.Item>
+      )}
+      {usesRate && (
+        <Form.Item
+          label="Brutal Disable Loss Comp"
+          name={[...base, 'brutalDisableLossCompensation']}
+          valuePropName="checked"
+        >
+          <Switch />
+        </Form.Item>
       )}
 
       {/* Advertised to clients (link mport, JSON-subscription udphop mask); the server

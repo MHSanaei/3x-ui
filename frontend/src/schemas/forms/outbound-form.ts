@@ -45,7 +45,7 @@ export const VlessOutboundFormSettingsSchema = z.object({
   reverseTag: z.string().default(''),
   reverseSniffing: SniffingSchema.default(DEFAULT_SNIFFING),
   testpre: z.number().int().min(0).default(0),
-  testseed: z.array(z.number().int().positive()).default([]),
+  testseed: z.array(z.number().int().min(0)).default([]),
 });
 export type VlessOutboundFormSettings = z.infer<typeof VlessOutboundFormSettingsSchema>;
 
@@ -61,8 +61,6 @@ export const ShadowsocksOutboundFormSettingsSchema = z.object({
   port: PortSchema.default(443),
   password: z.string().default(''),
   method: SSMethodSchema.default('2022-blake3-aes-128-gcm'),
-  uot: z.boolean().default(false),
-  UoTVersion: z.number().int().min(1).max(2).default(1),
 });
 export type ShadowsocksOutboundFormSettings = z.infer<typeof ShadowsocksOutboundFormSettingsSchema>;
 
@@ -171,12 +169,12 @@ export const BlackholeOutboundFormSettingsSchema = z.object({
 });
 export type BlackholeOutboundFormSettings = z.infer<typeof BlackholeOutboundFormSettingsSchema>;
 
-// DNS rules: form holds qType + domain as joined strings (the legacy UI
-// binds to <Input>). Adapter parses them on submit per the DNSRule class.
+// DNS rules: the form holds qType as a joined string and domain as the list itself,
+// since a regexp entry may contain the comma a joined string would be split on.
 export const DnsRuleFormSchema = z.object({
   action: DNSRuleActionSchema.default('direct'),
   qType: z.string().default(''),
-  domain: z.string().default(''),
+  domain: z.array(z.string()).default([]),
   rCode: z.number().int().min(0).max(65535).default(0),
 });
 export type DnsRuleForm = z.infer<typeof DnsRuleFormSchema>;
@@ -184,7 +182,8 @@ export type DnsRuleForm = z.infer<typeof DnsRuleFormSchema>;
 export const DnsOutboundFormSettingsSchema = z.object({
   rewriteNetwork: z.union([z.enum(['udp', 'tcp']), z.literal('')]).default(''),
   rewriteAddress: z.string().default(''),
-  rewritePort: z.number().int().min(0).max(65535).default(53),
+  // Empty means "leave the port alone", which is how the core reads 0.
+  rewritePort: z.number().int().min(0).max(65535).nullish(),
   userLevel: z.number().int().min(0).default(0),
   rules: z.array(DnsRuleFormSchema).default([]),
 });
@@ -246,6 +245,8 @@ export const OutboundFormBaseSchema = z.object({
   sendThrough: z.string().default(''),
   targetStrategy: z.union([OutboundDomainStrategySchema, z.literal('')]).default(''),
   streamSettings: OutboundStreamFormSchema.optional(),
+  // Stored settings keys without a control here; the save writes them back as they came.
+  passthroughSettings: z.record(z.string(), z.unknown()).optional(),
   multiplex: MultiplexFormSchema.default({
     enabled: false,
     maxInnerConns: 8,

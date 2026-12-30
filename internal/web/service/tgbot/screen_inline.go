@@ -286,6 +286,9 @@ func (t *Tgbot) inboundResults(search, action string) []telego.InlineQueryResult
 	needle := strings.ToLower(strings.TrimSpace(search))
 	results := make([]telego.InlineQueryResult, 0, len(inbounds))
 	for _, ib := range inbounds {
+		if action == "add" && addClientExcludedProtocols[ib.Protocol] {
+			continue
+		}
 		remark := ib.Remark
 		if remark == "" {
 			remark = "#" + strconv.Itoa(ib.Id)
@@ -396,23 +399,19 @@ func (t *Tgbot) clientCardLines(remark string, used, limit, expiry int64, enable
 	expiryText := t.I18nBot("tgbot.unlimited")
 	switch {
 	case expiry < 0:
-		// A negative term is days counted from first use, not a date.
-		expiryText = t.durationText(-expiry*86400000, true)
+		// A negative term is a period counted from first use, not a date.
+		expiryText = fmt.Sprintf("%s %s (%s)", common.FirstUseDays(expiry), t.I18nBot("tgbot.days"),
+			t.I18nBot("tgbot.inline.fromFirstUse"))
 	case expiry > 0:
-		expiryText = t.durationText(expiry-time.Now().UnixMilli(), false)
+		expiryText = t.durationText(expiry - time.Now().UnixMilli())
 	}
 	return head + "\n🚦 " + traffic + "\n📅 " + expiryText
 }
 
 // durationText is a compact, localized span: "12 Minutes", "5 Hours", "30 Days".
-// fromFirstUse names the not-yet-started case, whose clock has not begun.
-func (t *Tgbot) durationText(ms int64, fromFirstUse bool) string {
+func (t *Tgbot) durationText(ms int64) string {
 	if ms <= 0 {
 		return t.I18nBot("tgbot.inline.expired")
-	}
-	if fromFirstUse {
-		return fmt.Sprintf("%d %s (%s)", ms/86400000, t.I18nBot("tgbot.days"),
-			t.I18nBot("tgbot.inline.fromFirstUse"))
 	}
 	switch {
 	case ms >= 30*86400000:
@@ -571,21 +570,23 @@ func (t *Tgbot) inboundSummaryText(inbound *model.Inbound) string {
 
 // startAddClientForInbound opens the add-client wizard on a chosen inbound.
 func (t *Tgbot) startAddClientForInbound(chatID, userID int64, inboundID int) {
-	if _, err := t.inboundService.GetInbound(inboundID); err != nil {
-		t.sendNotice(chatID, t.I18nBot("tgbot.answers.getInboundsFailed"))
+	snap := t.resolveDraftFlow([]int{inboundID})
+	if err := t.validateDraftInboundIDs([]int{inboundID}, snap); err != nil {
+		t.sendNotice(chatID, err.Error())
 		return
 	}
 	draft := addClientDrafts.forActor(chatUser{chatID: chatID, userID: userID})
 	draft.Lock()
 	defer draft.Unlock()
 	t.resetDraft(draft)
-	draft.receiverInboundID = inboundID
 	draft.receiverInboundIDs = []int{inboundID}
-	t.addClient(chatID, draft, t.BuildClientDraftMessage(draft))
+	t.addClientWithSnapshot(chatID, draft, "", snap)
 }
 
 // resetDraft clears the wizard back to its defaults for a fresh client.
 func (t *Tgbot) resetDraft(draft *clientDraft) {
+	draft.receiverInboundIDs = nil
+	draft.flow = draftFlowNone
 	draft.email = t.randomLowerAndNum(8)
 	draft.limitIP = 0
 	draft.totalGB = 0

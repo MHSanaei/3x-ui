@@ -148,7 +148,7 @@ func TestNodeTrafficBatchesPreserveSequentialUpdates(t *testing.T) {
 		}
 		stats := xray.ClientTraffic{
 			Email: email, Enable: true, Total: int64(index + 100), ExpiryTime: 2000,
-			Reset: index % 10, ResetDay: index % 28, ResetWeekday: index % 7, LastOnline: int64(index),
+			Reset: index % 10, ResetDay: index % 28, ResetWeekday: index % 7, ResetMax: 9, LastOnline: int64(index),
 		}
 		writes = append(writes, nodeClientTrafficWrite{stats: stats, deltaUp: int64(index), deltaDown: 7})
 	}
@@ -195,7 +195,7 @@ func TestNodeTrafficBatchesPreserveSequentialUpdates(t *testing.T) {
 	}
 	for _, index := range []int{1, 2, 9, 10, 12, 105, 106, 107} {
 		row := got[index]
-		if row.LastSubFetch != 1234 || row.ResetCount != 2 || row.ResetMax != 7 || row.Enable != rows[index].Enable {
+		if row.LastSubFetch != 1234 || row.ResetCount != 2 || row.Enable != rows[index].Enable {
 			t.Fatalf("unrelated state changed for row %d: %+v", index, row)
 		}
 	}
@@ -414,7 +414,7 @@ func TestNodeSettingsCacheExplicitFixtures(t *testing.T) {
 				t.Fatal("mutated refused map leaked across reads")
 			}
 
-			applied := claims.applyCached(rich, cache)
+			applied := claims.applyCached(&model.Inbound{Settings: rich}, nil, cache)
 			if strings.Contains(applied, `"usage@x"`) || !strings.Contains(applied, `"master-id"`) || !strings.Contains(applied, `"kept-sub"`) {
 				t.Fatalf("unexpected applyCached output: %s", applied)
 			}
@@ -742,7 +742,8 @@ func TestNodeMergeLegacyMixedClientsKeyDegradedAndRepeatedNullLifecycle(t *testi
 		if !strings.Contains(ib.Settings, `"fresh-null@x"`) {
 			t.Fatalf("new client fresh-null@x was wrongly refused under trailing subId:null: settings=%s", ib.Settings)
 		}
-		if !strings.Contains(ib.Settings, `"expiryTime":9000`) || !strings.Contains(ib.Settings, `"enable":false`) {
+		// The deadline is an edit there, being off here is not.
+		if !strings.Contains(ib.Settings, `"expiryTime":5000`) || !strings.Contains(ib.Settings, `"enable":false`) {
 			t.Fatalf("repeat@x lifecycle was not lifted from trailing null: settings=%s", ib.Settings)
 		}
 		assertUpDown(t, readTraffic(t, db, "repeat@x"), 80, 0, "repeat@x traffic delta preserved")
@@ -804,9 +805,9 @@ func TestNodeMergeWarmNoopSQLAndCounters(t *testing.T) {
 		t.Fatalf("warm inbound totals=(%d,%d), want (400,600)", ib.Up, ib.Down)
 	}
 
-	// 3. Reset grace period on warm hit skips rising totals but writes lower-or-equal totals.
+	// 3. Reset grace on warm hit skips an old node's rising totals but writes lower-or-equal totals.
 	resetAt := time.Now().UnixMilli()
-	snap.Inbounds[0].LastTrafficResetTime = resetAt
+	snap.Inbounds[0].LastTrafficResetTime, snap.Inbounds[0].CounterEpoch = resetAt, 0
 	if err := db.Model(&model.Inbound{}).Where("id = ?", centralID).Update("last_traffic_reset_time", resetAt).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1196,5 +1197,33 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 	}
 	if obs := p.GetNodeOnlineObservations(time.Now())[node.Id]; obs.Status != "fresh" || obs.Synced != 1 || obs.Total != 1 {
 		t.Fatalf("expected fresh presence observation after merge release, got %+v", obs)
+	}
+}
+
+// PostgreSQL gives up a transaction at its first failed statement. One inbound it cannot store then took the
+// usage of the whole node with it, on every sync.
+func TestAnInboundThatCannotBeStoredDoesNotStopTheNode(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	if db.Name() != database.DialectPostgres {
+		t.Skip("SQLite stores a zero byte and goes on after a failed statement")
+	}
+	node := &model.Node{Name: "edge", Address: "192.0.2.1", Port: 2053, Enable: true, ApiToken: "t"}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	snap := &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{
+		{Id: 1, Tag: "refused", Remark: "zero\x00byte", Protocol: model.VLESS, Port: 4431, Enable: true, Settings: `{"clients":[]}`},
+		{Id: 2, Tag: "sound", Protocol: model.VLESS, Port: 4432, Enable: true, Settings: `{"clients":[]}`, Up: 7},
+	}}
+	if _, err := (&InboundService{}).SetRemoteTraffic(node.Id, snap, false, false); err != nil {
+		t.Fatalf("the merge was lost: %v", err)
+	}
+	var stored []model.Inbound
+	if err := db.Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 1 || stored[0].Tag != "sound" || stored[0].Up != 7 {
+		t.Fatalf("stored inbounds = %+v, want only sound with its usage", stored)
 	}
 }

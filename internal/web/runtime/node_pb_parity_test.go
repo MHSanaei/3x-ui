@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -59,6 +60,7 @@ func TestNodePBInboundAndConfigPushParity(t *testing.T) {
 			ExpiryTime:            1893456000000,
 			TrafficReset:          "monthly",
 			TrafficResetDay:       15,
+			TrafficResetZone:      "Asia/Tehran",
 			LastTrafficResetTime:  1700000000000,
 			PreserveClientTraffic: &preserveTrue,
 			Listen:                "0.0.0.0",
@@ -90,6 +92,8 @@ func TestNodePBInboundAndConfigPushParity(t *testing.T) {
 			Enable:                false,
 			PreserveClientTraffic: &preserveFalse,
 			Tag:                   "trojan-8443",
+			TrafficReset:          "never",
+			TrafficResetZone:      "Asia/Tehran",
 			Protocol:              model.Trojan,
 			ClientStats:           []xray.ClientTraffic{},
 		},
@@ -118,29 +122,21 @@ func TestNodePBInboundAndConfigPushParity(t *testing.T) {
 		t.Fatalf("legacy JSON and Protobuf inbound configuration differ: got settings=%q, want %q", got[0].Settings, want[0].Settings)
 	}
 
-	// Verify InboundConfigPush matches wireInbound + inboundForm normalization.
-	pbPush := InboundConfigPushToProto(inbounds[0], nodeID)
-	rawPush, err := proto.Marshal(pbPush)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decodedPush nodepb.InboundConfigPushRequest
-	if err := proto.Unmarshal(rawPush, &decodedPush); err != nil {
-		t.Fatal(err)
-	}
-	var pushInbound model.Inbound
-	InboundConfigPushFromProto(&decodedPush, &pushInbound)
-	wantForm := wireInbound(inbounds[0], nodeID)
-	if pushInbound.Tag != wantForm.Get("tag") || pushInbound.Settings != wantForm.Get("settings") ||
-		pushInbound.StreamSettings != wantForm.Get("streamSettings") || pushInbound.Sniffing != wantForm.Get("sniffing") ||
-		pushInbound.TrafficReset != wantForm.Get("trafficReset") ||
-		pushInbound.PreserveClientTraffic == nil || !*pushInbound.PreserveClientTraffic ||
-		wantForm.Get("preserveClientTraffic") != "true" ||
-		pushInbound.SubSortIndex != inbounds[0].SubSortIndex ||
-		pushInbound.ExcludeFromSub != inbounds[0].ExcludeFromSub ||
-		pushInbound.DisableFlow != inbounds[0].DisableFlow ||
-		pushInbound.ShareAddr != wantForm.Get("shareAddr") {
-		t.Fatalf("InboundConfigPush mismatch:\ngot:  %+v\nform: %v", pushInbound, wantForm)
+	// The panel notes what a push delivered from the form: a field only one encoder sends is never sent again.
+	for _, sent := range inbounds {
+		raw, err := proto.Marshal(InboundConfigPushToProto(sent, nodeID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded nodepb.InboundConfigPushRequest
+		if err := proto.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		var taken model.Inbound
+		InboundConfigPushFromProto(&decoded, &taken)
+		if got, want := wireInbound(&taken, 0), wireInbound(sent, nodeID); !maps.EqualFunc(got, want, slices.Equal) {
+			t.Fatalf("inbound %d as Protobuf brings %v, as a form %v", sent.Id, got, want)
+		}
 	}
 }
 
@@ -159,17 +155,19 @@ func TestNodePBTrafficSnapshotParity(t *testing.T) {
 			},
 		},
 		InboundTraffic: []NodeInboundTraffic{
-			{ID: 1, Up: 1000, Down: 2000},
+			{ID: 1, Up: 1000, Down: 2000, CounterEpoch: 4},
 		},
 		Clients: []NodeClientTraffic{
 			{
 				ID: 10, InboundID: 1, Email: "u1@example.com", Enable: true,
 				Up: 300, Down: 700, Total: 10000, ExpiryTime: 1800000000000,
-				Reset: 30, ResetDay: 1, ResetWeekday: 0, ResetMax: 5, ResetCount: 2,
+				Reset: 30, ResetDay: 1, ResetWeekday: 0, ResetMax: 5, ResetCount: 2, CounterEpoch: 3,
 				LastOnline: 1700000000000,
 			},
 		},
 		OnlineEmails:      []string{"u1@example.com"},
+		ConfigSequence:    42,
+		ConfigRun:         "data/run/7",
 		OnlineTree:        map[string][]string{"guid-1": {"u1@example.com"}, "guid-2": {}},
 		ActiveInboundTree: map[string][]string{"guid-1": {"in-1"}},
 		LastOnlineMap:     map[string]int64{"u1@example.com": 1700000000000},
@@ -489,6 +487,7 @@ func TestNodePBRemainingContractsParity(t *testing.T) {
 				SampledAt: 1700000000000, SampleAgeMillis: &age, ResourceScope: "host",
 				CpuPct: &cpu, PhysicalCores: &cores, MemUsedBytes: &memUsed, MemTotalBytes: &memTotal, UptimeSecs: &uptime,
 			},
+			Key: "node:3", Instance: "process-1", Below: []model.ServerRef{{Guid: "grandchild-1", Instance: "process-2"}, {Guid: "grandchild-2"}},
 		},
 	}
 	if got := NodeSummaryListFromProto(roundTripEnvelope(t, &nodepb.Envelope{

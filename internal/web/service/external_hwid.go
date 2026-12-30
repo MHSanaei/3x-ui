@@ -1,8 +1,9 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"strings"
-	"sync"
 
 	"github.com/google/uuid"
 
@@ -13,34 +14,59 @@ import (
 
 const externalSubHwidKey = "externalSubHwid"
 
-// externalSubHwidMu serializes first-time creation: without it, concurrent first
-// fetches each mint and persist their own id.
-var externalSubHwidMu sync.Mutex
+// The permit serializes first-time creation and lets a waiting fetch meet its deadline.
+var externalSubHwidPermit = make(chan struct{}, 1)
 
 // ExternalSubscriptionHwid is the X-HWID every subscription fetch sends, so an
 // HWID-limited provider counts this panel as one device. Empty: DB unreachable.
 func ExternalSubscriptionHwid() string {
-	externalSubHwidMu.Lock()
-	defer externalSubHwidMu.Unlock()
+	hwid, _ := ExternalSubscriptionHwidContext(context.Background())
+	return hwid
+}
+
+// ExternalSubscriptionHwidContext bounds both admission and the database lookup.
+// A database failure keeps the historical empty-header fallback.
+func ExternalSubscriptionHwidContext(ctx context.Context) (string, error) {
+	select {
+	case externalSubHwidPermit <- struct{}{}:
+		defer func() { <-externalSubHwidPermit }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	db := database.GetDB()
 	if db == nil {
-		return ""
+		return "", nil
 	}
+	db = db.WithContext(ctx)
 	var row model.Setting
-	if err := db.Where("key = ?", externalSubHwidKey).First(&row).Error; err == nil {
-		if strings.TrimSpace(row.Value) != "" {
-			return strings.TrimSpace(row.Value)
-		}
+	err := db.Where("key = ?", externalSubHwidKey).First(&row).Error
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "", err
+	}
+	if value := strings.TrimSpace(row.Value); err == nil && value != "" {
+		return value, nil
 	}
 	hwid := "3x-ui-server-" + uuid.NewString()
 	row = model.Setting{Key: externalSubHwidKey, Value: hwid}
 	if err := db.Where(model.Setting{Key: externalSubHwidKey}).FirstOrCreate(&row).Error; err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
 		logger.Warningf("persisting the external subscription hwid failed: %v", err)
-		return ""
+		return "", nil
 	}
 	InvalidateSettingKey(externalSubHwidKey)
-	if strings.TrimSpace(row.Value) == "" {
-		return hwid
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	return strings.TrimSpace(row.Value)
+	if strings.TrimSpace(row.Value) == "" {
+		return hwid, nil
+	}
+	return strings.TrimSpace(row.Value), nil
 }

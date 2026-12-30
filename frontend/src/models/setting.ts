@@ -78,6 +78,7 @@ export class AllSetting {
   subPath = '/sub/';
   subJsonPath = '/json/';
   subClashEnable = false;
+  subPageEnable = true;
   subClashPath = '/clash/';
   subDomain = '';
   externalTrafficInformEnable = false;
@@ -89,6 +90,9 @@ export class AllSetting {
   restartXrayOnClientDisable = true;
   restartXrayOnClientDepleted = true;
   nodeTrafficFetchTimeout = 4;
+  postgresAutoMaintenanceEnabled = false;
+  postgresAutoMaintenanceTime = '03:00';
+  postgresAutoMaintenanceStatus = 'disabled';
   mcpEnable = false;
   subCertFile = '';
   subKeyFile = '';
@@ -96,6 +100,9 @@ export class AllSetting {
   subUpdates = 12;
   subRateLimitEnable = false;
   subRateLimit = 60;
+  subLeakAlertEnable = false;
+  subLeakAlertMaxIPs = 5;
+  subLeakAlertWindowHours = 24;
   subEncrypt = true;
   subURI = '';
   subJsonURI = '';
@@ -105,6 +112,7 @@ export class AllSetting {
   subClashRemoteDNS = false;
   subJsonMux = '';
   subJsonRules = '';
+  subJsonDomainStrategy = 'AsIs';
   subJsonRoutingRules = '';
   subJsonDns = '';
   subJsonFinalMask = '';
@@ -130,6 +138,7 @@ export class AllSetting {
   subHappExcludeApns = false;
   subHappColorProfile = '';
   subHappPingType = '';
+  subHappProxyPingMode = '';
   subHappAutoConnect = false;
   subHappAutoConnectType = 'lowestdelay';
   subHappPerAppMode = 'off';

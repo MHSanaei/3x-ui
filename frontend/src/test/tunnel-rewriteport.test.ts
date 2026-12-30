@@ -10,6 +10,11 @@ describe('TunnelInboundSettingsSchema rewritePort', () => {
     expect(parsed.rewritePort).toBeUndefined();
   });
 
+  // The field's lower bound, which the core reads as "keep the port".
+  it('omits a zero port', () => {
+    expect(TunnelInboundSettingsSchema.parse({ rewritePort: 0 }).rewritePort).toBeUndefined();
+  });
+
   it('accepts a missing field', () => {
     const parsed = TunnelInboundSettingsSchema.parse({});
     expect(parsed.rewritePort).toBeUndefined();

@@ -218,7 +218,7 @@ func TestXrayTrafficSkipsInvalidExternalInformWithoutLosingCommittedDeltas(t *te
 		if err := job.settingService.SetExternalTrafficInformURI(uri); err != nil {
 			t.Fatal(err)
 		}
-		job.pending = &xrayTrafficSample{id: sampleID, clients: []*xray.ClientTraffic{{Email: client.Email, Up: 11, Down: 7}}}
+		job.pending = &xrayTrafficSample{generation: database.RestoreGeneration(), id: sampleID, clients: []*xray.ClientTraffic{{Email: client.Email, Up: 11, Down: 7}}}
 		job.Run()
 	}
 	run(true, "https://user:synthetic-secret@example.test:bad/traffic", "malformed")
@@ -297,7 +297,7 @@ func TestXrayTrafficRunDoesNotWaitForAStalledReceiver(t *testing.T) {
 
 	job := NewXrayTrafficJob()
 	enableExternalInform(t, &job.externalInform, "http://192.0.2.1/traffic", 0)
-	job.pending = &xrayTrafficSample{id: "stalled", clients: []*xray.ClientTraffic{{Email: "x@test", Up: 1}}}
+	job.pending = &xrayTrafficSample{generation: database.RestoreGeneration(), id: "stalled", clients: []*xray.ClientTraffic{{Email: "x@test", Up: 1}}}
 	started := time.Now()
 	job.Run()
 	if elapsed := time.Since(started); elapsed > time.Second {

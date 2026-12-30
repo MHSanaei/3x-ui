@@ -3,11 +3,18 @@ import { useEffect, useRef, useState } from 'react';
 import { HttpUtil } from '@/utils';
 import type { FallbackRow } from '@/schemas/forms/inbound-form';
 import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
+import { inboundServer } from '@/lib/inbounds/server';
+import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 // Fallback rows for VLESS/Trojan TLS inbounds: state + the load/save/derive
 // and add/update/remove/move handlers, plus the eligible-child option list.
 // Lifted out of InboundFormModal so the modal body stays focused on layout.
-export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBInbound[]) {
+export function useInboundFallbacks(
+  dbInbound: DBInbound | null,
+  dbInbounds: DBInbound[],
+  nodes: NodeRecord[] = [],
+  deployTo: number | null = null,
+) {
   const fallbackKeyRef = useRef(0);
   const loadSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -23,12 +30,19 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
     };
   }, []);
 
-  const fallbackChildOptions = (dbInbounds || [])
+  const server = inboundServer(dbInbound ?? { nodeId: deployTo }, nodes);
+  const others = (dbInbounds || [])
     .filter((ib) => ib.id !== dbInbound?.id)
     .map((ib) => ({
       label: `${ib.remark || `#${ib.id}`} · ${ib.protocol}:${ib.port}`,
       value: ib.id,
+      near: inboundServer(ib, nodes) === server,
     }));
+  const asOptions = (list: typeof others) => list.map(({ label, value }) => ({ label, value }));
+  const fallbackChildOptions = asOptions(others.filter((ib) => ib.near));
+  // Without a destination of its own a rule leads to a port on this inbound's server.
+  const fallbackOptionsFor = (row: FallbackRow) =>
+    asOptions(others.filter((ib) => ib.near || !!row.dest?.trim() || ib.value === row.childId));
 
   const loadFallbacks = async (masterId: number | null) => {
     const seq = ++loadSeqRef.current;
@@ -91,29 +105,26 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
     return !!msg?.success;
   };
 
-  // Derive a fallback row's SNI / ALPN / Path / xver from a child
-  // inbound's streamSettings — what the legacy panel auto-filled when an
-  // operator wired a fallback target. SNI/ALPN come straight off the
-  // child's TLS block; path depends on the child's transport (ws/grpc
-  // /httpupgrade carry an explicit path; tcp/kcp/xhttp have no path of
-  // their own). xver stays 0 unless the child explicitly opts in via
-  // PROXY-protocol sockopt.
+  // What a row takes from the picked child: SNI, ALPN and path. xver stays 0, the server
+  // derives it from the child.
   const deriveFallbackDefaults = (childId: number): Partial<FallbackRow> => {
     const child = (dbInbounds || []).find((ib) => ib.id === childId);
     if (!child) return {};
+    if (child.fallbackDefaults) return { ...child.fallbackDefaults, xver: 0 };
     const stream = coerceInboundJsonField(child.streamSettings);
     const tls = (stream.tlsSettings as Record<string, unknown> | undefined) ?? {};
     const network = typeof stream.network === 'string' ? stream.network : '';
     const sni = typeof tls.serverName === 'string' ? tls.serverName : '';
-    const alpnArr = Array.isArray(tls.alpn) ? tls.alpn : [];
-    const alpn = alpnArr.filter((v) => typeof v === 'string').join(',');
+    const alpnArr = Array.isArray(tls.alpn) ? tls.alpn.filter((v) => typeof v === 'string') : [];
+    // The core matches a rule's ALPN against the one negotiated protocol, so a list never matches.
+    let alpn = alpnArr.length === 1 ? alpnArr[0] : '';
     let path = '';
     if (network === 'ws') {
       const ws = (stream.wsSettings as Record<string, unknown> | undefined) ?? {};
       if (typeof ws.path === 'string') path = ws.path;
     } else if (network === 'grpc') {
-      const grpc = (stream.grpcSettings as Record<string, unknown> | undefined) ?? {};
-      if (typeof grpc.serviceName === 'string') path = grpc.serviceName;
+      // gRPC is HTTP/2, where the core cannot match a path.
+      alpn = 'h2';
     } else if (network === 'httpupgrade') {
       const hu = (stream.httpupgradeSettings as Record<string, unknown> | undefined) ?? {};
       if (typeof hu.path === 'string') path = hu.path;
@@ -204,6 +215,7 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
     hasStoredFallbacks,
     fallbacksLoaded,
     fallbackChildOptions,
+    fallbackOptionsFor,
     loadFallbacks,
     saveFallbacks,
     addFallback,

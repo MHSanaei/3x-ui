@@ -3,12 +3,14 @@ package discord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -526,7 +528,7 @@ func TestGatewayDialsThroughPanelEgressProxy(t *testing.T) {
 
 	gw := NewGatewayClient(NewDiscordService(settingService), settingService, nil, nil, nil)
 	gw.SetGatewayURL("ws" + strings.TrimPrefix(wsServer.URL, "http"))
-	gw.egressProxyURL = func() string { return proxy.URL }
+	gw.egressProxyURL = func() (string, error) { return proxy.URL, nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := gw.Start(ctx); err != nil {
@@ -543,6 +545,26 @@ func TestGatewayDialsThroughPanelEgressProxy(t *testing.T) {
 	defer mu.Unlock()
 	if want := strings.TrimPrefix(wsServer.URL, "http://"); tunneledTo != want {
 		t.Fatalf("gateway tunneled to %q through the panel egress proxy, want %q", tunneledTo, want)
+	}
+}
+
+func TestGatewayDoesNotDialPastARefusedPanelEgress(t *testing.T) {
+	settingService := setupTestDB(t)
+	_ = settingService.SetDiscordBotEnable(true)
+	_ = settingService.SetDiscordBotToken("test-gw-token")
+	var dials atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dials.Add(1) }))
+	defer server.Close()
+
+	refused := errors.New("outbound is disabled")
+	gw := NewGatewayClient(NewDiscordService(settingService), settingService, nil, nil, nil)
+	gw.SetGatewayURL("ws" + strings.TrimPrefix(server.URL, "http"))
+	gw.egressProxyURL = func() (string, error) { return "", refused }
+	if err := gw.connectAndListen(context.Background()); !errors.Is(err, refused) {
+		t.Errorf("connectAndListen = %v, want the refusal", err)
+	}
+	if got := dials.Load(); got != 0 {
+		t.Errorf("the gateway was dialed %d times", got)
 	}
 }
 

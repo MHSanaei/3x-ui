@@ -11,7 +11,17 @@ export const UTLS_FINGERPRINT = Object.freeze({
   UTLS_RANDOMIZED: 'randomized',
   UTLS_RONDOMIZEDNOALPN: 'randomizednoalpn',
   UTLS_UNSAFE: 'unsafe',
+  UTLS_FIREFOX_148: 'hellofirefox_148',
+  UTLS_CHROME_131: 'hellochrome_131',
+  UTLS_CHROME_133: 'hellochrome_133',
+  UTLS_CHROME_155: 'hellochrome_155',
+  UTLS_SAFARI_26_3: 'hellosafari_26_3',
 });
+
+// The core refuses to build a REALITY client without uTLS.
+export const REALITY_FINGERPRINTS = Object.values(UTLS_FINGERPRINT).filter(
+  (fingerprint) => fingerprint !== UTLS_FINGERPRINT.UTLS_UNSAFE,
+);
 
 export const ALPN_OPTION = Object.freeze({
   H3: 'h3',

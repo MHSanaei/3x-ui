@@ -5,15 +5,21 @@ import { Button, Form, Input, InputNumber, Space, Typography } from 'antd';
 import { Controller, useFormContext } from 'react-hook-form';
 
 import { FormField } from '@/components/form/rhf';
-import { VLESS_AUTH_LABEL_KEYS, type VlessAuthKind } from '@/lib/xray/vless-encryption';
+import {
+  VLESS_AUTH_LABEL_KEYS,
+  VLESS_RTT_LABEL_KEYS,
+  type VlessAuthKind,
+  type VlessRttMode,
+} from '@/lib/xray/vless-encryption';
 
 interface VlessFieldsProps {
   saving: boolean;
   selectedVlessAuth: string;
   vlessAuthKind: VlessAuthKind | null;
-  network: string;
-  security: string;
-  getNewVlessEnc: (kind: VlessAuthKind) => void;
+  vlessRttMode: VlessRttMode | null;
+  visionCapable: boolean;
+  getNewVlessEnc: (kind: VlessAuthKind, rttMode: VlessRttMode) => void;
+  onChangeVlessRttMode: (mode: VlessRttMode) => void;
   clearVlessEnc: () => void;
 }
 
@@ -21,15 +27,17 @@ export default function VlessFields({
   saving,
   selectedVlessAuth,
   vlessAuthKind,
-  network,
-  security,
+  vlessRttMode,
+  visionCapable,
   getNewVlessEnc,
+  onChangeVlessRttMode,
   clearVlessEnc,
 }: VlessFieldsProps) {
   const { t } = useTranslation();
   const uid = useId();
   const { control } = useFormContext();
   const [authKind, setAuthKind] = useState<VlessAuthKind>(vlessAuthKind ?? 'x25519');
+  const [rttMode, setRttMode] = useState<VlessRttMode>(vlessRttMode ?? '0rtt');
 
   const [syncedAuthKind, setSyncedAuthKind] = useState(vlessAuthKind);
   if (vlessAuthKind !== syncedAuthKind) {
@@ -37,7 +45,16 @@ export default function VlessFields({
     setAuthKind(vlessAuthKind ?? 'x25519');
   }
 
+  const [syncedRttMode, setSyncedRttMode] = useState(vlessRttMode);
+  if (vlessRttMode !== syncedRttMode) {
+    setSyncedRttMode(vlessRttMode);
+    setRttMode(vlessRttMode ?? '0rtt');
+  }
+
   const authOptions = (Object.entries(VLESS_AUTH_LABEL_KEYS) as [VlessAuthKind, string][]).map(
+    ([value, labelKey]) => ({ value, label: t(labelKey) }),
+  );
+  const rttOptions = (Object.entries(VLESS_RTT_LABEL_KEYS) as [VlessRttMode, string][]).map(
     ([value, labelKey]) => ({ value, label: t(labelKey) }),
   );
 
@@ -54,11 +71,24 @@ export default function VlessFields({
           <NativeSelect
             id={`${uid}-authKind`}
             value={authKind}
+            disabled={saving}
             onChange={(v) => setAuthKind(v)}
             options={authOptions}
             style={{ width: 240 }}
           />
-          <Button type="primary" loading={saving} onClick={() => getNewVlessEnc(authKind)}>
+          <NativeSelect
+            id={`${uid}-rttMode`}
+            aria-label={t('pages.inbounds.vlessRttLabel')}
+            value={rttMode}
+            disabled={saving}
+            onChange={(v) => {
+              setRttMode(v);
+              onChangeVlessRttMode(v);
+            }}
+            options={rttOptions}
+            style={{ width: 210 }}
+          />
+          <Button type="primary" loading={saving} onClick={() => getNewVlessEnc(authKind, rttMode)}>
             {t('pages.inbounds.vlessAuthGenerateButton')}
           </Button>
           <Button danger onClick={clearVlessEnc}>
@@ -69,7 +99,7 @@ export default function VlessFields({
           {t('pages.inbounds.vlessAuthSelected', { auth: selectedVlessAuth })}
         </Typography.Text>
       </Form.Item>
-      {network === 'tcp' && (security === 'tls' || security === 'reality') && (
+      {visionCapable && (
         <Form.Item
           label={t('pages.inbounds.form.visionTestseed')}
           extra="Applies only to clients using the xtls-rprx-vision flow; ignored otherwise."
@@ -84,7 +114,7 @@ export default function VlessFields({
                 render={({ field }) => (
                   <InputNumber
                     aria-label={`${t('pages.inbounds.form.visionTestseed')} ${i + 1}`}
-                    min={1}
+                    min={i % 2}
                     style={{ width: '25%' }}
                     value={field.value as number}
                     onChange={field.onChange}

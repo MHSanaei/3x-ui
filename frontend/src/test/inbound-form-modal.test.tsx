@@ -112,6 +112,18 @@ async function renderCloneLikeEdit(dbInbound: DBInbound) {
 }
 
 describe('InboundFormModal', () => {
+  it.each([
+    { where: 'here, managed by another panel', nodeId: null, shown: 1 },
+    { where: 'on a node of this panel', nodeId: 3, shown: 0 },
+  ])('names the time zone of a reset schedule that runs $where', async ({ nodeId, shown }) => {
+    const row = cloneLikeVlessInbound('203.0.113.9:8443');
+    row.trafficReset = 'daily';
+    row.trafficResetZone = 'Asia/Tehran';
+    row.nodeId = nodeId;
+    await renderCloneLikeEdit(row);
+    expect(screen.queryAllByText(/time zone Asia\/Tehran of the panel/)).toHaveLength(shown);
+  });
+
   it('field structure differs per protocol (not a vacuous snapshot loop)', async () => {
     renderModal();
     const protocols = listSelectOptions('protocol');
@@ -366,6 +378,42 @@ describe('InboundFormModal', () => {
     expect(stream.realitySettings).toBeUndefined();
   });
 
+  // The security radio offers no way back from a security the new transport cannot carry, and
+  // the core refuses REALITY outside RAW, XHTTP and gRPC.
+  it.each([
+    ['REALITY', 'mKCP', 'kcp'],
+    ['REALITY', 'WebSocket', 'ws'],
+    ['TLS', 'mKCP', 'kcp'],
+  ])('drops %s when the inbound switches to %s', async (security, label, network) => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    if (security === 'TLS') {
+      const certificates = [{ certificateFile: '/c.pem', keyFile: '/k.pem' }];
+      inbound.streamSettings = {
+        network: 'tcp',
+        security: 'tls',
+        tcpSettings: { header: { type: 'none' } },
+        tlsSettings: { serverName: 'example.com', certificates },
+      };
+    }
+    await renderCloneLikeEdit(inbound);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    const transport = screen.getByRole('combobox', { name: 'Transmission' });
+    const option = within(transport).getByRole('option', { name: label }) as HTMLOptionElement;
+    fireEvent.change(transport, { target: { value: option.value } });
+    fireEvent.click(primaryButton());
+
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { streamSettings: string };
+    const stream = JSON.parse(payload.streamSettings) as Record<string, unknown>;
+    expect(stream).toMatchObject({ network, security: 'none' });
+    expect(stream).not.toHaveProperty('tlsSettings');
+    expect(stream).not.toHaveProperty('realitySettings');
+  });
+
   // xray-core runs MASQUE only on its own transport behind TLS, and leases tunnel
   // addresses from settings.address; picking the protocol must seed all three.
   it('adds a MASQUE inbound on its own transport with TLS and an address pool', async () => {
@@ -402,6 +450,54 @@ describe('InboundFormModal', () => {
       masqueSettings: { path: '/.well-known/masque/ip/*/*/' },
       tlsSettings: { alpn: ['h3'] },
     });
+  });
+
+  // The core's HTTP and Mixed servers speak HTTP/1.1 only, so a client that negotiates h2 with the
+  // default ALPN gets no proxy.
+  it.each(['http', 'mixed'])('puts a new or stored %s inbound behind TLS', async (protocol) => {
+    const post = vi.mocked(HttpUtil.post);
+    for (const mode of ['add', 'edit']) {
+      post.mockClear();
+      if (mode === 'add') {
+        renderModal();
+        chooseProtocol(protocol);
+      } else {
+        await renderCloneLikeEdit(
+          new DBInbound({
+            id: 43,
+            port: 41235,
+            protocol,
+            settings: { auth: 'password', accounts: [{ user: 'u', pass: 'p' }] },
+            streamSettings: '',
+          }),
+        );
+      }
+      fireEvent.click(await screen.findByRole('tab', { name: 'Stream' }));
+      expect(screen.queryByRole('combobox', { name: 'Transmission' })).toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+      expect(screen.queryByRole('radio', { name: 'Reality' })).toBeNull();
+      fireEvent.click(screen.getByRole('radio', { name: 'TLS' }));
+      fireEvent.change(await screen.findByLabelText('Public Key'), {
+        target: { value: '/etc/ssl/certs/p.crt' },
+      });
+      fireEvent.change(screen.getByLabelText('Private Key'), {
+        target: { value: '/etc/ssl/private/p.key' },
+      });
+      fireEvent.click(primaryButton());
+
+      const isSave = ([url]: unknown[]) => /inbounds\/(add|update)/.test(String(url));
+      await waitFor(() => expect(post.mock.calls.some(isSave)).toBe(true));
+      const payload = post.mock.calls.find(isSave)![1] as { streamSettings: string };
+      expect(JSON.parse(payload.streamSettings)).toMatchObject({
+        network: 'tcp',
+        security: 'tls',
+        tlsSettings: {
+          alpn: ['http/1.1'],
+          certificates: [{ certificateFile: '/etc/ssl/certs/p.crt' }],
+        },
+      });
+      cleanup();
+    }
   });
 
   // xray-core refuses a udphop mask on a listener ("client only"), so an inbound keeps its
@@ -500,6 +596,54 @@ describe('InboundFormModal', () => {
     await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
     const payload = post.mock.calls.find(isUpdate)![1] as { streamSettings: string };
     expect(JSON.parse(payload.streamSettings).finalmask.udp).toEqual([filter]);
+  });
+
+  async function savedStream(streamSettings: Record<string, unknown>, edit = () => {}) {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = cloneLikeVlessInbound('');
+    await renderCloneLikeEdit(new DBInbound({ ...inbound, streamSettings }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    edit();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    fireEvent.click(primaryButton());
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { streamSettings: string };
+    return JSON.parse(payload.streamSettings);
+  }
+
+  // Only a client reads it, so the inbound form has no control for it; the value is the operator's.
+  it('keeps a stored ECH sockopt', async () => {
+    const echSockopt = { dialerProxy: 'warp' };
+    const stream = await savedStream({
+      network: 'tcp',
+      security: 'tls',
+      tcpSettings: { header: { type: 'none' } },
+      tlsSettings: {
+        certificates: [{ certificateFile: '/a.crt', keyFile: '/a.key' }],
+        echSockopt,
+      },
+    });
+    expect(stream.tlsSettings.echSockopt).toMatchObject(echSockopt);
+  });
+
+  // DNS answers do not fit the default 1350: a transfer over the pinned core stalled there.
+  it('lowers the mKCP MTU when the xDNS mask is picked', async () => {
+    const stream = await savedStream(
+      {
+        network: 'kcp',
+        security: 'none',
+        kcpSettings: { mtu: 1350 },
+        finalmask: { udp: [{ type: 'sudoku', settings: { password: 'p' } }] },
+      },
+      () => chooseSelectOption('finalmask_udp_0_type', 'xDNS'),
+    );
+    expect(stream.kcpSettings.mtu).toBe(900);
   });
 
   // xray-core 26.12.22 (#6769, #7416, #7456, #7593) extended xmc; an unregistered key is lost on save.
@@ -713,6 +857,20 @@ describe('VLESS fallback safety', () => {
       screen.getByText(/Remove and save fallback rules before enabling VLESS decryption/),
     ).toBeTruthy();
   });
+  // The core runs Vision inside VLESS encryption on any transport, and the seed with it.
+  it.each([
+    ['mlkem768x25519plus.native.600s.key', true],
+    ['none', false],
+  ])('offers the Vision seed over WebSocket with decryption %s: %s', async (decryption, shown) => {
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = { clients: [], decryption, encryption: 'none' };
+    inbound.streamSettings = { network: 'ws', security: 'none', wsSettings: { path: '/' } };
+    await renderCloneLikeEdit(inbound);
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await screen.findByLabelText('Decryption');
+    expect(screen.queryAllByRole('spinbutton', { name: /testseed/i })).toHaveLength(shown ? 4 : 0);
+  });
+
   it('uses server decryption rather than outbound encryption for eligibility', async () => {
     const inbound = cloneLikeVlessInbound('example.com:443');
     inbound.settings = { clients: [], decryption: 'none', encryption: 'link-only-key' };
@@ -1044,4 +1202,51 @@ describe('AmneziaWG version preset on a saved inbound', () => {
       expect(await saveServer()).toEqual(saved);
     },
   );
+});
+
+describe('VLESS encryption client RTT mode', () => {
+  const key = 'kO9pIKKPtoUCzo3ZWfWfp0lQoWCyJC1TqL8oz1hpsFM';
+  const decryption = `mlkem768x25519plus.native.600s.${key}`;
+  const encryption = (rtt: string) => `mlkem768x25519plus.native.${rtt}.${key}`;
+  const generated = {
+    success: true,
+    msg: '',
+    obj: { auths: [{ id: 'x25519', decryption, encryption: encryption('0rtt') }] },
+  };
+
+  async function openProtocolTab(settings: Record<string, unknown>) {
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = { clients: [], ...settings };
+    await renderCloneLikeEdit(inbound);
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await screen.findByLabelText('Decryption');
+  }
+  const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+  const rttSelect = () => screen.getByLabelText<HTMLSelectElement>('Client RTT mode');
+  const chooseRtt = (text: string) => chooseSelectOption(rttSelect().id, text);
+
+  it('switches a saved inbound to 1-RTT without touching its keys', async () => {
+    await openProtocolTab({ decryption, encryption: encryption('0rtt') });
+    chooseRtt('1-RTT (full handshake)');
+    expect(value('Encryption')).toBe(encryption('1rtt'));
+    expect(value('Decryption')).toBe(decryption);
+    expect(screen.getByText('Selected: X25519 (native), 1rtt')).toBeTruthy();
+  });
+
+  it('generates keys in the chosen mode and holds the choice until they arrive', async () => {
+    await openProtocolTab({ decryption: 'none', encryption: 'none' });
+    chooseRtt('1-RTT (full handshake)');
+    let reply: (msg: unknown) => void = () => {};
+    vi.mocked(HttpUtil.get).mockImplementationOnce(
+      () => new Promise((resolve) => (reply = resolve as typeof reply)),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(rttSelect().disabled).toBe(true));
+
+    await act(async () => reply(generated));
+
+    expect(value('Encryption')).toBe(encryption('1rtt'));
+    expect(value('Decryption')).toBe(decryption);
+    expect(rttSelect().disabled).toBe(false);
+  });
 });

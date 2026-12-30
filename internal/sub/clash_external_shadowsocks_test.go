@@ -40,9 +40,16 @@ func TestClashExternalShadowsocksMatchesInboundPath(t *testing.T) {
 			wantDropped: true,
 		},
 		{
-			name:   "tls",
-			stream: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"ss.sni"}}`,
-			link:   "ss://" + userinfo + "@203.0.113.1:8443?type=tcp&security=tls&sni=ss.sni#ss",
+			// mihomo's ss proxy knows TLS only inside a plugin and would dial in the clear.
+			name:        "tls",
+			stream:      `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"ss.sni"}}`,
+			link:        "ss://" + userinfo + "@203.0.113.1:8443?type=tcp&security=tls&sni=ss.sni#ss",
+			wantDropped: true,
+		},
+		{
+			name:   "websocket",
+			stream: `{"network":"ws","security":"tls","tlsSettings":{"serverName":"ss.sni"},"wsSettings":{"path":"/ws","host":"ss.sni"}}`,
+			link:   "ss://" + userinfo + "@203.0.113.1:8443?type=ws&path=%2Fws&host=ss.sni&security=tls&sni=ss.sni#ss",
 		},
 	}
 

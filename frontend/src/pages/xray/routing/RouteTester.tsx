@@ -30,6 +30,7 @@ export default function RouteTester({ inboundTags, isMobile }: RouteTesterProps)
   const [network, setNetwork] = useState('tcp');
   const [inboundTag, setInboundTag] = useState<string | undefined>(undefined);
   const [protocol, setProtocol] = useState<string | undefined>(undefined);
+  const [user, setUser] = useState('');
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<RouteTestResult | null>(null);
 
@@ -49,6 +50,7 @@ export default function RouteTester({ inboundTags, isMobile }: RouteTesterProps)
         network,
         inboundTag: inboundTag || '',
         protocol: protocol || '',
+        email: user.trim(),
       });
       if (msg?.success && msg.obj && typeof msg.obj === 'object') {
         setResult(msg.obj as RouteTestResult);
@@ -64,7 +66,7 @@ export default function RouteTester({ inboundTags, isMobile }: RouteTesterProps)
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Alert type="info" showIcon title={t('pages.xray.routeTesterDesc')} />
       <Row gutter={[8, 8]} align="bottom">
-        <Col xs={fieldSpan} sm={7}>
+        <Col xs={fieldSpan} sm={6}>
           <Input
             aria-label={t('pages.xray.routeTesterDest')}
             placeholder={t('pages.xray.routeTesterDest')}
@@ -85,7 +87,7 @@ export default function RouteTester({ inboundTags, isMobile }: RouteTesterProps)
             onChange={(v) => setPort(v)}
           />
         </Col>
-        <Col xs={12} sm={3}>
+        <Col xs={12} sm={2}>
           <Select
             aria-label={t('pages.inbounds.network')}
             style={{ width: '100%' }}
@@ -98,6 +100,16 @@ export default function RouteTester({ inboundTags, isMobile }: RouteTesterProps)
           />
         </Col>
         <Col xs={12} sm={4}>
+          <Input
+            aria-label={t('pages.xray.ruleForm.user')}
+            placeholder={t('pages.xray.ruleForm.user')}
+            value={user}
+            onChange={(e) => setUser(e.target.value)}
+            onPressEnter={run}
+            allowClear
+          />
+        </Col>
+        <Col xs={12} sm={3}>
           <Select
             aria-label={t('pages.xray.routeTesterInbound')}
             style={{ width: '100%' }}
@@ -110,7 +122,7 @@ export default function RouteTester({ inboundTags, isMobile }: RouteTesterProps)
               .map((tag) => ({ label: formatInboundTag(tag, remarkByTag), value: tag }))}
           />
         </Col>
-        <Col xs={12} sm={4}>
+        <Col xs={12} sm={3}>
           <Select
             aria-label={t('pages.xray.routeTesterProtocol')}
             style={{ width: '100%' }}

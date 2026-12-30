@@ -26,6 +26,19 @@ const (
 	replicaRetireStateEnrollment  = "peer_enrollment_changed"
 )
 
+// replicaRetireProbeStates pass without this panel's help, so they are asked again at the
+// probe delay. An owner, identity or enrollment refusal needs an operator and stays.
+var replicaRetireProbeStates = []string{
+	replicaRetireStateUnsupported,
+	string(runtime.ReplicaConflictHasMemberships),
+	string(runtime.ReplicaConflictChildConflict),
+}
+
+func openReplicaRetirements(db *gorm.DB) *gorm.DB {
+	return db.Model(&model.NodePendingReplicaRetirement{}).
+		Where("recovery_state IN ?", append([]string{""}, replicaRetireProbeStates...))
+}
+
 type replicaRetirementHintState struct {
 	mu         sync.Mutex
 	seeded     bool
@@ -138,9 +151,7 @@ func NodeHasDueReplicaRetirements(nodeID int, now time.Time) bool {
 		return false
 	}
 	var pendingIDs []int
-	if err := db.Model(&model.NodePendingReplicaRetirement{}).
-		Distinct("node_id").
-		Where("recovery_state IN ?", []string{"", replicaRetireStateUnsupported}).
+	if err := openReplicaRetirements(db).Distinct("node_id").
 		Pluck("node_id", &pendingIDs).Error; err != nil {
 		return false
 	}
@@ -329,8 +340,8 @@ func (s *InboundService) DeliverNodeReplicaRetirements(ctx context.Context, rt *
 	probeCutoff := now.Add(-nodeReplicaRetireProbeDelay).UnixNano()
 
 	var rows []model.NodePendingReplicaRetirement
-	q := db.Where("node_id = ? AND ((recovery_state = '' AND last_attempt_at <= ?) OR (recovery_state = ? AND last_attempt_at <= ?))",
-		nodeID, retryCutoff, replicaRetireStateUnsupported, probeCutoff)
+	q := db.Where("node_id = ? AND ((recovery_state = '' AND last_attempt_at <= ?) OR (recovery_state IN ? AND last_attempt_at <= ?))",
+		nodeID, retryCutoff, replicaRetireProbeStates, probeCutoff)
 	if len(fences.inbounds) > 0 {
 		q = q.Where("LOWER(email) NOT IN (?)", fences.clientMemberships(db).Select("LOWER(client.email)"))
 	}
@@ -436,8 +447,7 @@ func refreshNodeReplicaRetirementHint(db *gorm.DB, nodeID int) error {
 		Remaining int
 		NextTurn  int64
 	}
-	if err := db.Model(&model.NodePendingReplicaRetirement{}).
-		Where("node_id = ? AND recovery_state IN ?", nodeID, []string{"", replicaRetireStateUnsupported}).
+	if err := openReplicaRetirements(db).Where("node_id = ?", nodeID).
 		Select("COUNT(*) AS remaining, COALESCE(MIN(last_attempt_at + CASE WHEN recovery_state = '' THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END), 0) AS next_turn",
 			nodeReplicaRetireRetryDelay.Nanoseconds(), nodeReplicaRetireProbeDelay.Nanoseconds()).
 		Scan(&backlog).Error; err != nil {

@@ -81,6 +81,7 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 	svc := a.inboundService
 	svc.FromNodeSync = isMasterPush(c)
 	svc.MasterGuid = masterPushGuid(c)
+	svc.NamesSwitches = c.GetHeader(wirecodec.NamesSwitchesHeader) != ""
 	if !svc.FromNodeSync {
 		svc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
@@ -108,15 +109,20 @@ func writeInboundConfigFailure(c *gin.Context, fromNode bool, err error) {
 		return
 	}
 	reason := wirecodec.InboundConfigReason(err)
+	refused, named := errors.AsType[wirecodec.RefusedFallbacks](err)
 	if wantsProtobufResponse(c) {
-		writeProtoEnvelope(c, http.StatusOK, &nodepb.Envelope{
+		env := &nodepb.Envelope{
 			Success: false,
 			Msg:     reason.Error(),
 			Code:    string(reason),
-		})
+		}
+		if named {
+			env.Obj = &nodepb.Envelope_StringList{StringList: &nodepb.StringList{Values: refused}}
+		}
+		writeProtoEnvelope(c, http.StatusOK, env)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": false, "msg": reason.Error(), "obj": nil, "code": reason})
+	c.JSON(http.StatusOK, gin.H{"success": false, "msg": reason.Error(), "obj": refused, "code": reason})
 }
 
 func bindInboundConfig(c *gin.Context, inbound *model.Inbound, fromNode bool) bool {
@@ -305,11 +311,18 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 }
 
 func (a *InboundController) getInboundCatalog(c *gin.Context) {
+	mark, err := a.inboundService.ConfigMark()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
 	options, err := a.inboundService.GetInboundCatalog(session.GetLoginUser(c).Id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
+	c.Header(wirecodec.ConfigSequenceHeader, strconv.FormatInt(mark.Sequence, 10))
+	c.Header(wirecodec.ConfigRunHeader, mark.Run)
 	writeNodeObj(c, options, nil, func() *nodepb.Envelope {
 		return &nodepb.Envelope{
 			Obj: &nodepb.Envelope_InboundCatalog{
@@ -559,6 +572,15 @@ func (a *InboundController) setInboundEnable(c *gin.Context) {
 	websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 }
 
+// resetReason knows a reset of the cycle that a master passes on: the nodes of this panel make it by
+// themselves too, so one that was away must not have it repeated over what it counted since.
+func resetReason(c *gin.Context) service.ResetReason {
+	if c.GetHeader(wirecodec.ScheduledResetHeader) == "1" {
+		return service.ResetOnSchedule
+	}
+	return service.ResetByHand
+}
+
 // resetInboundTraffic resets traffic counters for a specific inbound.
 func (a *InboundController) resetInboundTraffic(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -567,7 +589,7 @@ func (a *InboundController) resetInboundTraffic(c *gin.Context) {
 		return
 	}
 
-	needRestart, err := a.inboundService.ResetInboundTraffic(id)
+	needRestart, err := a.inboundService.ResetInboundTrafficFor(id, resetReason(c))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -633,6 +655,7 @@ const maxPushedClientTraffics = 1 << 18
 func (a *InboundController) pushClientTraffics(c *gin.Context) {
 	var masterGuid string
 	var traffics []*xray.ClientTraffic
+	var judgesByEpoch bool
 	if isProtobufRequest(c) {
 		var pbReq nodepb.PushClientTrafficsRequest
 		if err := readProtoBody(c, wirecodec.MaxDecodedConfigBytes, &pbReq, func(raw []byte) error {
@@ -641,7 +664,7 @@ func (a *InboundController) pushClientTraffics(c *gin.Context) {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 			return
 		}
-		masterGuid = pbReq.MasterGuid
+		masterGuid, judgesByEpoch = pbReq.MasterGuid, pbReq.JudgesByEpoch
 		if len(pbReq.Traffics) > 0 {
 			traffics = make([]*xray.ClientTraffic, len(pbReq.Traffics))
 			for i, item := range pbReq.Traffics {
@@ -651,8 +674,9 @@ func (a *InboundController) pushClientTraffics(c *gin.Context) {
 		}
 	} else {
 		var req struct {
-			MasterGuid string          `json:"masterGuid"`
-			Traffics   json.RawMessage `json:"traffics"`
+			MasterGuid    string          `json:"masterGuid"`
+			Traffics      json.RawMessage `json:"traffics"`
+			JudgesByEpoch bool            `json:"judgesByEpoch"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -664,7 +688,15 @@ func (a *InboundController) pushClientTraffics(c *gin.Context) {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 			return
 		}
-		masterGuid = req.MasterGuid
+		masterGuid, judgesByEpoch = req.MasterGuid, req.JudgesByEpoch
+	}
+	if !judgesByEpoch {
+		// Up to v3.13.0 a master takes a higher count for a renewal this node made by itself.
+		for _, traffic := range traffics {
+			if traffic != nil {
+				traffic.ResetCount = 0
+			}
+		}
 	}
 	if err := a.inboundService.AcceptGlobalTraffic(masterGuid, traffics); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -684,16 +716,9 @@ func (a *InboundController) importInbound(c *gin.Context) {
 	user := session.GetLoginUser(c)
 	inbound.Id = 0
 	inbound.UserId = user.Id
-	// Node IDs are panel-local and not portable across panels. Drop a node
-	// reference that is zero or that points to a node which doesn't exist on
-	// this panel, so a cross-panel export imports as a local inbound instead of
-	// failing with "record not found" when nodePushPlan looks the node up.
-	if inbound.NodeID != nil {
-		if *inbound.NodeID == 0 {
-			inbound.NodeID = nil
-		} else if exists, err := (&service.NodeService{}).NodeExists(*inbound.NodeID); err == nil && !exists {
-			inbound.NodeID = nil
-		}
+	if inbound.NodeID, err = (&service.NodeService{}).NodeForImport(inbound); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
 	}
 
 	for index := range inbound.ClientStats {
@@ -717,7 +742,25 @@ func (a *InboundController) importInbound(c *gin.Context) {
 // resolveHost mirrors SubService.ResolveRequest's host: trusted X-Forwarded-Host,
 // else the dialed request Host. X-Real-IP names the visitor, not the panel (#6589).
 func resolveHost(c *gin.Context) string {
-	if isTrustedForwardedRequest(c) {
+	return resolveRequestHost(c, isTrustedForwardedRequest(c))
+}
+
+func resolveHostWithContext(c *gin.Context, ctx context.Context) (string, error) {
+	if ctx == nil {
+		return resolveHost(c), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	host := resolveRequestHost(c, isTrustedForwardedRequestWithContext(c, ctx))
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return host, nil
+}
+
+func resolveRequestHost(c *gin.Context, trustedForwarded bool) string {
+	if trustedForwarded {
 		if h := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); h != "" {
 			if i := strings.Index(h, ","); i >= 0 {
 				h = strings.TrimSpace(h[:i])

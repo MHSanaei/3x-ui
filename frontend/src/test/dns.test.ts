@@ -98,3 +98,30 @@ describe('DnsServerObjectSchema port defaulting', () => {
     expect(parsed.port).toBe(8443);
   });
 });
+
+describe('DNS keys the form does not know by name', () => {
+  // Go matches JSON keys in any case, so the core honours every spelling below.
+  it('reads the spellings the core reads and stores one of them', () => {
+    const dns = DnsObjectSchema.parse({
+      clientIP: '1.2.3.4',
+      servers: [
+        { address: '8.8.8.8', clientIp: '5.6.7.8', ExpectIPs: ['geoip:cn'], expectedIPs: [] },
+      ],
+    });
+    expect(dns.clientIp).toBe('1.2.3.4');
+    expect(dns).not.toHaveProperty('clientIP');
+    const [server] = dns.servers ?? [];
+    expect(server).toMatchObject({ clientIP: '5.6.7.8', expectedIPs: ['geoip:cn'] });
+    expect(server).not.toHaveProperty('clientIp');
+    expect(server).not.toHaveProperty('expectIPs');
+  });
+
+  it('keeps an option the panel has no field for', () => {
+    const dns = DnsObjectSchema.parse({
+      futureOption: 1,
+      servers: [{ address: '8.8.8.8', futureServerOption: true }],
+    });
+    expect(dns).toHaveProperty('futureOption', 1);
+    expect(dns.servers?.[0]).toHaveProperty('futureServerOption', true);
+  });
+});

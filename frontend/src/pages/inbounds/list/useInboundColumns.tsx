@@ -12,6 +12,7 @@ import { SUMMARY_REFRESH_INTERVAL_MS } from '../summaryQuery';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
+import { canMoveInbound } from '@/lib/xray/node-protocols';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
@@ -264,7 +265,7 @@ export function useInboundColumns({
           <RowActionsCell
             record={record}
             subEnable={subEnable}
-            canMove={nodesById.size > 0}
+            canMove={canMoveInbound(record, nodesById.size > 0)}
             hasClients={(clientCount[record.id]?.clients || 0) > 0}
             onClick={(key) => onRowAction({ key, dbInbound: record })}
           />
@@ -392,12 +393,19 @@ export function useInboundColumns({
                 {tunnelNetworkLabel(record.settings)}
               </Tag>,
             );
-          } else if (record.isMixed) {
-            tags.push(
-              <Tag key="n" color="green">
-                {mixedNetworkLabel(record.settings)}
-              </Tag>,
-            );
+          } else if (record.isMixed || record.isHTTP) {
+            if (record.isMixed)
+              tags.push(
+                <Tag key="n" color="green">
+                  {mixedNetworkLabel(record.settings)}
+                </Tag>,
+              );
+            if (readStreamHints(record.streamSettings).isTls)
+              tags.push(
+                <Tag key="tls" color="blue">
+                  TLS
+                </Tag>,
+              );
           } else if (record.isVMess || record.isVLess || record.isTrojan) {
             const stream = readStreamHints(record.streamSettings);
             tags.push(

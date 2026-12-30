@@ -141,7 +141,8 @@ func TestFlushDrainedTCPInboundKeepsPendingUsageWithoutClaimingDrain(t *testing.
 	}
 	job := NewXrayTrafficJob()
 	job.pending = &xrayTrafficSample{
-		id: "before-source-drain", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 25, Down: 50}},
+		generation: database.RestoreGeneration(),
+		id:         "before-source-drain", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 25, Down: 50}},
 	}
 	if err := db.Migrator().DropTable(&model.XrayTrafficReceipt{}); err != nil {
 		t.Fatal(err)
@@ -241,7 +242,7 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 			job.xrayService.SetToNeedRestart()
 		}
 	})
-	job.pending = &xrayTrafficSample{id: "offline-sample", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 10}}}
+	job.pending = &xrayTrafficSample{generation: database.RestoreGeneration(), id: "offline-sample", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 10}}}
 
 	job.Run()
 	job.Run()
@@ -851,7 +852,8 @@ func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testin
 			t.Fatal(err)
 		}
 		job.pending = &xrayTrafficSample{
-			id: uuid.NewString(), core: core, collectedAt: *now,
+			generation: database.RestoreGeneration(),
+			id:         uuid.NewString(), core: core, collectedAt: *now,
 			traffics: []*xray.Traffic{{Tag: "retry-in", IsInbound: true, Up: 15}},
 			clients:  []*xray.ClientTraffic{{Email: "retry@example", Up: 15}},
 			source:   &source,
@@ -1694,4 +1696,82 @@ func TestXrayTrafficExternalInformKeepsIdleRosterAndPeriodicPosts(t *testing.T) 
 			t.Fatalf("secret webhook token leaked in logs: %s", line)
 		}
 	})
+}
+
+// Malformed persisted settings on a linked inbound must not permanently pin j.pending
+// in XrayTrafficJob and stall subsequent healthy traffic samples (#7802).
+func TestXrayTrafficPollerAdvancesPastMalformedLinkedSettings(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	const duration = int64(-86400000)
+
+	actEmail := "poller-act@example.test"
+	healthyEmail := "poller-healthy@example.test"
+	goodIb := &model.Inbound{
+		UserId: 1, Tag: "poller-good", Enable: true, Port: 47101, Protocol: model.VLESS,
+		Settings: `{"clients":[{"id":"` + uuid.NewString() + `","email":"` + actEmail + `","enable":true,"expiryTime":-86400000},{"id":"` + uuid.NewString() + `","email":"` + healthyEmail + `","enable":true}],"decryption":"none"}`,
+	}
+	badIb := &model.Inbound{UserId: 1, Tag: "poller-bad", Enable: true, Port: 47102, Protocol: model.VLESS, Settings: `{"clients":[`}
+	for _, ib := range []*model.Inbound{goodIb, badIb} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	actRec := &model.ClientRecord{Email: actEmail, SubID: "sub-act", UUID: uuid.NewString(), Enable: true, ExpiryTime: duration}
+	healthyRec := &model.ClientRecord{Email: healthyEmail, SubID: "sub-h", UUID: uuid.NewString(), Enable: true}
+	for _, r := range []*model.ClientRecord{actRec, healthyRec} {
+		if err := db.Create(r).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, link := range []model.ClientInbound{
+		{ClientId: actRec.Id, InboundId: goodIb.Id},
+		{ClientId: actRec.Id, InboundId: badIb.Id},
+		{ClientId: healthyRec.Id, InboundId: goodIb.Id},
+	} {
+		if err := db.Create(&link).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ct := range []xray.ClientTraffic{
+		{InboundId: goodIb.Id, Email: actEmail, Enable: true, ExpiryTime: duration},
+		{InboundId: goodIb.Id, Email: healthyEmail, Enable: true},
+	} {
+		if err := db.Create(&ct).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	job := NewXrayTrafficJob()
+	collects := 0
+	collect := func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
+		collects++
+		if collects == 1 {
+			return nil, []*xray.ClientTraffic{
+				{Email: actEmail, Up: 10, Down: 20},
+				{Email: healthyEmail, Up: 50, Down: 75},
+			}, nil, xray.TrafficCoverage{Users: true}, nil
+		}
+		return nil, []*xray.ClientTraffic{{Email: healthyEmail, Up: 30, Down: 40}}, nil, xray.TrafficCoverage{Users: true}, nil
+	}
+
+	if _, _, _, err := job.pollTraffic(collect, nil); err != nil {
+		t.Fatalf("tick 1 pollTraffic poisoned by malformed settings: %v", err)
+	}
+	if job.pending != nil {
+		t.Fatal("tick 1 retained j.pending after malformed linked settings")
+	}
+	if _, _, _, err := job.pollTraffic(collect, nil); err != nil {
+		t.Fatalf("tick 2 pollTraffic: %v", err)
+	}
+	if collects != 2 || job.pending != nil {
+		t.Fatalf("poller collects=%d pending=%v, want 2 and nil", collects, job.pending)
+	}
+	var gotAct, gotHealthy xray.ClientTraffic
+	if err := db.Where("email = ?", actEmail).First(&gotAct).Error; err != nil || gotAct.ExpiryTime <= 0 || gotAct.Up != 10 {
+		t.Fatalf("act traffic = %+v (%v), want positive expiry and up=10", gotAct, err)
+	}
+	if err := db.Where("email = ?", healthyEmail).First(&gotHealthy).Error; err != nil || gotHealthy.Up != 80 || gotHealthy.Down != 115 {
+		t.Fatalf("healthy traffic = (%d,%d) (%v), want (80,115)", gotHealthy.Up, gotHealthy.Down, err)
+	}
 }

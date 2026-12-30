@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -53,5 +54,55 @@ func TestCanonicalizeStreamNetworkKey(t *testing.T) {
 func TestCanonicalizeStreamNetworkKey_EmptyPassthrough(t *testing.T) {
 	if got := canonicalizeStreamNetworkKey(""); got != "" {
 		t.Fatalf("empty stream must round-trip, got %q", got)
+	}
+}
+
+// Every panel reader looks for the panel's own transport names, so the core's other spellings of
+// them have to be gone from a stored stream, the one nested in XHTTP's download included.
+func TestCanonicalizeStreamNetworkKey_TransportNames(t *testing.T) {
+	for name, tc := range map[string]struct{ in, want string }{
+		"raw": {
+			`{"network":"raw","rawSettings":{"acceptProxyProtocol":true}}`,
+			`{"network":"tcp","tcpSettings":{"acceptProxyProtocol":true}}`,
+		},
+		"rawSettings beats tcpSettings": {
+			`{"network":"tcp","rawSettings":{"acceptProxyProtocol":true},"tcpSettings":{}}`,
+			`{"network":"tcp","tcpSettings":{"acceptProxyProtocol":true}}`,
+		},
+		"null rawSettings is absent": {
+			`{"network":"tcp","rawSettings":null,"tcpSettings":{"acceptProxyProtocol":true}}`,
+			`{"network":"tcp","tcpSettings":{"acceptProxyProtocol":true}}`,
+		},
+		"splithttp": {
+			`{"method":"splithttp","splithttpSettings":{"path":"/a"}}`,
+			`{"network":"xhttp","xhttpSettings":{"path":"/a"}}`,
+		},
+		"xhttpSettings beats splithttpSettings": {
+			`{"network":"xhttp","xhttpSettings":{"path":"/a"},"splithttpSettings":{"path":"/b"}}`,
+			`{"network":"xhttp","xhttpSettings":{"path":"/a"}}`,
+		},
+		"mkcp":      {`{"network":"mkcp","kcpSettings":{"mtu":1350}}`, `{"network":"kcp","kcpSettings":{"mtu":1350}}`},
+		"websocket": {`{"network":"WebSocket","wsSettings":{"path":"/w"}}`, `{"network":"ws","wsSettings":{"path":"/w"}}`},
+		"download stream": {
+			`{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"splithttp","splithttpSettings":{"path":"/d"}}}}`,
+			`{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"xhttp","xhttpSettings":{"path":"/d"}}}}`,
+		},
+		"download stream in extra": {
+			`{"network":"xhttp","xhttpSettings":{"extra":{"downloadSettings":{"network":"splithttp"}}}}`,
+			`{"network":"xhttp","xhttpSettings":{"extra":{"downloadSettings":{"network":"xhttp"}}}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got, want any
+			if err := json.Unmarshal([]byte(canonicalizeStreamNetworkKey(tc.in)), &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %v\nwant %v", got, want)
+			}
+		})
 	}
 }

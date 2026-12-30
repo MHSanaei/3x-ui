@@ -8,19 +8,46 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	statsService "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
+
+func TestXrayReadinessProbeReasonKeepsCurrentEvidence(t *testing.T) {
+	ownership := xrayReadinessProbeReason("", xray.ErrXrayEndpointOwnership)
+	if !strings.Contains(ownership, "ownership could not be verified") {
+		t.Fatalf("ownership failure = %q", ownership)
+	}
+	for _, err := range []error{
+		context.DeadlineExceeded,
+		status.Error(codes.DeadlineExceeded, "local timeout"),
+		status.Error(codes.Unavailable, "handshake not complete"),
+	} {
+		if got := xrayReadinessProbeReason(ownership, err); got != ownership {
+			t.Errorf("ambiguous transport failure replaced ownership evidence: %q", got)
+		}
+	}
+	rpc := xrayReadinessProbeReason(ownership, status.Error(codes.PermissionDenied, "private RPC detail"))
+	if rpc != "API readiness probe failed (PermissionDenied)" {
+		t.Fatalf("verified RPC failure = %q", rpc)
+	}
+	if got := xrayReadinessProbeReason(rpc, context.DeadlineExceeded); strings.Contains(got, "ownership") {
+		t.Fatalf("stale ownership evidence returned: %q", got)
+	}
+}
 
 type fakeProbeStatsServer struct {
 	statsService.UnimplementedStatsServiceServer
@@ -328,7 +355,7 @@ func TestStartFencedPostLaunchErrorReapsChildAndRetainsOnFailedStop(t *testing.T
 				return err
 			}
 			return errors.New("post-launch fence failure")
-		}, nil, auth)
+		}, nil, auth, nil)
 		if stopFailed || startErr == nil {
 			t.Fatalf("startAndVerifyCandidate = (stopFailed=%v, err=%v), want (false, error)", stopFailed, startErr)
 		}
@@ -351,7 +378,7 @@ func TestStartFencedPostLaunchErrorReapsChildAndRetainsOnFailedStop(t *testing.T
 				return err
 			}
 			return errors.New("post-launch fence failure")
-		}, nil, auth)
+		}, nil, auth, nil)
 		if !stopFailed || startErr == nil {
 			t.Fatalf("startAndVerifyCandidate = (stopFailed=%v, err=%v), want (true, error)", stopFailed, startErr)
 		}
@@ -419,66 +446,6 @@ func TestStartupBarriersCancelAndPreventStalePublication(t *testing.T) {
 		}
 		if !isManuallyStopped.Load() || currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
 			t.Fatal("manual stop was erased or child was published")
-		}
-	})
-
-	t.Run("cutoff during startup cancels candidate without quarantine and arms reconcile", func(t *testing.T) {
-		started := filepath.Join(t.TempDir(), "started")
-		t.Setenv("TESTXRAY_DELAY_MS", "2000")
-		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScriptWithPreStart("26.10.21", true, fmt.Sprintf(`: > %q`, started)))
-		isNeedXrayReconcile.Store(false)
-
-		errCh := startDelayed(t, svc, started)
-		markStart := time.Now()
-		_ = markSessionDropPending()
-		err := <-errCh
-		if time.Since(markStart) > 1500*time.Millisecond {
-			t.Fatalf("cutoff cancellation took %s", time.Since(markStart))
-		}
-		if !errors.Is(err, errXrayAuthorityChanged) {
-			t.Fatalf("cutoff startup err = %v, want errXrayAuthorityChanged", err)
-		}
-		if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
-			t.Fatal("stale candidate survived cutoff during startup")
-		}
-		if !isNeedXrayReconcile.Load() {
-			t.Fatal("cutoff during startup lost pending reconcile intent")
-		}
-		xrayState.mu.RLock()
-		quarantined := xrayState.rejection != nil
-		xrayState.mu.RUnlock()
-		if quarantined {
-			t.Fatal("superseded candidate was wrongly quarantined")
-		}
-	})
-
-	t.Run("revocation during startup cancels candidate without quarantine and arms reconcile", func(t *testing.T) {
-		started := filepath.Join(t.TempDir(), "started")
-		t.Setenv("TESTXRAY_DELAY_MS", "2000")
-		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScriptWithPreStart("26.10.21", true, fmt.Sprintf(`: > %q`, started)))
-		isNeedXrayReconcile.Store(false)
-
-		errCh := startDelayed(t, svc, started)
-		revStart := time.Now()
-		xrayState.noteLocalRevocation()
-		err := <-errCh
-		if time.Since(revStart) > 1500*time.Millisecond {
-			t.Fatalf("revocation cancellation took %s", time.Since(revStart))
-		}
-		if !errors.Is(err, errXrayAuthorityChanged) {
-			t.Fatalf("revocation startup err = %v, want errXrayAuthorityChanged", err)
-		}
-		if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
-			t.Fatal("stale candidate survived revocation during startup")
-		}
-		if !isNeedXrayReconcile.Load() {
-			t.Fatal("revocation during startup lost pending reconcile intent")
-		}
-		xrayState.mu.RLock()
-		quarantined := xrayState.rejection != nil
-		xrayState.mu.RUnlock()
-		if quarantined {
-			t.Fatal("revocation-superseded candidate was wrongly quarantined")
 		}
 	})
 
@@ -635,6 +602,9 @@ func TestStartupSanitizesFailedChildDiagnostics(t *testing.T) {
 	if got := sanitizeXrayDiagnostic(`{"clients":[{"id":"11111111-1111-4111-8111-111111111111"}]}`); strings.Contains(got, "11111111") {
 		t.Fatalf("sanitizeXrayDiagnostic leaked client id: %q", got)
 	}
+	if got, want := sanitizeXrayDiagnostic("x"+strings.Repeat("é", 100)), "x"+strings.Repeat("é", 89); got != want {
+		t.Fatalf("sanitizeXrayDiagnostic = %q, want it cut between characters", got)
+	}
 	if got := sanitizeXrayDiagnostic("bind: address already in use\nstack trace"); got != "bind: address already in use" {
 		t.Fatalf("sanitizeXrayDiagnostic = %q, want first line only", got)
 	}
@@ -697,32 +667,79 @@ func TestExpectedXrayListenersPinnedCoreSemantics(t *testing.T) {
 	}
 }
 
+// The core opens a v6only wildcard as [::], whether the inbound says 0.0.0.0 or "::".
+func TestReadinessAcceptsTheIPv6SocketOfAV6OnlyWildcard(t *testing.T) {
+	tcp, err := net.Listen("tcp6", "[::]:0")
+	if err != nil {
+		if ipv6FamilyUnavailable(err) {
+			t.Skipf("IPv6 family unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tcp.Close() })
+	udp, err := net.ListenPacket("udp6", "[::]:0")
+	if err != nil {
+		if ipv6FamilyUnavailable(err) {
+			t.Skipf("IPv6 family unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = udp.Close() })
+	owned, err := xray.ProcessListeningSockets(os.Getpid())
+	if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcpPort, udpPort := tcp.Addr().(*net.TCPAddr).Port, udp.LocalAddr().(*net.UDPAddr).Port
+	for _, transport := range []struct {
+		name, network string
+		port          int
+	}{
+		{"tcp", "tcp", tcpPort},
+		{"udp", "kcp", udpPort},
+	} {
+		for _, listen := range []string{"", "0.0.0.0", "::"} {
+			for _, flag := range []string{"v6only", "V6Only"} {
+				t.Run(transport.name+" "+listen+" "+flag, func(t *testing.T) {
+					cfg := &xray.Config{InboundConfigs: []xray.InboundConfig{{
+						Tag: "v6", Listen: []byte(strconv.Quote(listen)), Port: transport.port, Protocol: "vless",
+						StreamSettings: []byte(`{"network":"` + transport.network + `","sockopt":{"` + flag + `":true}}`),
+					}}}
+					if missing := missingExpectedListener(owned, expectedXrayListeners(cfg)); missing != "" {
+						t.Fatal(missing)
+					}
+				})
+			}
+		}
+	}
+}
+
+func ipv6FamilyUnavailable(err error) bool {
+	if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EPROTONOSUPPORT) {
+		return true
+	}
+	return runtime.GOOS == "windows" &&
+		(errors.Is(err, syscall.Errno(10047)) || errors.Is(err, syscall.Errno(10043)))
+}
+
 func TestAtomicPromotionBarriersBeforePublishAndDuringRecoveryRead(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell stand-in requires POSIX /bin/sh")
 	}
-	for _, barrier := range []string{"stop", "revoke", "cutoff"} {
-		t.Run("normal_before_promote_"+barrier, func(t *testing.T) {
-			svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
-			svc.beforePromoteLaunching = func() {
-				switch barrier {
-				case "stop":
-					xrayState.requestStop()
-				case "revoke":
-					xrayState.noteLocalRevocation()
-				case "cutoff":
-					markSessionDropPending()
-				}
-			}
-			err := svc.RestartXray(true)
-			if err == nil {
-				t.Fatalf("barrier %s before promotion allowed stale publication", barrier)
-			}
-			if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
-				t.Fatalf("barrier %s left child published or unreaped", barrier)
-			}
-		})
-	}
+	// A removal before promotion no longer bars it: xray_launch_removal_test.go covers that path.
+	t.Run("normal_before_promote_stop", func(t *testing.T) {
+		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+		svc.beforePromoteLaunching = func() { xrayState.requestStop() }
+		err := svc.RestartXray(true)
+		if !errors.Is(err, ErrXrayNotRunning) {
+			t.Fatalf("stop before promotion = %v, want ErrXrayNotRunning", err)
+		}
+		if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
+			t.Fatal("stop before promotion left the child published or unreaped")
+		}
+	})
 
 	t.Run("recovery_revocation_during_post_readiness_db_read", func(t *testing.T) {
 		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))

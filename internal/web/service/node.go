@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -25,7 +27,9 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/netproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -37,11 +41,12 @@ import (
 )
 
 type HeartbeatPatch struct {
-	Online             *xray.NodeOnlineReport
-	OnlineReportBytes  int
-	SupportsOnline     bool
-	Status             string
-	LastHeartbeat      int64
+	Online            *xray.NodeOnlineReport
+	OnlineReportBytes int
+	SupportsOnline    bool
+	Status            string
+	// ProbedAt is when the probe began (unix seconds), and orders the results.
+	ProbedAt           int64
 	LatencyMs          int
 	XrayVersion        string
 	PanelVersion       string
@@ -66,6 +71,9 @@ type HeartbeatPatch struct {
 	capsObserved      bool
 	protoRejected     bool
 	configLimitHeader string
+	instance          string
+	// apart are the enabled nodes with this Guid that are known to be another server, a clone.
+	apart []int
 }
 
 type NodeService struct{}
@@ -74,6 +82,20 @@ type NodeService struct{}
 // certificate and returns the leaf certificate's SHA-256 as base64, so the UI
 // can offer a "fetch and pin current certificate" action.
 func (s *NodeService) FetchCertFingerprint(ctx context.Context, n *model.Node) (string, error) {
+	if n.OutboundTag == "" {
+		return fetchCertFingerprint(ctx, n, "")
+	}
+	var fingerprint string
+	var err error
+	if refused := s.withOutboundBridge(n.Id, n.OutboundTag, func(proxyURL string) {
+		fingerprint, err = fetchCertFingerprint(ctx, n, proxyURL)
+	}); refused != nil {
+		return "", refused
+	}
+	return fingerprint, err
+}
+
+func fetchCertFingerprint(ctx context.Context, n *model.Node, proxyURL string) (string, error) {
 	addr, err := netsafe.NormalizeHost(n.Address)
 	if err != nil {
 		return "", err
@@ -99,18 +121,23 @@ func (s *NodeService) FetchCertFingerprint(ctx context.Context, n *model.Node) (
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{
-		Transport: &http.Transport{
-			DialContext:     netsafe.SSRFGuardedDialContext,
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // lgtm[go/disabled-certificate-check]
-		},
-		// The pin must be the certificate of the host asked, not of wherever it redirects.
-		CheckRedirect: runtime.NoCrossHostRedirect,
+	client := &http.Client{Transport: &http.Transport{DialContext: netsafe.SSRFGuardedDialContext}}
+	if proxyURL != "" {
+		if client, err = netproxy.NewHTTPClient(proxyURL, 0); err != nil {
+			return "", err
+		}
 	}
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		return "", common.NewError("the connection outbound cannot read a certificate")
+	}
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // lgtm[go/disabled-certificate-check]
+	// The pin must be the certificate of the host asked, not of wherever it redirects.
+	client.CheckRedirect = runtime.NoCrossHostRedirect
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", netsafe.WithoutRequestURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
@@ -257,18 +284,32 @@ func (s *NodeService) GetViewById(id int) (*NodeView, error) {
 	return toNodeView(n), nil
 }
 
-// NodeExists reports whether a node with the given id exists on this panel.
-// Used to drop stale, cross-panel node references on inbound import. A Count
-// query distinguishes "no such node" (count 0, no error) from a real DB error.
-func (s *NodeService) NodeExists(id int) (bool, error) {
-	if id <= 0 {
-		return false, nil
+// NodeForImport is the node an exported inbound is made on again, nil for this panel. Node ids differ between
+// panels, so the server it ran on decides; only an export that does not name it goes by the id.
+func (s *NodeService) NodeForImport(exported *model.Inbound) (*int, error) {
+	if exported.NodeID == nil || *exported.NodeID <= 0 {
+		return nil, nil
 	}
-	var count int64
-	if err := database.GetDB().Model(model.Node{}).Where("id = ?", id).Count(&count).Error; err != nil {
-		return false, err
+	id, server := *exported.NodeID, exported.OriginNodeGuid
+	var nodes []model.Node
+	if err := database.GetDB().Select("id", "guid").Where("id = ? OR guid = ?", id, server).Find(&nodes).Error; err != nil {
+		return nil, err
 	}
-	return count > 0, nil
+	named := server != "" && server != model.SyntheticNodeGuid(id)
+	var there []int
+	for _, n := range nodes {
+		if n.Id == id && (!named || n.Guid == server) {
+			return &id, nil
+		}
+		if named && n.Guid == server {
+			there = append(there, n.Id)
+		}
+	}
+	// Of several clones none can be told to be the one.
+	if len(there) != 1 {
+		return nil, nil
+	}
+	return &there[0], nil
 }
 
 func normalizeBasePath(p string) string {
@@ -341,18 +382,28 @@ func (s *NodeService) Create(n *model.Node) error {
 	if err := s.normalize(n); err != nil {
 		return err
 	}
-	db := database.GetDB()
-	if !nodetoken.Enabled() {
-		return db.Create(n).Error
-	}
-	plaintext := n.ApiToken
-	return db.Transaction(func(tx *gorm.DB) error {
+	enable, plaintext := n.Enable, n.ApiToken
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
 		// The id-bound ciphertext can only be produced after insertion. Never put
 		// plaintext in the initial tuple: PostgreSQL WAL would retain it.
-		n.ApiToken = ""
-		defer func() { n.ApiToken = plaintext }()
+		if nodetoken.Enabled() {
+			n.ApiToken = ""
+			defer func() { n.ApiToken = plaintext }()
+		}
+		if err := refuseTakenNodeName(tx, n.Id, n.Name); err != nil {
+			return err
+		}
 		if err := tx.Create(n).Error; err != nil {
 			return err
+		}
+		// GORM drops a false for its default on insert, so a node added disabled came up enabled.
+		if !enable {
+			if err := tx.Model(n).UpdateColumn("enable", false).Error; err != nil {
+				return err
+			}
+		}
+		if !nodetoken.Enabled() {
+			return nil
 		}
 		enc, err := nodetoken.Encrypt(n.Id, plaintext)
 		if err != nil {
@@ -367,11 +418,20 @@ func (s *NodeService) Create(n *model.Node) error {
 	})
 }
 
+func refuseTakenNodeName(tx *gorm.DB, id int, name string) error {
+	var taken int64
+	if err := tx.Model(&model.Node{}).Where("name = ? AND id <> ?", name, id).Count(&taken).Error; err != nil || taken == 0 {
+		return err
+	}
+	return common.NewErrorf("another node is already named %q", name)
+}
+
 func (s *NodeService) CreateFromRequest(req *NodeMutationRequest) (*NodeView, error) {
 	if err := req.validateCredentials(true); err != nil {
 		return nil, err
 	}
-	n := req.toNode()
+	n := req.toNode(nil)
+	n.Id = 0
 	if err := s.Create(n); err != nil {
 		return nil, err
 	}
@@ -399,83 +459,43 @@ func nodeSelectionGrew(existing, in *model.Node) bool {
 	return false
 }
 
-func (s *NodeService) Update(id int, in *model.Node) error {
-	if err := s.normalize(in); err != nil {
-		return err
+// onlyAddsSelectedTags reports a save that leaves an enabled node as it was and selects more of
+// its inbounds: there is nothing to push, the next clean snapshot imports them (#7841).
+func onlyAddsSelectedTags(current, next *model.Node) bool {
+	if current.InboundSyncMode != "selected" || next.InboundSyncMode != "selected" ||
+		current.Name != next.Name || current.Remark != next.Remark ||
+		!runtime.SameNodeEnrollment(current, next) || !nodeSelectionGrew(current, next) {
+		return false
 	}
-	inboundTagsJSON, err := json.Marshal(in.InboundTags)
-	if err != nil {
-		return err
-	}
-	db := database.GetDB()
-	existing := &model.Node{}
-	if err := db.Where("id = ?", id).First(existing).Error; err != nil {
-		return err
-	}
-	// Blank means keep the hidden stored token; non-blank values are encrypted.
-	apiToken := existing.ApiToken
-	if in.ApiToken != "" {
-		enc, eerr := nodetoken.Encrypt(id, in.ApiToken)
-		if eerr != nil {
-			return eerr
-		}
-		apiToken = enc
-	}
-	updates := map[string]any{
-		"name":                  in.Name,
-		"remark":                in.Remark,
-		"scheme":                in.Scheme,
-		"address":               in.Address,
-		"port":                  in.Port,
-		"base_path":             in.BasePath,
-		"api_token":             apiToken,
-		"allow_private_address": in.AllowPrivateAddress,
-		"tls_verify_mode":       in.TlsVerifyMode,
-		"pinned_cert_sha256":    in.PinnedCertSha256,
-		"inbound_sync_mode":     in.InboundSyncMode,
-		"inbound_tags":          string(inboundTagsJSON),
-		"outbound_tag":          in.OutboundTag,
-	}
-	if nodeSelectionGrew(existing, in) {
-		updates["inbounds_adopted_at"] = 0
-	}
-	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
-		return err
-	}
-	if nodeEgressChanged(existing, in) {
-		xrayState.noteConfigChange()
-	}
-	if mgr := runtime.GetManager(); mgr != nil {
-		mgr.InvalidateNode(id)
-	}
-	invalidateNodeOnlinePolls(id)
-	return nil
+	return !slices.ContainsFunc(current.InboundTags, func(tag string) bool {
+		return !slices.Contains(next.InboundTags, tag)
+	})
 }
 
 func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error {
 	if err := req.validateCredentials(false); err != nil {
 		return err
 	}
-	in := req.toNode()
-	if err := s.normalize(in); err != nil {
-		return err
-	}
-	inboundTagsJSON, err := json.Marshal(in.InboundTags)
-	if err != nil {
-		return err
-	}
 	db := database.GetDB()
 	existing := &model.Node{}
 	if err := db.Where("id = ?", id).First(existing).Error; err != nil {
 		return err
 	}
-	apiToken := existing.ApiToken
+	in := req.toNode(existing)
+	if err := s.normalize(in); err != nil {
+		return err
+	}
+	apiToken := ""
 	switch {
 	case req.ClearApiToken:
-		apiToken = ""
 	case req.ApiToken != nil:
-		apiToken, err = nodetoken.Encrypt(id, *req.ApiToken)
-		if err != nil {
+		var err error
+		if apiToken, err = nodetoken.Encrypt(id, *req.ApiToken); err != nil {
+			return err
+		}
+	default:
+		var err error
+		if apiToken, err = keptNodeToken(existing, in); err != nil {
 			return err
 		}
 	}
@@ -494,73 +514,142 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		"tls_verify_mode":       in.TlsVerifyMode,
 		"pinned_cert_sha256":    in.PinnedCertSha256,
 		"inbound_sync_mode":     in.InboundSyncMode,
-		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
 	}
-	if nodeSelectionGrew(existing, in) {
-		updates["inbounds_adopted_at"] = 0
-	}
-	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
+	nothingToPush, err := s.saveNodeUpdate(db, id, in, req.KnownInboundTags, updates)
+	if err != nil {
 		return err
 	}
-	if nodeEgressChanged(existing, in) {
+	if NodeEgressChanged(existing, in) {
 		xrayState.noteConfigChange()
+	}
+	if nothingToPush {
+		return nil
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
+	invalidateNodeOnlinePolls(id)
 	return nil
 }
 
-func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, updates map[string]any, enable bool) error {
+// editedSelection applies to current what an edit that started from known made of it.
+func editedSelection(current, known, edited []string) []string {
+	selection := slices.DeleteFunc(slices.Clone(current), func(tag string) bool {
+		return slices.Contains(known, tag) && !slices.Contains(edited, tag)
+	})
+	for _, tag := range edited {
+		if !slices.Contains(known, tag) && !slices.Contains(selection, tag) {
+			selection = append(selection, tag)
+		}
+	}
+	return selection
+}
+
+// saveNodeUpdate reports whether the save left the node nothing to push. The caller then keeps the
+// node's runtime: only a reconcile finds the tags it has learned for adopted inbounds again.
+func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, knownTags []string, updates map[string]any) (nothingToPush bool, err error) {
 	var enabledChanged bool
-	if err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
+		current := &model.Node{}
+		if err := tx.Where("id = ?", id).First(current).Error; err != nil {
+			return err
+		}
+		if err := refuseTakenNodeName(tx, id, in.Name); err != nil {
+			return err
+		}
+		next := *in
+		next.Id, next.CreatedAt, next.ApiToken = current.Id, current.CreatedAt, updates["api_token"].(string)
+		if knownTags != nil && next.InboundSyncMode == "selected" {
+			next.InboundTags = editedSelection(current.InboundTags, knownTags, next.InboundTags)
+		}
+		inboundTagsJSON, err := json.Marshal(next.InboundTags)
+		if err != nil {
+			return err
+		}
+		updates["inbound_tags"] = string(inboundTagsJSON)
+		if nodeSelectionGrew(current, &next) {
+			updates["inbounds_adopted_at"] = 0
+		}
+		if nodeEndpointChanged(current, &next) {
+			updates["status"] = nodeStatusUnverified
+		}
+		nothingToPush = onlyAddsSelectedTags(current, &next)
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
-		changed, err := updateNodeEnable(tx, id, enable)
+		changed, err := updateNodeEnable(tx, id, in.Enable)
 		if err != nil {
 			return err
 		}
 		enabledChanged = changed
+		if nothingToPush {
+			return nil
+		}
 		return s.MarkNodeDirtyTx(tx, id)
-	}); err != nil {
-		return err
+	})
+	if err != nil {
+		return false, err
 	}
 	if enabledChanged {
 		invalidateNodeHealthEnrollment(id)
 	}
-	return nil
+	return nothingToPush, nil
+}
+
+// keptNodeToken is the token that stored, saved as next, keeps. It was entered for one server and goes to no
+// other; mtls works without one.
+func keptNodeToken(stored, next *model.Node) (string, error) {
+	switch {
+	case stored.ApiToken == "" || provesSameServer(stored, next):
+		return stored.ApiToken, nil
+	case next.TlsVerifyMode == "mtls":
+		return "", nil
+	default:
+		return "", common.NewError("the stored API token belongs to the server it was entered for: enter the API token of this one")
+	}
+}
+
+// provesSameServer reports that whoever answers next is as surely the server of stored as before the edit. A pin
+// names its server at any address, so a new one is taken only along with the token.
+func provesSameServer(stored, next *model.Node) bool {
+	isPinned := func(n *model.Node) bool { return n.Scheme == "https" && n.TlsVerifyMode == "pin" }
+	if isPinned(next) {
+		pinned, err := runtime.DecodeCertPin(stored.PinnedCertSha256)
+		given, givenErr := runtime.DecodeCertPin(next.PinnedCertSha256)
+		return isPinned(stored) && err == nil && givenErr == nil && bytes.Equal(pinned, given)
+	}
+	if !strings.EqualFold(stored.Address, next.Address) || stored.Port != next.Port {
+		return false
+	}
+	unchecked := stored.Scheme != "https" || stored.TlsVerifyMode == "skip"
+	return unchecked || next.Scheme == "https" && (next.TlsVerifyMode == "verify" || next.TlsVerifyMode == "mtls")
 }
 
 func (s *NodeService) RuntimeNodeFromRequest(id int, req *NodeMutationRequest) (*model.Node, error) {
 	if err := req.validateCredentials(id == 0); err != nil {
 		return nil, err
 	}
-	var n *model.Node
+	var stored *model.Node
 	if id > 0 {
-		existing, err := s.GetById(id)
-		if err != nil {
+		var err error
+		if stored, err = s.GetById(id); err != nil {
 			return nil, err
 		}
-		n = existing
-	} else {
-		n = &model.Node{}
 	}
-	overlay := req.toNode()
-	overlay.Id = id
-	if req.ApiToken == nil {
-		overlay.ApiToken = n.ApiToken
-	}
-	if req.ClearApiToken {
-		overlay.ApiToken = ""
-	}
-	*n = *overlay
+	n := req.toNode(stored)
+	n.Id = id
 	if err := s.normalize(n); err != nil {
 		return nil, err
+	}
+	if stored != nil && req.ApiToken == nil && !req.ClearApiToken {
+		var err error
+		if n.ApiToken, err = keptNodeToken(stored, n); err != nil {
+			return nil, err
+		}
 	}
 	if n.ApiToken == "" && n.Enable && n.TlsVerifyMode != "mtls" {
 		return nil, common.NewError("apiToken is required unless mtls is enabled")
@@ -572,13 +661,9 @@ func (s *NodeService) NodeFromRequestForCertificate(req *NodeMutationRequest) (*
 	if req == nil {
 		return nil, common.NewError("node request is required")
 	}
-	n := req.toNode()
-	if n.Scheme == "" {
-		n.Scheme = "https"
-	}
-	if n.BasePath == "" {
-		n.BasePath = "/"
-	}
+	n := req.toNode(nil)
+	// Reading the certificate is how its pin gets filled in, so the request may still lack it.
+	n.TlsVerifyMode, n.PinnedCertSha256 = "", ""
 	if err := s.normalize(n); err != nil {
 		return nil, err
 	}
@@ -639,35 +724,27 @@ func (s *NodeService) GetRemoteInboundOptions(ctx context.Context, n *model.Node
 	if n.OutboundTag == "" {
 		return runtime.NewRemote(n, nil).ListInboundOptions(ctx)
 	}
-	// Mirror ProbeWithOutbound: a node being added/edited has no persistent
-	// egress bridge yet, so route the list call through a temporary one or the
-	// remote panel stays unreachable and the request times out.
+	// As in ProbeCandidate: a node being added or edited has no lasting egress bridge yet, so the list call
+	// needs a temporary one.
 	var options []runtime.RemoteInboundOption
 	var err error
-	s.withOutboundBridge(n.Id, n.OutboundTag, func(proxyURL string) {
+	if refused := s.withOutboundBridge(n.Id, n.OutboundTag, func(proxyURL string) {
 		options, err = runtime.NewRemote(n, staticEgressResolver(proxyURL)).ListInboundOptions(ctx)
-	})
+	}); refused != nil {
+		return nil, refused
+	}
 	return options, err
 }
 
-// staticEgressResolver hands a fixed proxy URL to runtime.NewRemote. An empty
-// string yields a direct connection, so it doubles as the graceful fallback
-// when a temporary bridge can't be built.
+// staticEgressResolver hands the proxy URL of a temporary bridge to runtime.NewRemote.
 type staticEgressResolver string
 
-func (r staticEgressResolver) NodeEgressProxyURL(int) string { return string(r) }
-
-// EnsureInboundTagAllowed adds a panel-managed inbound's tag to the node's
-// selection when the node syncs in "selected" mode. Without it, the next
-// traffic sync would filter the tag out of the snapshot and the orphan sweep
-// would silently delete the central row the panel just created or renamed.
-// Tags are only ever added (never removed): on a rename the node may keep
-// reporting the old tag until the remote update lands, and a leftover entry
-// that matches nothing is harmless.
-func (s *NodeService) EnsureInboundTagAllowed(nodeID int, tag string) error {
-	return s.EnsureInboundTagAllowedTx(database.GetDB(), nodeID, tag)
+func (r staticEgressResolver) NodeEgressProxyURL(int, string) (string, error) {
+	return string(r), nil
 }
 
+// EnsureInboundTagAllowedTx adds the tag of an inbound made here to a "selected" node; the next sync
+// would delete the inbound otherwise. Tags are never taken away: the node may report the former one longer.
 func (s *NodeService) EnsureInboundTagAllowedTx(tx *gorm.DB, nodeID int, tag string) error {
 	tag = strings.TrimSpace(tag)
 	if nodeID <= 0 || tag == "" {
@@ -680,10 +757,8 @@ func (s *NodeService) EnsureInboundTagAllowedTx(tx *gorm.DB, nodeID int, tag str
 	if err := tx.Where("id = ?", nodeID).First(node).Error; err != nil {
 		return err
 	}
-	if node.InboundSyncMode != "selected" {
-		return nil
-	}
-	if slices.Contains(node.InboundTags, tag) {
+	tag = node.TagThere(tag)
+	if node.InboundSyncMode != "selected" || slices.Contains(node.InboundTags, tag) {
 		return nil
 	}
 	buf, err := json.Marshal(append(node.InboundTags, tag))
@@ -694,56 +769,174 @@ func (s *NodeService) EnsureInboundTagAllowedTx(tx *gorm.DB, nodeID int, tag str
 		Updates(map[string]any{"inbound_tags": string(buf)}).Error
 }
 
-func nodeSelectedTagSet(n *model.Node) map[string]struct{} {
+// nodeSelection is what a "selected" node is synced for: tags as the node itself has them. nil selects all.
+type nodeSelection map[string]struct{}
+
+func nodeSelectionOf(n *model.Node) nodeSelection {
 	if n == nil || n.InboundSyncMode != "selected" {
 		return nil
 	}
-	prefix := nodeTagPrefix(&n.Id)
-	allowed := make(map[string]struct{}, len(n.InboundTags)*2)
+	selection := make(nodeSelection, len(n.InboundTags))
 	for _, tag := range n.InboundTags {
-		allowed[tag] = struct{}{}
-		if prefix != "" {
-			if stripped, found := strings.CutPrefix(tag, prefix); found {
-				allowed[stripped] = struct{}{}
-			} else {
-				allowed[prefix+tag] = struct{}{}
+		selection[tag] = struct{}{}
+	}
+	return selection
+}
+
+func (s nodeSelection) has(tag string) bool {
+	_, ok := s[tag]
+	return s == nil || ok
+}
+
+// picks lists the selected ones of the node's inbounds, given as tag and server. A tag that is not selected
+// can be there in its other form: older builds pushed n<id>-x and selected by either.
+func (s nodeSelection) picks(n *model.Node, origins map[string]string) map[string]struct{} {
+	picked := make(map[string]struct{})
+	prefix := model.NodeTagPrefix(n.Id)
+	for tag, origin := range origins {
+		if s.has(tag) {
+			picked[tag] = struct{}{}
+			continue
+		}
+		other, prefixed := strings.CutPrefix(tag, prefix)
+		if !prefixed {
+			other = prefix + tag
+		}
+		if _, exact := origins[other]; !exact && s.has(other) && n.ServerBelow(origin) == "" {
+			picked[tag] = struct{}{}
+		}
+	}
+	return picked
+}
+
+// reportedOrigins says for each tag a snapshot lists on which server the inbound runs.
+func reportedOrigins(inbounds []*model.Inbound) map[string]string {
+	origins := make(map[string]string, len(inbounds))
+	for _, ib := range inbounds {
+		if ib != nil {
+			origins[ib.Tag] = ib.OriginNodeGuid
+		}
+	}
+	return origins
+}
+
+// manages reports that the panel's inbound tag, on the server origin, is one it syncs. A deselected one is
+// still served by the node but not reported here, so its absence must never be read as "the node deleted it".
+func (s nodeSelection) manages(n *model.Node, tag, origin string) bool {
+	return s.has(n.TagThere(tag)) || s.has(tag) && n.ServerBelow(origin) != ""
+}
+
+// ErrAmbiguousNodeRename stops a poll that cannot tell which of several inbounds was renamed:
+// guessing would merge one inbound's clients into the other's row.
+var ErrAmbiguousNodeRename = errors.New("several inbounds outside the node's selection hold the port of a selected inbound it no longer reports")
+
+// ScopeNodeSnapshot leaves a "selected" node's snapshot with what the master manages there. The
+// stored rows say what the node serves under another tag: the runtime forgets it on a restart.
+func ScopeNodeSnapshot(ctx context.Context, n *model.Node, snap *runtime.TrafficSnapshot) error {
+	if n == nil || snap == nil {
+		return nil
+	}
+	if err := holdBackOwnInbounds(n, snap); err != nil {
+		return err
+	}
+	if err := holdBackSharedInbounds(database.GetDB().WithContext(ctx), n, snap); err != nil {
+		return err
+	}
+	if n.InboundSyncMode != "selected" {
+		return nil
+	}
+	renamed, err := renamedManagedInboundTags(database.GetDB().WithContext(ctx), n, snap)
+	if err != nil {
+		return err
+	}
+	for _, tag := range renamed {
+		if !slices.Contains(snap.ManagedAliases, tag) {
+			snap.ManagedAliases = append(snap.ManagedAliases, tag)
+		}
+	}
+	FilterNodeSnapshot(n, snap)
+	return nil
+}
+
+// renamedManagedInboundTags lists the node's tags outside the selection that a selected inbound has now: the
+// one the node still reports by its id, or the one on its listener on the same server.
+func renamedManagedInboundTags(db *gorm.DB, n *model.Node, snap *runtime.TrafficSnapshot) ([]string, error) {
+	selection := nodeSelectionOf(n)
+	picked := selection.picks(n, reportedOrigins(snap.Inbounds))
+	outside := slices.DeleteFunc(slices.Clone(snap.Inbounds), func(ib *model.Inbound) bool {
+		if ib == nil {
+			return true
+		}
+		_, in := picked[ib.Tag]
+		return in
+	})
+	if len(outside) == 0 {
+		return nil, nil
+	}
+	links, err := loadNodeInboundLinks(db, n.Id)
+	if err != nil {
+		return nil, err
+	}
+	var rows []model.Inbound
+	if err := db.Model(model.Inbound{}).Select("id", "tag", "port", "protocol", "listen", "origin_node_guid").
+		Where("node_id = ?", n.Id).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	reported := make(map[int]struct{}, len(rows))
+	for tag, row := range links.pair(rows, snap.Inbounds) {
+		if _, in := picked[tag]; in {
+			reported[row.Id] = struct{}{}
+		}
+	}
+	missing := make(map[int]*model.Inbound)
+	for i := range rows {
+		row := &rows[i]
+		_, isReported := reported[row.Id]
+		// Without an origin the node has never reported the row: what holds its port is not it.
+		if !isReported && row.OriginNodeGuid != "" && selection.manages(n, row.Tag, row.OriginNodeGuid) {
+			missing[row.Id] = row
+		}
+	}
+	var renamed []string
+	onListener := make(map[int][]string)
+	for _, ib := range outside {
+		if _, ok := missing[links.byRemote[ib.Id].InboundId]; ok {
+			renamed = append(renamed, ib.Tag)
+			continue
+		}
+		for _, row := range missing {
+			same, _ := runtime.SameNodeServer(&links.node, row.OriginNodeGuid, ib.OriginNodeGuid)
+			// While the node has yet to take the row's new listener, nothing there is the row by its port.
+			if (same || ib.OriginNodeGuid == "") && listenerOf(row) == listenerOf(ib) && !links.renaming(row) {
+				onListener[row.Id] = append(onListener[row.Id], ib.Tag)
 			}
 		}
 	}
-	return allowed
-}
-
-// A deselected tag is still served by the node — FilterNodeSnapshot just stops
-// reporting it — so its absence must never be read as "the node deleted it".
-func unmanagedTagPredicate(n *model.Node) func(string) bool {
-	managed := nodeSelectedTagSet(n)
-	if managed == nil {
-		return func(string) bool { return false }
+	for _, tags := range onListener {
+		if len(tags) > 1 {
+			return nil, fmt.Errorf("%w: %s", ErrAmbiguousNodeRename, strings.Join(tags, ", "))
+		}
+		renamed = append(renamed, tags[0])
 	}
-	return func(tag string) bool {
-		_, ok := managed[tag]
-		return !ok
-	}
+	slices.Sort(renamed)
+	return renamed, nil
 }
 
 func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 	if n == nil || snap == nil || n.InboundSyncMode != "selected" {
 		return
 	}
-	allowed := nodeSelectedTagSet(n)
+	picked := nodeSelectionOf(n).picks(n, reportedOrigins(snap.Inbounds))
 	for _, tag := range snap.ManagedAliases {
-		allowed[tag] = struct{}{}
+		picked[tag] = struct{}{}
 	}
-	filtered := make([]*model.Inbound, 0, len(snap.Inbounds))
-	for _, inbound := range snap.Inbounds {
-		if inbound == nil {
-			continue
+	snap.Inbounds = slices.DeleteFunc(slices.Clone(snap.Inbounds), func(ib *model.Inbound) bool {
+		if ib == nil {
+			return true
 		}
-		if _, ok := allowed[inbound.Tag]; ok {
-			filtered = append(filtered, inbound)
-		}
-	}
-	snap.Inbounds = filtered
+		_, in := picked[ib.Tag]
+		return !in
+	})
 }
 
 func (s *NodeService) Delete(id int) error {
@@ -771,8 +964,10 @@ func (s *NodeService) Delete(id int) error {
 			return err
 		}
 		hadEgress = n.Enable && n.OutboundTag != ""
-		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientTraffic{}).Error; err != nil {
-			return err
+		for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}} {
+			if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingReset{}).Error; err != nil {
 			return err
@@ -781,6 +976,15 @@ func (s *NodeService) Delete(id int) error {
 			return err
 		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingClientDelete{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingInboundDelete{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodeInboundLink{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingInboundReset{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientReplica{}).Error; err != nil {
@@ -802,6 +1006,7 @@ func (s *NodeService) Delete(id int) error {
 	}
 	clearNodeReplicaRetirementHint(id)
 	clearDeferredDepletionHint(id)
+	nodeInstances.forget(id)
 	invalidateNodeHealthEnrollment(id)
 	removeSharedRoutingFromDeleted(routingHolder)
 	if mgr := runtime.GetManager(); mgr != nil {
@@ -817,27 +1022,55 @@ func (s *NodeService) Delete(id int) error {
 	return nil
 }
 
-func nodeEgressChanged(existing, next *model.Node) bool {
-	wasActive := existing.Enable && existing.OutboundTag != ""
-	nowActive := next.Enable && next.OutboundTag != ""
-	return wasActive != nowActive || (nowActive && existing.OutboundTag != next.OutboundTag)
+// NodeEgressChanged reports a change in the outbound bridge the core runs for a node, nil being no node.
+func NodeEgressChanged(existing, next *model.Node) bool {
+	active := func(n *model.Node) string {
+		if n == nil || !n.Enable {
+			return ""
+		}
+		return n.OutboundTag
+	}
+	return active(existing) != active(next)
 }
 
+// nodeStatusUnverified keeps config and usage away from a server no heartbeat has identified yet.
+const nodeStatusUnverified = "unknown"
+
+func nodeEndpointChanged(a, b *model.Node) bool {
+	return a.Scheme != b.Scheme || !strings.EqualFold(a.Address, b.Address) || a.Port != b.Port || a.BasePath != b.BasePath
+}
+
+// SetEnable switches a node on or off without asking its server. One that is switched on is waited for, unless
+// another enabled entry has its server.
 func (s *NodeService) SetEnable(id int, enable bool) error {
+	return s.setEnable(id, enable, nil)
+}
+
+// SwitchOnAnswering switches on a node whose server gave answer to ProbeCandidate.
+func (s *NodeService) SwitchOnAnswering(id int, answer HeartbeatPatch) error {
+	return s.setEnable(id, true, &answer)
+}
+
+func (s *NodeService) setEnable(id int, enable bool, answer *HeartbeatPatch) error {
 	var changed bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
 		var err error
-		changed, err = updateNodeEnable(tx, id, enable)
-		return err
+		if changed, err = updateNodeEnable(tx, id, enable); err != nil || !changed || !enable {
+			return err
+		}
+		return refuseServerInUse(tx, id, answer)
 	}); err != nil {
 		return err
 	}
 	if changed {
 		invalidateNodeHealthEnrollment(id)
 		xrayState.noteConfigChange()
+	}
+	if !enable {
+		nodeInstances.forget(id)
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
@@ -846,17 +1079,35 @@ func (s *NodeService) SetEnable(id int, enable bool) error {
 	return nil
 }
 
+// refuseServerInUse undoes switching on an entry whose server another enabled one has, as far as answer, or the
+// last one that was stored, can tell.
+func refuseServerInUse(tx *gorm.DB, id int, answer *HeartbeatPatch) error {
+	var holders []model.Node
+	var err error
+	if answer != nil {
+		holders, err = otherEntriesOf(tx, id, model.ServerRef{Guid: answer.Guid, Instance: answer.instance}, answer.apart)
+	} else {
+		var guid string
+		if err := tx.Model(&model.Node{}).Where("id = ?", id).Pluck("guid", &guid).Error; err != nil || guid == "" {
+			return err
+		}
+		holders, err = enabledEntriesOf(tx, id, guid, nil)
+	}
+	if err != nil || len(holders) == 0 {
+		return err
+	}
+	return mayBeTheServerOf(&holders[0])
+}
+
 func updateNodeEnable(tx *gorm.DB, id int, enable bool) (bool, error) {
 	result := tx.Model(model.Node{}).
 		Where("id = ? AND (enable <> ? OR enable IS NULL)", id, enable).
-		Update("enable", enable)
+		Updates(map[string]any{"enable": enable, "status": nodeStatusUnverified})
 	return result.RowsAffected != 0, result.Error
 }
 
 func invalidateNodeOnlinePolls(id int) {
-	if process := currentXrayProcess(); process != nil {
-		process.InvalidateNodeOnlinePolls(id)
-	}
+	onlineState().InvalidateNodeOnlinePolls(id)
 }
 
 // GetWebCertFiles asks a node for its own web TLS certificate/key file paths,
@@ -892,16 +1143,55 @@ type NodeUpdateResult struct {
 	Error string `json:"error,omitempty"`
 }
 
-// UpdatePanels triggers the official self-updater on each given node. Only
-// enabled, online nodes are eligible — an offline node can't be reached, so it
-// is reported as skipped rather than silently dropped.
-func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, error) {
+// PanelUpdateMode controls how UpdatePanelsWithOptions picks each target node's update channel.
+type PanelUpdateMode int
+
+const (
+	// PanelUpdateLegacy omits the dev flag so each node follows its saved setting.
+	PanelUpdateLegacy PanelUpdateMode = iota
+	// PanelUpdateExplicitChannel sends an explicit dev=true or dev=false override to every target.
+	PanelUpdateExplicitChannel
+	// PanelUpdatePreserveChannel resolves each node's installed channel from a live status probe.
+	PanelUpdatePreserveChannel
+)
+
+// PanelUpdateOptions configures channel selection for UpdatePanelsWithOptions.
+type PanelUpdateOptions struct {
+	Mode                     PanelUpdateMode
+	Dev                      bool
+	ValidateExplicitReceiver bool
+	ResolveLatest            func(ctx context.Context, channel version.PanelChannel) (string, error)
+}
+
+type channelReleaseMemo struct {
+	once sync.Once
+	ver  string
+	err  error
+}
+
+// beforeVerifiedPanelUpdateRemoteHook is an optional test seam invoked between final read and Remote acquisition.
+var beforeVerifiedPanelUpdateRemoteHook func()
+
+// UpdatePanelsWithOptions triggers remote self-updates with explicit, legacy, or preserved channels.
+func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions) ([]NodeUpdateResult, error) {
 	mgr := runtime.GetManager()
 	if mgr == nil {
 		return nil, fmt.Errorf("runtime manager unavailable")
 	}
+	var stableMemo channelReleaseMemo
+	resolveStableLatest := func(ctx context.Context) (string, error) {
+		if opts.ResolveLatest == nil {
+			return "", fmt.Errorf("release metadata lookup unavailable")
+		}
+		stableMemo.once.Do(func() {
+			stableMemo.ver, stableMemo.err = opts.ResolveLatest(ctx, version.ChannelStable)
+		})
+		return stableMemo.ver, stableMemo.err
+	}
+
 	results, panics := fanoutInboundResults(ids, nodeFanoutConcurrency, func(i int) NodeUpdateResult {
 		id := ids[i]
+		dbGen := database.ConnectionGeneration()
 		n, err := s.GetById(id)
 		if err != nil || n == nil {
 			return NodeUpdateResult{Id: id, OK: false, Error: "node not found"}
@@ -913,18 +1203,49 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 		case n.Status != "online":
 			res.Error = "node is offline"
 		default:
-			remote, remoteErr := mgr.RemoteFor(n)
-			if remoteErr != nil {
-				res.Error = remoteErr.Error()
-				break
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			updErr := remote.UpdatePanel(ctx, dev)
-			cancel()
-			if updErr != nil {
-				res.Error = updErr.Error()
-			} else {
-				res.OK = true
+			defer cancel()
+
+			switch opts.Mode {
+			case PanelUpdatePreserveChannel:
+				if err := s.dispatchVerifiedPanelUpdate(ctx, mgr, n, dbGen, true, false, resolveStableLatest); err != nil {
+					res.Error = err.Error()
+				} else {
+					res.OK = true
+				}
+			case PanelUpdateExplicitChannel:
+				if opts.ValidateExplicitReceiver {
+					if err := s.dispatchVerifiedPanelUpdate(ctx, mgr, n, dbGen, false, opts.Dev, nil); err != nil {
+						res.Error = err.Error()
+					} else {
+						res.OK = true
+					}
+					return res
+				}
+				remote, remoteErr := mgr.RemoteFor(n)
+				if remoteErr != nil {
+					res.Error = remoteErr.Error()
+					return res
+				}
+				devFlag := opts.Dev
+				if updErr := remote.UpdatePanelWithChannel(ctx, &devFlag); updErr != nil {
+					res.Error = updErr.Error()
+				} else {
+					res.OK = true
+				}
+			case PanelUpdateLegacy:
+				remote, remoteErr := mgr.RemoteFor(n)
+				if remoteErr != nil {
+					res.Error = remoteErr.Error()
+					return res
+				}
+				if updErr := remote.UpdatePanelWithChannel(ctx, nil); updErr != nil {
+					res.Error = updErr.Error()
+				} else {
+					res.OK = true
+				}
+			default:
+				res.Error = "unsupported panel update mode"
 			}
 		}
 		return res
@@ -937,21 +1258,146 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 	return results, nil
 }
 
+// dispatchVerifiedPanelUpdate probes the enrolled node, checks version support and stable
+// downgrade safety, then re-fences enrollment, GUID and original DB generation before dispatch.
+func (s *NodeService) dispatchVerifiedPanelUpdate(
+	ctx context.Context,
+	mgr *runtime.Manager,
+	initial *model.Node,
+	dbGen uint64,
+	preserve bool,
+	explicitDev bool,
+	resolveStableLatest func(context.Context) (string, error),
+) error {
+	enrolled := *initial
+	knownGUID := strings.TrimSpace(enrolled.Guid)
+
+	if database.ConnectionGeneration() != dbGen {
+		return fmt.Errorf("database state changed during update preflight")
+	}
+
+	// Local verifier bound to original dbGen; never calls Manager so RemoteForVerified is deadlock-free.
+	verifyStillCurrent := func(reportedGUID string) (*model.Node, error) {
+		if database.ConnectionGeneration() != dbGen {
+			return nil, fmt.Errorf("database state changed during update preflight")
+		}
+		current, rerr := s.GetById(enrolled.Id)
+		if rerr != nil || current == nil {
+			return nil, fmt.Errorf("node was removed during update preflight")
+		}
+		if database.ConnectionGeneration() != dbGen {
+			return nil, fmt.Errorf("database state changed during update preflight")
+		}
+		if !current.Enable || current.Status != "online" {
+			return nil, fmt.Errorf("node is no longer enabled and online")
+		}
+		if !runtime.SameNodeEnrollment(&enrolled, current) {
+			return nil, fmt.Errorf("node enrollment changed during update preflight")
+		}
+		curGUID := strings.TrimSpace(current.Guid)
+		if curGUID != knownGUID || (curGUID != "" && reportedGUID != "" && curGUID != reportedGUID) {
+			return nil, fmt.Errorf("node identity changed during update preflight")
+		}
+		return current, nil
+	}
+
+	patch, err := s.Probe(ctx, &enrolled)
+	if err != nil && patch.protoRejected {
+		if _, verr := verifyStillCurrent(""); verr != nil {
+			return verr
+		}
+		mgr.ClearNodeProtobufSupport(&enrolled)
+		patch, err = s.Probe(ctx, &enrolled)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot verify installed panel version: %w", err)
+	}
+	reportedGUID := strings.TrimSpace(patch.Guid)
+	if knownGUID != "" && reportedGUID != "" && knownGUID != reportedGUID {
+		return fmt.Errorf("node identity changed during update preflight")
+	}
+
+	reported := strings.TrimSpace(patch.PanelVersion)
+	ch, _ := version.ClassifyPanelVersion(reported)
+	if ch == version.ChannelUnknown {
+		return fmt.Errorf("cannot determine update channel for reported panel version %q", reported)
+	}
+	if !version.SupportsExplicitUpdateChannel(reported) {
+		return fmt.Errorf(
+			"panel version %s does not support managed channel updates (requires v%s+ or dev+<commit>; update directly on the node)",
+			reported, version.MinExplicitUpdateChannelVersion,
+		)
+	}
+
+	devFlag := explicitDev
+	if preserve {
+		if ch == version.ChannelDev {
+			devFlag = true
+		} else {
+			// Best-effort precheck against downgrading an ahead stable node; updater resolves latest independently.
+			latest, lerr := resolveStableLatest(ctx)
+			if lerr != nil {
+				return fmt.Errorf("latest stable release metadata unavailable: %w", lerr)
+			}
+			cmp, ok := version.Compare(reported, latest)
+			if !ok {
+				return fmt.Errorf("latest stable release %q is invalid", latest)
+			}
+			if cmp > 0 {
+				return fmt.Errorf("installed version %s is newer than latest published stable %s; refusing implicit downgrade", reported, latest)
+			}
+			devFlag = false
+		}
+	}
+
+	current, err := verifyStillCurrent(reportedGUID)
+	if err != nil {
+		return err
+	}
+	if hook := beforeVerifiedPanelUpdateRemoteHook; hook != nil {
+		hook()
+	}
+
+	remote, remoteErr := mgr.RemoteForVerified(current, func() error {
+		_, verr := verifyStillCurrent(reportedGUID)
+		return verr
+	})
+	if remoteErr != nil {
+		return remoteErr
+	}
+	if database.ConnectionGeneration() != dbGen {
+		return fmt.Errorf("database state changed during update preflight")
+	}
+	if _, verr := verifyStillCurrent(reportedGUID); verr != nil {
+		return verr
+	}
+	if !remote.MatchesDeliveryEnrollment(current) {
+		return fmt.Errorf("node delivery enrollment changed during update preflight")
+	}
+	if patch.capsObserved {
+		h := make(http.Header, 2)
+		h.Set(wirecodec.CapsHeader, patch.capsHeader)
+		if patch.configLimitHeader != "" {
+			h.Set(wirecodec.ConfigLimitHeader, patch.configLimitHeader)
+		}
+		mgr.RecordNodeCaps(current, h)
+	}
+	return remote.UpdatePanelWithChannel(ctx, &devFlag)
+}
+
 var ErrStaleNodeHeartbeat = errors.New("node changed or received a newer heartbeat while probing")
 
-const maxHeartbeatCASAttempts = 3
-
-func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
-	_, err := s.updateHeartbeat(context.Background(), id, nil, false, p)
-	return err
-}
+const (
+	maxHeartbeatCASAttempts = 3
+	heartbeatClockSlack     = time.Minute
+)
 
 // UpdateHeartbeatForEnrollment persists scheduled telemetry while sampled stays enabled and bound.
 func (s *NodeService) UpdateHeartbeatForEnrollment(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
 	if sampled == nil {
 		return false, errors.New("sampled node is required")
 	}
-	return s.updateHeartbeat(ctx, sampled.Id, sampled, true, p)
+	return s.updateHeartbeat(ctx, sampled, true, p)
 }
 
 // UpdateHeartbeatForManualProbe persists manual test telemetry while sampled keeps its binding.
@@ -959,10 +1405,10 @@ func (s *NodeService) UpdateHeartbeatForManualProbe(ctx context.Context, sampled
 	if sampled == nil {
 		return false, errors.New("sampled node is required")
 	}
-	return s.updateHeartbeat(ctx, sampled.Id, sampled, false, p)
+	return s.updateHeartbeat(ctx, sampled, false, p)
 }
 
-func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
+func (s *NodeService) updateHeartbeat(ctx context.Context, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
 	// Map updates bypass GORM field serializers. Encode availability explicitly.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
 	if err != nil {
@@ -976,7 +1422,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		"unavailable_metrics": string(unavailable),
 		"telemetry":           string(telemetry),
 		"status":              p.Status,
-		"last_heartbeat":      p.LastHeartbeat,
+		"last_probe_at":       p.ProbedAt,
 		"latency_ms":          p.LatencyMs,
 		"xray_version":        p.XrayVersion,
 		"panel_version":       p.PanelVersion,
@@ -989,67 +1435,100 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		"xray_state":          p.XrayState,
 		"xray_error":          p.XrayError,
 	}
+	if p.Status == "online" {
+		updates["last_heartbeat"] = p.ProbedAt
+	}
 	// Only learn the GUID; never clear a known one if an old build reports none.
 	if p.Guid != "" {
 		updates["guid"] = p.Guid
 	}
 	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
 	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	id := sampled.Id
 	var old model.Node
-	if sampled != nil {
-		updated := false
-		for range maxHeartbeatCASAttempts {
-			old = model.Node{}
-			if err := db.Take(&old, sampled.Id).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return false, nil
-				}
-				return false, err
-			}
-			storedToken := old.ApiToken
-			decryptToken(&old)
-			matches := runtime.SameNodeBinding(sampled, &old)
-			if requireEnabled {
-				matches = runtime.SameNodeEnrollment(sampled, &old)
-			}
-			if !matches || (p.LastHeartbeat > 0 && p.LastHeartbeat < old.LastHeartbeat) {
+	updated := false
+	for range maxHeartbeatCASAttempts {
+		old = model.Node{}
+		if err := db.Take(&old, sampled.Id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return false, nil
 			}
-			// CAS the preceding transition fields so side effects compare against the exact predecessor.
-			q := nodeBindingWhere(db, old, storedToken).Where(
-				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
-				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
-			)
-			if requireEnabled {
-				q = q.Where("enable = ?", true)
+			return false, err
+		}
+		storedToken := old.ApiToken
+		decryptToken(&old)
+		matches := runtime.SameNodeBinding(sampled, &old)
+		if requireEnabled {
+			matches = runtime.SameNodeEnrollment(sampled, &old)
+		}
+		// No probe lasts this long: a stamp further ahead means the clock was set back, not that a newer one won.
+		clockSetBack := old.LastProbeAt > time.Now().Add(heartbeatClockSlack).Unix()
+		outdated := p.ProbedAt > 0 && p.ProbedAt < old.LastProbeAt && !clockSetBack
+		if !matches || outdated {
+			return false, nil
+		}
+		// CAS the preceding transition fields so side effects compare against the exact predecessor.
+		if p.Guid != "" && old.Guid != p.Guid {
+			var rows int64
+			taken := false
+			err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+				if old.Enable {
+					// Another entry may have got the server since this one was asked. The next heartbeat says so.
+					holders, err := otherEntriesOf(tx, id, model.ServerRef{Guid: p.Guid, Instance: p.instance}, p.apart)
+					if taken = len(holders) != 0; err != nil || taken {
+						return err
+					}
+				}
+				q := nodeBindingWhere(tx, old, storedToken).Where(
+					"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
+					old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
+				)
+				if requireEnabled {
+					q = q.Where("enable = ?", true)
+				}
+				res := q.Updates(updates)
+				if res.Error != nil {
+					return res.Error
+				}
+				rows = res.RowsAffected
+				if rows == 0 || old.Guid == "" {
+					return nil
+				}
+				return s.forgetNodeServerTx(tx, id, old.Guid)
+			}, nil)
+			if err != nil || taken {
+				return false, err
 			}
-			if p.LastHeartbeat > 0 {
-				q = q.Where("COALESCE(last_heartbeat, 0) <= ?", p.LastHeartbeat)
-			}
-			res := q.Updates(updates)
-			if res.Error != nil {
-				return false, res.Error
-			}
-			if res.RowsAffected != 0 {
+			if rows != 0 {
 				updated = true
 				break
 			}
+			continue
 		}
-		if !updated {
-			return false, nil
+		q := nodeBindingWhere(db, old, storedToken).Where(
+			"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_probe_at, 0) = ?",
+			old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastProbeAt,
+		)
+		if requireEnabled {
+			q = q.Where("enable = ?", true)
 		}
-	} else {
-		if p.Guid != "" || p.Status == "online" {
-			if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_heartbeat").First(&old, id).Error; err != nil {
-				return false, err
-			}
+		res := q.Updates(updates)
+		if res.Error != nil {
+			return false, res.Error
 		}
-		if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return false, err
+		if res.RowsAffected != 0 {
+			updated = true
+			break
 		}
+	}
+	if !updated {
+		return false, nil
 	}
 	if p.Guid != "" {
 		s.warnOnDuplicateGuid(id, p.Guid)
+	}
+	if p.Status == "online" && sampled.Enable {
+		nodeInstances.record(id, p.instance, time.Now())
 	}
 	peerChanged := p.Guid != "" && (old.Guid != p.Guid || (p.UptimeSecs > 0 && p.UptimeSecs < old.UptimeSecs))
 	if p.Status != "online" || peerChanged {
@@ -1062,7 +1541,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		}
 		// Manual probes also persist telemetry for disabled nodes. Only an
 		// accepted enabled enrollment can publish capability observations.
-		if sampled != nil && old.Enable {
+		if old.Enable {
 			if !peerRestarted && p.Status == "online" && p.capsObserved {
 				accepted := old
 				if p.Guid != "" {
@@ -1081,13 +1560,18 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 	}
 	if p.Status == "online" && (old.Status != "online" || peerChanged || (p.PanelVersion != "" && p.PanelVersion != old.PanelVersion)) {
 		RearmNodeReplicaRetirements(id)
+		if err := remindOfAbandonedMoves(ctx, id, cmp.Or(p.Guid, old.Guid)); err != nil {
+			logger.Warningf("node %d: ask again for the inbound moves given up: %v", id, err)
+		}
 	}
 	if p.Status == "online" {
-		now := time.Unix(p.LastHeartbeat, 0)
+		now := time.Unix(p.ProbedAt, 0)
 		if !slices.Contains(p.UnavailableMetrics, "cpu") && (p.Telemetry == nil || p.Telemetry.CpuPct != nil) {
 			nodeMetrics.append(nodeMetricKey(id, "cpu"), now, p.CpuPct)
 		}
-		nodeMetrics.append(nodeMetricKey(id, "mem"), now, p.MemPct)
+		if p.Telemetry == nil || p.Telemetry.MemUsedBytes != nil {
+			nodeMetrics.append(nodeMetricKey(id, "mem"), now, p.MemPct)
+		}
 		if !slices.Contains(p.UnavailableMetrics, "netUp") {
 			nodeMetrics.append(nodeMetricKey(id, "netUp"), now, float64(p.NetUp))
 		}
@@ -1120,6 +1604,35 @@ func (s *NodeService) warnOnDuplicateGuid(id int, guid string) {
 	}
 	warnedDupGuid.Store(id, guid)
 	logger.Warningf("node %d reports panelGuid %s already used by another node or the master (cloned server?) — regenerate it on that node so online and IP attribution stay per-node", id, guid)
+}
+
+// forgetNodeServerTx drops what the previous server of a node, oldGuid, said: it is not true of the one that
+// answers now. An inbound of a server below keeps its origin, or the new server would be told to run it.
+func (s *NodeService) forgetNodeServerTx(tx *gorm.DB, id int, oldGuid string) error {
+	if err := clearNodeDeliveredFingerprintsTx(tx, id); err != nil {
+		return err
+	}
+	if err := tx.Model(&model.Inbound{}).Where("node_id = ? AND origin_node_guid IN ?", id, []string{oldGuid, synthNodeGuid(id)}).
+		UpdateColumn("origin_node_guid", "").Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&model.Inbound{}).Where("node_id = ?", id).
+		UpdateColumn("node_counter_epoch", model.NodeCountersUnknown).Error; err != nil {
+		return err
+	}
+	if err := carryNodeInboundDeletesTx(tx, id, oldGuid); err != nil {
+		return err
+	}
+	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}, &model.NodeInboundLink{}, &model.NodePendingInboundReset{}} {
+		if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
+			return err
+		}
+	}
+	if err := tx.Model(&model.Node{}).Where("id = ?", id).
+		UpdateColumns(map[string]any{"inbounds_adopted_at": 0, "config_sequence": 0, "config_run": ""}).Error; err != nil {
+		return err
+	}
+	return s.MarkNodeDirtyTx(tx, id)
 }
 
 func (s *NodeService) MarkNodeDirty(id int) error {
@@ -1245,55 +1758,114 @@ func (s *NodeService) ProbePresence(ctx context.Context, n *model.Node) (Heartbe
 }
 
 func (s *NodeService) probeWithEgress(ctx context.Context, n *model.Node, online bool) (HeartbeatPatch, error) {
-	proxyURL := ""
-	if n.OutboundTag != "" {
-		if mgr := runtime.GetManager(); mgr != nil {
-			proxyURL = mgr.NodeEgressProxyURL(n.Id)
-		}
+	proxyURL, err := nodeEgressProxy(n)
+	if err != nil {
+		return HeartbeatPatch{ProbedAt: time.Now().Unix(), LastError: err.Error()}, err
 	}
 	return s.probe(ctx, n, proxyURL, online)
 }
 
-func (s *NodeService) ProbeWithOutbound(ctx context.Context, n *model.Node, outboundTag string) (HeartbeatPatch, error) {
-	if outboundTag == "" {
-		return s.Probe(ctx, n)
+// nodeEgressProxy is the bridge that leads to a node over its outbound, or empty when it is reached directly.
+func nodeEgressProxy(n *model.Node) (string, error) {
+	mgr := runtime.GetManager()
+	if n.OutboundTag == "" || mgr == nil {
+		return "", nil
 	}
+	return mgr.NodeEgressProxyURL(n.Id, n.OutboundTag)
+}
+
+// ProbeCandidate checks a server before the panel saves an entry for it or switches one on: it must
+// answer, through a temporary bridge when needed, and a NodeConflictError says why it may not be used.
+func (s *NodeService) ProbeCandidate(ctx context.Context, n *model.Node) (HeartbeatPatch, error) {
 	var patch HeartbeatPatch
 	var err error
-	s.withOutboundBridge(n.Id, outboundTag, func(proxyURL string) {
+	check := func(proxyURL string) {
 		if proxyURL == "" {
 			patch, err = s.Probe(ctx, n)
-			return
+		} else {
+			patch, err = s.probe(ctx, n, proxyURL, false)
 		}
-		patch, err = s.probe(ctx, n, proxyURL, false)
-	})
+		if err == nil {
+			err = s.nodeConflict(ctx, n, patch, proxyURL)
+			if conflict := (*NodeConflictError)(nil); errors.As(err, &conflict) && !errors.Is(err, ErrNodeIsThisPanel) &&
+				keepsItsServer(n.Id, model.ServerRef{Guid: patch.Guid, Instance: patch.instance}) {
+				err = nil
+			}
+			if err != nil {
+				patch = HeartbeatPatch{ProbedAt: patch.ProbedAt, LatencyMs: patch.LatencyMs, LastError: err.Error()}
+			}
+		}
+	}
+	if n.OutboundTag == "" {
+		check("")
+	} else if refused := s.withOutboundBridge(n.Id, n.OutboundTag, check); refused != nil {
+		return HeartbeatPatch{ProbedAt: time.Now().Unix(), LastError: refused.Error()}, refused
+	}
 	return patch, err
 }
 
-// withOutboundBridge stands up a temporary loopback SOCKS5 inbound in the
-// running Xray, routes it through outboundTag, and runs fn with the bridge's
-// proxy URL before tearing it down. It is used to reach a node through its
-// connection outbound before the persistent egress bridge has been injected
-// into the config (e.g. while the node is still being added or edited). When
-// Xray isn't running or the bridge can't be built, fn runs with an empty
-// proxyURL so callers fall back to a direct connection.
-func (s *NodeService) withOutboundBridge(nodeID int, outboundTag string, fn func(proxyURL string)) {
+// withOutboundBridge runs fn with the URL of a temporary SOCKS5 bridge to outboundTag in the running Xray, for a node
+// that has none in the config yet, as while it is added or edited. Without one fn does not run.
+func (s *NodeService) withOutboundBridge(nodeID int, outboundTag string, fn func(proxyURL string)) error {
+	if err := refuseLostEgress(outboundTag); err != nil {
+		return err
+	}
 	bridge := openOutboundBridge(nodeID, outboundTag)
 	if bridge == nil {
-		fn("")
-		return
+		return refuseWithoutBridge(outboundTag)
 	}
 	defer bridge.close()
 	fn(bridge.proxyURL)
+	return nil
 }
 
 // outboundBridge is one withOutboundBridge call's temporary inbound and leading
 // routing rule, tied to the core process it was built in.
 type outboundBridge struct {
-	proc       *xray.Process
-	api        xray.XrayAPI
-	inboundTag string
-	proxyURL   string
+	proc        *xray.Process
+	api         xray.XrayAPI
+	inboundTag  string
+	outboundTag string
+	proxyURL    string
+}
+
+// openBridges is guarded by the package lock. The core takes its routing only as a whole, so whoever sets it
+// has to carry the rules of every bridge a probe is using.
+var openBridges []*outboundBridge
+
+func (b *outboundBridge) forget() {
+	openBridges = slices.DeleteFunc(openBridges, func(open *outboundBridge) bool { return open == b })
+}
+
+// withOpenBridges puts the rules of the bridges open in proc before those of config, whose balancers they may use.
+func withOpenBridges(proc *xray.Process, config json_util.RawMessage) []byte {
+	routing := map[string]any{}
+	if len(config) > 0 && json.Unmarshal(config, &routing) != nil {
+		return config
+	}
+	var leading []any
+	for _, bridge := range openBridges {
+		if bridge.proc != proc {
+			continue
+		}
+		target := "outboundTag"
+		if routingTagIsBalancer(routing, bridge.outboundTag) {
+			target = "balancerTag"
+		}
+		leading = append(leading, map[string]any{"type": "field", "inboundTag": []any{bridge.inboundTag}, target: bridge.outboundTag})
+	}
+	if len(leading) == 0 && len(config) > 0 {
+		return config
+	}
+	rules, _ := routing["rules"].([]any)
+	if leading = append(leading, rules...); len(leading) > 0 {
+		routing["rules"] = leading
+	}
+	combined, err := json.Marshal(routing)
+	if err != nil {
+		return config
+	}
+	return combined
 }
 
 // openOutboundBridge holds the package lock, like every change to the running
@@ -1330,28 +1902,7 @@ func openOutboundBridge(nodeID int, outboundTag string) *outboundBridge {
 		return nil
 	}
 
-	cfg := proc.GetConfig()
-	routing := map[string]any{}
-	if len(cfg.RouterConfig) > 0 {
-		_ = json.Unmarshal(cfg.RouterConfig, &routing)
-	}
-	rules, _ := routing["rules"].([]any)
-	rule := map[string]any{
-		"type":       "field",
-		"inboundTag": []any{tag},
-	}
-	if routingTagIsBalancer(routing, outboundTag) {
-		rule["balancerTag"] = outboundTag
-	} else {
-		rule["outboundTag"] = outboundTag
-	}
-	routing["rules"] = append([]any{rule}, rules...)
-	routingJSON, err := json.Marshal(routing)
-	if err != nil {
-		return nil
-	}
-
-	bridge := &outboundBridge{proc: proc, inboundTag: tag, proxyURL: fmt.Sprintf("socks5://127.0.0.1:%d", port)}
+	bridge := &outboundBridge{proc: proc, inboundTag: tag, outboundTag: outboundTag, proxyURL: fmt.Sprintf("socks5://127.0.0.1:%d", port)}
 	if err := bridge.api.Init(apiPort); err != nil {
 		return nil
 	}
@@ -1359,7 +1910,10 @@ func openOutboundBridge(nodeID int, outboundTag string) *outboundBridge {
 		bridge.api.Close()
 		return nil
 	}
-	if err := bridge.api.ApplyRoutingConfig(routingJSON); err != nil {
+	openBridges = append(openBridges, bridge)
+	cfg := proc.GetConfig()
+	if err := bridge.api.ApplyRoutingConfig(withOpenBridges(proc, cfg.RouterConfig)); err != nil {
+		bridge.forget()
 		bridge.removeInbound()
 		bridge.api.Close()
 		return nil
@@ -1374,15 +1928,12 @@ func (b *outboundBridge) close() {
 	defer b.api.Close()
 	lock.Lock()
 	defer lock.Unlock()
+	b.forget()
 	if XrayProcess() != b.proc {
 		return
 	}
 	cfg := b.proc.GetConfig()
-	restore := cfg.RouterConfig
-	if len(restore) == 0 {
-		restore = []byte("{}")
-	}
-	if err := b.api.ApplyRoutingConfig(restore); err != nil {
+	if err := b.api.ApplyRoutingConfig(withOpenBridges(b.proc, cfg.RouterConfig)); err != nil {
 		logger.Warning("restore routing after node bridge failed:", err)
 	}
 	balancerOverrides.reapply(b.proc, &b.api, cfg)
@@ -1403,8 +1954,23 @@ const maxProbeBodyBytes = 1 << 20 // 1 MiB
 // value is copied into every inbound row and indexed columns.
 const maxPanelGuidLen = 64
 
+// probe asks a node for its status, and refuses an answer of a server that is not the node's to have. Such a
+// one says nothing about the server the entry is for, so nothing is learned from it.
 func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
-	patch := HeartbeatPatch{LastHeartbeat: time.Now().Unix()}
+	patch, err := s.askNode(ctx, n, proxyURL, online)
+	if err != nil {
+		return patch, err
+	}
+	apart, err := s.admitServer(ctx, n, model.ServerRef{Guid: patch.Guid, Instance: patch.instance}, proxyURL)
+	if err != nil {
+		return HeartbeatPatch{ProbedAt: patch.ProbedAt, LatencyMs: patch.LatencyMs, instance: patch.instance, LastError: err.Error()}, err
+	}
+	patch.apart = apart
+	return patch, nil
+}
+
+func (s *NodeService) askNode(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
+	patch := HeartbeatPatch{ProbedAt: time.Now().Unix()}
 
 	addr, err := netsafe.NormalizeHost(n.Address)
 	if err != nil {
@@ -1431,6 +1997,10 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	if err != nil {
 		patch.LastError = err.Error()
 		return patch, err
+	}
+	if n.ApiToken == "" && n.TlsVerifyMode != "mtls" {
+		patch.LastError = "the node's API token is missing or cannot be decrypted; enter it again"
+		return patch, errors.New(patch.LastError)
 	}
 	if n.ApiToken != "" {
 		token, derr := nodetoken.Decrypt(n.Id, n.ApiToken)
@@ -1460,6 +2030,8 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
+		// Stored, shown and sent with alerts, while the base path is what hides the node's panel.
+		err = netsafe.WithoutRequestURL(err)
 		patch.LastError = err.Error()
 		return patch, err
 	}
@@ -1476,6 +2048,8 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		patch.LastError = fmt.Sprintf("HTTP %d from remote panel", resp.StatusCode)
 		return patch, errors.New(patch.LastError)
 	}
+
+	patch.instance = resp.Header.Get(wirecodec.InstanceHeader)
 
 	var (
 		sample             *model.NodeTelemetry
@@ -1504,7 +2078,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 			return patch, perr
 		}
 		if !pbEnv.Success {
-			patch.LastError = "remote returned success=false: " + pbEnv.Msg
+			patch.LastError = "remote returned success=false: " + common.TruncateStatusText(pbEnv.Msg)
 			return patch, errors.New(patch.LastError)
 		}
 		pbResp := pbEnv.GetServerStatus()
@@ -1553,7 +2127,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 			return patch, err
 		}
 		if !envelope.Success {
-			patch.LastError = "remote returned success=false: " + envelope.Msg
+			patch.LastError = "remote returned success=false: " + common.TruncateStatusText(envelope.Msg)
 			return patch, errors.New(patch.LastError)
 		}
 		// A panel that has not sampled its status yet answers success with a null
@@ -1597,7 +2171,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	}
 	patch.XrayVersion = xrayVersion
 	patch.XrayState = xrayState
-	patch.XrayError = xrayError
+	patch.XrayError = common.TruncateStatusText(xrayError)
 	patch.PanelVersion = panelVersion
 	if len(panelGuid) > maxPanelGuidLen {
 		patch.LastError = fmt.Sprintf("remote panel reported a %d-byte panelGuid", len(panelGuid))

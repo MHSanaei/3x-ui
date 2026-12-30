@@ -3,11 +3,8 @@ package job
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
-	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -27,12 +24,10 @@ const (
 	nodeHeartbeatRequestTimeout         = 4 * time.Second
 	nodeHeartbeatPresenceTimeout        = 1500 * time.Millisecond
 	nodeHeartbeatPresencePublishTimeout = 4 * time.Second
-	// Past this many same-direction transitions in one tick, one summary event goes out:
-	// per-node events overflow the notifier queues and every chat's rate limit.
-	nodeTransitionBurst      = 5
-	nodeTransitionBurstNames = 10
 	// Defer new probes for a saturated node until its pending transitions can drain.
 	nodeHealthPendingLimit = 8
+	// nodeEgressGrace is how long the core here may lack the way to a pinned node before the node counts as down.
+	nodeEgressGrace = time.Minute
 )
 
 type NodeHeartbeatJob struct {
@@ -108,6 +103,8 @@ type nodeHealth struct {
 	notified   bool
 	pending    int
 	presence   presenceLogState
+	// egressDownSince is zero while the core here leads to the node.
+	egressDownSince time.Time
 }
 
 type nodeHealthTransition struct {
@@ -335,6 +332,9 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 	ctx, cancel = context.WithTimeout(parent, nodeHeartbeatRequestTimeout)
 	patch, err := j.nodeService.Probe(ctx, n)
 	cancel()
+	if j.waitsForOwnCore(n, err) {
+		return service.HeartbeatPatch{}
+	}
 	if err != nil {
 		patch.Status = "offline"
 	} else {
@@ -379,6 +379,25 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 		}
 	}
 	return patch
+}
+
+// waitsForOwnCore reports a probe that did not leave this panel, as its core is restarting or has not taken the
+// outbound of the node yet. The last word on the node then stands for a while.
+func (j *NodeHeartbeatJob) waitsForOwnCore(n *model.Node, probed error) bool {
+	j.dispatch.Lock()
+	defer j.dispatch.Unlock()
+	h := j.health[n.Id]
+	if h == nil {
+		return false
+	}
+	if !errors.Is(probed, service.ErrNodeEgressDown) {
+		h.egressDownSince = time.Time{}
+		return false
+	}
+	if h.egressDownSince.IsZero() {
+		h.egressDownSince = time.Now()
+	}
+	return time.Since(h.egressDownSince) < nodeEgressGrace
 }
 
 func (j *NodeHeartbeatJob) pollPresence(parent context.Context, node *model.Node, generation uint64) service.NodePresenceAttempt {
@@ -514,41 +533,20 @@ func nodeHealthEvent(eventType eventbus.EventType, n *model.Node, patch service.
 		Type:   eventType,
 		Source: source,
 		Data: &eventbus.NodeHealthData{
-			NodeId:    n.Id,
-			LatencyMs: patch.LatencyMs,
-			CpuPct:    patch.CpuPct,
-			MemPct:    patch.MemPct,
-			XrayState: patch.XrayState,
-			XrayError: patch.XrayError,
+			NodeId:     n.Id,
+			LatencyMs:  patch.LatencyMs,
+			CpuPct:     patch.CpuPct,
+			MemPct:     patch.MemPct,
+			XrayState:  patch.XrayState,
+			XrayError:  patch.XrayError,
+			ProbeError: patch.LastError,
 		},
 	}
 }
 
-// publishNodeTransitions sends one tick's transitions, folding a same-direction burst
-// (a master-side blip flips every node at once) into one event naming the nodes.
+// publishNodeTransitions sends one tick's transitions: a master-side blip flips every node at once.
 func publishNodeTransitions(events []eventbus.Event) {
-	if EventBus == nil {
-		return
-	}
-	namesByType := make(map[eventbus.EventType][]string)
-	for _, e := range events {
-		namesByType[e.Type] = append(namesByType[e.Type], e.Source)
-	}
-	for _, e := range events {
-		if len(namesByType[e.Type]) <= nodeTransitionBurst {
-			EventBus.Publish(e)
-		}
-	}
-	for _, eventType := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp} {
-		names := namesByType[eventType]
-		if len(names) <= nodeTransitionBurst {
-			continue
-		}
-		sort.Strings(names)
-		source := strings.Join(names[:min(len(names), nodeTransitionBurstNames)], ", ")
-		if extra := len(names) - nodeTransitionBurstNames; extra > 0 {
-			source += fmt.Sprintf(" (+%d)", extra)
-		}
-		EventBus.Publish(eventbus.Event{Type: eventType, Source: source})
+	if EventBus != nil {
+		EventBus.PublishHealth(events)
 	}
 }

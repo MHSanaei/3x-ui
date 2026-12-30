@@ -1,9 +1,28 @@
 import { z } from 'zod';
 
+import { canonicalizeStreamNames } from '@/schemas/protocols/stream/names';
 import { WsHeaderMapSchema } from '@/schemas/protocols/stream/ws';
 
 export const XHttpModeSchema = z.enum(['auto', 'packet-up', 'stream-up', 'stream-one']);
 export type XHttpMode = z.infer<typeof XHttpModeSchema>;
+
+/** xray-core carries uplink data in headers or cookies only as packet-up requests. */
+export function isPacketUpOnlyPlacement(placement: unknown): boolean {
+  return placement === 'header' || placement === 'cookie';
+}
+
+export function xhttpUplinkDataPlacements(mode?: string) {
+  return [
+    { value: '', label: 'Default (auto)' },
+    { value: 'auto', label: 'auto' },
+    { value: 'body', label: 'body' },
+    ...['header', 'cookie'].map((value) => ({
+      value,
+      label: mode === 'packet-up' ? value : `${value} (packet-up only)`,
+      disabled: mode !== 'packet-up',
+    })),
+  ];
+}
 
 export function xhttpUplinkMethods(mode?: string) {
   return [
@@ -82,6 +101,11 @@ export function flattenXhttpExtra(raw: Record<string, unknown>): Record<string, 
       : { ...raw };
   if (flat.xmux === null) delete flat.xmux;
   if (flat.downloadSettings === null) delete flat.downloadSettings;
+  if (typeof flat.downloadSettings === 'object' && !Array.isArray(flat.downloadSettings)) {
+    const download = { ...flat.downloadSettings } as Record<string, unknown>;
+    canonicalizeStreamNames(download);
+    flat.downloadSettings = download;
+  }
   canonicalizeMaxReadFrameSize(flat);
   return flat;
 }

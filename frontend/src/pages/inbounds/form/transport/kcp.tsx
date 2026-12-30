@@ -2,19 +2,20 @@ import { useTranslation } from 'react-i18next';
 import { InputNumber } from 'antd';
 
 import { FormField } from '@/components/form/rhf';
+import { KCP_MTU_MAX } from '@/schemas/protocols/stream/kcp';
 
 export default function KcpForm() {
   const { t } = useTranslation();
   return (
     <>
       <FormField name={['streamSettings', 'kcpSettings', 'mtu']} label="MTU">
-        <InputNumber min={21} max={1460} />
+        <InputNumber min={21} max={KCP_MTU_MAX} />
       </FormField>
       <FormField
         name={['streamSettings', 'kcpSettings', 'tti']}
         label={t('pages.inbounds.form.ttiMs')}
       >
-        <InputNumber min={10} max={100} />
+        <InputNumber min={10} max={1000} />
       </FormField>
       <FormField
         name={['streamSettings', 'kcpSettings', 'uplinkCapacity']}

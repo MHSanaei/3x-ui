@@ -2,7 +2,20 @@ import type { MultiplexForm } from '@/schemas/forms/outbound-form';
 
 type Raw = Record<string, unknown>;
 
-export const MULTIPLEX_PROTOCOLS: ReadonlySet<string> = new Set(['vmess', 'vless']);
+const MULTIPLEX_PROTOCOLS: ReadonlySet<string> = new Set(['vmess', 'vless']);
+
+export type MultiplexScope = 'all' | 'xudp';
+
+// Which pools an outbound may have. A Vision server breaks a multiplexed connection that carries
+// TCP, and XHTTP multiplexes TCP itself (XMUX); both still take the separate UDP pool.
+export function multiplexScope(
+  protocol: string,
+  flow: string,
+  network: string | undefined,
+): MultiplexScope | undefined {
+  if (!MULTIPLEX_PROTOCOLS.has(protocol)) return undefined;
+  return (protocol === 'vless' && flow) || network === 'xhttp' ? 'xudp' : 'all';
+}
 
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) ? value : 0;
@@ -35,16 +48,15 @@ export function multiplexFromWire(multiplex: unknown, legacyMux: unknown): Multi
   };
 }
 
-// undefined when both pools are off, which is how the core reads an absent multiplex.
-export function multiplexToWire(form: MultiplexForm): Raw | undefined {
-  if (!form.enabled || !(form.maxInnerConns || form.xudpMaxInnerConns)) return undefined;
+const XUDP_KEYS = ['xudpMaxInnerConns', 'xudpMaxReuseTimes'] as const;
+const ALL_KEYS = ['maxInnerConns', 'maxReuseTimes', ...XUDP_KEYS] as const;
+
+// undefined when no pool in scope is on, which is how the core reads an absent multiplex.
+export function multiplexToWire(form: MultiplexForm, scope: MultiplexScope): Raw | undefined {
+  const tcpPool = scope === 'all' && form.maxInnerConns;
+  if (!form.enabled || !(tcpPool || form.xudpMaxInnerConns)) return undefined;
   const wire: Raw = { xudpProxyUDP443: form.xudpProxyUDP443 };
-  for (const key of [
-    'maxInnerConns',
-    'xudpMaxInnerConns',
-    'maxReuseTimes',
-    'xudpMaxReuseTimes',
-  ] as const) {
+  for (const key of scope === 'all' ? ALL_KEYS : XUDP_KEYS) {
     if (form[key]) wire[key] = form[key];
   }
   return wire;

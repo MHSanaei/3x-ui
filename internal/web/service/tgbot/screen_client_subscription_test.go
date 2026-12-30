@@ -13,6 +13,8 @@ import (
 // The bot has no request host of its own. It must borrow the host the panel was
 // opened on instead of falling back to localhost.
 func TestSubscriptionURLUsesPanelHost(t *testing.T) {
+	service.ForgetPanelHost()
+	t.Cleanup(service.ForgetPanelHost)
 	tb := initReportDB(t)
 	seedClientForTgUser(t, 4242, "url@x")
 	service.RememberPanelHost("panel.example.com")
@@ -38,6 +40,8 @@ func TestSubscriptionURLUsesPanelHost(t *testing.T) {
 
 // A configured subURI is a reverse-proxy address and stays authoritative.
 func TestSubscriptionURLPrefersConfiguredSubURI(t *testing.T) {
+	service.ForgetPanelHost()
+	t.Cleanup(service.ForgetPanelHost)
 	tb := initReportDB(t)
 	seedClientForTgUser(t, 4242, "url@x")
 	service.RememberPanelHost("panel.example.com")

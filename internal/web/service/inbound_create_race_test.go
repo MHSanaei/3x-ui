@@ -22,12 +22,12 @@ func TestAddInboundConcurrentOverlappingListenersSingleWinner(t *testing.T) {
 			{
 				Tag: fmt.Sprintf("race-%d-wildcard", round), Listen: "",
 				Port: port, Protocol: model.VLESS,
-				StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[]}`,
+				StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
 			},
 			{
 				Tag: fmt.Sprintf("race-%d-specific", round), Listen: "127.0.0.1",
 				Port: port, Protocol: model.Trojan,
-				StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[]}`,
+				StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
 			},
 		}
 
@@ -71,14 +71,14 @@ func TestUpdateInboundRejectsPortTakenByAnother(t *testing.T) {
 	svc := &InboundService{}
 	first := &model.Inbound{
 		Tag: "update-holder", Listen: "", Port: 25101, Protocol: model.VLESS,
-		StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[]}`,
+		StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
 	}
 	if _, _, err := svc.AddInbound(first); err != nil {
 		t.Fatalf("seed holder: %v", err)
 	}
 	second := &model.Inbound{
 		Tag: "update-mover", Listen: "", Port: 25102, Protocol: model.VLESS,
-		StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[]}`,
+		StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
 	}
 	if _, _, err := svc.AddInbound(second); err != nil {
 		t.Fatalf("seed mover: %v", err)

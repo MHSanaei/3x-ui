@@ -490,6 +490,33 @@ func TestParseWireguard_PrivateKeyKeepsPlus(t *testing.T) {
 	}
 }
 
+// Many lists write the base64 keys unescaped; v2rayN and v2rayNG read "+" in a query as a plus.
+func TestParseWireguard_UnescapedKeys(t *testing.T) {
+	const secret = "aA+/bB/cC+dDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsS0="
+	const public = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
+	const psk = "pP+/qQ/rR+sStTuUvVwWxXyYzZ0123456789abcdef0="
+	for name, link := range map[string]string{
+		"raw":            "wireguard://" + secret + "@203.0.113.7:51820?publickey=" + public + "&presharedkey=" + psk + "&address=172.16.0.2/32#a/b@c",
+		"escaped":        "wireguard://" + url.QueryEscape(secret) + "@203.0.113.7:51820?publickey=" + url.QueryEscape(public) + "&presharedkey=" + url.QueryEscape(psk) + "&address=172.16.0.2%2F32#a%2Fb%40c",
+		"slash and path": "wg://" + secret + "@203.0.113.7:51820/?public_key=" + public + "&psk=" + psk + "&address=172.16.0.2/32#a/b@c",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ParseLink(link)
+			if err != nil {
+				t.Fatalf("ParseLink: %v", err)
+			}
+			settings := res.Outbound["settings"].(map[string]any)
+			peer := settings["peers"].([]any)[0].(map[string]any)
+			if settings["secretKey"] != secret || peer["publicKey"] != public || peer["preSharedKey"] != psk {
+				t.Errorf("keys = %v, %v, %v", settings["secretKey"], peer["publicKey"], peer["preSharedKey"])
+			}
+			if peer["endpoint"] != "203.0.113.7:51820" || res.Outbound["tag"] != "a/b@c" {
+				t.Errorf("endpoint, tag = %v, %v", peer["endpoint"], res.Outbound["tag"])
+			}
+		})
+	}
+}
+
 func TestParseWireguard_FinalMask(t *testing.T) {
 	// The link genWireguardLink (internal/sub) emits for an inbound with a salamander mask.
 	res, err := ParseLink("wireguard://QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0%3D@203.0.113.7:51820" +
@@ -556,6 +583,24 @@ func TestParse_RemarkAsTyped(t *testing.T) {
 			if res.Outbound["tag"] != remark {
 				t.Errorf("%s%s: tag = %q, want %q", p, remark, res.Outbound["tag"], remark)
 			}
+		}
+	}
+}
+
+// The core refuses a wireguard outbound whose remoteDNS holds anything but a bare IP.
+func TestParseWireguardKeepsTunnelDNS(t *testing.T) {
+	for query, want := range map[string]any{
+		"&dns=9.9.9.9%2C%202620%3Afe%3A%3Afe%2Cdns.example": []string{"9.9.9.9", "2620:fe::fe"},
+		"&dns=dns.example": nil,
+		"":                 nil,
+	} {
+		res, err := ParseLink("wireguard://key@a.example:51820?publickey=pub" + query + "#x")
+		if err != nil {
+			t.Fatalf("%q: %v", query, err)
+		}
+		settings, _ := res.Outbound["settings"].(map[string]any)
+		if got := settings["remoteDNS"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: remoteDNS = %#v, want %#v", query, got, want)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Row,
   Select,
   Space,
   Switch,
@@ -19,6 +20,7 @@ import type { Dayjs } from 'dayjs';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import { RandomUtil, SizeFormatter } from '@/utils';
+import { delayedDaysFromExpiry, delayedExpiry } from '@/lib/clients/delayed-start';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { TLS_FLOW_CONTROL, TRAFFIC_RESETS } from '@/schemas/primitives';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
@@ -154,7 +156,7 @@ export default function ClientBulkAddModal({
     [expiryTime],
   );
 
-  const delayedExpireDays = expiryTime < 0 ? expiryTime / -86400000 : 0;
+  const delayedExpireDays = expiryTime < 0 ? delayedDaysFromExpiry(expiryTime) : 0;
 
   function buildEmails(values: ClientBulkAddFormValues): string[] {
     const method = values.emailMethod;
@@ -260,7 +262,12 @@ export default function ClientBulkAddModal({
         onCancel={() => onOpenChange(false)}
       >
         <FormProvider {...methods}>
-          <Form colon={false} labelCol={{ sm: { span: 8 } }} wrapperCol={{ sm: { span: 14 } }}>
+          <Form
+            className="compact-form"
+            colon={false}
+            labelCol={{ sm: { span: 8 } }}
+            wrapperCol={{ sm: { span: 14 } }}
+          >
             <Form.Item
               label={t('pages.clients.attachedInbounds')}
               required
@@ -431,7 +438,7 @@ export default function ClientBulkAddModal({
                   id={`${uid}-expire-days`}
                   value={delayedExpireDays}
                   min={0}
-                  onChange={(v) => methods.setValue('expiryTime', -86400000 * (Number(v) || 0))}
+                  onChange={(v) => methods.setValue('expiryTime', delayedExpiry(Number(v)))}
                 />
               </Form.Item>
             ) : (
@@ -444,13 +451,15 @@ export default function ClientBulkAddModal({
               </Form.Item>
             )}
 
-            <ClientRenewalFields
-              active={open}
-              delayedStart={delayedStart}
-              expiryTime={expiryTime}
-              bulk
-              setExpiry={(expiry) => methods.setValue('expiryTime', expiry)}
-            />
+            <Row gutter={16}>
+              <ClientRenewalFields
+                active={open}
+                delayedStart={delayedStart}
+                expiryTime={expiryTime}
+                bulk
+                setExpiry={(expiry) => methods.setValue('expiryTime', expiry)}
+              />
+            </Row>
 
             <FormField name="trafficReset" label={t('pages.inbounds.periodicTrafficResetTitle')}>
               <Select

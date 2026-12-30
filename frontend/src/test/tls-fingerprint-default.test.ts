@@ -2,10 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { TlsStreamSettingsSchema } from '@/schemas/protocols/security/tls';
-import {
-  createTlsSettingsWithDefaultCert,
-  createHysteriaTlsSettingsWithDefaultCert,
-} from '@/lib/xray/inbound-tls-defaults';
+import { createTlsSettingsWithDefaultCert } from '@/lib/xray/inbound-tls-defaults';
 
 // uTLS None ('') must survive a schema parse; the old default flipped it to
 // chrome on every save.
@@ -30,10 +27,5 @@ describe('TlsClientSettingsSchema fingerprint default', () => {
   it('initializes generic TLS inbounds with chrome fingerprint default', () => {
     const tls = createTlsSettingsWithDefaultCert();
     expect((tls.settings as Record<string, unknown>)?.fingerprint).toBe('chrome');
-  });
-
-  it('initializes hysteria TLS inbounds with empty fingerprint default', () => {
-    const tls = createHysteriaTlsSettingsWithDefaultCert();
-    expect((tls.settings as Record<string, unknown>)?.fingerprint).toBe('');
   });
 });

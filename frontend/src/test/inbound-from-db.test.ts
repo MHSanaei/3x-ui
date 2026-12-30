@@ -52,6 +52,25 @@ describe('inboundFromDb', () => {
     expect((inbound.streamSettings as { security?: string })?.security).toBe('tls');
   });
 
+  // Links and the info modal read the transport from here, and only under the panel's names.
+  it('reads a stored raw transport as tcp', () => {
+    const { streamSettings } = inboundFromDb({
+      ...BASE_DB_FIELDS,
+      protocol: 'vless',
+      settings: { clients: [], decryption: 'none' },
+      streamSettings: {
+        network: 'raw',
+        security: 'none',
+        rawSettings: { acceptProxyProtocol: true },
+      },
+    });
+    expect(streamSettings).toEqual({
+      network: 'tcp',
+      security: 'none',
+      tcpSettings: { acceptProxyProtocol: true },
+    });
+  });
+
   // The settings parse strips keys the schema does not list, so a TUN option xray-core 26.9.30
   // or 26.12.22 added and an admin entered as JSON would vanish on the next form save.
   it('keeps the TUN options newer cores added', () => {

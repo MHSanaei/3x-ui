@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Divider, Form, Space, Switch, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Divider, Form, Space, Spin, Switch, Table, Tag, Typography } from 'antd';
 import type { MessageInstance } from 'antd/es/message/interface';
 import { DeleteOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -36,6 +36,7 @@ export default function RealityWatchSection({
   const { t } = useTranslation();
   const uid = useId();
   const [status, setStatus] = useState<RealityWatchStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [spares, setSpares] = useState<string[]>([]);
   const [auto, setAuto] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -57,7 +58,7 @@ export default function RealityWatchSection({
     setDirty(false);
   }, []);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     if (!inboundId) return;
     void HttpUtil.get<RealityWatchStatus>(
       `/panel/api/realityWatch/status/${inboundId}`,
@@ -67,8 +68,11 @@ export default function RealityWatchSection({
       },
     ).then((msg) => {
       if (msg?.success && msg.obj) show(msg.obj);
+      else setLoadError(msg?.msg ?? '');
     });
   }, [inboundId, show]);
+
+  useEffect(load, [load]);
 
   useEffect(() => {
     if (isDraft) onDraftChange?.({ auto, spares });
@@ -125,6 +129,35 @@ export default function RealityWatchSection({
       setBusy('');
     }
   };
+
+  // Until the stored entry is here, any value shown could be saved over it.
+  if (!isDraft && !status) {
+    return (
+      <>
+        <Divider>{t('pages.inbounds.realityWatch.title')}</Divider>
+        {loadError !== null ? (
+          <Alert
+            type="error"
+            showIcon
+            title={loadError || t('somethingWentWrong')}
+            action={
+              <Button
+                size="small"
+                onClick={() => {
+                  setLoadError(null);
+                  load();
+                }}
+              >
+                {t('refresh')}
+              </Button>
+            }
+          />
+        ) : (
+          <Spin />
+        )}
+      </>
+    );
+  }
 
   const failing = !!status?.checkedAt && !status.ok;
   const statusTag = !status?.checkedAt ? (

@@ -104,7 +104,7 @@ func TestSubJsonDns_OverridesRoutingProfileDns(t *testing.T) {
 	if hosts, _ := dns["hosts"].(map[string]any); len(hosts) != 0 {
 		t.Fatalf("profile dns hosts survived the override: %v", hosts)
 	}
-	want := "domain->block,domain->proxy,domain->direct,ip->direct,network->proxy"
+	want := "domain->block,domain->proxy,domain->direct,ip->direct"
 	if got := strings.Join(ruleSignatures(t, doc), ","); got != want {
 		t.Fatalf("rules = %v\nwant %v", got, want)
 	}

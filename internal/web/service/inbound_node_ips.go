@@ -16,12 +16,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// node_client_ips.go implements per-node client-IP attribution. The flat
-// inbound_client_ips table is a cluster-wide union (used for IP-limit counting
-// and pushed back to every node), so it cannot tell which node a given IP is
-// on. NodeClientIp keeps that attribution: each panel records its own Xray
-// observations under its panelGuid, and the master merges every node's
-// guid-keyed report — never mixing in IPs a parent pushed down.
+// inbound_client_ips is one list for the whole cluster, for the IP limit. NodeClientIp says where an address was
+// seen: a panel records its own under its GUID and adds what its nodes report, never what a parent pushed down.
 
 // Attribution excludes empty addresses and keeps each fresh IP's maximum timestamp.
 func mergeModelClientIpEntries(old, incoming []model.ClientIpEntry, cutoff int64) []model.ClientIpEntry {
@@ -225,54 +221,32 @@ func (s *InboundService) RecordLocalClientIps(panelGuid string, observed map[str
 	return upsertNodeClientIps(panelGuid, observed)
 }
 
-// MergeClientIpsByGuid folds a node's guid-keyed attribution report (its own
-// panelGuid subtree plus any descendants) into the local table, preserving which
-// physical node each IP is on across a chain. When node is non-nil and its own
-// panelGuid is ambiguous (shared with another node or the master — a cloned
-// server), the node's own subtree is remapped to its node-unique key so two
-// clones don't collapse into one attribution row; descendant subtrees keep their
-// distinct GUIDs. A nil node merges the report verbatim.
-func (s *InboundService) MergeClientIpsByGuid(node *model.Node, trees map[string]map[string][]model.ClientIpEntry) error {
-	return mergeClientIpsByGuid(database.GetDB(), node, trees, false)
-}
-
-// MergePolledClientIpsByGuid commits a node report only while its reporter is eligible.
+// MergePolledClientIpsByGuid stores a node's report of the addresses its clients use, by the server that saw them,
+// while the node may still report. A node that shares its GUID with another server is stored under a key of its own.
 func (s *InboundService) MergePolledClientIpsByGuid(ctx context.Context, node *model.Node, trees map[string]map[string][]model.ClientIpEntry) error {
-	return mergeClientIpsByGuid(database.GetDB().WithContext(ctx), node, trees, true)
-}
-
-func mergeClientIpsByGuid(db *gorm.DB, node *model.Node, trees map[string]map[string][]model.ClientIpEntry, checkReporter bool) error {
-	if node != nil && node.Guid != "" {
-		if eff := effectiveNodeKey(node); eff != node.Guid {
-			if sub, ok := trees[node.Guid]; ok {
-				delete(trees, node.Guid)
-				if existing, ok := trees[eff]; ok {
-					for email, ips := range sub {
-						existing[email] = append(existing[email], ips...)
-					}
-				} else {
-					trees[eff] = sub
+	db := database.GetDB().WithContext(ctx)
+	if eff := effectiveNodeKey(node); node.Guid != "" && eff != node.Guid {
+		if sub, ok := trees[node.Guid]; ok {
+			delete(trees, node.Guid)
+			if existing, ok := trees[eff]; ok {
+				for email, ips := range sub {
+					existing[email] = append(existing[email], ips...)
 				}
+			} else {
+				trees[eff] = sub
 			}
 		}
 	}
-	if node != nil {
-		scoped, err := scopeNodeClientIps(db, node, trees)
-		if err != nil {
-			return err
-		}
-		trees = scoped
-	}
-	var reporter *model.Node
-	if checkReporter {
-		reporter = node
+	trees, err := scopeNodeClientIps(db, node, trees)
+	if err != nil {
+		return err
 	}
 	for guid, perEmail := range trees {
 		// Stored once per email: an oversized key would multiply into every row.
 		if len(guid) > maxPanelGuidLen {
 			continue
 		}
-		if err := mergeNodeClientIpAttribution(db, reporter, guid, perEmail); err != nil {
+		if err := mergeNodeClientIpAttribution(db, node, guid, perEmail); err != nil {
 			return err
 		}
 	}
@@ -421,16 +395,6 @@ func (s *InboundService) nodeGuidNameMap() map[string]string {
 	return m
 }
 
-// DeleteNodeClientIpsByGuid removes all attribution rows for a guid (e.g. when a
-// node is deleted) so its IPs stop being reported and counted.
-func (s *InboundService) DeleteNodeClientIpsByGuid(guid string) error {
-	if guid == "" {
-		return nil
-	}
-	db := database.GetDB()
-	return db.Where("node_guid = ?", guid).Delete(&model.NodeClientIp{}).Error
-}
-
 // pruneStaleNodeClientIps sweeps every attribution row: upsertNodeClientIps
 // only revisits emails present in a scan, so unobserved rows never expire there.
 func pruneStaleNodeClientIps(cutoff int64) error {
@@ -470,7 +434,16 @@ const maxReportedIpsPerClient = 256
 // scopeNodeClientIps keeps only what a node may report: its own key and its sub-nodes'
 // origins (never this panel's or another node's), its own clients, and no future dates.
 func scopeNodeClientIps(db *gorm.DB, node *model.Node, trees map[string]map[string][]model.ClientIpEntry) (map[string]map[string][]model.ClientIpEntry, error) {
-	allowed := map[string]struct{}{effectiveNodeKey(node): {}}
+	panelGuid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return nil, err
+	}
+	var nodes []*model.Node
+	if err := db.Select("id", "guid").Find(&nodes).Error; err != nil {
+		return nil, err
+	}
+	ambiguous := ambiguousNodeGuids(nodes, panelGuid)
+	allowed := map[string]struct{}{effectiveNodeGuid(node, ambiguous): {}}
 	var origins []string
 	if err := db.Model(&model.Inbound{}).Where("node_id = ? AND origin_node_guid <> ''", node.Id).
 		Distinct().Pluck("origin_node_guid", &origins).Error; err != nil {
@@ -479,17 +452,13 @@ func scopeNodeClientIps(db *gorm.DB, node *model.Node, trees map[string]map[stri
 	for _, origin := range origins {
 		allowed[origin] = struct{}{}
 	}
-	var others []*model.Node
-	if err := db.Where("id <> ?", node.Id).Find(&others).Error; err != nil {
-		return nil, err
+	for _, other := range nodes {
+		if other.Id != node.Id {
+			delete(allowed, effectiveNodeGuid(other, ambiguous))
+			delete(allowed, other.Guid)
+		}
 	}
-	for _, other := range others {
-		delete(allowed, effectiveNodeKey(other))
-		delete(allowed, other.Guid)
-	}
-	if panelGuid, err := (&SettingService{}).GetPanelGuid(); err == nil {
-		delete(allowed, panelGuid)
-	}
+	delete(allowed, panelGuid)
 	var candidates []string
 	for guid, perEmail := range trees {
 		if _, ok := allowed[guid]; !ok {

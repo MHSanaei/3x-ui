@@ -5,6 +5,7 @@ import { useFormContext, useWatch } from 'react-hook-form';
 
 import { HeaderMapEditor, selectTagRender } from '@/components/form';
 import { FormField } from '@/components/form/rhf';
+import { XmuxSection } from '@/lib/xray/forms/transport/XmuxFields';
 import { MASQUE_DEFAULT_PATH } from '@/schemas/protocols/stream/masque';
 
 const BASE = ['streamSettings', 'masqueSettings'] as const;
@@ -99,6 +100,10 @@ export default function MasqueForm() {
       <FormField label={t('pages.inbounds.form.headers')} name={[...BASE, 'headers']}>
         <HeaderMapEditor mode="v1" />
       </FormField>
+      <XmuxSection
+        base="streamSettings.masqueSettings.xmux"
+        defaults={{ maxConnections: 1, hMaxReusableSecs: '1800-3000' }}
+      />
     </>
   );
 }

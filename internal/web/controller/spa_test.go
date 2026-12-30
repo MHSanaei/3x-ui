@@ -100,7 +100,8 @@ func TestPanelSPAFallbackServesAuthenticatedClientRoutes(t *testing.T) {
 func TestPanelSPAFallbackPreservesAuthSemantics(t *testing.T) {
 	engine := newSPAFallbackTestEngine(t)
 
-	// A redirect would drop the requested page, and the login could not return to it.
+	// A redirect would drop the requested page, and an error status lets a reverse
+	// proxy that intercepts upstream errors swap the login page for its own.
 	for name, target := range map[string]string{
 		"registered page":  "/admin-random/panel/nodes",
 		"client-side page": "/admin-random/panel/hosts",
@@ -112,8 +113,8 @@ func TestPanelSPAFallbackPreservesAuthSemantics(t *testing.T) {
 
 			engine.ServeHTTP(w, req)
 
-			if w.Code != http.StatusUnauthorized {
-				t.Fatalf("status = %d, want 401", w.Code)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", w.Code)
 			}
 			if body := w.Body.String(); !strings.Contains(body, "login page") || strings.Contains(body, "spa shell") {
 				t.Fatalf("body is not the login page alone: %s", body)

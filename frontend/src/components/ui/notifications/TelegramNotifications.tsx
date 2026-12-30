@@ -77,6 +77,11 @@ const GROUPS: NotificationGroupConfig[] = [
         settingKey: '',
         rule: (props) => <ClientTrafficRule {...props} />,
       },
+      {
+        key: 'sub.leak.detected',
+        label: 'eventSubLeakDetected',
+        settingKey: '',
+      },
     ],
   },
   {

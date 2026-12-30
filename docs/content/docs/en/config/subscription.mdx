@@ -22,9 +22,55 @@ panel's subscription settings:
 | `subDomain`   | _(none)_| Public host; if set, the server only answers for that Host.     |
 | `subCertFile` / `subKeyFile` | _(none)_ | TLS cert + key — when set, the server serves **HTTPS**. |
 | `subEncrypt`  | `true`  | Base64-encode the raw subscription body.                        |
+| `subPageEnable` | `true` | Serve the HTML subscription page. When off, page requests (`Accept: text/html`, `?html=1`, `?view=html`, `?format=info`) return `404`, the normal Base64, JSON and Clash responses are unchanged, and the built-in profile page link is not announced. |
 | `subUpdates`  | `12`    | Suggested refresh interval (hours) sent to clients.             |
 | `subRateLimitEnable` | `false` | Limit how often one client address may fetch subscription URLs; over the limit the server answers `429` with `Retry-After`. |
 | `subRateLimit` | `60`   | Fetches allowed per client address and minute (1–1000) while the limit is on. Behind a reverse proxy, `trustedProxyCIDRs` decides which address counts as the client. |
+| `subLeakAlertEnable` | `false` | Emit a `sub.leak.detected` alert when one subscription ID is fetched from more distinct client addresses than allowed within the in-memory window. |
+| `subLeakAlertMaxIPs` | `5` | Maximum distinct client addresses per subscription ID (2–100) before emitting a leak alert. |
+| `subLeakAlertWindowHours` | `24` | Sliding window in hours (1–168) over which distinct client addresses are counted per subscription ID. |
+
+### Subscription leak alerts
+
+Leak alerts are opt-in per panel (`subLeakAlertEnable`, off by default) and
+best-effort. They count successful HTTP GET `200` fetches from a known
+subscription and ignore malformed client addresses. Raw, JSON and Clash bodies
+count. HTML counts when the successful page model has an allowed config.
+A custom template may choose which of those configs to display. Metadata-only
+and HWID-limited pages with no allowed configs do not count. Info, status, HEAD,
+404, 429, 5xx and rejected HWID responses do not count.
+
+The detector keeps at most **32,768** subscription buckets and a global budget
+of **65,536** retained addresses, with LRU eviction of the oldest buckets and
+addresses. An address removed from the retained set may count again if observed
+later, and counts after per-subscription or global saturation can be lower bounds.
+IPv6 addresses are grouped by `/64`; CGNAT, roaming, VPNs and
+proxies can still produce false positives, and distinct addresses are not proof
+of sharing. A panel restart, a changed limit or window, and eviction remove history.
+Counts of additional clients beyond the observation cap are approximate row
+counts.
+
+Fetches are only recorded as they arrive. Once a minute the panel reports the
+subscriptions that went over the limit in **one** alert, in the order they crossed
+it. An alert names up to ten of them, fewer when their client lists are long, so
+that it fits a single message; the rest are named by the following checks, none is
+left out. A subscription is reported once per episode. It is reported again only
+after it dropped back to the limit and the window (at least an hour) has passed, so
+a link that stays shared does not alert repeatedly.
+
+The alert needs both the switch and a notification channel that selected
+`sub.leak.detected`; while either is missing nothing is recorded, and fetches from
+that time are never reported later. The limit and the window apply within a minute
+of saving them; changing either starts a fresh window. External providers receive,
+per subscription, a short opaque keyed label, up to five cleaned and truncated
+client emails, up to five IPv4 addresses or IPv6 `/64` prefixes, and the count. The
+key is local to the detector and changes when it is recreated.
+Send test alerts only to destinations you trust with that data.
+
+Before downgrading to an older release, remove only `sub.leak.detected` from the
+WeChat event selection and restore the previous WeChat configuration; older
+releases reject unknown WeChat event tokens and can block unrelated settings
+saves.
 
 A subscription URL looks like:
 
@@ -141,6 +187,11 @@ the endpoint slots are rearranged, preserving the relative order of Host entries
 Eligibility, exclusions, credentials and protocol settings are unchanged.
 Standalone share-link and QR previews retain their existing behavior. Client apps
 may apply their own sorting after importing a subscription.
+
+The Clash / Mihomo profile lists only nodes Mihomo can connect to. It leaves out
+VMess, Trojan, and Shadowsocks over XHTTP, Shadowsocks over gRPC or plain TLS, and
+inbounds with a `finalmask` the client has to undo, such as `sudoku`,
+`header-custom`, or `xmc`. Those clients need the raw links or the JSON format.
 
 ### Base64 vs JSON
 

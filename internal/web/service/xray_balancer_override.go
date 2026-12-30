@@ -104,7 +104,7 @@ func balancerLoopbackTag(routing map[string]any, balancerTag string) string {
 		if len(inboundTags) == 0 {
 			continue
 		}
-		if tag, ok := inboundTags[0].(string); ok && strings.HasPrefix(tag, "_bl_") {
+		if tag, ok := inboundTags[0].(string); ok && strings.HasPrefix(tag, balancerLoopbackPrefix) {
 			return tag
 		}
 	}

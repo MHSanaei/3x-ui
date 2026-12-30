@@ -295,6 +295,9 @@ function SharedRoutingEditor({ saved, nodes, onClose }: SharedRoutingEditorProps
         inboundTags={[]}
         outboundTags={COMMON_OUTBOUND_TAGS}
         balancerTags={[]}
+        takenRuleTags={rules.flatMap((rule, i) =>
+          rule.ruleTag && i !== editing?.index ? [rule.ruleTag] : [],
+        )}
         shared
         onClose={() => setEditing(null)}
         onConfirm={confirmRule}

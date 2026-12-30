@@ -47,6 +47,18 @@ x-ui migrate-db --restore /root/x-ui.sql     # SQL text -> SQLite
 
 To move to PostgreSQL instead, see [Database](/docs/reference/database).
 
+PostgreSQL backups (panel download, Telegram/Discord reports, migration exports)
+take the shared backup/compaction coordination lock and can run concurrently.
+Restores and migrations are refused while a compaction marker is active or
+unresolved; if a coordinator dies mid-run, follow the **Recovery required** procedure
+in [Database](/docs/reference/database). Panel restore filters host-managed `EXTENSION`
+entries (`pg_repack`, `pgstattuple`, and any other installed extension) out of the
+`pg_restore` table of contents, so the panel's non-superuser role can restore a
+backup without dropping or recreating postgres-owned extensions; pre-provision the
+extensions on a new host as administrator. Successful restores and clones reset the
+automatic maintenance activation switch to off on the destination host; failed
+restores leave the setting unchanged.
+
 <Callout type="info">
   Whatever method you use, store backups **off the server** and test a restore
   occasionally — an untested backup isn't a backup.

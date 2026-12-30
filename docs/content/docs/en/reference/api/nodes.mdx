@@ -21,6 +21,10 @@ _openapi:
         cert on first call. Pair with setting tlsVerifyMode=mtls on the node.
       url: '#this-panels-node-auth-ca-certificate-public-pem-to-paste-into-a-nodes-mtls-trust-setting-lazily-mints-the-ca-and-the-master-client-cert-on-first-call-pair-with-setting-tlsverifymodemtls-on-the-node'
     - depth: 2
+      title: The stored CA certificate bundle this panel trusts for incoming node-API
+        client certificates. caCert is empty while none is trusted.
+      url: '#the-stored-ca-certificate-bundle-this-panel-trusts-for-incoming-node-api-client-certificates-cacert-is-empty-while-none-is-trusted'
+    - depth: 2
       title: Set the CA certificate this panel trusts for incoming node-API client
         certificates (this panel acting as a node). Paste the managing panel's
         CA (from nodes/mtls/ca). An empty caCert disables it. A non-empty value
@@ -48,18 +52,32 @@ _openapi:
     - depth: 2
       title: 'Replace a node’s connection details. apiToken is write-only: omit it or
         send an empty string to keep the stored token; set clearApiToken=true to
-        clear it.'
-      url: '#replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it'
+        clear it. The stored token goes only to the server it was entered for: a
+        request that names another address or port, pins another certificate, or
+        checks the certificate less strictly than before, has to bring the
+        token. A certificate that stays pinned proves the server at any address.
+        Where no certificate is checked, the address and port alone stand for
+        the server, whichever outbound leads there. With mtls the token may stay
+        away, and the stored one is dropped then. enable also keeps its value
+        when omitted. Every other field left out is reset to its default,
+        tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and
+        outboundTag included, so send back what nodes/get returned. The panel
+        selects and drops inbound tags of its own; with the inboundTags you had
+        read in knownInboundTags only your changes to them are applied, without
+        it inboundTags replaces the whole selection.'
+      url: '#replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-where-no-certificate-is-checked-the-address-and-port-alone-stand-for-the-server-whichever-outbound-leads-there-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection'
     - depth: 2
-      title: Delete a node. Inbounds bound to it are not auto-migrated.
-      url: '#delete-a-node-inbounds-bound-to-it-are-not-auto-migrated'
+      title: Delete a node.
+      url: '#delete-a-node'
     - depth: 2
-      title: Pause or resume traffic sync with this node.
-      url: '#pause-or-resume-traffic-sync-with-this-node'
+      title: Switch a node on or off.
+      url: '#switch-a-node-on-or-off'
     - depth: 2
       title: Probe a node without saving it. Uses the body as connection details and
-        returns the same heartbeat snapshot a registered node would have.
-      url: '#probe-a-node-without-saving-it-uses-the-body-as-connection-details-and-returns-the-same-heartbeat-snapshot-a-registered-node-would-have'
+        returns the same heartbeat snapshot a registered node would have. With
+        the id of a saved node and no apiToken the stored token is used, under
+        the rule of nodes/update.
+      url: '#probe-a-node-without-saving-it-uses-the-body-as-connection-details-and-returns-the-same-heartbeat-snapshot-a-registered-node-would-have-with-the-id-of-a-saved-node-and-no-apitoken-the-stored-token-is-used-under-the-rule-of-nodesupdate'
     - depth: 2
       title: Connect to the node over HTTPS without verifying its certificate and
         return the leaf certificate's SHA-256 (base64). Used by the Add/Edit
@@ -68,8 +86,9 @@ _openapi:
       url: '#connect-to-the-node-over-https-without-verifying-its-certificate-and-return-the-leaf-certificates-sha-256-base64-used-by-the-addedit-node-dialog-to-fetch-and-pin-a-self-signed-certificate-uses-the-same-body-as-test'
     - depth: 2
       title: Use unsaved node connection details to list the remote inbounds available
-        for selective import.
-      url: '#use-unsaved-node-connection-details-to-list-the-remote-inbounds-available-for-selective-import'
+        for selective import. A saved node is asked with its stored token under
+        the rule of nodes/update.
+      url: '#use-unsaved-node-connection-details-to-list-the-remote-inbounds-available-for-selective-import-a-saved-node-is-asked-with-its-stored-token-under-the-rule-of-nodesupdate'
     - depth: 2
       title: Probe an existing node, updating its cached health state.
       url: '#probe-an-existing-node-updating-its-cached-health-state'
@@ -90,10 +109,16 @@ _openapi:
     - depth: 2
       title: 'Trigger the official panel self-updater on each given node (downloads
         the latest release and restarts). Only enabled, online nodes are
-        updated; offline/disabled ones are reported as skipped. Set "dev": true
-        to move the nodes to the rolling per-commit dev channel instead of the
-        latest stable release. Returns a per-node result list.'
-      url: '#trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-set-dev-true-to-move-the-nodes-to-the-rolling-per-commit-dev-channel-instead-of-the-latest-stable-release-returns-a-per-node-result-list'
+        updated; offline/disabled ones are reported as skipped. Prefer
+        "channel": "preserve" (keep each node’s live installed track, stable or
+        dev), "stable" (explicit stable override for this run), or "dev"
+        (explicit dev-latest override for this run); "channel" cannot be
+        combined with "dev" and requires panel v3.4.1+ or a dev+<commit> build
+        on the target. For legacy callers that omit "channel", omitting "dev" or
+        passing "dev": false/null preserves omission (each node follows its own
+        saved setting), while "dev": true requests the dev channel. Returns a
+        per-node result list.'
+      url: '#trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-prefer-channel-preserve-keep-each-nodes-live-installed-track-stable-or-dev-stable-explicit-stable-override-for-this-run-or-dev-explicit-dev-latest-override-for-this-run-channel-cannot-be-combined-with-dev-and-requires-panel-v341-or-a-devcommit-build-on-the-target-for-legacy-callers-that-omit-channel-omitting-dev-or-passing-dev-falsenull-preserves-omission-each-node-follows-its-own-saved-setting-while-dev-true-requests-the-dev-channel-returns-a-per-node-result-list'
     - depth: 2
       title: 'Read the shared routing rules this panel keeps on its selected nodes.
         rules is the list as edited, including disabled rules and comments. hash
@@ -107,13 +132,18 @@ _openapi:
         rules from nodes that left the set. On a node the rules run right after
         its stats rule and before its own rules. A rule cannot use inboundTag,
         and its outboundTag or balancerTag must exist on each selected node.
-        Delivery needs an admin or node-admin token on the node. Each node
-        reports the outcome in routingHash and routingError.
-      url: '#replace-the-shared-routing-rules-and-the-set-of-nodes-that-must-hold-them-the-node-sync-job-delivers-the-enabled-rules-to-every-selected-node-retries-nodes-that-are-offline-or-refuse-them-and-removes-the-rules-from-nodes-that-left-the-set-on-a-node-the-rules-run-right-after-its-stats-rule-and-before-its-own-rules-a-rule-cannot-use-inboundtag-and-its-outboundtag-or-balancertag-must-exist-on-each-selected-node-delivery-needs-an-admin-or-node-admin-token-on-the-node-each-node-reports-the-outcome-in-routinghash-and-routingerror'
+        Delivery needs an admin or node-admin token on the node; mTLS requires
+        an explicit node-admin bearer token. Each node reports the outcome in
+        routingHash and routingError.
+      url: '#replace-the-shared-routing-rules-and-the-set-of-nodes-that-must-hold-them-the-node-sync-job-delivers-the-enabled-rules-to-every-selected-node-retries-nodes-that-are-offline-or-refuse-them-and-removes-the-rules-from-nodes-that-left-the-set-on-a-node-the-rules-run-right-after-its-stats-rule-and-before-its-own-rules-a-rule-cannot-use-inboundtag-and-its-outboundtag-or-balancertag-must-exist-on-each-selected-node-delivery-needs-an-admin-or-node-admin-token-on-the-node-mtls-requires-an-explicit-node-admin-bearer-token-each-node-reports-the-outcome-in-routinghash-and-routingerror'
     - depth: 2
       title: Aggregated metric history for a node — same shape as /server/history,
         scoped to one node.
       url: '#aggregated-metric-history-for-a-node--same-shape-as-serverhistory-scoped-to-one-node'
+    - depth: 2
+      title: Read-only, keyset-paginated diagnostics for pending and quarantined
+        client deletions on one directly enrolled node.
+      url: '#read-only-keyset-paginated-diagnostics-for-pending-and-quarantined-client-deletions-on-one-directly-enrolled-node'
   structuredData:
     headings:
       - content: List every configured node with its connection details, health, and
@@ -126,6 +156,9 @@ _openapi:
           node's mTLS trust setting. Lazily mints the CA and the master client
           cert on first call. Pair with setting tlsVerifyMode=mtls on the node.
         id: this-panels-node-auth-ca-certificate-public-pem-to-paste-into-a-nodes-mtls-trust-setting-lazily-mints-the-ca-and-the-master-client-cert-on-first-call-pair-with-setting-tlsverifymodemtls-on-the-node
+      - content: The stored CA certificate bundle this panel trusts for incoming
+          node-API client certificates. caCert is empty while none is trusted.
+        id: the-stored-ca-certificate-bundle-this-panel-trusts-for-incoming-node-api-client-certificates-cacert-is-empty-while-none-is-trusted
       - content: Set the CA certificate this panel trusts for incoming node-API client
           certificates (this panel acting as a node). Paste the managing panel's
           CA (from nodes/mtls/ca). An empty caCert disables it. A non-empty
@@ -148,23 +181,39 @@ _openapi:
         id: register-a-new-remote-node-provide-its-url-write-only-apitoken-and-optional-remark--allowprivateaddress-flag-responses-expose-hasapitoken-only
       - content: 'Replace a node’s connection details. apiToken is write-only: omit it
           or send an empty string to keep the stored token; set
-          clearApiToken=true to clear it.'
-        id: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it
-      - content: Delete a node. Inbounds bound to it are not auto-migrated.
-        id: delete-a-node-inbounds-bound-to-it-are-not-auto-migrated
-      - content: Pause or resume traffic sync with this node.
-        id: pause-or-resume-traffic-sync-with-this-node
+          clearApiToken=true to clear it. The stored token goes only to the
+          server it was entered for: a request that names another address or
+          port, pins another certificate, or checks the certificate less
+          strictly than before, has to bring the token. A certificate that stays
+          pinned proves the server at any address. Where no certificate is
+          checked, the address and port alone stand for the server, whichever
+          outbound leads there. With mtls the token may stay away, and the
+          stored one is dropped then. enable also keeps its value when omitted.
+          Every other field left out is reset to its default, tlsVerifyMode,
+          pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag
+          included, so send back what nodes/get returned. The panel selects and
+          drops inbound tags of its own; with the inboundTags you had read in
+          knownInboundTags only your changes to them are applied, without it
+          inboundTags replaces the whole selection.'
+        id: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-where-no-certificate-is-checked-the-address-and-port-alone-stand-for-the-server-whichever-outbound-leads-there-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection
+      - content: Delete a node.
+        id: delete-a-node
+      - content: Switch a node on or off.
+        id: switch-a-node-on-or-off
       - content: Probe a node without saving it. Uses the body as connection details and
-          returns the same heartbeat snapshot a registered node would have.
-        id: probe-a-node-without-saving-it-uses-the-body-as-connection-details-and-returns-the-same-heartbeat-snapshot-a-registered-node-would-have
+          returns the same heartbeat snapshot a registered node would have. With
+          the id of a saved node and no apiToken the stored token is used, under
+          the rule of nodes/update.
+        id: probe-a-node-without-saving-it-uses-the-body-as-connection-details-and-returns-the-same-heartbeat-snapshot-a-registered-node-would-have-with-the-id-of-a-saved-node-and-no-apitoken-the-stored-token-is-used-under-the-rule-of-nodesupdate
       - content: Connect to the node over HTTPS without verifying its certificate and
           return the leaf certificate's SHA-256 (base64). Used by the Add/Edit
           Node dialog to fetch and pin a self-signed certificate. Uses the same
           body as /test.
         id: connect-to-the-node-over-https-without-verifying-its-certificate-and-return-the-leaf-certificates-sha-256-base64-used-by-the-addedit-node-dialog-to-fetch-and-pin-a-self-signed-certificate-uses-the-same-body-as-test
       - content: Use unsaved node connection details to list the remote inbounds
-          available for selective import.
-        id: use-unsaved-node-connection-details-to-list-the-remote-inbounds-available-for-selective-import
+          available for selective import. A saved node is asked with its stored
+          token under the rule of nodes/update.
+        id: use-unsaved-node-connection-details-to-list-the-remote-inbounds-available-for-selective-import-a-saved-node-is-asked-with-its-stored-token-under-the-rule-of-nodesupdate
       - content: Probe an existing node, updating its cached health state.
         id: probe-an-existing-node-updating-its-cached-health-state
       - content: Restart Xray on one enabled, directly configured node. Active Xray
@@ -181,10 +230,16 @@ _openapi:
         id: request-a-restart-of-the-panel-and-subscription-services-on-one-enabled-directly-configured-node-requires-admin-or-node-admin-credentials-on-the-node-mtls-requires-an-explicit-node-admin-bearer-token-success-acknowledges-scheduling-before-the-three-second-restart-delay-a-stale-heartbeat-does-not-prevent-the-request-older-nodes-may-reject-node-admin-access-until-upgraded
       - content: 'Trigger the official panel self-updater on each given node (downloads
           the latest release and restarts). Only enabled, online nodes are
-          updated; offline/disabled ones are reported as skipped. Set "dev":
-          true to move the nodes to the rolling per-commit dev channel instead
-          of the latest stable release. Returns a per-node result list.'
-        id: trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-set-dev-true-to-move-the-nodes-to-the-rolling-per-commit-dev-channel-instead-of-the-latest-stable-release-returns-a-per-node-result-list
+          updated; offline/disabled ones are reported as skipped. Prefer
+          "channel": "preserve" (keep each node’s live installed track, stable
+          or dev), "stable" (explicit stable override for this run), or "dev"
+          (explicit dev-latest override for this run); "channel" cannot be
+          combined with "dev" and requires panel v3.4.1+ or a dev+<commit> build
+          on the target. For legacy callers that omit "channel", omitting "dev"
+          or passing "dev": false/null preserves omission (each node follows its
+          own saved setting), while "dev": true requests the dev channel.
+          Returns a per-node result list.'
+        id: trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-prefer-channel-preserve-keep-each-nodes-live-installed-track-stable-or-dev-stable-explicit-stable-override-for-this-run-or-dev-explicit-dev-latest-override-for-this-run-channel-cannot-be-combined-with-dev-and-requires-panel-v341-or-a-devcommit-build-on-the-target-for-legacy-callers-that-omit-channel-omitting-dev-or-passing-dev-falsenull-preserves-omission-each-node-follows-its-own-saved-setting-while-dev-true-requests-the-dev-channel-returns-a-per-node-result-list
       - content: 'Read the shared routing rules this panel keeps on its selected nodes.
           rules is the list as edited, including disabled rules and comments.
           hash names the enabled rules: a node is in sync when its routingHash
@@ -197,12 +252,42 @@ _openapi:
           after its stats rule and before its own rules. A rule cannot use
           inboundTag, and its outboundTag or balancerTag must exist on each
           selected node. Delivery needs an admin or node-admin token on the
-          node. Each node reports the outcome in routingHash and routingError.
-        id: replace-the-shared-routing-rules-and-the-set-of-nodes-that-must-hold-them-the-node-sync-job-delivers-the-enabled-rules-to-every-selected-node-retries-nodes-that-are-offline-or-refuse-them-and-removes-the-rules-from-nodes-that-left-the-set-on-a-node-the-rules-run-right-after-its-stats-rule-and-before-its-own-rules-a-rule-cannot-use-inboundtag-and-its-outboundtag-or-balancertag-must-exist-on-each-selected-node-delivery-needs-an-admin-or-node-admin-token-on-the-node-each-node-reports-the-outcome-in-routinghash-and-routingerror
+          node; mTLS requires an explicit node-admin bearer token. Each node
+          reports the outcome in routingHash and routingError.
+        id: replace-the-shared-routing-rules-and-the-set-of-nodes-that-must-hold-them-the-node-sync-job-delivers-the-enabled-rules-to-every-selected-node-retries-nodes-that-are-offline-or-refuse-them-and-removes-the-rules-from-nodes-that-left-the-set-on-a-node-the-rules-run-right-after-its-stats-rule-and-before-its-own-rules-a-rule-cannot-use-inboundtag-and-its-outboundtag-or-balancertag-must-exist-on-each-selected-node-delivery-needs-an-admin-or-node-admin-token-on-the-node-mtls-requires-an-explicit-node-admin-bearer-token-each-node-reports-the-outcome-in-routinghash-and-routingerror
       - content: Aggregated metric history for a node — same shape as /server/history,
           scoped to one node.
         id: aggregated-metric-history-for-a-node--same-shape-as-serverhistory-scoped-to-one-node
-    contents: []
+      - content: Read-only, keyset-paginated diagnostics for pending and quarantined
+          client deletions on one directly enrolled node.
+        id: read-only-keyset-paginated-diagnostics-for-pending-and-quarantined-client-deletions-on-one-directly-enrolled-node
+    contents:
+      - content: 'An enabled node is asked first, and refused when it does not answer,
+          is this panel, or is already in use here, directly or below another
+          node. A node saved with "enable": false need not answer yet.'
+        heading: register-a-new-remote-node-provide-its-url-write-only-apitoken-and-optional-remark--allowprivateaddress-flag-responses-expose-hasapitoken-only
+      - content: When the connection changes, or the node is switched on, the server is
+          asked first and refused for the same reasons as in nodes/add; any
+          other change is saved while the node is offline.
+        heading: replace-a-nodes-connection-details-apitoken-is-write-only-omit-it-or-send-an-empty-string-to-keep-the-stored-token-set-clearapitokentrue-to-clear-it-the-stored-token-goes-only-to-the-server-it-was-entered-for-a-request-that-names-another-address-or-port-pins-another-certificate-or-checks-the-certificate-less-strictly-than-before-has-to-bring-the-token-a-certificate-that-stays-pinned-proves-the-server-at-any-address-where-no-certificate-is-checked-the-address-and-port-alone-stand-for-the-server-whichever-outbound-leads-there-with-mtls-the-token-may-stay-away-and-the-stored-one-is-dropped-then-enable-also-keeps-its-value-when-omitted-every-other-field-left-out-is-reset-to-its-default-tlsverifymode-pinnedcertsha256-inboundsyncmode-inboundtags-and-outboundtag-included-so-send-back-what-nodesget-returned-the-panel-selects-and-drops-inbound-tags-of-its-own-with-the-inboundtags-you-had-read-in-knowninboundtags-only-your-changes-to-them-are-applied-without-it-inboundtags-replaces-the-whole-selection
+      - content: 'Refused while inbounds are assigned to it: delete or move them first.
+          The shared routing rules of this panel are taken off the node if it
+          can be reached.'
+        heading: delete-a-node
+      - content: While it is off, this panel sends it nothing and reads neither its
+          state nor its traffic; its server keeps running. A node that does not
+          answer can be switched on, one whose server is already in use here
+          cannot.
+        heading: switch-a-node-on-or-off
+      - content: 'Read-only POST using a JSON body so sensitive client email cursors
+          stay out of URLs and HTTP request logs, and stored cursors of any
+          length round-trip within the existing 10 MiB global request body
+          limit. Admin session (with normal CSRF protection) or admin API token
+          only (Cache-Control: no-store). Reads only the local pending-delete
+          queue without triggering node RPCs, Xray inventory probes, or queue
+          mutations. Deployment-controlled reverse proxies must not log request
+          bodies for this route.'
+        heading: read-only-keyset-paginated-diagnostics-for-pending-and-quarantined-client-deletions-on-one-directly-enrolled-node
 ---
 
 {/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}
@@ -212,7 +297,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/nodes/list","method":"get"},{"path":"/panel/api/nodes/overview","method":"get"},{"path":"/panel/api/nodes/mtls/ca","method":"post"},{"path":"/panel/api/nodes/mtls/trustCA","method":"post"},{"path":"/panel/api/nodes/mtls/reloadClient","method":"post"},{"path":"/panel/api/nodes/get/{id}","method":"get"},{"path":"/panel/api/nodes/webCert/{id}","method":"get"},{"path":"/panel/api/nodes/add","method":"post"},{"path":"/panel/api/nodes/update/{id}","method":"post"},{"path":"/panel/api/nodes/del/{id}","method":"post"},{"path":"/panel/api/nodes/setEnable/{id}","method":"post"},{"path":"/panel/api/nodes/test","method":"post"},{"path":"/panel/api/nodes/certFingerprint","method":"post"},{"path":"/panel/api/nodes/inbounds","method":"post"},{"path":"/panel/api/nodes/probe/{id}","method":"post"},{"path":"/panel/api/nodes/restartXray/{id}","method":"post"},{"path":"/panel/api/nodes/restartPanel/{id}","method":"post"},{"path":"/panel/api/nodes/updatePanel","method":"post"},{"path":"/panel/api/nodes/routing","method":"get"},{"path":"/panel/api/nodes/routing","method":"post"},{"path":"/panel/api/nodes/history/{id}/{metric}/{bucket}","method":"get"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/nodes/list","method":"get"},{"path":"/panel/api/nodes/overview","method":"get"},{"path":"/panel/api/nodes/mtls/ca","method":"post"},{"path":"/panel/api/nodes/mtls/trustCA","method":"get"},{"path":"/panel/api/nodes/mtls/trustCA","method":"post"},{"path":"/panel/api/nodes/mtls/reloadClient","method":"post"},{"path":"/panel/api/nodes/get/{id}","method":"get"},{"path":"/panel/api/nodes/webCert/{id}","method":"get"},{"path":"/panel/api/nodes/add","method":"post"},{"path":"/panel/api/nodes/update/{id}","method":"post"},{"path":"/panel/api/nodes/del/{id}","method":"post"},{"path":"/panel/api/nodes/setEnable/{id}","method":"post"},{"path":"/panel/api/nodes/test","method":"post"},{"path":"/panel/api/nodes/certFingerprint","method":"post"},{"path":"/panel/api/nodes/inbounds","method":"post"},{"path":"/panel/api/nodes/probe/{id}","method":"post"},{"path":"/panel/api/nodes/restartXray/{id}","method":"post"},{"path":"/panel/api/nodes/restartPanel/{id}","method":"post"},{"path":"/panel/api/nodes/updatePanel","method":"post"},{"path":"/panel/api/nodes/routing","method":"get"},{"path":"/panel/api/nodes/routing","method":"post"},{"path":"/panel/api/nodes/history/{id}/{metric}/{bucket}","method":"get"},{"path":"/panel/api/nodes/pendingDeletes/{id}","method":"post"}]} showTitle />
     </>
   );
 }

@@ -83,6 +83,9 @@ export default function InboundStatsModal({
               })()}
             {record.isTunnel && <Tag color="green">{tunnelNetworkLabel(record.settings)}</Tag>}
             {record.isMixed && <Tag color="green">{mixedNetworkLabel(record.settings)}</Tag>}
+            {(record.isMixed || record.isHTTP) && readStreamHints(record.streamSettings).isTls && (
+              <Tag color="blue">TLS</Tag>
+            )}
             {(record.isVMess || record.isVLess || record.isTrojan) &&
               (() => {
                 const stream = readStreamHints(record.streamSettings);

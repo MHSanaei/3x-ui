@@ -305,6 +305,40 @@ func inboundTagCount(t *testing.T, tag string) int64 {
 	return count
 }
 
+// Usage waiting for its commit survives a restore that failed, and is dropped by one that replaced the data.
+func TestImportDBMarksOnlyARestoreThatReplacedTheData(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the isolated core executable fixture requires a POSIX environment")
+	}
+	ib := backupTunnel(true)
+	ib.Port = freeLoopbackPort(t)
+	backup := restoreBackupBytes(t, map[string]string{"webPort": "2053"}, ib)
+	setupConflictDB(t)
+	sqliteImportTestCore(t)
+	before := database.RestoreGeneration()
+
+	// A fallback path that cannot be cleared fails the restore after it closed the database.
+	blocked := config.GetDBPath() + ".backup"
+	if err := os.MkdirAll(filepath.Join(blocked, "kept"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ServerService{}).ImportDB(openUpload(t, backup), true); err == nil || !strings.Contains(err.Error(), "Error removing existing fallback db file") {
+		t.Fatalf("ImportDB error = %v, want the blocked fallback path", err)
+	}
+	if got := database.RestoreGeneration(); got != before {
+		t.Fatalf("a failed restore moved the restore generation from %d to %d", before, got)
+	}
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ServerService{}).ImportDB(openUpload(t, backup), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := database.RestoreGeneration(); got != before+1 {
+		t.Fatalf("restore generation = %d after a completed restore, want %d", got, before+1)
+	}
+}
+
 // The backup's tunnel listens where this machine's panel does. Restoring it with
 // this machine's settings kept must be refused while the live database is intact.
 func TestImportDBRefusesInboundOnThePanelListener(t *testing.T) {

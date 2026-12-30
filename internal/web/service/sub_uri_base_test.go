@@ -1,6 +1,8 @@
 package service
 
-import "testing"
+import (
+	"testing"
+)
 
 // BuildSubURIBase is the single source of truth for the scheme://host[:port]
 // prefix shown both on the panel's Client Information page and on the
@@ -39,11 +41,23 @@ func TestBuildSubURIBase(t *testing.T) {
 		{"plain + 80 omits the port", "", "80", "", "", "x.com", "http://x.com"},
 		{"tls on a non-standard port keeps it", "", "2096", "/c.crt", "/k.key", "x.com", "https://x.com:2096"},
 		{"ipv6 host is bracketed", "", "2096", "", "", "::1", "http://[::1]:2096"},
+		{"bracketed ipv6 fallback host", "", "2096", "", "", "[2001:db8::1]:9999", "http://[2001:db8::1]:2096"},
+		{"ipv4 sub domain with port", "192.0.2.10", "2096", "", "", "panel.example.com", "http://192.0.2.10:2096"},
+		{"ipv4 sub domain default port", "192.0.2.10", "80", "", "", "panel.example.com", "http://192.0.2.10"},
+		{"bare ipv6 sub domain with port", "2001:db8::1", "2096", "", "", "panel.example.com", "http://[2001:db8::1]:2096"},
+		{"bracketed ipv6 sub domain with port", "[2001:db8::1]", "2096", "", "", "panel.example.com", "http://[2001:db8::1]:2096"},
+		{"bare ipv6 sub domain default port", "2001:db8::1", "80", "", "", "panel.example.com", "http://[2001:db8::1]"},
+		{"bare ipv6 sub domain tls default port", "2001:db8::1", "443", "/c.crt", "/k.key", "panel.example.com", "https://[2001:db8::1]"},
+		{"bare ipv6 sub domain tls nondefault port", "2001:db8::1", "2096", "/c.crt", "/k.key", "panel.example.com", "https://[2001:db8::1]:2096"},
+		{"bare ipv6 sub domain plain 443 keeps port", "2001:db8::1", "443", "", "", "panel.example.com", "http://[2001:db8::1]:443"},
+		{"bare ipv6 sub domain tls 80 keeps port", "2001:db8::1", "80", "/c.crt", "/k.key", "panel.example.com", "https://[2001:db8::1]:80"},
+		{"ipv4-mapped ipv6 sub domain", "::ffff:192.0.2.1", "2096", "", "", "panel.example.com", "http://[::ffff:192.0.2.1]:2096"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			set(c.subDomain, c.port, c.cert, c.key)
-			if got := s.BuildSubURIBase(c.host); got != c.want {
+			got := s.BuildSubURIBase(c.host)
+			if got != c.want {
 				t.Fatalf("BuildSubURIBase(%q) = %q, want %q", c.host, got, c.want)
 			}
 		})

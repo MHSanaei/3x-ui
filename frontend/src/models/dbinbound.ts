@@ -1,5 +1,6 @@
 import dayjs, { type Dayjs } from 'dayjs';
 import { ObjectUtil, NumberFormatter, SizeFormatter } from '@/utils';
+import type { InboundSummaryFallbackDefaults } from '@/generated/types';
 import { Protocols } from '@/schemas/primitives';
 
 export type RawJsonField = string | Record<string, unknown> | unknown[];
@@ -31,6 +32,7 @@ export type DBInboundInit = Partial<{
   expiryTime: number;
   trafficReset: string;
   trafficResetDay: number;
+  trafficResetZone: string;
   preserveClientTraffic: boolean;
   lastTrafficResetTime: number;
   listen: string;
@@ -49,6 +51,8 @@ export type DBInboundInit = Partial<{
   disableFlow: boolean;
   originNodeGuid: string;
   fallbackParent: FallbackParentRef | null;
+  fallbackDefaults: InboundSummaryFallbackDefaults | null;
+  legacyFallbackMasterId: number;
 }>;
 
 export function coerceInboundJsonField(value: unknown): Record<string, unknown> {
@@ -81,6 +85,7 @@ export class DBInbound {
   expiryTime: number;
   trafficReset: string;
   trafficResetDay: number;
+  trafficResetZone: string;
   preserveClientTraffic: boolean;
   lastTrafficResetTime: number;
 
@@ -101,6 +106,9 @@ export class DBInbound {
   originNodeGuid: string;
   fallbackParent: FallbackParentRef | null;
 
+  fallbackDefaults: InboundSummaryFallbackDefaults | null = null;
+  legacyFallbackMasterId = 0;
+
   private _clientStatsMap: Map<string, ClientStats> | null = null;
 
   constructor(data?: DBInboundInit) {
@@ -114,6 +122,7 @@ export class DBInbound {
     this.expiryTime = 0;
     this.trafficReset = 'never';
     this.trafficResetDay = 1;
+    this.trafficResetZone = '';
     this.preserveClientTraffic = false;
     this.lastTrafficResetTime = 0;
 

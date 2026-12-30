@@ -69,13 +69,8 @@ func validateMasterGuid(raw string) (string, error) {
 	return guid, nil
 }
 
-// Accept stores the rules one master wants this panel to run and returns their hash.
+// AcceptContext stores the rules one master wants this panel to run and returns their hash.
 // Nothing is stored unless every rule resolves here and the installed core takes them.
-func (s *MasterRoutingService) Accept(masterGuid string, raw []byte) (string, error) {
-	return s.AcceptContext(context.Background(), masterGuid, raw)
-}
-
-// AcceptContext is Accept bounded by ctx while awaiting missing geofile downloads.
 func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid string, raw []byte) (string, error) {
 	guid, err := validateMasterGuid(masterGuid)
 	if err != nil {
@@ -98,6 +93,9 @@ func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid str
 	hash := SharedRoutingHash(rules)
 	router, err := json.Marshal(map[string]any{"rules": rules})
 	if err != nil {
+		return "", err
+	}
+	if err := xray.ValidateRouting(router); err != nil {
 		return "", err
 	}
 	routerCfg := &xray.Config{RouterConfig: router}
@@ -335,18 +333,32 @@ func mergeMasterRouting(routerCfg, outbounds json_util.RawMessage, rows []model.
 	if routing == nil {
 		routing = map[string]any{}
 	}
+	rules, _ := routing["rules"].([]any)
+	usedTags := map[string]bool{}
+	for _, raw := range rules {
+		if rule, ok := raw.(map[string]any); ok {
+			tag, _ := rule["ruleTag"].(string)
+			usedTags[tag] = true
+		}
+	}
 	var pushed []any
 	for _, row := range rows {
-		var rules []map[string]any
-		if err := json.Unmarshal([]byte(row.Rules), &rules); err != nil {
+		var masterRules []map[string]any
+		if err := json.Unmarshal([]byte(row.Rules), &masterRules); err != nil {
 			return nil, fmt.Errorf("routing rules from master %s are unreadable", row.MasterGuid)
 		}
-		for _, rule := range rules {
+		for _, rule := range masterRules {
 			// A target deleted here after delivery: the core refuses the whole config for a missing
 			// balancer. The rule is left out and the master hears of it at its next verify.
 			if kind, tag := missingRoutingTarget(rule, routing, outbounds); kind != "" {
 				logger.Warningf("routing rule from master %s skipped: %s %q does not exist on this node", row.MasterGuid, kind, tag)
 				continue
+			}
+			// The core refuses two rules with one ruleTag. It is only a name, so the rule goes on without it.
+			if tag, _ := rule["ruleTag"].(string); usedTags[tag] {
+				delete(rule, "ruleTag")
+			} else if tag != "" {
+				usedTags[tag] = true
 			}
 			pushed = append(pushed, rule)
 		}
@@ -354,7 +366,6 @@ func mergeMasterRouting(routerCfg, outbounds json_util.RawMessage, rows []model.
 	if len(pushed) == 0 {
 		return routerCfg, nil
 	}
-	rules, _ := routing["rules"].([]any)
 	at := 0
 	for i, raw := range rules {
 		if rule, ok := raw.(map[string]any); ok && isApiRule(rule) {

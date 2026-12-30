@@ -162,7 +162,8 @@ it.each([
     xhttpSettings: { path: '/up', ...(wrapped ? { extra: tuning } : tuning) },
   };
   fireEvent.change(json, { target: { value: JSON.stringify(pasted) } });
-  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  const separateDownload = screen.getByRole('switch', { name: 'Use separate download' });
+  expect(separateDownload.getAttribute('aria-checked')).toBe('true');
   fireEvent.change(screen.getByDisplayValue('old.example'), { target: { value: 'new.example' } });
   await flushFormEffects();
   const saved = JSON.parse(json.value).streamSettings.xhttpSettings;

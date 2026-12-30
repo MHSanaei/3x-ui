@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 // panelHost is the last host an authenticated panel request arrived on. The bot
@@ -56,6 +57,15 @@ func PanelHost() string {
 	host := setting.Value
 	panelHost.Store(&host)
 	return host
+}
+
+// ForgetPanelHost clears the remembered panel host along with its persisted copy.
+func ForgetPanelHost() {
+	panelHost.Store(nil)
+	if database.GetDB() == nil {
+		return
+	}
+	_ = database.GetDB().Where("key = ?", panelHostKey).Delete(&model.Setting{}).Error
 }
 
 func reachablePanelHost(host string) bool {

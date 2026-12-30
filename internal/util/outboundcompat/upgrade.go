@@ -9,7 +9,8 @@ import (
 
 // Upgrade applies every rewrite one outbound needs before the pinned core may load it.
 func Upgrade(outbound map[string]any) bool {
-	changed := FlattenServer(outbound)
+	changed := SpellOutProtocol(outbound)
+	changed = FlattenServer(outbound) || changed
 	changed = LiftMux(outbound) || changed
 	return ReplaceRefusedStreamValues(outbound) || changed
 }

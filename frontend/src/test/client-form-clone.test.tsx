@@ -118,6 +118,15 @@ describe('ClientFormModal clone', () => {
     }
   });
 
+  it.each([-21_600_000, -12_345_679])(
+    'keeps a fractional delayed-start expiry of %i ms when cloned',
+    async (expiryTime) => {
+      const save = renderClone({ ...SOURCE, expiryTime });
+      const payload = await createClone(save);
+      expect(payload.client.expiryTime).toBe(expiryTime);
+    },
+  );
+
   it('converts an edited quota and prunes only bindings for an explicitly removed inbound', async () => {
     const secondary = { ...INBOUND, id: 5, tag: 'removed-inbound' };
     const save = renderClone(

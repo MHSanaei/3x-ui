@@ -24,7 +24,7 @@ func TestSubJsonServiceMasqueClientConfig(t *testing.T) {
 		Listen: "203.0.113.9", Port: 8443, Protocol: model.MASQUE, Remark: "masque",
 		Settings: `{"clients":[{"email":"ivy@example.test","password":"pw-ivy"}],"address":["10.14.0.1/24"]}`,
 		StreamSettings: `{"network":"masque","security":"tls",
-			"masqueSettings":{"path":"/.well-known/masque/ip/*/*/"},
+			"masqueSettings":{"path":"/.well-known/masque/ip/*/*/","xmux":{"maxConnections":3}},
 			"tlsSettings":{"serverName":"masque.example.test","alpn":["h3"],
 				"certificates":[{"certificateFile":"/etc/ssl/m.crt","keyFile":"/etc/ssl/m.key"}],
 				"settings":{"fingerprint":"chrome"}}}`,
@@ -52,7 +52,9 @@ func TestSubJsonServiceMasqueClientConfig(t *testing.T) {
 	if proxy.Settings["address"] != "203.0.113.9" || proxy.Settings["port"] != float64(8443) {
 		t.Fatalf("masque settings = %v, want the inbound address and port", proxy.Settings)
 	}
-	wantMasque := map[string]any{"path": "/.well-known/masque/ip/*/*/", "user": "ivy@example.test", "pass": "pw-ivy"}
+	wantMasque := map[string]any{
+		"path": "/.well-known/masque/ip/*/*/", "user": "ivy@example.test", "pass": "pw-ivy", "xmux": map[string]any{"maxConnections": float64(3)},
+	}
 	if got := proxy.StreamSettings["masqueSettings"]; !reflect.DeepEqual(got, wantMasque) {
 		t.Fatalf("masqueSettings = %v, want %v", got, wantMasque)
 	}

@@ -131,6 +131,18 @@ describe('inbound transport forms', () => {
     },
   );
 
+  it.each([16383, 16384.5, 16777216])(
+    'XhttpForm still refuses a stored frame size of %j after the field was only passed through',
+    async (stored) => {
+      const { onSave, input } = renderXhttpFrameSize(stored);
+      fireEvent.focus(input);
+      fireEvent.blur(input);
+      fireEvent.click(screen.getByText('Save'));
+      await waitFor(() => expect(input.getAttribute('aria-invalid')).toBe('true'));
+      expect(onSave).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([16384, 16777215, null, undefined])(
     'XhttpForm accepts a stored frame size of %j',
     async (stored) => {
@@ -143,7 +155,7 @@ describe('inbound transport forms', () => {
   it('SockoptForm field structure is stable (server-side fields only)', () => {
     /* The inbound sockopt form shows only server/listening-side fields;
        outbound-only fields (dialerProxy, domainStrategy, interface,
-       addressPortStrategy, happyEyeballs, tcpMptcp) live in the outbound form. */
+       addressPortStrategy, happyEyeballs) live in the outbound form. */
     renderInForm(<SockoptForm toggleSockopt={noop} network="tcp" />, {
       streamSettings: { sockopt: { mark: 0 } },
     });
@@ -185,25 +197,5 @@ describe('inbound security forms', () => {
       />,
     );
     expect(fieldLabels()).toMatchSnapshot();
-  });
-
-  it('RealityForm warns that clients need an X25519MLKEM768 key share', () => {
-    renderInForm(
-      <RealityForm
-        saving={false}
-        scanning={false}
-        scanResult={null}
-        scanRealityTarget={noop}
-        scanRealityCandidates={async () => []}
-        applyRealityScanResult={noop}
-        randomizeShortIds={noop}
-        randomizeSpiderX={noop}
-        genRealityKeypair={noop}
-        clearRealityKeypair={noop}
-        genMldsa65={noop}
-        clearMldsa65={noop}
-      />,
-    );
-    expect(screen.getByText(/X25519MLKEM768 key share/)).toBeTruthy();
   });
 });

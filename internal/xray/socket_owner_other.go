@@ -3,6 +3,7 @@
 package xray
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
@@ -10,6 +11,17 @@ import (
 
 	psnet "github.com/shirou/gopsutil/v4/net"
 )
+
+type connectedPeerVerifier struct {
+	conn *net.TCPConn
+}
+
+func (v *connectedPeerVerifier) verify(ctx context.Context, pid int, localAddr, remoteAddr *net.TCPAddr) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return VerifyConnectedTCPPeer(pid, localAddr, remoteAddr)
+}
 
 // VerifyConnectedTCPPeer proves that the peer side of localAddr->remoteAddr belongs to pid.
 func VerifyConnectedTCPPeer(pid int, localAddr, remoteAddr *net.TCPAddr) error {

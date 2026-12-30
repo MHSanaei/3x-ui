@@ -506,7 +506,12 @@ fake_curl() {
 				scriptFunction(t, "update.sh", "is_legacy_checksum_tag") +
 				scriptFunction(t, "update.sh", "verify_release_checksum") +
 				scriptFunction(t, "update.sh", "_report_update_exit") +
-				scriptFunction(t, "update.sh", "_write_update_status")
+				scriptFunction(t, "update.sh", "_write_update_status") +
+				strings.NewReplacer(
+					"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
+					"/.dockerenv", "$TEST_ROOT/.dockerenv",
+					"/run/.containerenv", "$TEST_ROOT/.containerenv",
+				).Replace(scriptFunction(t, "update.sh", "require_service_unit"))
 			driver += strings.NewReplacer(
 				"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
 				"/usr/bin/x-ui", "$TEST_ROOT/bin/x-ui",
@@ -518,7 +523,7 @@ fake_curl() {
 				t.Helper()
 				cmd := exec.Command(bash, "-c", driver)
 				cmd.Dir = dir
-				cmd.Env = append(os.Environ(), "TEST_ROOT="+dir, "TEST_DISTRO="+distro.name, "TEST_FAIL_MIGRATION="+failMigration)
+				cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"), "TEST_ROOT="+dir, "TEST_DISTRO="+distro.name, "TEST_FAIL_MIGRATION="+failMigration)
 				out, err := cmd.CombinedOutput()
 				return string(out), err
 			}
