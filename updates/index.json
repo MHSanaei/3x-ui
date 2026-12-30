@@ -3,6 +3,19 @@
   "branch": "test",
   "builds": [
     {
+      "commit": "8bbcd5e7c2487353fd2755be2f86cbceb38e4eca",
+      "sourceCommit": "c345cd8f56eae0ba8093c1e7e23f8d44b6deeee1",
+      "version": "3.13.0",
+      "message": "feat(panel): install update bundles with matching Xray and scripts",
+      "builtAt": "2026-12-30T18:17:17Z",
+      "archive": "updates/x-ui-linux-amd64.gz",
+      "sha256": "bda39894331ea2ce42e73b504504da55720bcbb797226ed10192f366925f47b8",
+      "size": 31703465,
+      "bundle": "updates/x-ui-linux-amd64-bundle.tar.gz",
+      "bundleSha256": "d8da954a25f61f66a0dac79fa13914674bbd3d84ef676cafd6b992d2ab7d80e9",
+      "bundleSize": 59445806
+    },
+    {
       "commit": "467700b4435c5ffd7a42981e7ea1a876688432b8",
       "sourceCommit": "2cd70e5be89aa1291a4dd2e37f6a1aa3e3e1acca",
       "version": "3.13.0",
@@ -191,16 +204,6 @@
       "archive": "updates/x-ui-linux-amd64.gz",
       "sha256": "0647bf734a84a23d28cd8a508a62c3d5756d4af25020990cbf9a9626405948de",
       "size": 28956367
-    },
-    {
-      "commit": "4c966b81d9849d93d28bdb0ba53cb042323b3d98",
-      "sourceCommit": "6f63b5d7fd6873e60af7387654f638de895ea094",
-      "version": "3.12.0",
-      "message": "fix(panel): handle a channel with no published builds",
-      "builtAt": "2026-12-07T20:43:08Z",
-      "archive": "updates/x-ui-linux-amd64.gz",
-      "sha256": "a8dc8c5cd841a3999f92628c875ddcc34f3dc6d830e4e62b66cfc5342a89056e",
-      "size": 28956441
     }
   ]
 }
