@@ -19,6 +19,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // OutboundService provides business logic for managing Xray outbound configurations.
@@ -51,8 +52,12 @@ func (s *OutboundService) AddTrafficTx(tx *gorm.DB, traffics []*xray.Traffic) er
 		}
 		var outbound model.OutboundTraffics
 
-		err = tx.Model(&model.OutboundTraffics{}).Where("tag = ?", traffic.Tag).
-			FirstOrCreate(&outbound).Error
+		q := tx.Model(&model.OutboundTraffics{}).Where("tag = ?", traffic.Tag)
+		// The row is saved whole below; unlocked, a reset that commits in between is undone.
+		if tx.Name() == database.DialectPostgres {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		err = q.FirstOrCreate(&outbound).Error
 		if err != nil {
 			return err
 		}
