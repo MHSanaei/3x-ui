@@ -130,6 +130,14 @@ function carriedOver(
   return kept;
 }
 
+// The security stays only where the form offers it; elsewhere it would go along unseen.
+function offeredSecurity(protocol: string, network: string, security: string): string {
+  const target = { protocol, streamSettings: { network, security } };
+  if (security === 'tls' && !canEnableOutboundTls(target)) return 'none';
+  if (security === 'reality' && !canEnableOutboundReality(target)) return 'none';
+  return security;
+}
+
 // Swaps the per-network settings and carries over what the new network can still use. Dropping
 // tlsSettings here silently wiped the spoofed SNI on save (#4791).
 export function applyNetworkChange(
@@ -138,21 +146,7 @@ export function applyNetworkChange(
   next: string,
 ): Record<string, unknown> {
   const stream = prevStream ?? {};
-  const currentSecurity = (stream.security as string) ?? 'none';
-  const stillTls = canEnableOutboundTls({
-    protocol,
-    streamSettings: { network: next, security: currentSecurity },
-  });
-  const stillReality = canEnableOutboundReality({
-    protocol,
-    streamSettings: { network: next, security: currentSecurity },
-  });
-  const newSecurity =
-    currentSecurity === 'tls' && !stillTls
-      ? 'none'
-      : currentSecurity === 'reality' && !stillReality
-        ? 'none'
-        : currentSecurity;
+  const newSecurity = offeredSecurity(protocol, next, (stream.security as string) ?? 'none');
   const newStream: Record<string, unknown> = {
     ...newStreamSlice(next),
     ...carriedOver(stream, protocol, next),
@@ -208,9 +202,14 @@ export function streamForProtocol(
   if (network && !networkOptionsFor(protocol).some(({ value }) => value === network)) {
     return { ...newStreamSlice('tcp'), ...carriedOver(stream, protocol, 'tcp'), security: 'none' };
   }
+  const next = { ...stream, ...carriedOver(stream, protocol, network || 'tcp') };
+  const security = (stream.security as string) ?? 'none';
+  if (offeredSecurity(protocol, network || 'tcp', security) !== security) {
+    const { tlsSettings: _tls, realitySettings: _reality, ...rest } = next;
+    return { ...rest, security: 'none' };
+  }
   const tls = stream.tlsSettings as { alpn?: unknown } | undefined;
   const alpn = newTlsAlpn(protocol, network);
-  const next = { ...stream, ...carriedOver(stream, protocol, network || 'tcp') };
   if (tls && alpn.length > 0 && !(Array.isArray(tls.alpn) && tls.alpn.length > 0)) {
     return { ...next, tlsSettings: { ...tls, alpn } };
   }

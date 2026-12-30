@@ -310,6 +310,17 @@ describe('OutboundFormModal: switching the protocol', () => {
     expect((await save()).streamSettings).toEqual(streamSettings);
   });
 
+  // The Shadowsocks form offers no REALITY, so the handshake of the old server went along unseen.
+  it('leaves REALITY behind for Shadowsocks', async () => {
+    const save = await openModal(stored);
+    await switchProtocol('vless', 'shadowsocks');
+    setInput('Address', 'ss.example');
+    setInput('Password', 'p');
+    const { streamSettings } = await save();
+    expect(streamSettings).toMatchObject({ security: 'none', sockopt: masked.sockopt });
+    expect(streamSettings).not.toHaveProperty('realitySettings');
+  });
+
   it('keeps the sockopt for a protocol with a transport of its own', async () => {
     const save = await openModal(stored);
     await switchProtocol('vless', 'hysteria');
