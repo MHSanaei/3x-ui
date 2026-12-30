@@ -2,7 +2,9 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -83,6 +85,74 @@ func TestWireguardPeersOutliveTheNextConfigBuild(t *testing.T) {
 			}
 			if !reflect.DeepEqual(emails, tc.emails) {
 				t.Errorf("clients %v, want %v", emails, tc.emails)
+			}
+		})
+	}
+}
+
+// The core refuses its whole config over one of these, so no inbound comes up after a restart.
+func TestAddInboundRefusesAWireguardPeerTheCoreRefuses(t *testing.T) {
+	const key = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
+	for name, tc := range map[string]struct{ peer, want string }{
+		"public key cut short":     {`"publicKey":"aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu","allowedIPs":["10.0.0.2/32"]`, "public key"},
+		"public key of no kind":    {`"publicKey":"laptop!","allowedIPs":["10.0.0.2/32"]`, "public key"},
+		"preshared key cut short":  {`"publicKey":"` + key + `","preSharedKey":"aMqL","allowedIPs":["10.0.0.2/32"]`, "preshared key"},
+		"blank address":            {`"publicKey":"` + key + `","allowedIPs":["10.0.0.2/32",""]`, "allowedIPs"},
+		"a peer the core can take": {`"publicKey":"` + key + `","preSharedKey":"` + key + `","allowedIPs":["10.0.0.2/32"]`, ""},
+	} {
+		for _, list := range []string{"peers", "clients"} {
+			t.Run(name+" in "+list, func(t *testing.T) {
+				setupConflictDB(t)
+				_, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+					UserId: 1, Port: 46150, Protocol: model.WireGuard,
+					Settings: `{"secretKey":"` + key + `","` + list + `":[{"email":"a","enable":true,` + tc.peer + `}]}`,
+				})
+				if tc.want == "" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got error %v, want one about the %s", err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// A row from before the check must stay repairable: only a changed key is judged.
+func TestUpdateWireguardClientJudgesAChangedKey(t *testing.T) {
+	const key, short = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=", "aMqLGdQxLgd9xaH8"
+	client := func(public, preshared string, enable bool) string {
+		return fmt.Sprintf(`{"clients":[{"email":"a","enable":%t,"subId":"s","publicKey":"%s","preSharedKey":"%s","allowedIPs":["10.0.0.2/32"]}]}`, enable, public, preshared)
+	}
+	for name, tc := range map[string]struct{ stored, posted, want string }{
+		"disabling a client with a bad key": {client(short, "", true), client(short, "", false), ""},
+		"repairing it":                      {client(short, "", true), client(key, "", true), ""},
+		"breaking a public key":             {client(key, "", true), client(short, "", true), "public key"},
+		"adding a bad preshared key":        {client(key, "", true), client(key, short, true), "preshared key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupConflictDB(t)
+			row := &model.Inbound{
+				UserId: 1, Tag: "wg", Port: 46150, Protocol: model.WireGuard,
+				Settings: strings.Replace(tc.stored, `{"clients"`, `{"secretKey":"`+key+`","clients"`, 1),
+			}
+			if err := database.GetDB().Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+			service := &InboundService{}
+			clients, err := service.GetClients(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := (&ClientService{}).SyncInbound(database.GetDB(), row.Id, clients); err != nil {
+				t.Fatal(err)
+			}
+			_, err = (&ClientService{}).UpdateInboundClient(service, &model.Inbound{Id: row.Id, Settings: tc.posted}, "a")
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("got error %v, want one about %q", err, tc.want)
 			}
 		})
 	}

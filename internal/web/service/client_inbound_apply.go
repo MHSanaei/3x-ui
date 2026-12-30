@@ -1175,6 +1175,12 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		if err := validateWireguardDevices(oldInbound.Settings, peers, &clients[0], crossUsed); err != nil {
 			return false, err
 		}
+		old := oldClients[clientIndex]
+		if clients[0].PublicKey != old.PublicKey || clients[0].PreSharedKey != old.PreSharedKey {
+			if err := checkWireguardPeer(clients[0]); err != nil {
+				return false, err
+			}
+		}
 	}
 	if err := validateAmneziaWGClientWrite(oldInbound, clients, oldEmail); err != nil {
 		return false, err

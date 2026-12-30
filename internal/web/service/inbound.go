@@ -1949,6 +1949,11 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			if _, err := normalizeWireguardAllowedIPs(client.AllowedIPs); err != nil {
 				return inbound, false, err
 			}
+			if inbound.Protocol == model.WireGuard {
+				if err := checkWireguardPeer(client); err != nil {
+					return inbound, false, err
+				}
+			}
 		}
 	}
 
