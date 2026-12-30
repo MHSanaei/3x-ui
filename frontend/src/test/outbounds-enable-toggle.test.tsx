@@ -150,6 +150,22 @@ describe('outbound enable switch', () => {
     expect(within(chained).getByRole('button', { name: 'Check' })).toHaveProperty('disabled', true);
   });
 
+  // Two outbounds may share a tag while one is off; deleting the other one said nothing at all.
+  it('says what stops when only a switched-off outbound still has the tag', async () => {
+    mockPanel({
+      outbounds: [socks('a'), socks('b'), socks('b', { enabled: false })],
+      routing: { rules: [{ type: 'field', ruleTag: 'streaming', outboundTag: 'b' }] },
+    });
+    renderWithProviders(<Panel />);
+
+    const [running] = await screen.findAllByRole('switch', { name: 'Enabled b' });
+    const row = running.closest<HTMLElement>('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: /more/i }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('listitem').textContent).toBe('Rule streaming is skipped');
+  });
+
   it('asks before the default becomes an untagged outbound, and cancelling keeps the draft', async () => {
     mockPanel({ outbounds: [socks('a'), { protocol: 'freedom' }] });
     renderWithProviders(<Panel />);

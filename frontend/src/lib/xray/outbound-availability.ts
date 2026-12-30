@@ -32,12 +32,16 @@ export function externalOutboundsOf(
   };
 }
 
-export interface OutboundDisableImpact {
+/** What the core stops running after an edit although the template still holds it. */
+export interface OutboundLosses {
   rules: string[];
   /** How many rules pushed by a master panel stop with it. */
   masterRules: number;
   balancers: string[];
   outbounds: string[];
+}
+
+export interface OutboundDisableImpact extends OutboundLosses {
   /** The outbound that becomes the default, when this changes which one it is. */
   nextDefault: { tag: string; protocol: string } | null;
   /** No outbound would stay enabled. */
@@ -257,6 +261,34 @@ export function isDefaultOutbound(
   return running >= 0 && running === index + (external.before?.length ?? 0);
 }
 
+const runs = (outbound: unknown, availability: OutboundAvailability) =>
+  outboundLostVia(outbound, availability) === undefined;
+
+/** Compares two versions of the template; rules are numbered as the routing table shows `settings`. */
+export function outboundLosses(
+  settings: XraySettingsValue,
+  next: XraySettingsValue,
+  external: ExternalOutbounds = {},
+  masterRules: readonly RuleTarget[] = [],
+): OutboundLosses {
+  const before = resolveOutboundAvailability(settings, external);
+  const after = resolveOutboundAvailability(next, external);
+  const shown = list(settings.routing?.rules).filter((rule) => !isGeneratedRule(rule));
+  const stops = (rule: RuleTarget) =>
+    !lostRuleTarget(rule, before) && !!lostRuleTarget(rule, after);
+  return {
+    rules: shown.flatMap((rule, i) =>
+      rule.enabled !== false && stops(rule) ? [text(rule.ruleTag).trim() || `#${i + 1}`] : [],
+    ),
+    masterRules: masterRules.filter(stops).length,
+    balancers: [...after.balancers].filter((tag) => !before.balancers.has(tag)),
+    outbounds: inCoreOrder(next.outbounds ?? [], external)
+      .filter((o) => runs(o, before) && !runs(o, after))
+      .filter((o) => !isLoopback(text(o?.tag)))
+      .map((o) => text(o?.tag) || text(o?.protocol)),
+  };
+}
+
 export function planOutboundDisable(
   settings: XraySettingsValue,
   index: number,
@@ -268,34 +300,21 @@ export function planOutboundDisable(
     ...settings,
     outbounds: outbounds.map((o, i) => (i === index ? { ...o, enabled: false } : o)),
   };
-  const before = resolveOutboundAvailability(settings, external);
-  const after = resolveOutboundAvailability(next, external);
-
-  // Rules are numbered the way the routing table shows them.
-  const shown = list(settings.routing?.rules).filter((rule) => !isGeneratedRule(rule));
-  const stops = (rule: RuleTarget) =>
-    !lostRuleTarget(rule, before) && !!lostRuleTarget(rule, after);
-  const rules = shown.flatMap((rule, i) =>
-    rule.enabled !== false && stops(rule) ? [text(rule.ruleTag).trim() || `#${i + 1}`] : [],
-  );
 
   // Compared by position in the core's order, since tags can be missing or repeated.
-  const listAfter = inCoreOrder(next.outbounds ?? [], external);
-  const target = (external.before?.length ?? 0) + index;
-  const runs = (outbound: unknown, availability: OutboundAvailability) =>
-    outboundLostVia(outbound, availability) === undefined;
-  const defaultBefore = defaultIndex(inCoreOrder(outbounds, external), before);
-  const defaultAfter = defaultIndex(listAfter, after);
-  const nextDefault = defaultAfter === defaultBefore ? undefined : listAfter[defaultAfter];
+  const defaultOf = (template: XraySettingsValue) =>
+    defaultIndex(
+      inCoreOrder(template.outbounds ?? [], external),
+      resolveOutboundAvailability(template, external),
+    );
+  const defaultAfter = defaultOf(next);
+  const nextDefault =
+    defaultAfter === defaultOf(settings)
+      ? undefined
+      : inCoreOrder(next.outbounds ?? [], external)[defaultAfter];
 
   return {
-    rules,
-    masterRules: masterRules.filter(stops).length,
-    balancers: [...after.balancers].filter((tag) => !before.balancers.has(tag)),
-    outbounds: listAfter
-      .filter((o, i) => i !== target && runs(o, before) && !runs(o, after))
-      .filter((o) => !isLoopback(text(o?.tag)))
-      .map((o) => text(o?.tag) || text(o?.protocol)),
+    ...outboundLosses(settings, next, external, masterRules),
     nextDefault: nextDefault
       ? { tag: text(nextDefault.tag), protocol: text(nextDefault.protocol) }
       : null,

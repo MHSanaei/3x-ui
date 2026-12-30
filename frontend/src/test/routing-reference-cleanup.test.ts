@@ -4,6 +4,7 @@ import {
   applyBalancerDeletion,
   applyOutboundDeletion,
   applyOutboundsDeletion,
+  emptyImpact,
   planBalancerDeletion,
   planOutboundDeletion,
   planOutboundsDeletion,
@@ -269,6 +270,7 @@ describe('outbound deletion', () => {
       burst: false,
       masterRules: 0,
       chained: [],
+      stopped: { rules: [], balancers: [], outbounds: [] },
     });
     applyOutboundDeletion(tt, 0);
     expect(tt.outbounds).toEqual([]);
@@ -633,6 +635,74 @@ describe('deleting an outbound that shares its reach', () => {
       rules: [{ type: 'field', outboundTag: 'twin' }],
       balancers: [{ tag: 'pool', selector: ['twin'], fallbackTag: 'twin' }],
     });
+  });
+});
+
+describe('a deletion that leaves its tag on a switched-off outbound', () => {
+  const pair = () =>
+    tpl({
+      outbounds: [
+        { tag: 'direct' },
+        { tag: 'twin' },
+        { tag: 'twin', enabled: false },
+        { tag: 'chain', streamSettings: { sockopt: { dialerProxy: 'twin' } } },
+      ],
+      routing: {
+        rules: [
+          { type: 'field', outboundTag: 'twin' },
+          { type: 'field', outboundTag: 'direct' },
+          { type: 'field', ruleTag: 'pooled', balancerTag: 'pool' },
+        ],
+        balancers: [{ tag: 'pool', selector: ['tw'] }],
+      },
+    });
+
+  it('names what stops working and keeps it for when the other one is switched on', () => {
+    const tt = pair();
+    expect(planOutboundDeletion(tt, 1, {}, [{ outboundTag: 'twin' }])).toEqual({
+      ...emptyImpact(),
+      masterRules: 1,
+      stopped: { rules: ['#1', 'pooled'], balancers: ['pool'], outbounds: ['chain'] },
+    });
+    applyOutboundDeletion(tt, 1);
+    expect(tt.routing).toEqual(pair().routing);
+    expect(tt.outbounds!.map((o) => o.tag)).toEqual(['direct', 'twin', 'chain']);
+  });
+
+  it('has nothing to say when the switched-off one goes', () => {
+    expect(planOutboundDeletion(pair(), 2)).toEqual(emptyImpact());
+  });
+
+  it('does not list a balancer both as removed and as out of use', () => {
+    const tt = tpl({
+      outbounds: [{ tag: 'a' }, { tag: 'spare', enabled: false }],
+      routing: {
+        rules: [{ type: 'field', balancerTag: 'pool' }],
+        balancers: [{ tag: 'pool', selector: ['a'], fallbackTag: 'spare' }],
+      },
+    });
+    const impact = planOutboundDeletion(tt, 0);
+    expect(impact.balancers.map((b) => b.tag)).toEqual(['pool']);
+    expect(impact.stopped).toEqual(emptyImpact().stopped);
+  });
+});
+
+describe('a deletion that takes no tag away', () => {
+  // The dialog lists nothing here, so an observatory the operator wrote by hand has to stay too.
+  it.each([
+    ['a tag nothing carries', -1],
+    ['one of two outbounds with one tag', 0],
+    ['an untagged outbound', 2],
+  ])('leaves the observatory alone: %s', (_name, index) => {
+    const observatory = { subjectSelector: ['twin'], probeInterval: '5m' };
+    const tt = tpl({
+      outbounds: [{ tag: 'twin' }, { tag: 'twin' }, { protocol: 'freedom' }],
+      routing: { rules: [], balancers: [] },
+      observatory,
+    });
+    expect(planOutboundDeletion(tt, index)).toEqual(emptyImpact());
+    applyOutboundDeletion(tt, index);
+    expect(tt.observatory).toEqual(observatory);
   });
 });
 

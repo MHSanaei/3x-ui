@@ -29,6 +29,12 @@ export default function DeletionImpactList({ impact }: DeletionImpactListProps) 
   for (const tag of impact.chained) {
     lines.push(t('pages.xray.refCleanup.chainUnlinked', { tag }));
   }
+  const { rules, balancers, outbounds } = impact.stopped;
+  lines.push(
+    ...rules.map((label) => t('pages.xray.outbound.disableRule', { label })),
+    ...balancers.map((tag) => t('pages.xray.outbound.disableBalancer', { tag })),
+    ...outbounds.map((tag) => t('pages.xray.outbound.disableChained', { tag })),
+  );
   if (impact.observatory) lines.push(t('pages.xray.observatory.deleteAlsoObservatory'));
   if (impact.burst) lines.push(t('pages.xray.observatory.deleteAlsoBurst'));
 
@@ -44,6 +50,11 @@ export default function DeletionImpactList({ impact }: DeletionImpactListProps) 
           </li>
         ))}
       </ul>
+      {rules.length > 0 && (
+        <p style={{ marginTop: 8, marginBottom: 0 }}>
+          {t('pages.xray.outbound.disableFallThrough')}
+        </p>
+      )}
     </div>
   );
 }

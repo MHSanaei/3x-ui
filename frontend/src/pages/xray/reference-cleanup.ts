@@ -4,8 +4,10 @@ import {
   dialerProxyRefs,
   externalOutboundTags,
   isGeneratedRule,
+  outboundLosses,
   selectorMatches,
   type ExternalOutbounds,
+  type OutboundLosses,
 } from '@/lib/xray/outbound-availability';
 import { syncObservatories } from './balancers/balancer-helpers';
 import { loopbackTagFor } from './balancers/balancer-loopback';
@@ -38,6 +40,8 @@ export interface DeletionImpact {
   masterRules: number;
   /** Outbounds that dialled through a deleted one and connect directly from now on. */
   chained: string[];
+  /** What stays but stops, because only a switched-off outbound still carries what it names. */
+  stopped: Omit<OutboundLosses, 'masterRules'>;
 }
 
 export const emptyImpact = (): DeletionImpact => ({
@@ -48,6 +52,7 @@ export const emptyImpact = (): DeletionImpact => ({
   burst: false,
   masterRules: 0,
   chained: [],
+  stopped: { rules: [], balancers: [], outbounds: [] },
 });
 
 /** What one edit takes away: the tags nothing carries afterwards, and the tags still there. */
@@ -143,6 +148,8 @@ const losesFallback = (balancer: BalancerObject, removal: Removal): boolean =>
   typeof balancer?.fallbackTag === 'string' && removal.outbounds.has(balancer.fallbackTag);
 
 function applyCleanup(tt: XraySettingsValue, removal: Removal): void {
+  if (removal.outbounds.size === 0 && removal.balancers.size === 0) return;
+
   if (tt.routing && Array.isArray(tt.routing.rules)) {
     const next: RuleObject[] = [];
     for (const rule of tt.routing.rules) {
@@ -199,15 +206,14 @@ function impactOf(
   const after = copyOf(tt);
   applyCleanup(after, removal);
   return {
+    ...emptyImpact(),
     rules: ruleImpacts(tt, removal),
-    balancers: [],
     fallbacks: balancerList(tt)
       .filter((b) => losesFallback(b, removal) && !removal.balancers.has(b.tag))
       .map((b) => b.tag),
     observatory: !!tt.observatory && !after.observatory,
     burst: !!tt.burstObservatory && !after.burstObservatory,
     masterRules: lostMasterRules(masterRules, removal),
-    chained: [],
   };
 }
 
@@ -271,13 +277,23 @@ export function planOutboundsDeletion(
 ): DeletionImpact {
   const next = copyOf(tt);
   const removal = takeOutbounds(next, indices, external);
-  if (removal.outbounds.size === 0) return emptyImpact();
+  const impact = impactOf(next, removal, masterRules);
+  const chained = (next.outbounds ?? [])
+    .filter((o) => dialerProxyRefs(o).some((ref) => removal.outbounds.has(ref.tag)))
+    .map((o) => o?.tag || String(o?.protocol ?? ''));
+  applyCleanup(next, removal);
+  const { masterRules: stoppedMasterRules, ...stopped } = outboundLosses(
+    tt,
+    next,
+    external,
+    masterRules,
+  );
   return {
-    ...impactOf(next, removal, masterRules),
+    ...impact,
     balancers: [...removal.balancers].map((tag) => ({ tag, reason: 'selectorEmptied' as const })),
-    chained: (next.outbounds ?? [])
-      .filter((o) => dialerProxyRefs(o).some((ref) => removal.outbounds.has(ref.tag)))
-      .map((o) => o?.tag || String(o?.protocol ?? '')),
+    masterRules: impact.masterRules + stoppedMasterRules,
+    chained,
+    stopped,
   };
 }
 
