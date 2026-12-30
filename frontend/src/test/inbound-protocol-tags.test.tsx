@@ -72,6 +72,17 @@ describe.each(Object.entries(surfaces))('protocol tags in %s', (_name, show) => 
     expect(screen.getByText('UDP')).toBeTruthy();
   });
 
+  // The core takes these lists as an array too, and a row can hold one from the API or an import.
+  it.each([
+    ['shadowsocks', { network: ['tcp', 'udp'] }, 'TCP,UDP'],
+    ['shadowsocks', { network: [] }, 'TCP'],
+    ['tunnel', { allowedNetwork: ['udp'] }, 'UDP'],
+    ['tunnel', { network: 'udp' }, 'UDP'],
+  ])('reads the network list of a %s inbound from %j', (protocol, settings, label) => {
+    show(row(protocol, settings, { network: 'tcp' }));
+    expect(screen.getByText(label)).toBeTruthy();
+  });
+
   it('names REALITY on a Shadowsocks inbound', () => {
     show(row('shadowsocks', { network: 'tcp' }, { network: 'tcp', security: 'reality' }));
     expect(screen.getByText('Reality')).toBeTruthy();
