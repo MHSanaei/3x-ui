@@ -103,7 +103,7 @@ export default function VlessFields({
       {visionCapable && (
         <Form.Item
           label={t('pages.inbounds.form.visionTestseed')}
-          extra="Applies only to clients using the xtls-rprx-vision flow; ignored otherwise."
+          extra={t('pages.inbounds.form.visionTestseedHint')}
         >
           <Space.Compact block>
             {VISION_SEED_DEFAULT.map((def, i) => (

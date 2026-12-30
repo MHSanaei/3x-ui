@@ -135,35 +135,34 @@ const InboundFormFieldsSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema)
         path: ['streamSettings', 'xhttpSettings', 'downloadSettings', ...field],
         message,
       });
-    if (xhttp.mode === 'stream-one')
-      issue([], 'Separate download is incompatible with stream-one.');
+    if (xhttp.mode === 'stream-one') issue([], 'pages.inbounds.form.xhttpDownloadStreamOne');
     if (!['xhttp', 'splithttp'].includes(String(down.method ?? down.network).toLowerCase()))
-      issue(['network'], 'Select XHTTP for the download transport.');
+      issue(['network'], 'pages.inbounds.form.xhttpDownloadNetwork');
     if (typeof down.address !== 'string' || !down.address.trim())
-      issue(['address'], 'Enter a download address.');
+      issue(['address'], 'pages.inbounds.form.xhttpDownloadAddress');
     if (
       typeof down.port !== 'number' ||
       !Number.isInteger(down.port) ||
       down.port < 1 ||
       down.port > 65535
     )
-      issue(['port'], 'Enter a port from 1 to 65535.');
+      issue(['port'], 'pages.inbounds.form.xhttpDownloadPort');
     const security = String(down.security ?? '').toLowerCase();
     if (!['', 'none', 'tls', 'reality'].includes(security))
-      issue(['security'], 'Select none, TLS or REALITY.');
+      issue(['security'], 'pages.inbounds.form.xhttpDownloadSecurity');
     if (security === 'reality') {
       const r = down.realitySettings as Record<string, unknown> | undefined;
       const key = r?.password || r?.publicKey;
       if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key))
         issue(
           ['realitySettings', r?.password || !r?.publicKey ? 'password' : 'publicKey'],
-          'Enter a 32-byte unpadded base64url REALITY public key.',
+          'pages.inbounds.form.realityPublicKeyInvalid',
         );
       if (
         r?.shortId != null &&
         (typeof r.shortId !== 'string' || !/^(?:[0-9a-fA-F]{2}){0,8}$/.test(r.shortId))
       )
-        issue(['realitySettings', 'shortId'], 'Enter up to 8 hexadecimal bytes.');
+        issue(['realitySettings', 'shortId'], 'pages.inbounds.form.realityShortIdInvalid');
     }
   });
 export const InboundFormSchema = z.preprocess(withoutNullKeys, InboundFormFieldsSchema);

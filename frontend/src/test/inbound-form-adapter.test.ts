@@ -583,12 +583,12 @@ describe('XHTTP separate download', () => {
   };
 
   it.each([
-    ['stream-one', downloadSettings, 'Separate download is incompatible with stream-one.'],
-    ['auto', { ...downloadSettings, network: 'tcp' }, 'Select XHTTP for the download transport.'],
+    ['stream-one', downloadSettings, 'xhttpDownloadStreamOne'],
+    ['auto', { ...downloadSettings, network: 'tcp' }, 'xhttpDownloadNetwork'],
     [
       'auto',
       { ...downloadSettings, security: 'reality', realitySettings: { password: 'abc' } },
-      'Enter a 32-byte unpadded base64url REALITY public key.',
+      'realityPublicKeyInvalid',
     ],
   ] as const)('rejects invalid separate download settings before save', (mode, download, why) => {
     const form = rawInboundToFormValues({
@@ -600,7 +600,9 @@ describe('XHTTP separate download', () => {
       },
     });
     const result = InboundFormSchema.safeParse(form);
-    expect(result.error?.issues.map((issue) => issue.message)).toEqual([why]);
+    expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+      `pages.inbounds.form.${why}`,
+    ]);
   });
 
   it.each([true, false])('retains the entire download stream (wrapped=%s)', (wrapped) => {
