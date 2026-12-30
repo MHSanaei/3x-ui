@@ -140,3 +140,58 @@ func TestClientSubLinkLookupTokenScopes(t *testing.T) {
 		}
 	}
 }
+
+// The Clients page remembers the database row ID across pages and verifies it
+// against /subLinks/lookup before exporting any selected subscription link.
+func TestPagedClientSubscriptionLinkIdentities(t *testing.T) {
+	router := groupTestRouter(t)
+	db := database.GetDB()
+	records := []model.ClientRecord{
+		{Email: "first@example.test", SubID: "first-sub"},
+		{Email: "second@example.test", SubID: "second-sub"},
+	}
+	if err := db.Create(&records).Error; err != nil {
+		t.Fatal(err)
+	}
+	type identity struct {
+		ID    int    `json:"id"`
+		Email string `json:"email"`
+		SubID string `json:"subId"`
+	}
+	var selected []identity
+	for i, record := range records {
+		out := groupAPIRequest(router, http.MethodGet, fmt.Sprintf("/list/paged?page=%d&pageSize=1", i+1), "")
+		var result struct {
+			Success bool
+			Obj     struct {
+				Items []identity
+			}
+		}
+		if err := json.Unmarshal(out.Body.Bytes(), &result); out.Code != http.StatusOK || err != nil || !result.Success || len(result.Obj.Items) != 1 {
+			t.Fatalf("page %d returned %s (decode=%v)", i+1, out.Body, err)
+		}
+		got := result.Obj.Items[0]
+		want := identity{ID: record.Id, Email: record.Email, SubID: record.SubID}
+		if got != want {
+			t.Errorf("page %d identity = %+v, want %+v", i+1, got, want)
+		}
+		selected = append(selected, got)
+	}
+	out := groupAPIRequest(router, http.MethodPost, "/subLinks/lookup", `{"emails":["first@example.test","second@example.test"]}`)
+	var lookup struct {
+		Success bool
+		Obj     []identity
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &lookup); out.Code != http.StatusOK || err != nil || !lookup.Success || len(lookup.Obj) != len(records) {
+		t.Fatalf("lookup returned %s (decode=%v)", out.Body, err)
+	}
+	byEmail := make(map[string]identity, len(lookup.Obj))
+	for _, row := range lookup.Obj {
+		byEmail[row.Email] = row
+	}
+	for _, row := range selected {
+		if row.ID == 0 || byEmail[row.Email] != row {
+			t.Errorf("selected client %+v cannot be verified against %+v", row, byEmail[row.Email])
+		}
+	}
+}

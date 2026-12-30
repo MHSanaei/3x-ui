@@ -3262,6 +3262,10 @@
             "example": "staff",
             "type": "string"
           },
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
           "inboundIds": {
             "example": [
               3,
@@ -3330,6 +3334,7 @@
           "email",
           "enable",
           "expiryTime",
+          "id",
           "inboundIds",
           "limitHwid",
           "limitIp",
@@ -14174,6 +14179,7 @@
                         "enable": true,
                         "expiryTime": 1735689600000,
                         "group": "staff",
+                        "id": 1,
                         "inboundIds": [
                           3,
                           5
