@@ -559,6 +559,7 @@ export interface RawOutboundRow {
   settings?: unknown;
   streamSettings?: unknown;
   mux?: unknown;
+  piaHostname?: unknown;
 }
 
 function hydrateStreamForm(stream: Raw): OutboundStreamFormValues {
@@ -664,6 +665,7 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
   }
 
   const passthroughSettings = settingsBeyondForm(protocol, settings);
+  const piaHostname = asString(raw.piaHostname);
   const placed =
     protocol === 'wireguard'
       ? liftLegacyWireguardStrategy(settings, targetStrategy, streamSettings)
@@ -679,6 +681,7 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
     multiplex,
     streamSettings: placed.streamSettings,
     ...(passthroughSettings && { passthroughSettings }),
+    ...(piaHostname && { piaHostname }),
   };
 }
 
@@ -994,6 +997,7 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     settings: { ...values.passthroughSettings, ...settings },
   };
   if (values.tag) result.tag = values.tag;
+  if (values.piaHostname) result.piaHostname = values.piaHostname;
   if (values.targetStrategy && values.protocol !== 'freedom') {
     result.targetStrategy = values.targetStrategy;
   }

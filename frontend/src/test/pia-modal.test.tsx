@@ -418,6 +418,25 @@ describe('PIA modal', () => {
     expect(select.textContent).toContain('Server-12406-1a');
   });
 
+  it('still lists an outbound renamed to something without the prefix', async () => {
+    mockPiaApi();
+    renderWithProviders(
+      <PiaModal
+        open
+        templateSettings={{
+          outbounds: [{ tag: 'direct' }, { tag: 'usa', piaHostname: 'useast1' }],
+        }}
+        onClose={vi.fn()}
+        onAddOutbound={vi.fn()}
+        onResetOutbound={vi.fn()}
+      />,
+    );
+    const table = await screen.findByTestId('pia-added-table');
+    expect(Array.from(table.querySelectorAll('tr'), (row) => row.cells[0].textContent)).toEqual([
+      'usa',
+    ]);
+  });
+
   it('resets from the outbound tag when piaHostname was stripped', async () => {
     const onResetOutbound = vi.fn();
     const posts: unknown[] = [];

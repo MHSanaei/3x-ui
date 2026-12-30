@@ -98,6 +98,25 @@ describe('OutboundFormModal: a stored stream', () => {
     expect((await save()).streamSettings).toMatchObject(kept);
   });
 
+  // The PIA dialog renews the key by this name; without it a renamed outbound names no server.
+  it('keeps the PIA server of a renamed outbound, but not under another protocol', async () => {
+    const outbound = {
+      protocol: 'wireguard',
+      tag: 'pia-us-east-useast1',
+      piaHostname: 'useast1',
+      settings: { address: ['10.0.0.2/32'], peers: [] },
+    };
+    const save = await openModal(outbound);
+    setInput('Tag', 'pia-home');
+    expect(await save()).toMatchObject({ tag: 'pia-home', piaHostname: 'useast1' });
+    cleanup();
+
+    const saveSwitched = await openModal(outbound);
+    await switchProtocol('wireguard', 'socks');
+    setInput('Address', 'p.example');
+    expect(await saveSwitched()).not.toHaveProperty('piaHostname');
+  });
+
   it.each(['http', 'socks'])('a plain %s outbound gains no stream', async (protocol) => {
     const outbound = { protocol, tag: 't', settings: proxyServer };
     const save = await openModal(outbound);

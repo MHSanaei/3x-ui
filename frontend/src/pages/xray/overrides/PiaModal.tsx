@@ -85,11 +85,8 @@ const allRegionsTransform = {
   output: (value: unknown) => (value === ALL_REGIONS ? null : value),
 };
 
-function piaHostnameOf(outbound: PiaOutboundRow): string {
-  if (typeof outbound.piaHostname === 'string' && outbound.piaHostname.trim()) {
-    return outbound.piaHostname.trim();
-  }
-  return '';
+function piaHostnameOf(outbound: PiaOutboundRow | null): string {
+  return typeof outbound?.piaHostname === 'string' ? outbound.piaHostname.trim() : '';
 }
 
 function piaTagPart(s: string, stripDomain: boolean): string {
@@ -176,8 +173,9 @@ export default function PiaModal({
     const list = templateSettings?.outbounds;
     if (!list) return [];
     return list.flatMap((outbound, index) => {
-      if (!outbound?.tag?.startsWith?.('pia-')) return [];
-      return [{ index, tag: outbound.tag, hostname: piaHostnameOf(outbound) }];
+      const hostname = piaHostnameOf(outbound);
+      if (!hostname && !outbound?.tag?.startsWith?.('pia-')) return [];
+      return [{ index, tag: outbound.tag, hostname }];
     });
   }, [templateSettings?.outbounds]);
 

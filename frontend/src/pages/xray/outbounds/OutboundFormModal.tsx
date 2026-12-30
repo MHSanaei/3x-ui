@@ -272,6 +272,7 @@ export default function OutboundFormModal({
       const next = newProtocolValues(nextProtocol);
       methods.setValue('settings', next.settings);
       methods.setValue('passthroughSettings', undefined);
+      methods.setValue('piaHostname', undefined);
       const stream = methods.getValues('streamSettings') as Record<string, unknown> | undefined;
       methods.setValue('streamSettings', streamForProtocol(nextProtocol, stream) as StreamValue);
     });
