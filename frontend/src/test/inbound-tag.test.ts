@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 
-import { composeInboundTag, isAutoInboundTag, type InboundTagInput } from '@/lib/xray/inbound-tag';
+import {
+  composeInboundTag,
+  isAutoInboundTag,
+  isFormerAutoInboundTag,
+  type InboundTagInput,
+} from '@/lib/xray/inbound-tag';
 
 // Parity with web/service/port_conflict.go TestInboundTransports: the L4 suffix
 // the tag encodes must match the Go service so the form preview agrees with the
@@ -146,5 +151,23 @@ describe('isAutoInboundTag', () => {
     expect(isAutoInboundTag('in-8443-tcp', input)).toBe(false);
     expect(isAutoInboundTag('in-443-tcp-x', input)).toBe(false);
     expect(isAutoInboundTag('in-443-tcp-', input)).toBe(false);
+  });
+});
+
+// Parity with TestUpdateInbound_TagOfTheFormerTransportRule.
+describe('isFormerAutoInboundTag', () => {
+  const h3 = { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h3'] } };
+  const kcp = { network: 'kcp' };
+
+  it.each([
+    ['in-443-tcp', 'vless', h3, {}, true],
+    ['in-443-tcp-2', 'vless', h3, {}, true],
+    ['in-443-tcpudp', 'shadowsocks', kcp, { network: 'tcp,udp' }, true],
+    ['in-443-tcp', 'tunnel', kcp, { allowedNetwork: 'tcp' }, true],
+    ['in-443-tcp', 'vless', kcp, {}, false],
+    ['in-8443-tcp', 'vless', h3, {}, false],
+  ])('%s on %s over %j with %j: %s', (tag, protocol, streamSettings, settings, want) => {
+    const input = { port: 443, nodeId: null, protocol, streamSettings, settings };
+    expect(isFormerAutoInboundTag(tag, input)).toBe(want);
   });
 });

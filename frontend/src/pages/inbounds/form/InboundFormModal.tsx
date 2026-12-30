@@ -38,6 +38,7 @@ import { isShareHost } from '@/lib/xray/inbound-link';
 import {
   composeInboundTag,
   isAutoInboundTag,
+  isFormerAutoInboundTag,
   tlsAlpn,
   type InboundTagInput,
 } from '@/lib/xray/inbound-tag';
@@ -336,6 +337,8 @@ export default function InboundFormModal({
   const wExpiry = (useWatch({ control, name: 'expiryTime' }) as number | undefined) ?? 0;
   const trafficReset = useWatch({ control, name: 'trafficReset' }) ?? 'never';
   const autoTagRef = useRef(true);
+  // A tag made by the former rule stays until an edit moves the inbound off this composed one.
+  const formerTagRef = useRef<{ tag: string; composed: string } | null>(null);
   const lastWrittenTagRef = useRef<string | null>('');
   const realityWatchDraft = useRef<RealityWatchEntry | null>(null);
   const editedInboundId = useRef<number | null>(null);
@@ -527,13 +530,19 @@ export default function InboundFormModal({
     setScanResult(null);
     setActiveTab('basic');
     const initialTag = (initial.tag ?? '') as string;
-    autoTagRef.current = isAutoInboundTag(initialTag, {
+    const initialTagInput: InboundTagInput = {
       port: initial.port ?? 0,
       nodeId: initial.nodeId ?? null,
       protocol: initial.protocol,
       streamSettings: (initial.streamSettings ?? {}) as Record<string, unknown>,
       settings: (initial.settings ?? {}) as Record<string, unknown>,
-    });
+    };
+    const auto = isAutoInboundTag(initialTag, initialTagInput);
+    const former = !auto && isFormerAutoInboundTag(initialTag, initialTagInput);
+    autoTagRef.current = auto || former;
+    formerTagRef.current = former
+      ? { tag: initialTag, composed: composeInboundTag(initialTagInput) }
+      : null;
     lastWrittenTagRef.current = initialTag;
     if (
       mode === 'edit' &&
@@ -555,13 +564,16 @@ export default function InboundFormModal({
     if (currentTag === lastWrittenTagRef.current) return;
     // The operator edited the tag, so a later return to the recorded value is an edit too.
     lastWrittenTagRef.current = null;
+    formerTagRef.current = null;
     autoTagRef.current = isAutoInboundTag(currentTag, currentTagInput());
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [open, wTag]);
 
   useEffect(() => {
     if (!open || !autoTagRef.current) return;
-    const next = composeInboundTag(currentTagInput());
+    const composed = composeInboundTag(currentTagInput());
+    const former = formerTagRef.current;
+    const next = former?.composed === composed ? former.tag : composed;
     if (next !== ((getV('tag') as string | undefined) ?? '')) {
       lastWrittenTagRef.current = next;
       setV('tag', next);

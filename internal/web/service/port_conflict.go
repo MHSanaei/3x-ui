@@ -26,6 +26,22 @@ const (
 )
 
 func inboundTransports(protocol model.Protocol, streamSettings, settings string) transportBits {
+	stream := streamListener(streamSettings)
+	return transportsOver(protocol, streamSettings, settings, stream, stream)
+}
+
+// formerTagTransports is the rule tags were made by up to v3.13.5: XHTTP was TCP whatever its ALPN, and
+// a listed "tcp" was TCP over any transport.
+func formerTagTransports(inbound *model.Inbound) transportBits {
+	stream := streamListener(inbound.StreamSettings)
+	if isXHTTP3Only(inbound.StreamSettings) {
+		stream = transportTCP
+	}
+	return transportsOver(inbound.Protocol, inbound.StreamSettings, inbound.Settings, stream, transportTCP)
+}
+
+// transportsOver takes the socket the transport opens, and the one it opens for a "tcp" listed in the settings.
+func transportsOver(protocol model.Protocol, streamSettings, settings string, stream, listedTCP transportBits) transportBits {
 	// protocols that ignore streamSettings entirely.
 	switch protocol {
 	case model.Hysteria, model.WireGuard, model.AmneziaWG, model.TUIC:
@@ -36,7 +52,6 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 		return masqueTransports(streamSettings)
 	}
 
-	stream := streamListener(streamSettings)
 	bits := stream
 
 	// a few protocols carry their L4 choice in settings instead of (or in
@@ -47,7 +62,7 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 		if tcp, udp, ok := settingsNetworks(protocol, settings); ok {
 			bits = 0
 			if tcp {
-				bits |= stream
+				bits |= listedTCP
 			}
 			if udp {
 				bits |= transportUDP

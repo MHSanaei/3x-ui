@@ -1070,6 +1070,25 @@ it('tags an XHTTP inbound by the UDP socket that h3 alone gives it', async () =>
   expect(post.mock.calls.find(isUpdate)![1]).toMatchObject({ tag: `in-${row.port}-udp` });
 });
 
+// Up to v3.13.5 the panel tagged this row "tcp"; renaming it over a remark would break routing by tag.
+it.each([
+  ['Remark', 'renamed', 'in-41234-tcp'],
+  ['Port', '8443', 'in-8443-udp'],
+])('keeps the former automatic tag until the inbound moves: %s', async (field, value, tag) => {
+  const row = cloneLikeVlessInbound('203.0.113.9:8443');
+  const tlsSettings = { alpn: ['h3'], certificates: [{ certificateFile: '/c', keyFile: '/k' }] };
+  const streamSettings = { network: 'xhttp', security: 'tls', xhttpSettings: {}, tlsSettings };
+  await renderCloneLikeEdit(new DBInbound({ ...row, tag: 'in-41234-tcp', streamSettings }));
+  fireEvent.change(screen.getByLabelText(field), { target: { value } });
+  await settle();
+  const post = vi.mocked(HttpUtil.post);
+  post.mockClear();
+  fireEvent.click(primaryButton());
+  const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+  await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+  expect(post.mock.calls.find(isUpdate)![1]).toMatchObject({ tag });
+});
+
 // The pin travels in every link, so it has to be the certificate the saved inbound presents.
 describe('pinning the certificate the inbound presents', () => {
   const ownFile = { certificateFile: '/own.pem', keyFile: '/own.key' };
