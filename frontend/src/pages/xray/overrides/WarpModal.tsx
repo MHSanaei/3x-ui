@@ -121,6 +121,33 @@ export function buildWarpMasqueOutbound(reg: WarpMasqueRegistration): Record<str
   };
 }
 
+/** Puts a new enrollment on a stored outbound and leaves the rest of it as the operator set it. */
+function renewWarpMasqueOutbound(
+  existing: Record<string, unknown>,
+  reg: WarpMasqueRegistration,
+): Record<string, unknown> {
+  const fresh = buildWarpMasqueOutbound(reg);
+  if (existing.protocol !== fresh.protocol) return fresh;
+  const freshStream = fresh.streamSettings as Record<string, unknown>;
+  const { masqueSettings, ...stream } = (existing.streamSettings ?? {}) as Record<string, unknown>;
+  return {
+    ...existing,
+    settings: {
+      ...(fresh.settings as object),
+      ...(existing.settings as object | undefined),
+      address: reg.endpoint,
+    },
+    streamSettings: {
+      ...freshStream,
+      ...stream,
+      masqueSettings: {
+        ...(masqueSettings as object | undefined),
+        ...(freshStream.masqueSettings as object),
+      },
+    },
+  };
+}
+
 export function mergeWarpRotation(
   existing: Record<string, unknown> | undefined,
   data: WarpData | null,
@@ -366,10 +393,15 @@ export default function WarpModal({
     try {
       const msg = await HttpUtil.post<string>('/panel/api/xray/warp/regMasque');
       if (!msg?.success || !msg.obj) return;
-      const outbound = buildWarpMasqueOutbound(JSON.parse(msg.obj) as WarpMasqueRegistration);
-      const index = templateSettings?.outbounds?.findIndex((o) => o?.tag === 'warp-masque') ?? -1;
-      if (index >= 0) onResetOutbound({ index, outbound });
-      else onAddOutbound(outbound);
+      const registration = JSON.parse(msg.obj) as WarpMasqueRegistration;
+      const outbounds = templateSettings?.outbounds ?? [];
+      const index = outbounds.findIndex((o) => o?.tag === 'warp-masque');
+      if (index >= 0) {
+        const outbound = renewWarpMasqueOutbound(outbounds[index], registration);
+        onResetOutbound({ index, outbound });
+      } else {
+        onAddOutbound(buildWarpMasqueOutbound(registration));
+      }
       onClose();
     } finally {
       setLoading(false);
@@ -385,8 +417,15 @@ export default function WarpModal({
     onClose();
   }
   function resetOutbound() {
-    if (!stagedOutbound) return;
-    onResetOutbound({ index: warpOutboundIndex, outbound: stagedOutbound });
+    const existing = templateSettings?.outbounds?.[warpOutboundIndex] as
+      | Record<string, unknown>
+      | undefined;
+    const outbound =
+      existing?.protocol === 'wireguard'
+        ? mergeWarpRotation(existing, warpData, warpConfig)
+        : stagedOutbound;
+    if (!outbound) return;
+    onResetOutbound({ index: warpOutboundIndex, outbound });
     onClose();
   }
 
