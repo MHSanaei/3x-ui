@@ -390,6 +390,32 @@ describe('an inbound stored in spellings only the core knows', () => {
     expect(wire).toMatchObject({ stream: want });
   });
 
+  it.each([
+    ['404', ''],
+    ['Proxy', 'proxy'],
+  ])('opens and saves the masquerade type %s as %j', (type, want) => {
+    const hysteria = (masquerade: string, udpIdleTimeout: number) => ({
+      network: 'hysteria',
+      security: 'tls',
+      tlsSettings: { certificates },
+      hysteriaSettings: { version: 2, udpIdleTimeout, masquerade: { type: masquerade } },
+    });
+    const [form, wire] = save({
+      protocol: 'hysteria',
+      settings: { version: 2, clients: [] },
+      streamSettings: hysteria(type, 0),
+    });
+    expect(form).toHaveProperty('streamSettings.hysteriaSettings.masquerade.type', want);
+    // The core reads 0 as its default of 60 seconds.
+    expect(wire).toMatchObject({ stream: hysteria(want, 60) });
+  });
+
+  it.each(['wireguard', 'masque'])('saves an MTU of 0 on %s as the default', (protocol) => {
+    const settings = { secretKey: 'k', mtu: 0, clients: [], address: ['10.14.0.1/24'] };
+    const [, wire] = save({ protocol, settings, streamSettings: { security: 'none' } });
+    expect(wire).not.toHaveProperty('settings.mtu');
+  });
+
   it('saves QUIC choices in any letter case', () => {
     const quic = (congestion: string, bbrProfile: string) => ({
       finalmask: { quicParams: { congestion, bbrProfile } },
@@ -430,6 +456,10 @@ describe('an inbound stored in spellings only the core knows', () => {
       { method: 'aes-256-gcm', network: 'tcp,udp' },
     ],
     ['tunnel', { network: ['tcp', 'udp'] }, { allowedNetwork: 'tcp,udp' }],
+    // Anything but "password" lets everyone in, "Password" too.
+    ['mixed', { auth: '' }, { auth: 'noauth' }],
+    ['mixed', { auth: 'Password' }, { auth: 'noauth' }],
+    ['vless', { clients: [], decryption: 'none', encryption: '' }, { encryption: 'none' }],
   ])('opens and saves the settings of a %s inbound', (protocol, settings, want) => {
     const [form, wire] = save({ protocol, settings, streamSettings: { network: 'tcp' } });
     expect(form).toMatchObject({ settings: want });

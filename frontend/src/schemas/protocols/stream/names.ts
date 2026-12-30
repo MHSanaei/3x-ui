@@ -9,6 +9,19 @@ const NETWORK_ALIASES: Record<string, string> = {
   websocket: 'ws',
 };
 
+// The core knows the default page as "404" too, takes any letter case and reads a timeout of 0 as unset.
+function canonicalHysteriaValues(settings: unknown): unknown {
+  if (!settings || typeof settings !== 'object') return settings;
+  const out: Record<string, unknown> = { ...settings };
+  if (out.udpIdleTimeout === 0) delete out.udpIdleTimeout;
+  const masquerade = out.masquerade as { type?: unknown } | null | undefined;
+  if (typeof masquerade?.type === 'string') {
+    const type = masquerade.type.toLowerCase();
+    out.masquerade = { ...masquerade, type: type === '404' ? '' : type };
+  }
+  return out;
+}
+
 /** Rewrites, in place, the other names xray-core reads for a transport to the panel's own. */
 export function canonicalizeStreamNames(stream: Record<string, unknown>): void {
   if (typeof stream.method === 'string' && stream.method !== '') stream.network = stream.method;
@@ -30,5 +43,7 @@ export function canonicalizeStreamNames(stream: Record<string, unknown>): void {
     stream.xhttpSettings = stream.splithttpSettings;
   }
   delete stream.splithttpSettings;
+  stream.hysteriaSettings = canonicalHysteriaValues(stream.hysteriaSettings);
+  if (stream.hysteriaSettings === undefined) delete stream.hysteriaSettings;
   canonicalizeStreamSecurity(stream);
 }

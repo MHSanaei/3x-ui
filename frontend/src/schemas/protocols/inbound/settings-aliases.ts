@@ -61,11 +61,24 @@ function foldShadowsocksValues(settings: Record<string, unknown>): Record<string
   return folded;
 }
 
+// Values the core runs as its default, which the form refuses as written.
+function foldDefaultValues(protocol: string, settings: Record<string, unknown>) {
+  const { mtu, ...rest } = settings;
+  if (mtu === 0 && (protocol === 'wireguard' || protocol === 'masque')) return rest;
+  if (protocol === 'vless' && settings.encryption === '')
+    return { ...settings, encryption: 'none' };
+  // Only the exact "password" asks for one.
+  if (protocol === 'mixed' && typeof settings.auth === 'string' && settings.auth !== 'password') {
+    return { ...settings, auth: 'noauth' };
+  }
+  return settings;
+}
+
 // Reads settings under every name the core accepts and returns the one the form edits.
 export function foldSettingsAliases(protocol: string, settings: unknown): unknown {
   const folded = foldUsersAlias(protocol, settings);
   if (!folded || typeof folded !== 'object') return folded;
   if (protocol === 'tunnel') return foldTunnelNames(folded as Record<string, unknown>);
   if (protocol === 'shadowsocks') return foldShadowsocksValues(folded as Record<string, unknown>);
-  return folded;
+  return foldDefaultValues(protocol, folded as Record<string, unknown>);
 }
