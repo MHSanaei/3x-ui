@@ -1627,6 +1627,36 @@ func parseRouteXrayPort(settings string) int {
 	return settingsRouteXrayPort(parsed)
 }
 
+// localInboundPorts is every port this server's inbounds use: inbound's own, and for each other one its
+// public port and its MTProto bridge. A disabled inbound listens on nothing yet, so a bind cannot tell.
+func localInboundPorts(db *gorm.DB, inbound *model.Inbound) (map[int]bool, error) {
+	var others []model.Inbound
+	err := db.Select("port", "protocol", "settings").
+		Where("node_id IS NULL AND id <> ?", inbound.Id).
+		Find(&others).Error
+	if err != nil {
+		return nil, err
+	}
+	ports := map[int]bool{inbound.Port: true}
+	for i := range others {
+		ports[others[i].Port] = true
+		if mtprotoRoutesThroughXray(&others[i]) {
+			ports[parseRouteXrayPort(others[i].Settings)] = true
+		}
+	}
+	return ports, nil
+}
+
+func freeUnreservedPort(reserved map[int]bool) (int, error) {
+	for range 100 {
+		port, err := mtproto.FreeLocalPort()
+		if err != nil || !reserved[port] {
+			return port, err
+		}
+	}
+	return 0, errors.New("every port the system offered belongs to an inbound")
+}
+
 // normalizeMtprotoXrayPort guarantees a routed mtproto inbound carries a stable
 // loopback egress port in its settings, so the generated Xray SOCKS bridge and
 // the mtg sidecar agree on where mtg dials out. The port is backend-owned: it is
@@ -1665,7 +1695,7 @@ func (s *InboundService) normalizeMtprotoXrayPort(inbound *model.Inbound, oldSet
 	}
 
 	// Prefer the already-stored port (carried across edits), then any value the
-	// client sent, then allocate a fresh one.
+	// client sent. One that another inbound uses is replaced by a fresh one.
 	port := parseRouteXrayPort(oldSettings)
 	if inbound.NodeID != nil {
 		// The port is free or taken on the node's host, not here: the node's own
@@ -1685,12 +1715,15 @@ func (s *InboundService) normalizeMtprotoXrayPort(inbound *model.Inbound, oldSet
 	if port <= 0 {
 		port = settingsRouteXrayPort(parsed)
 	}
-	if port <= 0 {
-		allocated, err := mtproto.FreeLocalPort()
+	reserved, err := localInboundPorts(database.GetDB(), inbound)
+	if err != nil {
+		return err
+	}
+	if port <= 0 || reserved[port] {
+		port, err = freeUnreservedPort(reserved)
 		if err != nil {
 			return common.NewError("mtproto: could not allocate an Xray egress port:", err)
 		}
-		port = allocated
 	}
 	if settingsRouteXrayPort(parsed) == port {
 		return nil

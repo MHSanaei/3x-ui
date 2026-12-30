@@ -3,9 +3,11 @@ package service
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -38,6 +40,7 @@ func routeXrayPortOf(t *testing.T, settings string) int {
 }
 
 func TestNormalizeMtprotoXrayPort(t *testing.T) {
+	setupConflictDB(t)
 	s := &InboundService{}
 
 	// Non-mtproto inbounds are left alone.
@@ -92,6 +95,55 @@ func TestNormalizeMtprotoXrayPort(t *testing.T) {
 	}
 	if _, ok := parsed["outboundTag"]; ok {
 		t.Fatalf("disabling routing must drop the inert outbound tag, got %s", ib.Settings)
+	}
+}
+
+// A clone or an import posts the settings of another inbound, its bridge port included. Two bridges
+// on one port keep Xray from starting.
+func TestRoutedMtprotoInboundsDoNotShareABridgePort(t *testing.T) {
+	setupConflictDB(t)
+	s := &InboundService{}
+	const settings = `{"clients":[],"routeThroughXray":true,"routeXrayPort":%d}`
+	add := func(port, bridge int) *model.Inbound {
+		t.Helper()
+		ib, _, err := s.AddInbound(&model.Inbound{
+			UserId: 1, Port: port, Protocol: model.MTProto, Settings: fmt.Sprintf(settings, bridge),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ib
+	}
+
+	source := add(46150, 51234)
+	if p := routeXrayPortOf(t, source.Settings); p != 51234 {
+		t.Fatalf("a free posted port must be kept, got %d", p)
+	}
+	for name, bridge := range map[string]int{"bridge of another inbound": 51234, "public port of another inbound": 46150} {
+		clone := add(46151, bridge)
+		if p := routeXrayPortOf(t, clone.Settings); p <= 0 || p == bridge {
+			t.Fatalf("%s: the added inbound got bridge port %d", name, p)
+		}
+		if _, err := s.DelInbound(clone.Id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A pair stored before this check is separated by the next edit of either one.
+	pair := add(46152, 0)
+	if err := database.GetDB().Model(pair).Update("settings", fmt.Sprintf(settings, 51234)).Error; err != nil {
+		t.Fatal(err)
+	}
+	edit, err := s.GetInbound(pair.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, _, err := s.UpdateInbound(edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := routeXrayPortOf(t, edited.Settings); p <= 0 || p == 51234 {
+		t.Fatalf("the edited inbound still has bridge port %d", p)
 	}
 }
 
