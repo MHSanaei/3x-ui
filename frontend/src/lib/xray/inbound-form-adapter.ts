@@ -16,7 +16,7 @@ import {
   VlessClientSchema,
   VmessClientSchema,
   WireguardClientSchema,
-  foldUsersAlias,
+  foldSettingsAliases,
 } from '@/schemas/protocols/inbound';
 import type { StreamSettings } from '@/schemas/api/inbound';
 import type { Sniffing } from '@/schemas/primitives';
@@ -176,7 +176,7 @@ function stripTlsCertUseFile(stream: Record<string, unknown>): void {
 
 export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
   const protocol = (row.protocol || 'vless') as InboundSettings['protocol'];
-  const rawSettings = foldUsersAlias(protocol, coerceJsonObject(row.settings)) as Record<
+  const rawSettings = foldSettingsAliases(protocol, coerceJsonObject(row.settings)) as Record<
     string,
     unknown
   >;

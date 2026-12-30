@@ -22,6 +22,25 @@ var usersKey = map[model.Protocol]string{
 	model.MASQUE:      "clients",
 }
 
+// canonicalizeSettingsNames stores posted settings under the names every panel reader looks for.
+func canonicalizeSettingsNames(inbound *model.Inbound) {
+	if inbound.Protocol == model.Tunnel {
+		canonicalizeTunnelTarget(inbound)
+		return
+	}
+	canonicalizeSettingsUsers(inbound)
+}
+
+func canonicalizeTunnelTarget(inbound *model.Inbound) {
+	var settings map[string]any
+	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil || !model.RenameTunnelKeys(settings) {
+		return
+	}
+	if out, err := json.MarshalIndent(settings, "", "  "); err == nil {
+		inbound.Settings = string(out)
+	}
+}
+
 // canonicalizeSettingsUsers stores a posted "users" list under the panel's own name. As in the core,
 // a list already there under that name wins.
 func canonicalizeSettingsUsers(inbound *model.Inbound) {

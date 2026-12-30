@@ -58,3 +58,45 @@ func TestAddInbound_TakesUsersForAccountsAndClients(t *testing.T) {
 		})
 	}
 }
+
+// Upstream's older names for a Tunnel's target still work in the core, which prefers them. The form drops
+// them, so an edit lost the target, and the port check took a UDP listener for a TCP one.
+func TestTunnelTakesTheOldNamesOfItsTarget(t *testing.T) {
+	setupBulkDB(t)
+	useTestRuntimeManager(t).SetLocalRuntimeOverride(&fakeNodeRuntime{})
+	svc := &InboundService{}
+	old := `{"address":"10.0.0.1","port":53,"network":"udp","rewriteAddress":"10.0.0.2","portMap":{"80":"a:80"}}`
+	want := map[string]any{
+		"rewriteAddress": "10.0.0.1", "rewritePort": float64(53), "allowedNetwork": "udp",
+		"portMap": map[string]any{"80": "a:80"},
+	}
+	check := func(settings string) {
+		t.Helper()
+		var got map[string]any
+		if err := json.Unmarshal([]byte(settings), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("stored settings = %v, want %v", got, want)
+		}
+	}
+
+	if _, _, err := svc.AddInbound(&model.Inbound{
+		Tag: "tcp", Enable: true, Port: 31500, Protocol: model.Tunnel, Settings: `{"allowedNetwork":"tcp"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	added, _, err := svc.AddInbound(&model.Inbound{Tag: "udp", Enable: true, Port: 31500, Protocol: model.Tunnel, Settings: old})
+	if err != nil {
+		t.Fatalf("a UDP tunnel beside a TCP one on the same port: %v", err)
+	}
+	check(added.Settings)
+
+	edit := *added
+	edit.Settings = old
+	updated, _, err := svc.UpdateInbound(&edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(updated.Settings)
+}

@@ -756,6 +756,26 @@ describe('settings.users, the name upstream examples use', () => {
   });
 });
 
+describe('the older names of a Tunnel target', () => {
+  const old = { address: '10.0.0.1', port: 53, network: 'udp', rewriteAddress: '10.0.0.2' };
+  const renamed = { rewriteAddress: '10.0.0.1', rewritePort: 53, allowedNetwork: 'udp' };
+
+  it('shows them in the form and saves them, the old name winning as in the core', () => {
+    const form = rawInboundToFormValues({ port: 1080, protocol: 'tunnel', settings: old });
+    expect(form.settings).toEqual(renamed);
+    const pasted = InboundFormSchema.parse({ port: 1080, protocol: 'tunnel', settings: old });
+    expect(JSON.parse(formValuesToWirePayload(pasted).settings)).toMatchObject(renamed);
+  });
+
+  it('keeps the new names where an old one is unset', () => {
+    const settings = { address: null, port: 0, rewriteAddress: 'a.test', rewritePort: 54 };
+    expect(savedSettings('tunnel', settings)).toMatchObject({
+      rewriteAddress: 'a.test',
+      rewritePort: 54,
+    });
+  });
+});
+
 it.each(['http', 'mixed', 'tunnel'])('keeps the policy level of a %s inbound', (protocol) => {
   expect(savedSettings(protocol, { userLevel: 3 }).userLevel).toBe(3);
   expect(savedSettings(protocol, { userLevel: null })).not.toHaveProperty('userLevel');

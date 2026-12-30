@@ -2874,7 +2874,10 @@ func migrateTunnelRenamedKeys() error {
 			return err
 		}
 		for _, inbound := range inbounds {
-			if updated, changed := upgradeJSONParts(inbound.Settings, wholeDocument, false, renameTunnelKeys); changed {
+			if updated, changed := upgradeJSONParts(inbound.Settings, wholeDocument, false, func(doc any) bool {
+				settings, _ := doc.(map[string]any)
+				return model.RenameTunnelKeys(settings)
+			}); changed {
 				if err := tx.Model(&model.Inbound{}).Where("id = ?", inbound.Id).
 					Update("settings", updated).Error; err != nil {
 					return err
@@ -2883,24 +2886,6 @@ func migrateTunnelRenamedKeys() error {
 		}
 		return tx.Create(&model.HistoryOfSeeders{SeederName: "TunnelRenamedKeysFix"}).Error
 	})
-}
-
-// renameTunnelKeys keeps the core's precedence: an old name that is set beats the new one.
-func renameTunnelKeys(doc any) bool {
-	settings, _ := doc.(map[string]any)
-	changed := false
-	for old, renamed := range map[string]string{"address": "rewriteAddress", "port": "rewritePort", "network": "allowedNetwork"} {
-		value, ok := settings[old]
-		if !ok {
-			continue
-		}
-		if value != nil && value != float64(0) {
-			settings[renamed] = value
-		}
-		delete(settings, old)
-		changed = true
-	}
-	return changed
 }
 
 // migrateUDPHopClientMasks moves the quicParams.udpHop xray-core 26.9.9 ignores into a

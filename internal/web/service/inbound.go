@@ -1720,7 +1720,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if s.FromNodeSync {
 		inbound.Settings, _ = model.SettingsForOtherPanel(inbound.Settings)
 	}
-	canonicalizeSettingsUsers(inbound)
+	canonicalizeSettingsNames(inbound)
 	joined, err := s.takeJoinedClients(inbound, nil)
 	if err != nil {
 		return inbound, false, err
@@ -2684,7 +2684,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			return inbound, false, err
 		}
 	}
-	canonicalizeSettingsUsers(inbound)
+	canonicalizeSettingsNames(inbound)
 	joined, err := s.takeJoinedClients(inbound, oldInbound)
 	if err != nil {
 		return inbound, false, err
