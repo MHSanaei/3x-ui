@@ -73,6 +73,10 @@ func TestInboundCoreBuildErrorKnowsWhatTheCoreRefusesAtStart(t *testing.T) {
 		"Hysteria without TLS":                 {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: masquerade("none", `{}`)}, "TLS"},
 		"Hysteria over another transport":      {model.Inbound{Protocol: model.Hysteria, Settings: hyst, StreamSettings: `{"network":"tcp"}`}, "transport"},
 		"MASQUE without TLS":                   {model.Inbound{Protocol: model.MASQUE, Settings: pool("10.20.0.1/24"), StreamSettings: strings.Replace(masq, `"tls"`, `"none"`, 1)}, "TLS"},
+		"VLESS over Hysteria for nobody":       {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: masquerade("tls", `{}`)}, "auth"},
+		"VLESS over Hysteria":                  {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: strings.Replace(masquerade("tls", `{}`), `"version":2`, `"version":2,"auth":"a"`, 1)}, ""},
+		"MASQUE at a path with a bad escape":   {model.Inbound{Protocol: model.MASQUE, Settings: pool("10.20.0.1/24"), StreamSettings: strings.Replace(masq, `"masqueSettings":{}`, `"masqueSettings":{"path":"/a%zz"}`, 1)}, `"/a%zz"`},
+		"MASQUE at a path with a query":        {model.Inbound{Protocol: model.MASQUE, Settings: pool("10.20.0.1/24"), StreamSettings: strings.Replace(masq, `"masqueSettings":{}`, `"masqueSettings":{"path":"/a?b=1"}`, 1)}, ""},
 		"a WireGuard key cut short":            {model.Inbound{Protocol: model.WireGuard, Settings: `{"secretKey":"GOqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu","peers":[]}`}, "32"},
 		"a Tunnel for no network":              {model.Inbound{Protocol: model.Tunnel, Settings: `{"rewriteAddress":"1.1.1.1","rewritePort":53,"allowedNetwork":[]}`}, "network"},
 

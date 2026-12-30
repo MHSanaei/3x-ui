@@ -23,6 +23,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/realm"
 	hysteriatransport "github.com/xtls/xray-core/transport/internet/hysteria"
+	masquetransport "github.com/xtls/xray-core/transport/internet/masque"
 )
 
 // InboundSockets names the sockets an inbound opens. UDPTransport is set when its transport, rather than
@@ -62,12 +63,13 @@ func checkProxyStart(built *core.InboundHandlerConfig, receiver *proxyman.Receiv
 		return err
 	}
 	stream := receiver.StreamSettings
+	_, ownAuth := settings.(*hysteria.ServerConfig)
+	if err := checkTransportStart(stream, ownAuth); err != nil {
+		return err
+	}
 	switch settings := settings.(type) {
 	case *hysteria.ServerConfig:
-		if err := checkOwnTransport(stream, "hysteria", "Hysteria"); err != nil {
-			return err
-		}
-		return checkMasquerade(stream)
+		return checkOwnTransport(stream, "hysteria", "Hysteria")
 	case *dokodemo.Config:
 		if len(settings.AllowedNetworks) == 0 {
 			return common.NewError("the Tunnel accepts no network: set allowedNetwork to tcp, udp or both")
@@ -113,26 +115,41 @@ func checkOwnTransport(stream *internet.StreamConfig, transport, name string) er
 	return nil
 }
 
-func checkMasquerade(stream *internet.StreamConfig) error {
+// checkTransportStart judges the transport in use; the core never reads the settings of another one.
+func checkTransportStart(stream *internet.StreamConfig, ownAuth bool) error {
 	for _, transport := range stream.GetTransportSettings() {
+		if transport.ProtocolName != stream.ProtocolName {
+			continue
+		}
 		settings, err := transport.Settings.GetInstance()
 		if err != nil {
 			return err
 		}
-		config, ok := settings.(*hysteriatransport.Config)
-		if !ok {
-			continue
-		}
-		switch strings.ToLower(config.MasqType) {
-		case "", "404", "file", "string":
-		case "proxy":
-			target, err := url.Parse(config.MasqUrl)
-			if err != nil || !slices.Contains([]string{"", "http", "https", "unix"}, target.Scheme) {
-				return common.NewErrorf("the masquerade URL %q has to start with http:// or https://", config.MasqUrl)
+		switch settings := settings.(type) {
+		case *hysteriatransport.Config:
+			if !ownAuth && settings.Auth == "" {
+				return common.NewError("the Hysteria transport needs an auth value in hysteriaSettings")
 			}
-		default:
-			return common.NewErrorf("unknown masquerade type %q", config.MasqType)
+			return checkMasquerade(settings)
+		case *masquetransport.Config:
+			if path, err := url.ParseRequestURI(settings.Path); err != nil || !strings.HasPrefix(path.Path, "/") {
+				return common.NewErrorf("the MASQUE path %q is not a valid URL path", settings.Path)
+			}
 		}
+	}
+	return nil
+}
+
+func checkMasquerade(config *hysteriatransport.Config) error {
+	switch strings.ToLower(config.MasqType) {
+	case "", "404", "file", "string":
+	case "proxy":
+		target, err := url.Parse(config.MasqUrl)
+		if err != nil || !slices.Contains([]string{"", "http", "https", "unix"}, target.Scheme) {
+			return common.NewErrorf("the masquerade URL %q has to start with http:// or https://", config.MasqUrl)
+		}
+	default:
+		return common.NewErrorf("unknown masquerade type %q", config.MasqType)
 	}
 	return nil
 }
