@@ -110,7 +110,7 @@ import {
   XhttpForm,
 } from './transport';
 import { RealityForm, TlsForm } from './security';
-import { useSecurityActions } from './useSecurityActions';
+import { useSecurityActions, type DialogRequest } from './useSecurityActions';
 import { useInboundFallbacks } from './useInboundFallbacks';
 import FallbacksCard from './FallbacksCard';
 import SniffingTab from './SniffingTab';
@@ -259,6 +259,7 @@ export default function InboundFormModal({
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<RealityScanResult | null>(null);
   const [formSession, setFormSession] = useState(0);
+  const sessionRef = useRef(0);
   const [activeTab, setActiveTab] = useState('basic');
   const wNodeId = useWatch({ control, name: 'nodeId' }) ?? null;
   const {
@@ -347,6 +348,17 @@ export default function InboundFormModal({
     network === 'tcp' &&
     (security === 'tls' || security === 'reality');
 
+  const request: DialogRequest = async (send) => {
+    const session = sessionRef.current;
+    setSaving(true);
+    try {
+      const msg = await send();
+      return sessionRef.current === session ? msg : null;
+    } finally {
+      if (sessionRef.current === session) setSaving(false);
+    }
+  };
+
   const {
     genRealityKeypair,
     clearRealityKeypair,
@@ -367,6 +379,7 @@ export default function InboundFormModal({
   } = useSecurityActions({
     methods,
     setSaving,
+    request,
     messageApi,
     modal,
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
@@ -433,20 +446,15 @@ export default function InboundFormModal({
 
   const getNewVlessEnc = async (authId: string, rttMode: VlessRttMode) => {
     if (!authId) return;
-    setSaving(true);
-    try {
-      const msg = await HttpUtil.get('/panel/api/server/getNewVlessEnc');
-      if (!msg?.success) return;
-      const obj = msg.obj as {
-        auths?: { decryption: string; encryption: string; label?: string; id?: string }[];
-      };
-      const block = (obj.auths || []).find((a) => matchesVlessAuth(a, authId));
-      if (!block) return;
-      setV('settings.decryption', block.decryption);
-      setV('settings.encryption', setVlessEncryptionRttMode(block.encryption, rttMode));
-    } finally {
-      setSaving(false);
-    }
+    const msg = await request(() => HttpUtil.get('/panel/api/server/getNewVlessEnc'));
+    if (!msg?.success) return;
+    const obj = msg.obj as {
+      auths?: { decryption: string; encryption: string; label?: string; id?: string }[];
+    };
+    const block = (obj.auths || []).find((a) => matchesVlessAuth(a, authId));
+    if (!block) return;
+    setV('settings.decryption', block.decryption);
+    setV('settings.encryption', setVlessEncryptionRttMode(block.encryption, rttMode));
   };
 
   const handleChangeVlessRttMode = (mode: VlessRttMode) => {
@@ -477,7 +485,9 @@ export default function InboundFormModal({
         ? withoutClients(rawInboundToFormValues(dbInbound))
         : buildAddModeValues();
     methods.reset(initial);
-    setFormSession((n) => n + 1);
+    sessionRef.current += 1;
+    setFormSession(sessionRef.current);
+    setSaving(false);
     realityWatchDraft.current = null;
     editedInboundId.current = mode === 'edit' && dbInbound ? dbInbound.id : null;
     savedInboundId.current = null;
@@ -654,6 +664,9 @@ export default function InboundFormModal({
       messageApi.error(t('pages.inbounds.form.shadowsocksRealityTcpOnly'));
       return;
     }
+    const session = sessionRef.current;
+    const isShown = () => sessionRef.current === session;
+    const watch = realityWatchDraft.current;
     setSaving(true);
     try {
       const existingId = mode === 'edit' ? dbInbound?.id : savedInboundId.current;
@@ -671,13 +684,12 @@ export default function InboundFormModal({
         const obj = msg.obj as { id?: number; Id?: number } | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;
         if (isFallbackHost && masterId) {
-          savedInboundId.current = masterId;
+          if (isShown()) savedInboundId.current = masterId;
           if (!(await saveFallbacks(masterId))) {
             messageApi.error(t('pages.inbounds.fallbacks.saveFailed'));
             return;
           }
         }
-        const watch = realityWatchDraft.current;
         if (
           isCurrentView?.() !== false &&
           mode === 'add' &&
@@ -691,10 +703,10 @@ export default function InboundFormModal({
           });
         }
         onSaved();
-        onClose();
+        if (isShown()) onClose();
       }
     } finally {
-      setSaving(false);
+      if (isShown()) setSaving(false);
     }
   };
 
