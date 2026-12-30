@@ -223,7 +223,7 @@ func TestUpdateInboundRejectsConcurrentActivationAfterRead(t *testing.T) {
 	svc := &InboundService{}
 	ib := model.Inbound{
 		Tag: "activating", Port: 44322, Protocol: model.VLESS,
-		Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`,
 	}
 	if err := db.Create(&ib).Error; err != nil {
 		t.Fatal(err)

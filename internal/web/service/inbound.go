@@ -2574,6 +2574,11 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return nil
 		}
 		update := map[string]any{"enable": enable}
+		if enable {
+			if err := inboundCoreBuildError(inbound); err != nil {
+				return common.NewErrorf("Xray-core refuses this inbound: %v", err)
+			}
+		}
 		// A restored, cloned or hand-edited row may reach activation with unchecked ports.
 		if enable && inbound.NodeID == nil {
 			settings := inbound.Settings

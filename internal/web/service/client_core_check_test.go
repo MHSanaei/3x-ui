@@ -179,6 +179,20 @@ func TestAWireguardClientThatIsOffIsNotJudged(t *testing.T) {
 	}
 }
 
+func TestSwitchingOnAnInboundXrayRefuses(t *testing.T) {
+	row := storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[]}`, `{"network":"kcp","kcpSettings":{},"finalmask":{"udp":[{"type":"xdns","settings":{"domains":[]}}]}}`)
+	if err := database.GetDB().Model(row).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	service := &InboundService{}
+	if _, err := service.SetInboundEnable(row.Id, true); err == nil || !strings.Contains(err.Error(), "empty domains") {
+		t.Fatalf("got error %v, want the core's reason", err)
+	}
+	if stored, err := service.GetInbound(row.Id); err != nil || stored.Enable {
+		t.Fatalf("stored enable = %v, %v", stored.Enable, err)
+	}
+}
+
 func TestTheClientAPIJudgesANewID(t *testing.T) {
 	inbound := func(t *testing.T, id string) *model.Inbound {
 		return storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[{"email":"a","enable":true,"subId":"s","id":"`+id+`"}]}`, `{"network":"tcp"}`)
