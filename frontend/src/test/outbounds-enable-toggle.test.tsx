@@ -201,6 +201,24 @@ describe('outbound enable switch', () => {
     expect(probes).toEqual([{ tested: ['a'], all: ['a'] }]);
   });
 
+  it('sends along the subscription outbounds a tested one is chained through', async () => {
+    mockPanel(
+      { outbounds: [socks('a', through('b')), socks('b', through('sub-1'))] },
+      {
+        subscriptionOutbounds: [socks('sub-0'), socks('sub-1', through('sub-2')), socks('sub-2')],
+        subscriptionOutboundTags: ['sub-0', 'sub-1', 'sub-2'],
+      },
+    );
+    renderWithProviders(<Panel />);
+    const check = within(await container('a')).getByRole('button', { name: 'Check' });
+    await act(async () => {
+      fireEvent.click(check);
+    });
+    await waitFor(() =>
+      expect(probes).toEqual([{ tested: ['a'], all: ['a', 'b', 'sub-1', 'sub-2'] }]),
+    );
+  });
+
   it('neither tests a subscription outbound chained through a disabled one nor offers to', async () => {
     const subscriptionOutbounds = [socks('sub-1', through('b')), socks('sub-2')];
     mockPanel(

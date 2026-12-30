@@ -6,12 +6,14 @@ import { HttpUtil, Msg } from '@/utils';
 import { parseMsg } from '@/utils/zodValidate';
 import { keys } from '@/api/queryKeys';
 import {
+  dialerProxyRefs,
   isOutboundDisabled,
   externalOutboundsOf,
   resolveOutboundAvailability,
   runningOutbounds,
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
+import { dialsOverQuic } from '@/lib/xray/protocol-capabilities';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import {
   OutboundTrafficListSchema,
@@ -51,16 +53,21 @@ function hasActiveOpenVPNOutbound(outbounds: unknown): boolean {
 // either, so "WireGuard"/"KCP" still build a UDP handler a TCP dial misreports.
 export function isUdpOutbound(outbound: unknown): boolean {
   const o = outbound as
-    | { protocol?: unknown; streamSettings?: { network?: unknown } }
+    | {
+        protocol?: unknown;
+        streamSettings?: { network?: unknown; tlsSettings?: { alpn?: unknown } };
+      }
     | null
     | undefined;
   const rawNetwork = o?.streamSettings?.network;
   const network = typeof rawNetwork === 'string' ? rawNetwork.toLowerCase() : '';
+  const alpn = o?.streamSettings?.tlsSettings?.alpn;
   return (
     isOutboundProtocol(o, 'wireguard') ||
     isOutboundProtocol(o, 'hysteria') ||
     isOutboundProtocol(o, 'amneziawg') ||
     isOutboundProtocol(o, 'openvpn') ||
+    (isOutboundProtocol(o, 'masque') && dialsOverQuic('masque', Array.isArray(alpn) ? alpn : [])) ||
     network === 'hysteria' ||
     network === 'kcp' ||
     // The core resolves "kcp" and "mkcp" to the same mKCP transport.
@@ -84,6 +91,26 @@ function testableTemplateOutbounds(
     settings?.outbounds ?? [],
     resolveOutboundAvailability(settings, external),
   );
+}
+
+/** The template, plus the subscription outbounds that a tested one is chained through. */
+function probeContext(
+  tested: unknown[],
+  template: unknown[],
+  subscribed: readonly unknown[],
+): unknown[] {
+  const context = [...template];
+  const queue = [...tested];
+  for (const outbound of queue) {
+    for (const { tag } of dialerProxyRefs(outbound)) {
+      const carriesTag = (o: unknown) => (o as { tag?: unknown } | null)?.tag === tag;
+      const hop = context.find(carriesTag) ?? subscribed.find(carriesTag);
+      if (!hop || queue.includes(hop)) continue;
+      if (!context.includes(hop)) context.push(hop);
+      queue.push(hop);
+    }
+  }
+  return context;
 }
 
 export interface OutboundTestState {
@@ -373,7 +400,11 @@ export function useXraySetting(): UseXraySettingResult {
         const raw = await HttpUtil.post('/panel/api/xray/testOutbounds', {
           outbounds: JSON.stringify(outbounds),
           allOutbounds: JSON.stringify(
-            testableTemplateOutbounds(templateSettingsRef.current, externalOutboundsRef.current),
+            probeContext(
+              outbounds,
+              testableTemplateOutbounds(templateSettingsRef.current, externalOutboundsRef.current),
+              subscriptionOutboundsRef.current,
+            ),
           ),
           mode: effMode,
         });

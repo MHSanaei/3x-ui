@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useXraySetting } from '@/hooks/useXraySetting';
+import { isUdpOutbound, useXraySetting } from '@/hooks/useXraySetting';
 import { makeTestQueryClient } from '@/test/test-utils';
 import { HttpUtil, Msg } from '@/utils';
 
@@ -311,4 +311,16 @@ describe('useXraySetting', () => {
     expect(result.current.templateSettings).toEqual({ fakedns: [{ ...pool, poolSize: 200 }] });
     expect(result.current.xraySetting).toBe(typed);
   });
+});
+
+// The server probes such an outbound through its one temporary core whatever mode was asked for, so
+// Test all must queue it there, or it collides with the batch already running.
+it.each([
+  ['h3', { alpn: ['h3'] }, true],
+  ['the default ALPN', undefined, true],
+  ['h2 and h3', { alpn: ['h2', 'h3'] }, true],
+  ['h2 alone', { alpn: ['h2'] }, false],
+])('takes a MASQUE outbound on %s for UDP', (_name, tlsSettings, udp) => {
+  const streamSettings = { network: 'masque', security: 'tls', tlsSettings };
+  expect(isUdpOutbound({ protocol: 'MASQUE', streamSettings })).toBe(udp);
 });
