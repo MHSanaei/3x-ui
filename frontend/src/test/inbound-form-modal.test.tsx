@@ -1026,6 +1026,41 @@ it.each([
   expect(post.mock.calls.map(([called]) => called)).toEqual([url]);
 });
 
+// The pin travels in every link, so it has to be the certificate the saved inbound presents.
+describe('pinning the certificate the inbound presents', () => {
+  const ownFile = { certificateFile: '/own.pem', keyFile: '/own.key' };
+
+  async function openSecurity(certificates: Record<string, unknown>[]) {
+    const row = cloneLikeVlessInbound('203.0.113.9:8443');
+    const tlsSettings = { serverName: 'a.test', certificates };
+    row.streamSettings = { network: 'tcp', security: 'tls', tcpSettings: {}, tlsSettings };
+    await renderCloneLikeEdit(row);
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+  }
+
+  async function hashedCertificate() {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    fireEvent.click(await screen.findByRole('button', { name: /Fill from this inbound's/ }));
+    await settle();
+    return post.mock.calls[0][1];
+  }
+
+  it('hashes the pasted certificate, not the path it replaced', async () => {
+    await openSecurity([ownFile]);
+    fireEvent.click(await screen.findByText('File Content'));
+    await settle();
+    fireEvent.change(screen.getByLabelText('Public Key'), { target: { value: 'NEWPEM' } });
+    await settle();
+    expect(await hashedCertificate()).toEqual({ certFile: '', certContent: 'NEWPEM' });
+  });
+
+  it('skips a certificate that only verifies clients', async () => {
+    await openSecurity([{ certificateFile: '/ca.pem', keyFile: '', usage: 'verify' }, ownFile]);
+    expect(await hashedCertificate()).toEqual({ certFile: '/own.pem', certContent: '' });
+  });
+});
+
 describe('clearing an optional number', () => {
   const quic = { congestion: 'bbr', maxIdleTimeout: 30, maxIncomingStreams: 1024 };
   const tls = { serverName: 'a.test', certificates: [{ certificateFile: '/c', keyFile: '/k' }] };

@@ -8,6 +8,7 @@ import { HttpUtil, RandomUtil, type Msg } from '@/utils';
 import { mergeCertPins, useRemoteCertPin } from '@/hooks/useRemoteCertPin';
 import { createTlsSettingsWithDefaultCert } from '@/lib/xray/inbound-tls-defaults';
 import { RealityStreamSettingsSchema } from '@/schemas/protocols/security/reality';
+import { tlsCertUsesFiles } from '@/schemas/protocols/security/tls';
 import type { InboundFormValues } from '@/schemas/forms/inbound-form';
 import type { RealityScanResult } from '@/generated/types';
 
@@ -254,21 +255,19 @@ export function useSecurityActions({
     );
   };
 
-  /*
-   * Fill the pinned-cert field from the inbound's own certificate: read the
-   * first configured cert (file path or inline content) and ask the server for
-   * its hex SHA-256, then merge the hash(es) into pinnedPeerCertSha256.
-   */
+  // Pins the first certificate the saved inbound will present, read from the mode its row
+  // is in: the other mode keeps the values it had before the switch.
   const pinFromCert = async () => {
     const certs = (getValues('streamSettings.tlsSettings.certificates') ?? []) as Array<{
+      useFile?: boolean;
+      usage?: string;
       certificateFile?: string;
       certificate?: string[];
     }>;
-    const first = certs[0];
-    const certFile = first?.certificateFile?.trim() ?? '';
-    const certContent = Array.isArray(first?.certificate)
-      ? first.certificate.join('\n').trim()
-      : '';
+    const own = certs.find((cert) => cert.usage !== 'verify') ?? {};
+    const usesFiles = tlsCertUsesFiles(own);
+    const certFile = usesFiles ? (own.certificateFile ?? '').trim() : '';
+    const certContent = usesFiles ? '' : (own.certificate ?? []).join('\n').trim();
     if (!certFile && !certContent) {
       messageApi.warning(t('pages.inbounds.setDefaultCertEmpty'));
       return;
