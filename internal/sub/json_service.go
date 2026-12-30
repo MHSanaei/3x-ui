@@ -416,6 +416,9 @@ func (s *SubJsonService) getJSONForRequest(ctx context.Context, subId, host, adv
 			maps.Copy(newConfigJson, s.bakedTemplate())
 			newConfigJson["outbounds"] = newOutbounds
 			newConfigJson["remarks"] = remark
+			if el.Description != "" {
+				newConfigJson["meta"] = map[string]any{"serverDescription": el.Description}
+			}
 			newConfig, _ := json.Marshal(newConfigJson)
 			if subReq.strictDownload && !subReq.rendered.take(len(newConfig)) {
 				return "", "", ErrSubscriptionPayloadTooLarge
