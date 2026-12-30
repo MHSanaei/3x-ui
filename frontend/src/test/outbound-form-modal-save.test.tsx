@@ -200,6 +200,30 @@ describe('OutboundFormModal: switching the transport', () => {
     expect(saved.sockopt).toEqual(sockopt);
     expect(saved.finalmask).toMatchObject(kept);
   });
+
+  // Xray refuses either brutal on XDRIVE over h3, where the form does not offer them.
+  it.each([
+    ['force-brutal', undefined],
+    ['Force-Brutal', undefined],
+    ['bbr', 'bbr'],
+  ])('moves an XHTTP stream with %s congestion to XDRIVE with %s', async (stored, kept) => {
+    const save = await openModal({
+      protocol: 'vless',
+      tag: 't',
+      settings: vlessServer,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'tls',
+        tlsSettings: { serverName: 's.example', alpn: ['h3'] },
+        xhttpSettings: { path: '/' },
+        finalmask: { quicParams: { congestion: stored, brutalUp: '50 mbps', maxIdleTimeout: 40 } },
+      },
+    });
+    await pickTransport('XDRIVE');
+    const { finalmask } = (await save()).streamSettings as { finalmask: { quicParams: Raw } };
+    expect(finalmask.quicParams.maxIdleTimeout).toBe(40);
+    expect(finalmask.quicParams.congestion).toBe(kept);
+  });
 });
 
 describe('OutboundFormModal: switching the protocol', () => {

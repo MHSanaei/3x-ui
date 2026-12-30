@@ -97,17 +97,29 @@ export function masqueStreamSlice(): Record<string, unknown> {
 }
 
 type Mask = { type?: string };
+type QuicParams = { congestion?: unknown };
 
-// Socket options and masks belong to no transport. A UDP mask stays behind where it breaks the
-// new one: mkcp-legacy wraps mKCP packets alone, and a storage API undoes nothing but noise.
+// The core reads the name in any case.
+function runsCongestion(network: string, congestion: unknown): boolean {
+  const name = String(congestion ?? '').toLowerCase();
+  if (name === 'brutal') return network === 'hysteria';
+  return name !== 'force-brutal' || network !== 'xdrive';
+}
+
+// Socket options and masks belong to no transport. What breaks the new one stays behind: mkcp-legacy
+// wraps mKCP packets alone, a storage API undoes only noise, and Xray refuses brutal on some.
 function carriedOver(stream: Record<string, unknown>, network: string): Record<string, unknown> {
   const kept: Record<string, unknown> = {};
   if (stream.sockopt) kept.sockopt = stream.sockopt;
   if (stream.finalmask) {
-    const masks = stream.finalmask as { udp?: Mask[] };
+    const masks = { ...(stream.finalmask as { udp?: Mask[]; quicParams?: QuicParams }) };
     const works = ({ type }: Mask) =>
       network === 'xdrive' ? type === 'noise' : network === 'kcp' || type !== 'mkcp-legacy';
-    kept.finalmask = Array.isArray(masks.udp) ? { ...masks, udp: masks.udp.filter(works) } : masks;
+    if (Array.isArray(masks.udp)) masks.udp = masks.udp.filter(works);
+    if (!runsCongestion(network, masks.quicParams?.congestion)) {
+      masks.quicParams = { ...masks.quicParams, congestion: undefined };
+    }
+    kept.finalmask = masks;
   }
   return kept;
 }
