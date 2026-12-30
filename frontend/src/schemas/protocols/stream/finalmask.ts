@@ -1,14 +1,7 @@
 import { z } from 'zod';
 
-// FinalMask is xray-core's late-layer obfuscation wrapper applied AFTER
-// the network/security layers. It models per-type masks on TCP and UDP
-// plus optional QUIC tuning. The `settings` sub-object is polymorphic on
-// `type`; we model the wire-faithful shape with a permissive
-// record-of-unknown for `settings` and leave per-type tightening to
-// Step 6 — there are 8 UDP mask types plus 4 TCP mask types, each with
-// distinct setting fields, and modeling them all as discriminated unions
-// here would dwarf the rest of the stream module without buying anything
-// the safety net doesn't already cover.
+// xray-core's obfuscation layer under the transport. `settings` depends on `type` and stays an
+// open record here; FinalMaskForm knows each type's fields.
 
 // The share-link generators drop an inbound's own 'filter' (xray-core 26.10.21) and
 // 'proxy-protocol' (26.12.22, #7281): they face whatever connects to the listener.

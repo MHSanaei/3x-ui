@@ -478,9 +478,7 @@ export function preferPublicHost(browserHost: string, publicHost: string): strin
   return publicHost && isLoopbackHost(browserHost) ? publicHost : browserHost;
 }
 
-// Per-peer wireguard fanout. Each peer gets its own link (or .conf
-// block) with an index-suffixed remark, joined by \r\n. Matches the
-// legacy genWireguardLinks / genWireguardConfigs exactly.
+// One link or .conf per peer and advertised endpoint, numbered from peerOffset in the remark.
 export interface GenWireguardFanoutInput {
   inbound: Inbound;
   remark?: string;
