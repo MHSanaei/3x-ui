@@ -68,11 +68,23 @@ func TestShadowsocksCannotServeUDPTwiceOnOnePort(t *testing.T) {
 		}
 	})
 
-	// A master pushes rows it stored before this check.
+	// An older master has no such check, and a push the node refuses holds back every later one.
 	t.Run("from the master", func(t *testing.T) {
 		setupConflictDB(t)
-		if _, _, err := (&InboundService{FromNodeSync: true}).AddInbound(inbound("tcp,udp", kcp)); err != nil {
+		node := &InboundService{FromNodeSync: true}
+		if _, _, err := node.AddInbound(inbound("tcp,udp", kcp)); err != nil {
 			t.Fatal(err)
+		}
+		other := inbound("tcp,udp", "")
+		other.Port = 46151
+		row, _, err := node.AddInbound(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit := *row
+		edit.StreamSettings = kcp
+		if _, _, err := node.UpdateInbound(&edit); err != nil {
+			t.Fatalf("an inbound the master moved to mKCP: %v", err)
 		}
 	})
 }
