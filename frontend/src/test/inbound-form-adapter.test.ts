@@ -882,6 +882,19 @@ it.each(['http', 'mixed', 'tunnel'])('keeps the policy level of a %s inbound', (
   expect(savedSettings(protocol, { userLevel: null })).not.toHaveProperty('userLevel');
 });
 
+it('leaves out the TUN rows that were added and never filled in, the core stops on them', () => {
+  const settings = {
+    gateway: [' 10.0.0.1/16 ', ''],
+    dns: [''],
+    autoSystemRoutingTable: ['0.0.0.0/0', ' '],
+  };
+  expect(savedSettings('tun', settings)).toMatchObject({
+    gateway: ['10.0.0.1/16'],
+    dns: [],
+    autoSystemRoutingTable: ['0.0.0.0/0'],
+  });
+});
+
 // The core needs four numbers or more and divides by the second and fourth only.
 it('takes every VLESS testseed the core takes', () => {
   const save = (testseed: number[]) =>

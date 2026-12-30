@@ -150,3 +150,27 @@ func TestTunGuidTheCoreRefusesIsRefusedAtSave(t *testing.T) {
 		}
 	}
 }
+
+// Each of these lists is read when the TUN starts, and a value it cannot parse stops Xray there.
+func TestTunAddressTheCoreRefusesIsRefusedAtSave(t *testing.T) {
+	setupBulkDB(t)
+	tests := []struct{ name, settings, want string }{
+		{"gateway without a prefix length", `{"gateway":["10.0.0.1/16","10.0.0.1"]}`, `TUN gateway: "10.0.0.1"`},
+		{"blank route", `{"autoSystemRoutingTable":[""]}`, `TUN autoSystemRoutingTable: ""`},
+		{"DNS name", `{"dns":["dns.google"]}`, `TUN dns: "dns.google"`},
+		{"both families", `{"gateway":["10.0.0.1/16","fc00::1/64"],"dns":["1.1.1.1","::1"],"autoSystemRoutingTable":["0.0.0.0/0","::/0"]}`, ""},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+				Enable: true, Port: 18540 + i, Protocol: model.Protocol("tun"), Settings: tc.settings,
+			})
+			if tc.want == "" && err != nil {
+				t.Fatalf("AddInbound = %v, want it saved", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("AddInbound = %v, want one containing %q", err, tc.want)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"net/netip"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
@@ -197,14 +198,17 @@ func validateVlessTestseed(protocol, settings string) error {
 	return xray.ValidateVLESSInboundTestseed([]byte(settings))
 }
 
-// validateTunSettings refuses at save the autoSystemWfpBlockLeak (#7288) and guid (#7460) values
-// xray-core refuses when it starts, which stops every inbound with it.
+// validateTunSettings refuses at save the values xray-core refuses when it starts (#7288, #7460), which
+// stops every inbound with it.
 func validateTunSettings(protocol, settings string) error {
 	if protocol != "tun" {
 		return nil
 	}
 	var tunSettings struct {
 		GUID                   string   `json:"guid"`
+		Gateway                []string `json:"gateway"`
+		DNS                    []string `json:"dns"`
+		AutoSystemRoutingTable []string `json:"autoSystemRoutingTable"`
 		AutoSystemWfpBlockLeak []string `json:"autoSystemWfpBlockLeak"`
 	}
 	if json.Unmarshal([]byte(settings), &tunSettings) != nil {
@@ -215,6 +219,23 @@ func validateTunSettings(protocol, settings string) error {
 	}
 	if err := xray.ValidateTunGUID(tunSettings.GUID); err != nil {
 		return common.NewError("TUN guid: ", err)
+	}
+	isPrefix := func(value string) bool { _, err := netip.ParsePrefix(value); return err == nil }
+	isAddr := func(value string) bool { _, err := netip.ParseAddr(value); return err == nil }
+	for _, list := range []struct {
+		name, want string
+		values     []string
+		valid      func(string) bool
+	}{
+		{"gateway", "an address with a prefix length", tunSettings.Gateway, isPrefix},
+		{"dns", "an IP address", tunSettings.DNS, isAddr},
+		{"autoSystemRoutingTable", "an address with a prefix length", tunSettings.AutoSystemRoutingTable, isPrefix},
+	} {
+		for _, value := range list.values {
+			if !list.valid(value) {
+				return common.NewErrorf("TUN %s: %q is not %s", list.name, value, list.want)
+			}
+		}
 	}
 	return nil
 }
