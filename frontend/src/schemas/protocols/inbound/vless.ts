@@ -8,6 +8,8 @@ export const VlessFallbackSchema = z.object({
   path: z.string().default(''),
   dest: z.union([z.string(), z.number()]).default(''),
   xver: z.number().int().min(0).default(0),
+  // Not in the form: the core works out the network of `dest` when this is absent.
+  type: z.string().optional(),
 });
 export type VlessFallback = z.infer<typeof VlessFallbackSchema>;
 
@@ -44,6 +46,8 @@ export const VlessInboundSettingsSchema = z.object({
   decryption: z.string().min(1).default('none'),
   encryption: z.string().min(1).default('none'),
   fallbacks: z.array(VlessFallbackSchema).default([]),
+  // Not in the form: the flow of every client that names none.
+  flow: z.string().optional(),
   // Four numbers or more; the core draws a random number below the second and the fourth.
   // A cleared slot is null and takes the core's own value for that position.
   testseed: z.preprocess(

@@ -33,6 +33,9 @@ export const ShadowsocksInboundSettingsSchema = z.object({
   method: SSInboundMethodSchema.default('2022-blake3-aes-256-gcm'),
   password: z.string().default(''),
   network: SSNetworkSchema.default('tcp,udp'),
+  // Not in the form: the policy level and the statistics name of a server without clients.
+  level: z.number().int().min(0).optional(),
+  email: z.string().optional(),
   clients: z.array(ShadowsocksClientSchema).default([]),
 });
 export type ShadowsocksInboundSettings = z.infer<typeof ShadowsocksInboundSettingsSchema>;

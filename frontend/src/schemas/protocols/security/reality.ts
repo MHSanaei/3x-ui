@@ -52,6 +52,8 @@ export const RealityStreamSettingsSchema = z.preprocess(
     show: z.boolean().default(false),
     xver: z.number().int().min(0).max(2).default(0),
     target: z.string().default(''),
+    // Not in the form: the core works out the network of `target` when this is absent.
+    type: z.string().optional(),
     serverNames: z.array(z.string()).default([]),
     privateKey: z.string().default(''),
     minClientVer: z.string().default(''),

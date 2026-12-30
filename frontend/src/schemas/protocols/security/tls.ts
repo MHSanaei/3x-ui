@@ -129,6 +129,7 @@ export const TlsStreamSettingsSchema = z.object({
   // existing inbounds round-trip unchanged.
   curvePreferences: z.array(z.string()).optional(),
   masterKeyLog: z.string().optional(),
+  useSystemCA: z.boolean().optional(),
   echSockopt: SockoptStreamSettingsSchema.optional(),
   settings: TlsClientSettingsSchema.default({
     fingerprint: '',

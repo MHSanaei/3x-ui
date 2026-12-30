@@ -776,6 +776,50 @@ describe('the older names of a Tunnel target', () => {
   });
 });
 
+// No field shows these; an edit of anything else must not take them out of the config.
+describe('keys only the core reads', () => {
+  const fallbacks = [{ name: 'a', alpn: '', path: '', dest: '/run/a.sock', type: 'unix', xver: 0 }];
+
+  it.each([
+    ['vless', { decryption: 'none', flow: 'xtls-rprx-vision', fallbacks }],
+    ['trojan', { fallbacks }],
+    ['vmess', { default: { level: 2 } }],
+    ['shadowsocks', { method: 'aes-256-gcm', password: 'p', level: 2, email: 'a@b' }],
+    ['wireguard', { secretKey: 'k', address: ['10.0.0.1'] }],
+  ])('stay in the settings of a %s inbound', (protocol, settings) => {
+    expect(savedSettings(protocol, settings)).toMatchObject(settings);
+  });
+
+  it.each([
+    {
+      network: 'grpc',
+      security: 'tls',
+      grpcSettings: {
+        idle_timeout: 60,
+        health_check_timeout: 20,
+        permit_without_stream: true,
+        initial_windows_size: 65536,
+        user_agent: 'x',
+      },
+      tlsSettings: {
+        useSystemCA: true,
+        certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }],
+      },
+    },
+    {
+      network: 'tcp',
+      security: 'reality',
+      tcpSettings: {},
+      realitySettings: { target: '/run/web.sock', type: 'unix' },
+    },
+  ])('stay in a $network stream with $security', (streamSettings) => {
+    const row = { ...vlessRow, streamSettings: JSON.stringify(streamSettings) };
+    const form = rawInboundToFormValues(row);
+    const saved = formValuesToWirePayload(InboundFormSchema.parse(form)).streamSettings;
+    expect(JSON.parse(saved)).toMatchObject(streamSettings);
+  });
+});
+
 it.each(['http', 'mixed', 'tunnel'])('keeps the policy level of a %s inbound', (protocol) => {
   expect(savedSettings(protocol, { userLevel: 3 }).userLevel).toBe(3);
   expect(savedSettings(protocol, { userLevel: null })).not.toHaveProperty('userLevel');
