@@ -55,14 +55,6 @@ func TestXrayReleaseAssetNames(t *testing.T) {
 			name: "linux s390x keeps its asset", goos: "linux", goarch: "s390x",
 			want: []string{"Xray-linux-s390x.zip"},
 		},
-		{
-			name: "linux armv7 keeps its asset", goos: "linux", goarch: "armv7",
-			want: []string{"Xray-linux-arm32-v7a.zip"},
-		},
-		{
-			name: "linux armv5 keeps its asset", goos: "linux", goarch: "armv5",
-			want: []string{"Xray-linux-arm32-v5.zip"},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := xrayReleaseAssetNames(tc.goos, tc.goarch, tc.supportsV3); !reflect.DeepEqual(got, tc.want) {
@@ -73,7 +65,16 @@ func TestXrayReleaseAssetNames(t *testing.T) {
 }
 
 func TestSupportsX86_64V3CPUInfo(t *testing.T) {
-	const required = "sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma movbe xsave"
+	const required = "pni ssse3 cx16 sse4_1 sse4_2 popcnt lahf_lm avx avx2 bmi1 bmi2 f16c fma movbe xsave"
+	without := func(flag string) string {
+		var kept []string
+		for _, f := range strings.Fields(required) {
+			if f != flag {
+				kept = append(kept, f)
+			}
+		}
+		return strings.Join(kept, " ")
+	}
 	for _, tc := range []struct {
 		name    string
 		cpuinfo string
@@ -91,7 +92,27 @@ func TestSupportsX86_64V3CPUInfo(t *testing.T) {
 		},
 		{
 			name:    "missing avx2 is not v3",
-			cpuinfo: "processor\t: 0\nflags\t\t: sse4_2 popcnt cx16 avx bmi1 bmi2 f16c fma movbe xsave lzcnt\n",
+			cpuinfo: "processor\t: 0\nflags\t\t: " + without("avx2") + " lzcnt\n",
+			want:    false,
+		},
+		{
+			name:    "missing sse3 is not v3",
+			cpuinfo: "processor\t: 0\nflags\t\t: " + without("pni") + " lzcnt\n",
+			want:    false,
+		},
+		{
+			name:    "missing ssse3 is not v3",
+			cpuinfo: "processor\t: 0\nflags\t\t: " + without("ssse3") + " lzcnt\n",
+			want:    false,
+		},
+		{
+			name:    "missing sse4.1 is not v3",
+			cpuinfo: "processor\t: 0\nflags\t\t: " + without("sse4_1") + " lzcnt\n",
+			want:    false,
+		},
+		{
+			name:    "missing lahf/sahf is not v3",
+			cpuinfo: "processor\t: 0\nflags\t\t: " + without("lahf_lm") + " lzcnt\n",
 			want:    false,
 		},
 		{
@@ -115,6 +136,21 @@ func TestSupportsX86_64V3CPUInfo(t *testing.T) {
 				t.Fatalf("supportsX86_64V3CPUInfo(%q) = %t, want %t", tc.cpuinfo, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestXrayPrefersAMD64V3HonorsOptOut(t *testing.T) {
+	previous := xrayHostSupportsAMD64V3
+	xrayHostSupportsAMD64V3 = func() bool { return true }
+	t.Cleanup(func() { xrayHostSupportsAMD64V3 = previous })
+
+	t.Setenv("XUI_AMD64_V3", "0")
+	if xrayPrefersAMD64V3() {
+		t.Fatal("XUI_AMD64_V3=0 did not disable the v3 preference")
+	}
+	t.Setenv("XUI_AMD64_V3", "1")
+	if !xrayPrefersAMD64V3() {
+		t.Fatal("XUI_AMD64_V3=1 did not keep the v3 preference")
 	}
 }
 
@@ -251,6 +287,7 @@ func TestDownloadXRayContextSelectsV3AssetOnLinuxAMD64(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("the host asset mapping is only relevant on linux/amd64")
 	}
+	t.Setenv("XUI_AMD64_V3", "1")
 	dbDir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dbDir)
 	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))

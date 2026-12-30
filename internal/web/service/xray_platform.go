@@ -7,10 +7,11 @@ import (
 	"strings"
 )
 
-// x86_64V3RequiredFlags are the CPU flags GOAMD64=v3 requires; abm or lzcnt
-// covers the LZCNT/TZCNT part of the level.
+// x86_64V3RequiredFlags mirrors Go's GOAMD64=v3 runtime CPUID check; Linux
+// reports the OS state support as xsave and only exposes avx when usable.
 var x86_64V3RequiredFlags = []string{
-	"sse4_2", "popcnt", "cx16", "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave",
+	"pni", "ssse3", "cx16", "sse4_1", "sse4_2", "popcnt", "lahf_lm",
+	"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave",
 }
 
 func supportsX86_64V3CPUInfo(cpuinfo string) bool {
@@ -47,6 +48,11 @@ func hostSupportsX86_64V3() bool {
 // xrayHostSupportsAMD64V3 is a seam: tests choose the asset list independently
 // of the runner's CPU.
 var xrayHostSupportsAMD64V3 = hostSupportsX86_64V3
+
+// xrayPrefersAMD64V3 combines the CPU check with the operator's opt-out.
+func xrayPrefersAMD64V3() bool {
+	return os.Getenv("XUI_AMD64_V3") != "0" && xrayHostSupportsAMD64V3()
+}
 
 func xrayReleaseAssetNames(goos, goarch string, supportsV3 bool) []string {
 	osName := goos

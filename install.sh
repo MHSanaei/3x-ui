@@ -51,7 +51,8 @@ is_x86_64_v3() {
         esac
     done < /proc/cpuinfo
     [[ -n "$flags" ]] || return 1
-    for flag in sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma movbe xsave; do
+    # Mirrors Go's GOAMD64=v3 startup check; xsave covers the OS state check.
+    for flag in pni ssse3 cx16 sse4_1 sse4_2 popcnt lahf_lm avx avx2 bmi1 bmi2 f16c fma movbe xsave; do
         [[ "$flags" == *" ${flag} "* ]] || return 1
     done
     [[ "$flags" == *" abm "* || "$flags" == *" lzcnt "* ]]
@@ -60,7 +61,7 @@ is_x86_64_v3() {
 release_platforms() {
     local platform
     platform="$(arch)"
-    if [[ "${platform}" == "amd64" ]] && is_x86_64_v3; then
+    if [[ "${platform}" == "amd64" ]] && [[ "${XUI_AMD64_V3:-1}" != "0" ]] && is_x86_64_v3; then
         printf '%s\n' "amd64-v3" "amd64"
     else
         printf '%s\n' "${platform}"
@@ -68,17 +69,26 @@ release_platforms() {
 }
 
 download_release_archive() {
-    local tag="$1" archive="$2" platform url
+    local tag="$1" archive="$2" platform url rc
     release_archive_url=""
     while IFS= read -r platform; do
         url="https://github.com/MHSanaei/3x-ui/releases/download/${tag}/x-ui-linux-${platform}.tar.gz"
         rm -f -- "${archive}"
-        if curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o "${archive}" "${url}" && [[ -s "${archive}" ]]; then
+        rc=0
+        curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o "${archive}" "${url}" || rc=$?
+        if [[ "${rc}" -eq 0 && -s "${archive}" ]]; then
             release_archive_url="${url}"
+            if [[ "${platform}" == "amd64-v3" ]]; then
+                echo -e "${green}Using the amd64-v3 x-ui release archive${plain}"
+            fi
             return 0
         fi
         if [[ "${platform}" == "amd64-v3" ]]; then
-            echo -e "${yellow}No amd64-v3 release asset for ${tag}; falling back to amd64 (v1)${plain}" >&2
+            if [[ "${rc}" -eq 0 ]]; then
+                echo -e "${yellow}Downloaded amd64-v3 release archive for ${tag} is empty; falling back to amd64 (v1)${plain}" >&2
+            else
+                echo -e "${yellow}Failed to download the amd64-v3 release archive for ${tag} (curl exit ${rc}); falling back to amd64 (v1)${plain}" >&2
+            fi
         fi
     done < <(release_platforms)
     rm -f -- "${archive}"

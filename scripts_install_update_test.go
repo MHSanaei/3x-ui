@@ -171,7 +171,7 @@ verify_release_checksum "https://example.invalid/x-ui-linux-amd64.tar.gz" "$TEST
 
 const (
 	x86_64V1CPUInfo = "processor\t: 0\nflags\t\t: fpu vme de pse tsc msr sse sse2\n"
-	x86_64V3CPUInfo = "processor\t: 0\nflags\t\t: fpu vme de pse tsc msr sse sse2 sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma movbe xsave lzcnt\n"
+	x86_64V3CPUInfo = "processor\t: 0\nflags\t\t: fpu vme de pse tsc msr sse sse2 pni ssse3 cx16 sse4_1 sse4_2 popcnt lahf_lm avx avx2 bmi1 bmi2 f16c fma movbe xsave lzcnt\n"
 )
 
 func x86_64V3Function(t *testing.T, script string) string {
@@ -189,12 +189,21 @@ func xrayV3ScriptHelpers(t *testing.T, script string) string {
 
 func TestIsX86_64V3(t *testing.T) {
 	bash := requireBash(t)
-	const required = "sse4_2 popcnt cx16 avx avx2 bmi1 bmi2 f16c fma movbe xsave"
+	const required = "pni ssse3 cx16 sse4_1 sse4_2 popcnt lahf_lm avx avx2 bmi1 bmi2 f16c fma movbe xsave"
 
 	for _, script := range []string{"install.sh", "update.sh"} {
 		t.Run(script, func(t *testing.T) {
 			fn := x86_64V3Function(t, script)
 			dir := realTempDir(t)
+			missing := func(flag string) string {
+				var kept []string
+				for _, f := range strings.Fields(required) {
+					if f != flag {
+						kept = append(kept, f)
+					}
+				}
+				return strings.Join(kept, " ") + " lzcnt"
+			}
 			for _, tc := range []struct {
 				name  string
 				arch  string
@@ -203,7 +212,11 @@ func TestIsX86_64V3(t *testing.T) {
 			}{
 				{name: "lzcnt satisfies the abm-or-lzcnt requirement", arch: "amd64", flags: required + " lzcnt", want: "yes"},
 				{name: "abm satisfies the abm-or-lzcnt requirement", arch: "amd64", flags: required + " abm", want: "yes"},
-				{name: "missing avx2 is not v3", arch: "amd64", flags: "sse4_2 popcnt cx16 avx bmi1 bmi2 f16c fma movbe xsave lzcnt", want: "no"},
+				{name: "missing avx2 is not v3", arch: "amd64", flags: missing("avx2"), want: "no"},
+				{name: "missing sse3 is not v3", arch: "amd64", flags: missing("pni"), want: "no"},
+				{name: "missing ssse3 is not v3", arch: "amd64", flags: missing("ssse3"), want: "no"},
+				{name: "missing sse4.1 is not v3", arch: "amd64", flags: missing("sse4_1"), want: "no"},
+				{name: "missing lahf/sahf is not v3", arch: "amd64", flags: missing("lahf_lm"), want: "no"},
 				{name: "missing both abm and lzcnt is not v3", arch: "amd64", flags: required, want: "no"},
 				{name: "non-amd64 is not v3 even with the flags", arch: "arm64", flags: required + " lzcnt", want: "no"},
 				{name: "cpuinfo without a flags line is not v3", arch: "amd64", flags: "", want: "no"},
@@ -227,6 +240,46 @@ if is_x86_64_v3; then printf 'yes'; else printf 'no'; fi
 					out, err := cmd.CombinedOutput()
 					if err != nil || string(out) != tc.want {
 						t.Fatalf("is_x86_64_v3 = %q (err=%v), want %q\n%s", out, err, tc.want, out)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestReleasePlatformsHonorsAMD64V3Preference(t *testing.T) {
+	bash := requireBash(t)
+	for _, script := range []string{"install.sh", "update.sh"} {
+		t.Run(script, func(t *testing.T) {
+			dir := realTempDir(t)
+			if err := os.WriteFile(filepath.Join(dir, "cpuinfo"), []byte(x86_64V3CPUInfo), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			driver := `arch() { printf 'amd64\n'; }
+` + x86_64V3Function(t, script) + scriptFunction(t, script, "release_platforms") + `
+release_platforms
+`
+			for _, tc := range []struct {
+				name string
+				env  string
+				want string
+			}{
+				{name: "v3 CPU defaults to the v3 archive first", want: "amd64-v3\namd64\n"},
+				{name: "XUI_AMD64_V3=1 keeps the v3 preference", env: "1", want: "amd64-v3\namd64\n"},
+				{name: "XUI_AMD64_V3=0 opts out to the v1 archive", env: "0", want: "amd64\n"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					defer cancel()
+					cmd := exec.CommandContext(ctx, bash, "-c", driver)
+					env := append(filterEnv(os.Environ(), "XUI_", "TEST_"), "TEST_ROOT="+dir)
+					if tc.env != "" {
+						env = append(env, "XUI_AMD64_V3="+tc.env)
+					}
+					cmd.Env = env
+					out, err := cmd.CombinedOutput()
+					if err != nil || string(out) != tc.want {
+						t.Fatalf("release_platforms = %q (err=%v), want %q\n%s", out, err, tc.want, out)
 					}
 				})
 			}
@@ -685,6 +738,12 @@ fi
 				if usedV1 != (tc.mode == "v3_fallback") {
 					t.Errorf("%s: v1 asset requested = %t, want %t; events=%q", tc.mode, usedV1, tc.mode == "v3_fallback", events)
 				}
+				if tc.mode == "v3_fallback" && !strings.Contains(string(out), "curl exit 22") {
+					t.Errorf("fallback message did not name the curl failure:\n%s", out)
+				}
+				if tc.mode == "v3_supported" && !strings.Contains(string(out), "Using the amd64-v3") {
+					t.Errorf("v3 selection was not logged:\n%s", out)
+				}
 			}
 			if got := readScriptState(t, dir, "x-ui/bin/custom.dat"); got != "custom-geodata" {
 				t.Errorf("custom geodata was lost: %q", got)
@@ -1093,6 +1152,12 @@ esac
 				usedV1 := strings.Contains(downloads, v1URL)
 				if usedV1 != (tc.mode == "v3_fallback") {
 					t.Errorf("%s: v1 asset requested = %t, want %t; downloads=%q", tc.mode, usedV1, tc.mode == "v3_fallback", downloads)
+				}
+				if tc.mode == "v3_fallback" && !strings.Contains(string(out), "curl exit 22") {
+					t.Errorf("fallback message did not name the curl failure:\n%s", out)
+				}
+				if (tc.mode == "v3_supported" || tc.mode == "v3_latest") && !strings.Contains(string(out), "Using the amd64-v3") {
+					t.Errorf("v3 selection was not logged:\n%s", out)
 				}
 			}
 			if tc.mode == "legacy" {

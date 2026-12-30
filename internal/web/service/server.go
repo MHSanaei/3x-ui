@@ -1123,13 +1123,12 @@ func (s *ServerService) downloadXRayContext(ctx context.Context, version string)
 		return "", err
 	}
 	client := s.settingService.NewProxiedHTTPClient(60 * time.Second)
-	assetNames := xrayReleaseAssetNames(runtime.GOOS, runtime.GOARCH, xrayHostSupportsAMD64V3())
+	assetNames := xrayReleaseAssetNames(runtime.GOOS, runtime.GOARCH, xrayPrefersAMD64V3())
 	return s.downloadXRayRelease(ctx, client, version, assetNames)
 }
 
-// downloadXRayRelease tries each asset in order: an unavailable archive falls
-// through to the next asset, while a checksum failure aborts instead of
-// silently downgrading.
+// downloadXRayRelease tries each asset in order; an unavailable archive falls
+// through to the next, while a checksum failure aborts instead of downgrading.
 func (s *ServerService) downloadXRayRelease(ctx context.Context, client *http.Client, version string, assetNames []string) (string, error) {
 	var lastErr error
 	for i, fileName := range assetNames {
