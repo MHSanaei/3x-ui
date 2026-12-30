@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"reflect"
@@ -636,14 +637,6 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 		return nil, err
 	}
 
-	// Load previous identities -> tags for stability
-	prev := map[string]string{}
-	if strings.TrimSpace(sub.LinkIdentities) != "" {
-		_ = json.Unmarshal([]byte(sub.LinkIdentities), &prev)
-	}
-
-	// Also load previous outbounds so we can reuse tags even for identities we
-	// temporarily lost (defensive).
 	prevTagByIndex := map[int]string{}
 	if strings.TrimSpace(sub.LastFetchedOutbounds) != "" {
 		var prevObs []any
@@ -657,6 +650,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 			}
 		}
 	}
+	prev := storedIdentityTags(sub.LinkIdentities, prevTagByIndex)
 
 	// Drop refused and core-rejected links before tagging: prevTagByIndex indexes the
 	// persisted (filtered) list, so positions must be counted in that same list.
@@ -755,6 +749,30 @@ func forceUserspaceWireguard(outbound any) {
 func (s *OutboundSubscriptionService) recordError(sub *model.OutboundSubscription, err error) {
 	sub.LastError = common.TruncateStatusText(err.Error())
 	_ = database.GetDB().Model(sub).Update("last_error", sub.LastError).Error
+}
+
+// storedIdentityTags reads the tag of each link identity, moving identities an older release stored
+// to their current form. Ones that then coincide are numbered in list order, as the parser does.
+func storedIdentityTags(raw string, tagByIndex map[int]string) map[string]string {
+	tags := map[string]string{}
+	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &tags) != nil {
+		return map[string]string{}
+	}
+	outdated := map[string]string{} // tag -> current identity
+	for stored, tag := range tags {
+		if current, ok := link.OutdatedIdentity(stored); ok {
+			outdated[tag] = current
+			delete(tags, stored)
+		}
+	}
+	seen := map[string]int{}
+	for _, i := range slices.Sorted(maps.Keys(tagByIndex)) {
+		if current, ok := outdated[tagByIndex[i]]; ok {
+			tags[link.RepeatedIdentity(current, seen[current])] = tagByIndex[i]
+			seen[current]++
+		}
+	}
+	return tags
 }
 
 // assignStableTags keeps a server's tag while its link identity holds, so rules naming the tag

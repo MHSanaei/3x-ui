@@ -279,6 +279,41 @@ func TestOutboundSubscriptionRefreshKeepsStoredShadowsocksIPv6Tags(t *testing.T)
 	}
 }
 
+// v3.13.5 and older kept sid, sni and spx in a vmess REALITY identity: a server the provider removed
+// before the first refresh after an upgrade must not hand its tag to the next one.
+func TestOutboundSubscriptionRefreshKeepsStoredVmessRealityTags(t *testing.T) {
+	setupSettingTestDB(t)
+	pbk := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	fields := func(address, sni string) string {
+		return fmt.Sprintf(`"add":%q,"fp":"chrome","id":"00000000-0000-4000-8000-000000000000","net":"tcp","pbk":%q,"port":443`, address, pbk) +
+			fmt.Sprintf(`,"sid":"ab","sni":%q,"spx":"/","tls":"reality","v":"2"}`, sni)
+	}
+	link := func(remark, address, sni string) string {
+		return "vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"ps":"`+remark+`",`+fields(address, sni)))
+	}
+	subID := serveOutboundSubscription(t, "p-", func(int) string {
+		return link("Berlin", "8.8.8.8", "b.example.com") + "\n" + link("Bonn", "8.8.8.8", "a.example.com")
+	})
+	stored, _ := json.Marshal(map[string]string{
+		"vmess:{" + fields("1.1.1.1", "f.example.com"): "p-france",
+		"vmess:{" + fields("8.8.8.8", "b.example.com"): "p-berlin",
+		"vmess:{" + fields("8.8.8.8", "a.example.com"): "p-bonn",
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
+		"link_identities":        string(stored),
+		"last_fetched_outbounds": `[{"protocol":"vmess","tag":"p-france"},{"protocol":"vmess","tag":"p-berlin"},{"protocol":"vmess","tag":"p-bonn"}]`,
+	}).Error; err != nil {
+		t.Fatalf("store identities: %v", err)
+	}
+
+	want := []string{"p-berlin", "p-bonn"}
+	for refresh := 1; refresh <= 2; refresh++ {
+		if got, _ := refreshOutboundTags(t, subID); !slices.Equal(got, want) {
+			t.Fatalf("refresh %d: tags = %v, want %v", refresh, got, want)
+		}
+	}
+}
+
 func TestOutboundSubscriptionRefreshAlignsPositionsPastCoreRejectedLink(t *testing.T) {
 	setupSettingTestDB(t)
 	// The unencrypted first link is dropped by the core; B and C then rotate their UUID.

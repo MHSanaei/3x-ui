@@ -79,14 +79,10 @@ func ParseSubscriptionBody(body []byte) ([]Outbound, []string, error) {
 			// Ignore unparseable lines (comments, unsupported protocols, etc.)
 			continue
 		}
-		identity := res.Identity
 		// A repeated identity would share one stored tag, shifting both tags on every refresh.
-		if n := seen[res.Identity]; n > 0 {
-			identity = fmt.Sprintf("%s#%d", res.Identity, n)
-		}
+		identities = append(identities, RepeatedIdentity(res.Identity, seen[res.Identity]))
 		seen[res.Identity]++
 		outbounds = append(outbounds, res.Outbound)
-		identities = append(identities, identity)
 	}
 	return outbounds, identities, nil
 }
@@ -425,6 +421,29 @@ func vmessIdentity(j map[string]any) string {
 	}
 	b, _ := json.Marshal(core)
 	return "vmess:" + string(b)
+}
+
+// RepeatedIdentity is the identity of the nth further link in a document that shares one.
+func RepeatedIdentity(identity string, n int) string {
+	if n == 0 {
+		return identity
+	}
+	return fmt.Sprintf("%s#%d", identity, n)
+}
+
+// OutdatedIdentity reports an identity stored when vmess still kept REALITY's per-request
+// params, with the one its link has now. A repeat number is dropped: it has to be given anew.
+func OutdatedIdentity(stored string) (current string, outdated bool) {
+	raw, isVmess := strings.CutPrefix(stored, "vmess:")
+	if !isVmess {
+		return stored, false
+	}
+	var j map[string]any
+	if err := json.NewDecoder(strings.NewReader(raw)).Decode(&j); err != nil {
+		return stored, false
+	}
+	current = vmessIdentity(j)
+	return current, !strings.HasPrefix(stored, current)
 }
 
 // --- vless / trojan (URL forms) ---
