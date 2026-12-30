@@ -1950,6 +1950,12 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		if err := validateClientProtocolCredentials(inbound.Protocol, client); err != nil {
 			return inbound, false, err
 		}
+		// The config leaves out a client that is off; a push the node refuses would hold back every later one.
+		if client.Enable && !s.FromNodeSync {
+			if err := checkNewClientID(inbound.Protocol, client); err != nil {
+				return inbound, false, err
+			}
+		}
 		if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
 			if _, err := normalizeWireguardAllowedIPs(client.AllowedIPs); err != nil {
 				return inbound, false, err
@@ -3853,6 +3859,7 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 		disabled = snap.disabled
 		trafficIDs = snap.tuicTrafficIDs
 	}
+	ssMethod, _ := settings["method"].(string)
 	finalClients := make([]any, 0, len(clients))
 	for _, client := range clients {
 		c, ok := client.(map[string]any)
@@ -3865,6 +3872,15 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 		}
 		if manualEnable, ok := c["enable"].(bool); ok && !manualEnable {
 			continue
+		}
+		id, _ := c["id"].(string)
+		password, _ := c["password"].(string)
+		if err := clientCoreError(built.Protocol, ssMethod, id, password); err != nil {
+			warnClientLeftOut(built.Tag, email, err)
+			continue
+		}
+		if built.Protocol == model.VLESS {
+			keepReadableVlessFields(c)
 		}
 		if built.Protocol == model.TUIC {
 			delete(c, "traffic_id")

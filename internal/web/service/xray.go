@@ -803,6 +803,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			enableMap[clientTraffic.Email] = clientTraffic.Enable
 		}
 
+		ssMethod, _ := settings["method"].(string)
 		finalClients := make([]any, 0, len(dbClients))
 		var wgPeers []any
 		excludedBefore := excludedClients
@@ -815,10 +816,11 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			if !c.Enable {
 				continue
 			}
-			flow := c.Flow
-			if flow == "xtls-rprx-vision-udp443" {
-				flow = "xtls-rprx-vision"
+			if err := clientCoreError(inbound.Protocol, ssMethod, c.ID, c.Password); err != nil {
+				warnClientLeftOut(inbound.Tag, c.Email, err)
+				continue
 			}
+			flow := coreClientFlow(c.Flow)
 			if !flowAllowed {
 				flow = ""
 			}
@@ -831,7 +833,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 				if flow != "" {
 					entry["flow"] = flow
 				}
-				if c.Reverse != nil {
+				if clientReverseTag(c.Reverse) != "" {
 					entry["reverse"] = c.Reverse
 				}
 			case model.VMESS:

@@ -1,0 +1,172 @@
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+const (
+	coreCheckUUID  = "11111111-1111-1111-1111-111111111111"
+	coreCheckShort = "11111111-1111-1111-1111-11111111111"
+	coreCheckKey   = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
+	coreCheckTLS   = `{"network":"tcp","security":"reality","realitySettings":{"target":"a.test:443","serverNames":["a.test"],"privateKey":"aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ","shortIds":[""]}}`
+)
+
+// storeInboundWithClients writes the row as an older version left it, past every check of a save.
+func storeInboundWithClients(t *testing.T, protocol model.Protocol, settings, stream string) *model.Inbound {
+	t.Helper()
+	setupConflictDB(t)
+	row := &model.Inbound{UserId: 1, Tag: "stored", Enable: true, Port: 46150, Protocol: protocol, Settings: settings, StreamSettings: stream}
+	if err := database.GetDB().Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	clients, err := (&InboundService{}).GetClients(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(database.GetDB(), row.Id, clients); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func emittedUsers(t *testing.T, config *xray.InboundConfig) map[string]map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xray.ValidateInboundConfig(raw, true); err != nil {
+		t.Errorf("the core's loader refuses the config: %v", err)
+	}
+	var settings struct {
+		Clients []map[string]any `json:"clients"`
+	}
+	if err := json.Unmarshal(config.Settings, &settings); err != nil {
+		t.Fatal(err)
+	}
+	users := map[string]map[string]any{}
+	for _, client := range settings.Clients {
+		users[client["email"].(string)] = client
+	}
+	return users
+}
+
+// One user the core cannot build and it refuses its whole config, so no inbound of the panel comes up.
+func TestACoreConfigLeavesOutAClientXrayCannotRead(t *testing.T) {
+	client := func(email, fields string) string {
+		return fmt.Sprintf(`{"email":"%s","enable":true,"subId":"%s",%s}`, email, email, fields)
+	}
+	for name, tc := range map[string]struct {
+		protocol         model.Protocol
+		settings, stream string
+		clients          []string
+	}{
+		"vless": {model.VLESS, `"decryption":"none"`, coreCheckTLS, []string{
+			client("good", `"id":"`+coreCheckUUID+`"`), client("named", `"id":"laptop"`),
+			client("bad-short", `"id":"`+coreCheckShort+`"`), client("bad-braces", `"id":"{`+coreCheckUUID+`}"`), client("bad-blank", `"id":""`),
+			client("old-flow", `"id":"`+coreCheckUUID+`","flow":"xtls-rprx-direct"`), client("no-tag", `"id":"`+coreCheckUUID+`","reverse":{"tag":""}`),
+		}},
+		"vmess": {model.VMESS, `"x":1`, `{"network":"tcp"}`, []string{client("good", `"id":"`+coreCheckUUID+`"`), client("bad", `"id":"`+coreCheckShort+`"`)}},
+		"shadowsocks 2022": {model.Shadowsocks, `"method":"2022-blake3-aes-256-gcm","password":"` + coreCheckKey + `","network":"tcp"`, `{"network":"tcp"}`, []string{
+			client("good", `"password":"`+coreCheckKey+`"`), client("bad", `"password":"p"`),
+		}},
+		"shadowsocks": {model.Shadowsocks, `"method":"aes-256-gcm","password":"x","network":"tcp"`, `{"network":"tcp"}`, []string{
+			client("good", `"password":"p"`), client("bad", `"password":""`),
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := storeInboundWithClients(t, tc.protocol, `{`+tc.settings+`,"clients":[`+strings.Join(tc.clients, ",")+`]}`, tc.stream)
+			config, err := (&XrayService{}).GetXrayConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hot, err := (&InboundService{}).buildInboundForLocalRuntime(database.GetDB(), row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			built := map[string]*xray.InboundConfig{"hot add": hot.GenXrayInboundConfig()}
+			for i := range config.InboundConfigs {
+				if config.InboundConfigs[i].Tag == "stored" {
+					built["next start"] = &config.InboundConfigs[i]
+				}
+			}
+			for when, inbound := range built {
+				users := emittedUsers(t, inbound)
+				for _, raw := range tc.clients {
+					var client model.Client
+					if err := json.Unmarshal([]byte(raw), &client); err != nil {
+						t.Fatal(err)
+					}
+					if _, there := users[client.Email]; there == strings.HasPrefix(client.Email, "bad") {
+						t.Errorf("%s: client %q in the config: %v", when, client.Email, there)
+					}
+				}
+				if flow, ok := users["old-flow"]["flow"]; ok {
+					t.Errorf("%s: flow %q is one the core no longer knows", when, flow)
+				}
+			}
+			if len(built) != 2 {
+				t.Fatal("the inbound is not in the config")
+			}
+		})
+	}
+}
+
+func TestAddInboundRefusesAnIDXrayCannotRead(t *testing.T) {
+	add := func(enable bool, id string, push bool) error {
+		setupConflictDB(t)
+		_, _, err := (&InboundService{FromNodeSync: push}).AddInbound(&model.Inbound{
+			UserId: 1, Port: 46150, Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`,
+			Settings: fmt.Sprintf(`{"decryption":"none","clients":[{"email":"a","enable":%t,"id":"%s"}]}`, enable, id),
+		})
+		return err
+	}
+	if err := add(true, coreCheckShort, false); err == nil || !strings.Contains(err.Error(), "invalid UUID") {
+		t.Errorf("a UUID one character short: got %v", err)
+	}
+	for name, err := range map[string]error{
+		"a custom ID":                       add(true, "laptop", false),
+		"a disabled client":                 add(false, coreCheckShort, false),
+		"a push, which has to go in anyway": add(true, coreCheckShort, true),
+	} {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestTheClientAPIJudgesANewID(t *testing.T) {
+	inbound := func(t *testing.T, id string) *model.Inbound {
+		return storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[{"email":"a","enable":true,"subId":"s","id":"`+id+`"}]}`, `{"network":"tcp"}`)
+	}
+	update := func(id string, enable bool) error {
+		_, err := (&ClientService{}).UpdateByEmail(&InboundService{}, "a", model.Client{Email: "a", SubID: "s", ID: id, Enable: enable}, 0)
+		return err
+	}
+	row := inbound(t, coreCheckUUID)
+	_, created := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: model.Client{Email: "b", SubID: "t", Enable: true, ID: coreCheckShort}, InboundIds: []int{row.Id}})
+	for what, err := range map[string]error{"create": created, "update": update(coreCheckShort, true)} {
+		if err == nil || !strings.Contains(err.Error(), "invalid UUID") {
+			t.Errorf("%s: got error %v", what, err)
+		}
+	}
+	// One stored before this check can be disabled, and repaired.
+	inbound(t, coreCheckShort)
+	if err := update(coreCheckShort, false); err != nil {
+		t.Errorf("disable: %v", err)
+	}
+	if err := update(coreCheckUUID, true); err != nil {
+		t.Errorf("repair: %v", err)
+	}
+	if record, err := (&ClientService{}).GetRecordByEmail(nil, "a"); err != nil || !reflect.DeepEqual([]any{record.UUID, record.Enable}, []any{coreCheckUUID, true}) {
+		t.Errorf("record after the repair: %+v, %v", record, err)
+	}
+}

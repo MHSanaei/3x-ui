@@ -785,7 +785,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 		}
 	}
 	for _, client := range clients {
-		if err := validateClientRequiredCredentials(oldInbound.Protocol, client); err != nil {
+		if err := validateNewClientCredentials(oldInbound.Protocol, client); err != nil {
 			return false, err
 		}
 		if oldInbound.Protocol == model.AmneziaWG {
@@ -1107,6 +1107,12 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		}
 		if existEmail != "" {
 			return false, common.NewError("Duplicate email:", existEmail)
+		}
+	}
+
+	if clients[0].ID != oldClients[clientIndex].ID {
+		if err := checkNewClientID(oldInbound.Protocol, clients[0]); err != nil {
+			return false, err
 		}
 	}
 
