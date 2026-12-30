@@ -359,7 +359,7 @@ function InboundsPageView({
   );
 
   const exportInboundLinks = useCallback(
-    async (dbInbound: DBInbound) => {
+    async (dbInbound: DBInbound, superseded: () => boolean) => {
       const title = t('pages.inbounds.exportLinksTitle');
       const fileName = dbInbound.remark || 'inbound';
       const isAmneziaWG = dbInbound.protocol === Protocols.AMNEZIAWG;
@@ -372,7 +372,7 @@ function InboundsPageView({
           HttpUtil._handleMsg(new Msg(false, reason || t('somethingWentWrong')));
           return;
         }
-        openText({ title, content: links.join('\r\n'), fileName });
+        if (!superseded()) openText({ title, content: links.join('\r\n'), fileName });
         return;
       }
       const hostOverride = hostOverrideFor(dbInbound);
@@ -510,10 +510,10 @@ function InboundsPageView({
     });
   }, [openPrompt, refresh, t]);
 
-  // An inbound still loading for Edit must not replace a form opened after that click.
-  const formRequest = useRef(0);
+  // An inbound still loading for one action must not open its dialog over that of a later click.
+  const rowRequest = useRef(0);
   const onAddInbound = useCallback(() => {
-    formRequest.current += 1;
+    rowRequest.current += 1;
     setFormMode('add');
     setFormDbInbound(null);
     setFormOpen(true);
@@ -730,10 +730,11 @@ function InboundsPageView({
         'detachClients',
       ];
       let target = dbInbound;
-      const request = key === 'edit' ? ++formRequest.current : 0;
+      const request = ++rowRequest.current;
+      const superseded = () => request !== rowRequest.current || !isCurrentView();
       if (hydratingKeys.includes(key) && !backendExport) {
         const hydrated = await hydrateInbound(dbInbound.id);
-        if (!hydrated || (key === 'edit' && request !== formRequest.current)) return;
+        if (!hydrated) return;
         target = hydrated;
       }
       let master: DBInbound | null = null;
@@ -745,7 +746,7 @@ function InboundsPageView({
           return;
         }
       }
-      if (!isCurrentView()) return;
+      if (superseded()) return;
       switch (key) {
         case 'edit':
           openEdit(target);
@@ -761,7 +762,7 @@ function InboundsPageView({
           });
           break;
         case 'export':
-          await exportInboundLinks(target);
+          await exportInboundLinks(target, superseded);
           break;
         case 'subs':
           exportInboundSubs(target);
