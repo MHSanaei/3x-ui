@@ -179,18 +179,22 @@ func refreshOutboundTags(t *testing.T, subID int) (tags []string, byAddress map[
 func TestOutboundSubscriptionRefreshKeepsTagsWhenRealityParamsRotate(t *testing.T) {
 	setupSettingTestDB(t)
 	pbk := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	const id = "00000000-0000-4000-8000-000000000000"
 	type server struct{ remark, address string }
-	var servers []server
 	// A 3x-ui upstream picks sid and sni at random per request, and older releases spx too (#6556).
-	subID := serveOutboundSubscription(t, "sub", func(n int) string {
-		lines := make([]string, 0, len(servers))
-		for _, s := range servers {
-			lines = append(lines, fmt.Sprintf(
-				"vless://00000000-0000-4000-8000-000000000000@%s:443?type=tcp&security=reality&pbk=%s&fp=chrome&sni=sni%d.example.com&sid=%02x&spx=%%2F%d#%s",
-				s.address, pbk, n, n, n, s.remark))
-		}
-		return strings.Join(lines, "\n")
-	})
+	links := map[string]func(s server, n int) string{
+		"vless": func(s server, n int) string {
+			return fmt.Sprintf(
+				"vless://%s@%s:443?type=tcp&security=reality&pbk=%s&fp=chrome&sni=sni%d.example.com&sid=%02x&spx=%%2F%d#%s",
+				id, s.address, pbk, n, n, n, s.remark)
+		},
+		"vmess": func(s server, n int) string {
+			raw := fmt.Sprintf(
+				`{"v":"2","ps":%q,"add":%q,"port":443,"id":%q,"net":"tcp","tls":"reality","pbk":%q,"fp":"chrome","sni":"sni%d.example.com","sid":"%02x","spx":"/%d"}`,
+				s.remark, s.address, id, pbk, n, n, n)
+			return "vmess://" + base64.StdEncoding.EncodeToString([]byte(raw))
+		},
+	}
 
 	steps := []struct {
 		name    string
@@ -200,24 +204,40 @@ func TestOutboundSubscriptionRefreshKeepsTagsWhenRealityParamsRotate(t *testing.
 		{
 			"initial fetch",
 			[]server{{"France", "1.1.1.1"}, {"Germany", "8.8.8.8"}, {"Sweden", "9.9.9.9"}},
-			map[string]string{"1.1.1.1": "sub-france", "8.8.8.8": "sub-germany", "9.9.9.9": "sub-sweden"},
+			map[string]string{"1.1.1.1": "france", "8.8.8.8": "germany", "9.9.9.9": "sweden"},
 		},
 		{
 			"France removed",
 			[]server{{"Germany", "8.8.8.8"}, {"Sweden", "9.9.9.9"}},
-			map[string]string{"8.8.8.8": "sub-germany", "9.9.9.9": "sub-sweden"},
+			map[string]string{"8.8.8.8": "germany", "9.9.9.9": "sweden"},
 		},
 		{
 			"new France added first",
 			[]server{{"France", "1.0.0.1"}, {"Germany", "8.8.8.8"}, {"Sweden", "9.9.9.9"}},
-			map[string]string{"1.0.0.1": "sub-france", "8.8.8.8": "sub-germany", "9.9.9.9": "sub-sweden"},
+			map[string]string{"1.0.0.1": "france", "8.8.8.8": "germany", "9.9.9.9": "sweden"},
 		},
 	}
-	for _, step := range steps {
-		servers = step.servers
-		if _, got := refreshOutboundTags(t, subID); !maps.Equal(got, step.want) {
-			t.Fatalf("%s: tags by address = %v, want %v", step.name, got, step.want)
-		}
+	for scheme, link := range links {
+		t.Run(scheme, func(t *testing.T) {
+			var servers []server
+			subID := serveOutboundSubscription(t, scheme, func(n int) string {
+				lines := make([]string, 0, len(servers))
+				for _, s := range servers {
+					lines = append(lines, link(s, n))
+				}
+				return strings.Join(lines, "\n")
+			})
+			for _, step := range steps {
+				servers = step.servers
+				want := map[string]string{}
+				for address, country := range step.want {
+					want[address] = scheme + "-" + country
+				}
+				if _, got := refreshOutboundTags(t, subID); !maps.Equal(got, want) {
+					t.Fatalf("%s: tags by address = %v, want %v", step.name, got, want)
+				}
+			}
+		})
 	}
 }
 

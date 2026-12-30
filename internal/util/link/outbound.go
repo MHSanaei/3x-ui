@@ -415,10 +415,10 @@ func applyXhttpParams(xh map[string]any, p url.Values) {
 }
 
 func vmessIdentity(j map[string]any) string {
-	// Remove ps (remark) for identity
+	reality := getString(j, "tls", "") == "reality"
 	core := map[string]any{}
 	for k, v := range j {
-		if k == "ps" {
+		if k == "ps" || (reality && realityPerRequestParams[k]) {
 			continue
 		}
 		core[k] = v
@@ -476,7 +476,7 @@ func parseTrojan(link string) (*ParseResult, error) {
 	if u.Scheme != "trojan" {
 		return nil, fmt.Errorf("not trojan")
 	}
-	pw := u.User.Username()
+	pw := userinfoSecret(u)
 	host := u.Hostname()
 	port := defaultPort(u.Port(), 443)
 	params := u.Query()
@@ -643,11 +643,7 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	if u.Scheme != "hysteria2" && u.Scheme != "hy2" {
 		return nil, fmt.Errorf("not hysteria2")
 	}
-	// Userpass auth arrives as user:pass; apernet/hysteria parseURI joins the halves back.
-	auth := u.User.Username()
-	if password, ok := u.User.Password(); ok {
-		auth += ":" + password
-	}
+	auth := userinfoSecret(u)
 	host := u.Hostname()
 	port := defaultPort(u.Port(), 443)
 	params := u.Query()
@@ -1494,6 +1490,16 @@ func parseShareURL(link string) (*url.URL, string, error) {
 	return u, decodeHash(fragment), err
 }
 
+// userinfoSecret is the whole userinfo of a scheme that has one secret there: url.Parse cuts a
+// raw ":" in it into user and password, and apernet/hysteria's parseURI joins them back too.
+func userinfoSecret(u *url.URL) string {
+	secret := u.User.Username()
+	if password, ok := u.User.Password(); ok {
+		secret += ":" + password
+	}
+	return secret
+}
+
 // decodeHash path-unescapes a remark, since a "+" in a fragment is a plus, not a space.
 func decodeHash(h string) string {
 	if h == "" {
@@ -1603,6 +1609,10 @@ func padBase64(s string) string {
 }
 
 func base64DecodeFlexible(s string) (string, error) {
+	// Exporters that escape the whole userinfo write the padding as %3D.
+	if dec, err := url.PathUnescape(s); err == nil {
+		s = dec
+	}
 	s = padBase64(s)
 	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
 		return string(b), nil
