@@ -59,7 +59,7 @@ func (s *InboundService) adoptWireguardPeers(inbound *model.Inbound) error {
 	}
 	used := make(map[string]struct{}, len(emails))
 	for _, email := range emails {
-		used[email] = struct{}{}
+		used[strings.ToLower(email)] = struct{}{}
 	}
 	objects, _ := model.WireguardPeersToClients(inbound.Remark, peers, used)
 	if len(objects) != len(peers) {

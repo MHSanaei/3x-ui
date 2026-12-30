@@ -819,7 +819,7 @@ func seedWireguardPeersToClients() error {
 			return err
 		}
 		for _, e := range existingEmails {
-			usedEmails[e] = struct{}{}
+			usedEmails[strings.ToLower(e)] = struct{}{}
 		}
 
 		for _, inbound := range inbounds {

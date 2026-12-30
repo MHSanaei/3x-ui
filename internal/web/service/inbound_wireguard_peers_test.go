@@ -25,7 +25,11 @@ func wireguardPeersOf(t *testing.T, raw []byte) map[string]any {
 	}
 	addresses := map[string]any{}
 	for _, peer := range settings.Peers {
-		addresses[peer["publicKey"].(string)[:1]] = peer["allowedIPs"]
+		key, _ := peer["publicKey"].(string)
+		if key == "" {
+			key = "?"
+		}
+		addresses[key[:1]] = peer["allowedIPs"]
 	}
 	return addresses
 }
@@ -176,6 +180,39 @@ func TestAddInboundStoresWireguardAddressesAsPrefixes(t *testing.T) {
 		}
 		if want := []string{"10.0.0.2/32", "fd00::2/128"}; !reflect.DeepEqual(clients[0].AllowedIPs, want) {
 			t.Errorf("%s: allowedIPs %v, want %v", list, clients[0].AllowedIPs, want)
+		}
+	}
+}
+
+// The names of adopted peers have to pass the checks an operator's own names do.
+func TestAdoptedWireguardPeersGetUsableNames(t *testing.T) {
+	const a, b = "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=", "bMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
+	setupConflictDB(t)
+	if err := database.GetDB().Create(&model.ClientRecord{Email: "office-1", SubID: "s"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		remark, names string
+		want          []string
+	}{
+		{"Office", `"allowedIPs":["10.0.0.%d/32"]`, []string{"Office-1-2", "Office-2"}},
+		{"branch/north\t1", `"allowedIPs":["10.0.1.%d/32"]`, []string{"branch-north-1-1", "branch-north-1-2"}},
+		{"named", `"email":"peer/%[1]d","allowedIPs":["10.0.2.%[1]d/32"]`, []string{"peer-1", "peer-2"}},
+	} {
+		row, _, err := (&InboundService{}).AddInbound(&model.Inbound{
+			UserId: 1, Remark: tc.remark, Port: 46150 + i, Protocol: model.WireGuard,
+			Settings: `{"secretKey":"` + a + `","peers":[{"publicKey":"` + a + `",` + fmt.Sprintf(tc.names, 1) + `},{"publicKey":"` + b + `",` + fmt.Sprintf(tc.names, 2) + `}]}`,
+		})
+		if err != nil {
+			t.Errorf("%q: %v", tc.remark, err)
+			continue
+		}
+		clients, err := (&InboundService{}).GetClients(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := []string{clients[0].Email, clients[1].Email}; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: names %q, want %q", tc.remark, got, tc.want)
 		}
 	}
 }
