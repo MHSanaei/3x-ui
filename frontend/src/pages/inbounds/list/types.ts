@@ -6,6 +6,7 @@ export interface StreamHints {
   network: string;
   isTls: boolean;
   isReality: boolean;
+  isUdp: boolean;
 }
 
 export type ProtocolFlags = {

@@ -18,6 +18,20 @@ describe('composeInboundTag transport suffix parity', () => {
     ['vless ws (still tcp)', base({ streamSettings: { network: 'ws' } }), 'in-443-tcp'],
     ['vless kcp is udp', base({ streamSettings: { network: 'kcp' } }), 'in-443-udp'],
     ['vless quic is udp', base({ streamSettings: { network: 'quic' } }), 'in-443-udp'],
+    [
+      'xhttp h3 alone is udp',
+      base({
+        streamSettings: { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h3'] } },
+      }),
+      'in-443-udp',
+    ],
+    [
+      'xhttp h3 beside h2 is tcp',
+      base({
+        streamSettings: { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h3', 'h2'] } },
+      }),
+      'in-443-tcp',
+    ],
     ['vless empty stream defaults tcp', base({}), 'in-443-tcp'],
     ['vmess tcp', base({ protocol: 'vmess', streamSettings: { network: 'tcp' } }), 'in-443-tcp'],
     [
@@ -71,6 +85,15 @@ describe('composeInboundTag transport suffix parity', () => {
       'shadowsocks tcp only',
       base({ protocol: 'shadowsocks', settings: { network: 'tcp' } }),
       'in-443-tcp',
+    ],
+    [
+      'shadowsocks tcp over kcp is udp',
+      base({
+        protocol: 'shadowsocks',
+        streamSettings: { network: 'kcp' },
+        settings: { network: 'tcp' },
+      }),
+      'in-443-udp',
     ],
     [
       'mixed udp on',

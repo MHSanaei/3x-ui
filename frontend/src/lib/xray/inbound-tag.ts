@@ -1,12 +1,19 @@
 // Client-side mirror of the backend inbound-tag derivation
 // (web/service/port_conflict.go). Keep in sync; inbound-tag.test.ts guards parity.
 
+import { transportListensOnUdp } from './protocol-capabilities';
+
 type TransportBits = number;
 const TCP: TransportBits = 1;
 const UDP: TransportBits = 2;
 
 function asString(v: unknown): string {
   return typeof v === 'string' ? v : '';
+}
+
+export function tlsAlpn(streamSettings: Record<string, unknown> | undefined): string[] {
+  const tls = streamSettings?.tlsSettings as { alpn?: unknown } | undefined;
+  return Array.isArray(tls?.alpn) ? (tls.alpn as string[]) : [];
 }
 
 function inboundTransports(
@@ -23,10 +30,8 @@ function inboundTransports(
     return UDP;
   if (protocol === 'masque') return masqueTransports(streamSettings);
 
-  let bits: TransportBits = 0;
-  const network = asString(streamSettings?.network);
-  if (network === 'kcp' || network === 'quic') bits |= UDP;
-  else bits |= TCP;
+  const stream = transportListensOnUdp(streamSettings, tlsAlpn(streamSettings)) ? UDP : TCP;
+  let bits: TransportBits = stream;
 
   if (settings) {
     if (protocol === 'shadowsocks' || protocol === 'tunnel') {
@@ -36,7 +41,7 @@ function inboundTransports(
         bits = 0;
         for (const part of n.split(',')) {
           const p = part.trim();
-          if (p === 'tcp') bits |= TCP;
+          if (p === 'tcp') bits |= stream;
           else if (p === 'udp') bits |= UDP;
         }
       }
@@ -52,8 +57,7 @@ function inboundTransports(
 // MASQUE listens HTTP/2 on TCP when the ALPN offers h2, HTTP/3 on UDP when it offers
 // h3 or does not offer h2.
 function masqueTransports(streamSettings: Record<string, unknown> | undefined): TransportBits {
-  const tls = streamSettings?.tlsSettings as { alpn?: unknown } | undefined;
-  const alpn = Array.isArray(tls?.alpn) ? (tls.alpn as unknown[]) : [];
+  const alpn = tlsAlpn(streamSettings);
   const h2 = alpn.includes('h2');
   let bits: TransportBits = 0;
   if (h2) bits |= TCP;

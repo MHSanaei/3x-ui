@@ -1050,6 +1050,26 @@ it.each([
   expect(post.mock.calls.map(([called]) => called)).toEqual([url]);
 });
 
+it('tags an XHTTP inbound by the UDP socket that h3 alone gives it', async () => {
+  const row = cloneLikeVlessInbound('203.0.113.9:8443');
+  const tlsSettings = {
+    alpn: ['h3', 'h2'],
+    certificates: [{ certificateFile: '/c', keyFile: '/k' }],
+  };
+  const streamSettings = { network: 'xhttp', security: 'tls', xhttpSettings: {}, tlsSettings };
+  await renderCloneLikeEdit(new DBInbound({ ...row, tag: `in-${row.port}-tcp`, streamSettings }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+  const h2 = document.querySelector('.ant-select-selection-item[title="h2"]')!;
+  fireEvent.click(h2.querySelector('.ant-select-selection-item-remove, .ant-tag-close-icon')!);
+  await settle();
+  const post = vi.mocked(HttpUtil.post);
+  post.mockClear();
+  fireEvent.click(primaryButton());
+  const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+  await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+  expect(post.mock.calls.find(isUpdate)![1]).toMatchObject({ tag: `in-${row.port}-udp` });
+});
+
 // The pin travels in every link, so it has to be the certificate the saved inbound presents.
 describe('pinning the certificate the inbound presents', () => {
   const ownFile = { certificateFile: '/own.pem', keyFile: '/own.key' };

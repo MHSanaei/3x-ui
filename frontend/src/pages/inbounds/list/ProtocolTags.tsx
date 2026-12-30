@@ -2,7 +2,6 @@ import { Tag } from 'antd';
 
 import {
   mixedNetworkLabel,
-  networkL4,
   networkLabel,
   readStreamHints,
   shadowsocksNetworkLabel,
@@ -18,8 +17,9 @@ function networkTags(record: DBInboundRecord): string[] {
   if (record.isTunnel) return [tunnelNetworkLabel(record.settings)];
   if (record.isMixed) return [mixedNetworkLabel(record.settings)];
   if (record.isVMess || record.isVLess || record.isTrojan) {
-    const { network } = readStreamHints(record.streamSettings);
-    return [networkLabel(network), networkL4(network)].filter(Boolean);
+    const { network, isUdp } = readStreamHints(record.streamSettings);
+    // Other transport names imply TCP.
+    return [networkLabel(network), ...(isUdp ? ['UDP'] : [])];
   }
   return [];
 }

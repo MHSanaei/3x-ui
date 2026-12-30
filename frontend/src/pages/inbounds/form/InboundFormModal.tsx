@@ -337,7 +337,7 @@ export default function InboundFormModal({
     port: typeof wPort === 'number' ? wPort : 0,
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
     protocol,
-    streamSettings: { network, tlsSettings: { alpn: wAlpn } },
+    streamSettings: { network, security, tlsSettings: { alpn: wAlpn } },
     settings: { network: wSsNetwork, allowedNetwork: wTunnelNetwork, udp: mixedUdpOn },
   });
   const hasVlessDecryption =
@@ -535,7 +535,18 @@ export default function InboundFormModal({
       setV('tag', next);
     }
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
-  }, [open, wPort, wNodeId, protocol, network, mixedUdpOn, wSsNetwork, wTunnelNetwork, alpnKey]);
+  }, [
+    open,
+    wPort,
+    wNodeId,
+    protocol,
+    network,
+    security,
+    mixedUdpOn,
+    wSsNetwork,
+    wTunnelNetwork,
+    alpnKey,
+  ]);
 
   /*
    * Keep the strategy value inside the visible option set: when `node` isn't

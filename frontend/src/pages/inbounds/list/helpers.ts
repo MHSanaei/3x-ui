@@ -1,3 +1,5 @@
+import { tlsAlpn } from '@/lib/xray/inbound-tag';
+import { transportListensOnUdp } from '@/lib/xray/protocol-capabilities';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 import type { HostRecord } from '@/schemas/api/host';
 
@@ -9,6 +11,7 @@ export function readStreamHints(streamSettings: unknown): StreamHints {
     network: stream.network ?? '',
     isTls: stream.security === 'tls',
     isReality: stream.security === 'reality',
+    isUdp: transportListensOnUdp(stream, tlsAlpn(stream)),
   };
 }
 
@@ -28,16 +31,6 @@ export function networkLabel(network: string): string {
       return 'XHTTP';
   }
   return n.toUpperCase();
-}
-
-// Returns the underlying L4 protocol for transports whose name isn't
-// already TCP/UDP. `kcp` and `quic` both ride on UDP; everything else
-// (`ws`, `grpc`, `http`, `httpupgrade`, `xhttp`) is TCP-based and gets
-// no extra tag (the transport name implies TCP).
-export function networkL4(network: string): 'UDP' | '' {
-  const n = (network || '').toLowerCase();
-  if (n === 'kcp' || n === 'quic') return 'UDP';
-  return '';
 }
 
 // Shadowsocks settings.network ("tcp" / "udp" / "tcp,udp") and Tunnel

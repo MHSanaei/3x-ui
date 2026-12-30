@@ -66,6 +66,12 @@ describe.each(Object.entries(surfaces))('protocol tags in %s', (_name, show) => 
     expect(screen.getByText('UDP')).toBeTruthy();
   });
 
+  it('marks XHTTP as UDP when TLS offers h3 alone', () => {
+    const tlsSettings = { alpn: ['h3'] };
+    show(row('vless', {}, { network: 'xhttp', security: 'tls', tlsSettings }));
+    expect(screen.getByText('UDP')).toBeTruthy();
+  });
+
   it('names REALITY on a Shadowsocks inbound', () => {
     show(row('shadowsocks', { network: 'tcp' }, { network: 'tcp', security: 'reality' }));
     expect(screen.getByText('Reality')).toBeTruthy();

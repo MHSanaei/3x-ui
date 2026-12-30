@@ -35,26 +35,8 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 		return masqueTransports(streamSettings)
 	}
 
-	var bits transportBits
-
-	// peek at streamSettings.network to spot udp-based transports.
-	// parse errors are non-fatal: missing or weird streamSettings just
-	// keeps the default tcp bit below.
-	network := ""
-	if streamSettings != "" {
-		var ss map[string]any
-		if json.Unmarshal([]byte(streamSettings), &ss) == nil {
-			if n, _ := ss["network"].(string); n != "" {
-				network = n
-			}
-		}
-	}
-	switch network {
-	case "kcp", "quic":
-		bits |= transportUDP
-	default:
-		bits |= transportTCP
-	}
+	stream := streamListener(streamSettings)
+	bits := stream
 
 	// a few protocols carry their L4 choice in settings instead of (or in
 	// addition to) streamSettings: SS / Tunnel via a CSV field that wins
@@ -70,7 +52,7 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 			for part := range strings.SplitSeq(n, ",") {
 				switch strings.TrimSpace(part) {
 				case "tcp":
-					bits |= transportTCP
+					bits |= stream
 				case "udp":
 					bits |= transportUDP
 				}
@@ -89,6 +71,19 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 		bits = transportTCP
 	}
 	return bits
+}
+
+// streamListener is the socket a transport opens for the TCP side of a proxy, as the core's
+// inbound workers do. Missing or malformed settings leave raw TCP.
+func streamListener(streamSettings string) transportBits {
+	var stream struct {
+		Network string `json:"network"`
+	}
+	_ = json.Unmarshal([]byte(streamSettings), &stream)
+	if stream.Network == "kcp" || stream.Network == "quic" || isXHTTP3Only(streamSettings) {
+		return transportUDP
+	}
+	return transportTCP
 }
 
 // masqueTransports mirrors xray-core's MASQUE listener: HTTP/2 on TCP when the TLS

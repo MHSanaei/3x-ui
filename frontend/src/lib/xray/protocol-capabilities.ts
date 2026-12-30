@@ -61,17 +61,24 @@ export function dialsOverQuic(network: string | undefined, alpn: readonly string
   return network === 'masque' && !(alpn.includes('h2') && !alpn.includes('h3'));
 }
 
+// Whether a transport opens a UDP socket for the TCP side of a proxy, as the core's listeners do.
+export function transportListensOnUdp(
+  stream: { network?: string; security?: string } | undefined,
+  alpn: readonly string[],
+): boolean {
+  const { network, security } = stream ?? {};
+  if (network === 'xhttp') return security === 'tls' && alpn.length === 1 && alpn[0] === 'h3';
+  return network === 'kcp' || network === 'quic';
+}
+
 // Whether an inbound accepts no TCP connection at all, so nothing read from one applies to it.
-// Mirrors the core's listeners: masque adds TCP for h2, XHTTP leaves it when h3 is alone.
 export function listensOnUdpOnly(
   values: CapabilityProtocolSlice,
   alpn: readonly string[],
 ): boolean {
-  const { network, security } = values.streamSettings ?? {};
   if (values.protocol === 'wireguard' || values.protocol === 'hysteria') return true;
   if (values.protocol === 'masque') return !alpn.includes('h2');
-  if (network === 'xhttp') return security === 'tls' && alpn.length === 1 && alpn[0] === 'h3';
-  return network === 'kcp';
+  return transportListensOnUdp(values.streamSettings, alpn);
 }
 
 // Reports whether a TLS target dials a single TCP endpoint for automatic cert probing
