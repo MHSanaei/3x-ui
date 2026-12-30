@@ -219,7 +219,7 @@ function newStreamSlice(n: string): Record<string, unknown> {
     case 'tcp':
       return TcpStreamSettingsSchema.parse({ header: { type: 'none' } });
     case 'kcp':
-      return KcpStreamSettingsSchema.parse({});
+      return KcpStreamSettingsSchema.parse({ tti: 20 });
     case 'ws':
       return WsStreamSettingsSchema.parse({});
     case 'grpc':

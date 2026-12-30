@@ -840,8 +840,22 @@ describe('keys the stored row leaves out', () => {
     ['shadowsocks', { method: 'aes-256-gcm', password: 'p' }, { network: 'tcp' }],
     ['tunnel', { rewriteAddress: 'a.test' }, { allowedNetwork: 'tcp' }],
     ['mixed', { udp: true }, { auth: 'noauth' }],
+    ['tun', { mtu: 1400 }, { name: '' }],
   ])('keep what the core does in a %s inbound', (protocol, settings, meaning) => {
     expect(savedSettings(protocol, settings)).toMatchObject(meaning);
+  });
+
+  // The core turns this on by itself only when there are routes to protect.
+  it('do not bind the outbounds of a TUN without routes to an interface', () => {
+    expect(savedSettings('tun', {})).not.toHaveProperty('autoOutboundsInterface');
+  });
+
+  it('keep what the core does in an mKCP stream and its sockopt', () => {
+    const stream = { network: 'kcp', kcpSettings: { mtu: 1200 }, sockopt: { happyEyeballs: {} } };
+    const form = rawInboundToFormValues({ ...vlessRow, streamSettings: stream });
+    const saved = JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).streamSettings);
+    expect(saved.kcpSettings).toMatchObject({ mtu: 1200, tti: 50 });
+    expect(saved.sockopt.happyEyeballs).toEqual({ tryDelayMs: 0 });
   });
 });
 

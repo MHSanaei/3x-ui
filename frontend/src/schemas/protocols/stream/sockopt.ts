@@ -30,12 +30,17 @@ export const AddressPortStrategySchema = z.enum([
 export type AddressPortStrategy = z.infer<typeof AddressPortStrategySchema>;
 
 export const HappyEyeballsSchema = z.object({
-  tryDelayMs: z.number().int().min(0).default(250),
+  tryDelayMs: z.number().int().min(0).default(0),
   prioritizeIPv6: z.boolean().default(false),
   interleave: z.number().int().min(0).default(1),
   maxConcurrentTry: z.number().int().min(0).default(4),
 });
 export type HappyEyeballs = z.infer<typeof HappyEyeballsSchema>;
+
+// The core leaves Happy Eyeballs off at a delay of 0, so switching it on has to bring one.
+export function newHappyEyeballs(): HappyEyeballs {
+  return HappyEyeballsSchema.parse({ tryDelayMs: 250 });
+}
 
 export const CustomSockoptSchema = z.object({
   system: z.enum(['linux', 'windows', 'darwin']).optional(),
