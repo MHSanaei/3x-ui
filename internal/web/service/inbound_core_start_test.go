@@ -24,7 +24,10 @@ func TestInboundCoreBuildErrorKnowsWhatTheCoreRefusesAtStart(t *testing.T) {
 	keepAlive := func(network string) string {
 		return `{"network":"` + network + `","sockopt":{"tcpKeepAliveIdle":-1,"tcpKeepAliveInterval":30}}`
 	}
-	const emptyXdns = `{"type":"xdns","settings":{"domains":[]}}`
+	const (
+		emptyXdns  = `{"type":"xdns","settings":{"domains":[]}}`
+		legacyMkcp = `{"type":"mkcp-legacy","settings":{"header":"","value":""}}`
+	)
 
 	for name, tc := range map[string]struct {
 		inbound model.Inbound
@@ -42,6 +45,8 @@ func TestInboundCoreBuildErrorKnowsWhatTheCoreRefusesAtStart(t *testing.T) {
 		"Sudoku with a short table":      {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: mask("kcp", `{"type":"sudoku","settings":{"password":"a","customTable":"x"}}`)}, "customTable must be 8 chars"},
 		"header item from an unset name": {model.Inbound{Protocol: model.WireGuard, Settings: wg, StreamSettings: `{"finalmask":{"udp":[{"type":"header-custom","settings":{"client":[{"reuse":"x"}],"server":[]}}]}}`}, "unknown variable: x"},
 		"a client-only mask":             {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: mask("kcp", `{"type":"udphop","settings":{"mode":"intervalRemote","remotePorts":"1-2"}}`)}, "client only"},
+		"XICMP after another mask":       {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: mask("kcp", legacyMkcp+`,{"type":"xicmp","settings":{}}`)}, ""},
+		"XICMP before another mask":      {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: mask("kcp", `{"type":"xicmp","settings":{}},`+legacyMkcp)}, "has to be the last"},
 		"a mask that works":              {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: mask("kcp", `{"type":"salamander","settings":{"password":"abcd"}}`)}, ""},
 
 		"keep-alive half off on TCP": {model.Inbound{Protocol: model.VLESS, Settings: vless, StreamSettings: keepAlive("tcp")}, "TcpKeepAliveIdle"},

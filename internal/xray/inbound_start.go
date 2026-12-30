@@ -140,9 +140,10 @@ func checkUDPMasks(messages []*serial.TypedMessage) error {
 		if err != nil {
 			return err
 		}
-		if _, first := instance.(interface{ HandleListen() }); first {
-			if i > 0 {
-				return common.NewErrorf("the UDP mask in place %d has to be the first one", i+1)
+		// The core reverses the list, and such a mask opens the socket the others go on.
+		if _, opensSocket := instance.(interface{ HandleListen() }); opensSocket {
+			if i < len(messages)-1 {
+				return common.NewErrorf("the UDP mask in place %d has to be the last one", i+1)
 			}
 			continue
 		}
