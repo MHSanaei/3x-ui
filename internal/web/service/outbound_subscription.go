@@ -82,6 +82,8 @@ const defaultOutboundSubscriptionUserAgent = "3x-ui-outbound-sub/1.0"
 
 var errOutboundSubscriptionBodyTooLarge = errors.New("outbound subscription response body exceeds size limit")
 
+var errOutboundSubscriptionHoldsNoLink = errors.New("the reply holds no share link")
+
 func readBoundedOutboundSubscriptionBody(r io.Reader) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, maxOutboundSubscriptionBytes+1))
 	if err != nil {
@@ -103,7 +105,7 @@ func NewOutboundSubscriptionService() *OutboundSubscriptionService {
 	return &OutboundSubscriptionService{}
 }
 
-// List returns all subscriptions (newest first).
+// List returns all subscriptions in the order their outbounds are merged.
 func (s *OutboundSubscriptionService) List() ([]*model.OutboundSubscription, error) {
 	db := database.GetDB()
 	var subs []*model.OutboundSubscription
@@ -205,9 +207,13 @@ func (s *OutboundSubscriptionService) Create(remark, rawURL, tagPrefix, userAgen
 		}
 	}
 	// New subscriptions go to the end of the priority order.
-	var count int64
-	if err := database.GetDB().Model(&model.OutboundSubscription{}).Count(&count).Error; err != nil {
+	var last []int
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Order("priority desc").Limit(1).Pluck("priority", &last).Error; err != nil {
 		return nil, err
+	}
+	priority := 0
+	if len(last) > 0 {
+		priority = last[0] + 1
 	}
 	sub := &model.OutboundSubscription{
 		Remark:         strings.TrimSpace(remark),
@@ -217,7 +223,7 @@ func (s *OutboundSubscriptionService) Create(remark, rawURL, tagPrefix, userAgen
 		AllowInsecure:  allowInsecure,
 		UserAgent:      strings.TrimSpace(userAgent),
 		Prepend:        prepend,
-		Priority:       int(count),
+		Priority:       priority,
 		TagPrefix:      prefix,
 		UpdateInterval: updateInterval,
 	}
@@ -284,6 +290,10 @@ func (s *OutboundSubscriptionService) Update(id int, remark, rawURL, tagPrefix, 
 		"prepend":         prepend,
 		"tag_prefix":      prefix,
 		"update_interval": updateInterval,
+	}
+	// The stored servers came from the old source; an unfetched row is due on the next run.
+	if updates["url"] != sub.Url || updates["user_agent"] != sub.UserAgent {
+		updates["last_updated"] = 0
 	}
 	if oldEffective != newEffective {
 		s.rewriteStoredPrefix(sub, oldEffective, newEffective, updates)
@@ -447,6 +457,7 @@ func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Durat
 // subscriptionFetch is what one download of a subscription produces, before it is stored.
 type subscriptionFetch struct {
 	url        string
+	links      int // readable links in the reply, refused ones included
 	outbounds  []any
 	identities string
 	lastError  string
@@ -460,6 +471,11 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	if err != nil {
 		s.recordError(sub, err)
 		return nil, false, err
+	}
+	// An empty body or a maintenance page answered with 200 must not remove working servers.
+	if fetched.links == 0 {
+		s.recordError(sub, errOutboundSubscriptionHoldsNoLink)
+		return nil, false, errOutboundSubscriptionHoldsNoLink
 	}
 	obsJSON, err := json.Marshal(fetched.outbounds)
 	if err != nil {
@@ -687,7 +703,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 		kept[i] = map[string]any(keptLinks[i])
 	}
 
-	fetched := &subscriptionFetch{url: cleanURL, outbounds: kept, identities: string(identJSON)}
+	fetched := &subscriptionFetch{url: cleanURL, links: len(parsed), outbounds: kept, identities: string(identJSON)}
 	if len(dropped) > 0 {
 		fetched.lastError = fmt.Sprintf("dropped %d outbound(s): %s", len(dropped), dropped[0])
 	}
@@ -741,7 +757,8 @@ func (s *OutboundSubscriptionService) recordError(sub *model.OutboundSubscriptio
 	_ = database.GetDB().Model(sub).Update("last_error", sub.LastError).Error
 }
 
-// assignStableTags assigns a tag to each parsed outbound, preferring stability:
+// assignStableTags assigns a tag to each parsed outbound, preferring stability: a rule or
+// balancer that names one tag keeps its server for as long as the link's identity holds.
 //  1. reuse the tag previously mapped to the link's identity (prev),
 //  2. else reuse the tag at the same position from the last fetch (prevTagByIndex),
 //  3. else allocate a fresh tag from the prefix + remark (link.SuggestTag).
@@ -1025,62 +1042,18 @@ func (s *OutboundSubscriptionService) Move(id int, up bool) error {
 	return nil
 }
 
-// AllActiveOutboundTags returns only the tags of active subscription outbounds.
-// Useful for populating balancer / routing selectors without shipping full objects.
-func (s *OutboundSubscriptionService) AllActiveOutboundTags() ([]string, error) {
-	obs, err := s.AllActiveOutbounds()
-	if err != nil {
-		return nil, err
-	}
-	tags := make([]string, 0, len(obs))
-	for _, o := range obs {
+// OutboundTags returns the tags of outbounds, for selectors that need no full objects.
+func OutboundTags(outbounds []any) []string {
+	tags := make([]string, 0, len(outbounds))
+	for _, o := range outbounds {
 		if m, ok := o.(map[string]any); ok {
 			if t, _ := m["tag"].(string); t != "" {
 				tags = append(tags, t)
 			}
 		}
 	}
-	return tags, nil
+	return tags
 }
-
-/*
-Tag stability strategy (important for balancers and routing rules)
-
-When a subscription is refreshed we try very hard to keep the *same* tag for the
-same logical outbound so that existing balancers and routing rules keep working.
-
-How we do it:
-- On every successful parse we compute a stable "identity" for each link
-  (the core of the URI with the remark fragment removed, or for vmess the inner
-  JSON without the "ps" field).
-- We persist a map identity -> tag in the LinkIdentities column.
-- On the next refresh, if we see the same identity again we reuse the previous tag,
-  even if the remark changed or minor parameters moved.
-- Only when we have never seen the identity before do we allocate a fresh tag
-  using the user-supplied TagPrefix + slug(remark) (or an index fallback).
-- Within one refresh we still deduplicate with -N suffixes.
-
-Consequences for balancers / routing:
-- If you use an *exact* tag in a balancer selector or a routing rule, that
-  specific server will continue to be used after refreshes (as long as the
-  provider still returns a link that produces the same identity).
-- If you use a *prefix/wildcard* selector (e.g. "hk-*", "sg-.*"), then any
-  *new* servers that the subscription later returns will automatically be
-  eligible for that balancer on the next Xray reload — this is the recommended
-  way to "subscribe to a pool".
-- When a server disappears from the subscription, its tag simply stops
-  existing in the final outbounds array. The balancer will have fewer
-  candidates. If you configured a `fallbackTag` on the balancer, Xray will use
-  it. Otherwise connections that would have used the missing member may fail
-  or be routed by the next rule.
-- If the provider rotates credentials/UUIDs/hosts for a server, the identity
-  changes → we treat it as a brand new outbound and give it a new tag. Any
-  balancer/rule that referenced the *old* tag will no longer see it. This is
-  an inherent limitation of subscription-based outbounds.
-
-We deliberately do *not* mutate the saved xrayTemplateConfig. Subscription
-outbounds are always injected at runtime in GetXrayConfig.
-*/
 
 // xrayOwnPorts lists the ports of Xray's gRPC API and metrics listeners, which ask
 // for no credentials: being reachable from loopback only is their whole protection.
