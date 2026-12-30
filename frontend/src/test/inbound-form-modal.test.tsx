@@ -49,6 +49,8 @@ function renderModal() {
   );
 }
 
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
 function chooseProtocol(optionText: string) {
   chooseSelectOption('protocol', optionText);
 }
@@ -874,8 +876,6 @@ describe('InboundFormModal', () => {
 });
 
 describe('switching the protocol of a new inbound', () => {
-  const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
-
   async function pickTransport(label: string) {
     fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
     const transport = screen.getByRole('combobox', { name: 'Transmission' });
@@ -969,6 +969,62 @@ describe('switching the protocol of a new inbound', () => {
     const stream = JSON.parse((await savedPayload()).streamSettings) as Record<string, unknown>;
     expect(stream).toMatchObject({ network: 'tcp', security: 'none' });
     expect(stream).not.toHaveProperty('realitySettings');
+  });
+});
+
+describe('clearing an optional number', () => {
+  const quic = { congestion: 'bbr', maxIdleTimeout: 30, maxIncomingStreams: 1024 };
+  const tls = { serverName: 'a.test', certificates: [{ certificateFile: '/c', keyFile: '/k' }] };
+
+  async function savedAfterClearing(row: Record<string, unknown>, fields: string[]) {
+    const seed = cloneLikeVlessInbound('203.0.113.9:8443');
+    await renderCloneLikeEdit(new DBInbound({ ...seed, ...row }));
+    for (const tab of ['Protocol', 'Stream', 'Security']) {
+      const button = screen.queryByRole('tab', { name: tab });
+      if (button) fireEvent.click(button);
+    }
+    for (const name of fields) {
+      fireEvent.change(await screen.findByLabelText(name), { target: { value: '' } });
+      await settle();
+    }
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    fireEvent.click(primaryButton());
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const body = post.mock.calls.find(isUpdate)![1] as Record<string, string>;
+    return {
+      subSortIndex: body.subSortIndex,
+      settings: JSON.parse(body.settings),
+      stream: body.streamSettings ? JSON.parse(body.streamSettings) : undefined,
+    };
+  }
+
+  it('saves the default of each field a REALITY inbound leaves empty', async () => {
+    const saved = await savedAfterClearing({ subSortIndex: 7 }, [
+      'Subscription sort order',
+      'Vision testseed 2',
+      'Xver',
+    ]);
+    expect(saved.subSortIndex).toBe(1);
+    expect(saved.settings.testseed).toEqual([900, 500, 900, 256]);
+    expect(saved.stream.realitySettings.xver).toBe(0);
+  });
+
+  it('leaves out the QUIC limits a Hysteria inbound no longer sets', async () => {
+    const streamSettings = {
+      network: 'hysteria',
+      security: 'tls',
+      hysteriaSettings: { version: 2, udpIdleTimeout: 90 },
+      tlsSettings: tls,
+      finalmask: { quicParams: quic },
+    };
+    const saved = await savedAfterClearing(
+      { protocol: 'hysteria', settings: { version: 2, clients: [] }, streamSettings },
+      ['UDP idle timeout (s)', 'Max Idle Timeout (s)', 'Max Incoming Streams'],
+    );
+    expect(saved.stream.hysteriaSettings.udpIdleTimeout).toBe(60);
+    expect(saved.stream.finalmask.quicParams).toEqual({ congestion: 'bbr' });
   });
 });
 

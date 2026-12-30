@@ -5,6 +5,7 @@ import { Button, Form, Input, InputNumber, Space, Typography } from 'antd';
 import { Controller, useFormContext } from 'react-hook-form';
 
 import { FormField } from '@/components/form/rhf';
+import { VISION_SEED_DEFAULT } from '@/schemas/protocols/inbound/vless';
 import {
   VLESS_AUTH_LABEL_KEYS,
   VLESS_RTT_LABEL_KEYS,
@@ -105,7 +106,7 @@ export default function VlessFields({
           extra="Applies only to clients using the xtls-rprx-vision flow; ignored otherwise."
         >
           <Space.Compact block>
-            {[900, 500, 900, 256].map((def, i) => (
+            {VISION_SEED_DEFAULT.map((def, i) => (
               <Controller
                 key={i}
                 control={control}

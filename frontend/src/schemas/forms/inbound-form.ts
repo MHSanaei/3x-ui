@@ -107,9 +107,21 @@ export const InboundFormBaseSchema = z.object({
 });
 export type InboundFormBase = z.infer<typeof InboundFormBaseSchema>;
 
+// AntD's InputNumber reports a cleared field as null. Go reads null as an absent key, so the
+// form does too and each field falls back to its own default. Array slots keep their place.
+function withoutNullKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutNullKeys);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, v]) => v !== null)
+      .map(([k, v]) => [k, withoutNullKeys(v)]),
+  );
+}
+
 // Full form values = base + db fields + protocol-discriminated settings.
 // Consumers narrow on `.protocol` to access the matching settings branch.
-export const InboundFormSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema)
+const InboundFormFieldsSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema)
   .and(InboundSettingsSchema)
   .superRefine((form, ctx) => {
     const stream = form.streamSettings;
@@ -154,6 +166,7 @@ export const InboundFormSchema = InboundFormBaseSchema.and(InboundDbFieldsSchema
         issue(['realitySettings', 'shortId'], 'Enter up to 8 hexadecimal bytes.');
     }
   });
+export const InboundFormSchema = z.preprocess(withoutNullKeys, InboundFormFieldsSchema);
 export type InboundFormValues = z.infer<typeof InboundFormSchema>;
 
 export const FallbackRowSchema = z.object({

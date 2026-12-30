@@ -37,16 +37,22 @@ export const VlessClientSchema = z.object({
 });
 export type VlessClient = z.infer<typeof VlessClientSchema>;
 
+export const VISION_SEED_DEFAULT = [900, 500, 900, 256];
+
 export const VlessInboundSettingsSchema = z.object({
   clients: z.array(VlessClientSchema).default([]),
   decryption: z.string().min(1).default('none'),
   encryption: z.string().min(1).default('none'),
   fallbacks: z.array(VlessFallbackSchema).default([]),
   // Four numbers or more; the core draws a random number below the second and the fourth.
-  testseed: z
-    .array(z.number().int().min(0))
-    .min(4)
-    .refine((seed) => seed[1] > 0 && seed[3] > 0)
-    .optional(),
+  // A cleared slot is null and takes the core's own value for that position.
+  testseed: z.preprocess(
+    (seed) => (Array.isArray(seed) ? seed.map((n, i) => n ?? VISION_SEED_DEFAULT[i]) : seed),
+    z
+      .array(z.number().int().min(0))
+      .min(4)
+      .refine((seed) => seed[1] > 0 && seed[3] > 0)
+      .optional(),
+  ),
 });
 export type VlessInboundSettings = z.infer<typeof VlessInboundSettingsSchema>;
