@@ -88,11 +88,17 @@ func TestReadPanelDBEnvAndFunctionDefValidation(t *testing.T) {
 	})
 }
 
-func setupDisposableProvisionDB(t *testing.T, roleSQL string, createPublicTables bool) (adminConn *pgx.Conn, adminDSN, panelDSN, roleName, dbName, dataDir string) {
+// requireMaintenanceHost skips where the package answers unsupported_host before it looks at anything else.
+func requireMaintenanceHost(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" || isContainerHost() {
 		t.Skip("requires non-container Linux host")
 	}
+}
+
+func setupDisposableProvisionDB(t *testing.T, roleSQL string, createPublicTables bool) (adminConn *pgx.Conn, adminDSN, panelDSN, roleName, dbName, dataDir string) {
+	t.Helper()
+	requireMaintenanceHost(t)
 	db := newMaintenanceTestDB(t)
 	adminConn = db.conn
 	adminDSN = db.dsn
@@ -287,6 +293,7 @@ func TestPreflightRejectsPrivilegedCustomSchemaAndUnexpectedObjects(t *testing.T
 	defer cancel()
 
 	t.Run("remote DSN rejected without leaking password", func(t *testing.T) {
+		requireMaintenanceHost(t)
 		t.Setenv(StateDirEnv, t.TempDir())
 		_, err := OpenPreflightSession(ctx, "postgres://xui:SuperSecretValue123@192.0.2.10:5432/xui?sslmode=disable")
 		var se *SetupError

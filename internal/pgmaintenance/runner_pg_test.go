@@ -419,6 +419,7 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 
 func TestRunnerSkipsContendedAndUnenrolledHosts(t *testing.T) {
 	t.Run("disabled", func(t *testing.T) {
+		requireMaintenanceHost(t)
 		t.Setenv(StateDirEnv, t.TempDir())
 		state, err := NewRunner().Run(context.Background())
 		if err != nil || state.Outcome != OutcomeNotConfigured {
