@@ -148,6 +148,7 @@ async function openForm(opened = first, tab = 'Security', onClose = () => {}) {
 describe('a reply that arrives after its inbound dialog was closed', () => {
   it('does not put the switched target into another inbound', async () => {
     const reopen = await openForm();
+    fireEvent.click(await screen.findByRole('button', { name: /Keep REALITY working/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
     await reopen(second);
     expect(target()).toBe('second.test:443');
@@ -160,6 +161,7 @@ describe('a reply that arrives after its inbound dialog was closed', () => {
   // Its form was loaded before the switch, so saving it would put the old target back.
   it('still puts the switched target into the same inbound opened again', async () => {
     const reopen = await openForm();
+    fireEvent.click(await screen.findByRole('button', { name: /Keep REALITY working/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
     await reopen(first);
     expect(target()).toBe('first.test:443');

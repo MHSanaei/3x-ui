@@ -890,6 +890,7 @@ describe('InboundFormModal', () => {
     await renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
 
     fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    fireEvent.click(screen.getByRole('button', { name: /Keep REALITY working/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
     expect(await screen.findByDisplayValue('spare.example:443')).toBeTruthy();
     fireEvent.click(primaryButton());
