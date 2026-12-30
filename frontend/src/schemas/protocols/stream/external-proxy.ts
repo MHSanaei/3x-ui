@@ -28,5 +28,7 @@ export const ExternalProxyEntrySchema = z.object({
   cipherSuites: z.string().optional(),
   vlessRoute: z.string().optional(),
   allowInsecure: z.boolean().optional(),
+  // JSON text, the form a Host stores it in.
+  finalMask: z.string().optional(),
 });
 export type ExternalProxyEntry = z.infer<typeof ExternalProxyEntrySchema>;
