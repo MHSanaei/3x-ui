@@ -894,6 +894,8 @@ func amneziaVPNKeyConf(zlibData []byte, inflateBudget *int) (conf, description s
 	}
 	var key struct {
 		Description string `json:"description"`
+		DNS1        string `json:"dns1"`
+		DNS2        string `json:"dns2"`
 		Containers  []struct {
 			Awg *struct {
 				LastConfig string `json:"last_config"`
@@ -914,7 +916,9 @@ func amneziaVPNKeyConf(zlibData []byte, inflateBudget *int) (conf, description s
 			return "", "", err
 		}
 		if last.Config != "" {
-			return last.Config, key.Description, nil
+			// The app fills these only when it exports a .conf file, not in the key.
+			dns := strings.NewReplacer("$PRIMARY_DNS", key.DNS1, "$SECONDARY_DNS", key.DNS2)
+			return dns.Replace(last.Config), key.Description, nil
 		}
 	}
 	return "", "", fmt.Errorf("amneziavpn key has no amneziawg container")
