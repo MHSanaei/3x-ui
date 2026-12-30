@@ -757,15 +757,8 @@ func (s *OutboundSubscriptionService) recordError(sub *model.OutboundSubscriptio
 	_ = database.GetDB().Model(sub).Update("last_error", sub.LastError).Error
 }
 
-// assignStableTags assigns a tag to each parsed outbound, preferring stability: a rule or
-// balancer that names one tag keeps its server for as long as the link's identity holds.
-//  1. reuse the tag previously mapped to the link's identity (prev),
-//  2. else reuse the tag at the same position from the last fetch (prevTagByIndex),
-//  3. else allocate a fresh tag from the prefix + remark (link.SuggestTag).
-//
-// Tags are kept unique within the batch by appending "-N" on collision, and are
-// written back into parsed[i]["tag"]. The returned slice holds the assigned tags
-// in order. When tagPrefix is empty a "sub<subID>-" prefix is used for fresh tags.
+// assignStableTags keeps a server's tag while its link identity holds, so rules naming the tag
+// keep working: the tag of the same identity, else of the same position, else a fresh one.
 func assignStableTags(parsed []link.Outbound, identities []string, prev map[string]string, prevTagByIndex map[int]string, subID int, tagPrefix string) []string {
 	return assignStableTagsWithExternal(parsed, identities, prev, prevTagByIndex, subID, tagPrefix, nil)
 }
