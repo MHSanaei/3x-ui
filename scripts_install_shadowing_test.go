@@ -330,8 +330,9 @@ sudo() {
     printf 'sudo %s\n' "$*" >> "$TEST_EVENT_LOG"
     case "$*" in
         *pg_get_userbyid*) return 0 ;;
-        *"FROM pg_roles"* | *"FROM pg_database WHERE datname"* | *"SELECT 1"*) printf '1\n'; return 0 ;;
-        *"psql -c "*) return 0 ;;
+        *"SELECT 1"*) printf '1\n'; return 0 ;;
+        *"ON_ERROR_STOP=1"*) grep -q '^CREATE USER '; return $? ;;
+        *"CREATE DATABASE "*) return 0 ;;
     esac
     printf 'unexpected sudo: %s\n' "$*" >&2
     return 98

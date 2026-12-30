@@ -4061,12 +4061,10 @@ pg_el_install_pgdg_server() {
 }
 
 # Installs a local PostgreSQL server and creates a dedicated xui user/database.
-# Progress goes to stderr; on success the connection DSN is printed to stdout so
-# callers can capture it. Mirrors install_postgres_local() from install.sh, so the
-# panel can be set up without re-running the remote install script.
+# New installs print the DSN to stdout for the SQLite migration menu. Existing
+# PostgreSQL panels use --server-only and verify their saved login separately.
 pg_install_local() {
     local pg_user pg_pass pg_db pg_host pg_port
-    pg_pass=$(gen_random_string 24)
     pg_db="xui"
     pg_host="127.0.0.1"
     pg_port="5432"
@@ -4124,31 +4122,37 @@ pg_install_local() {
         systemctl enable --now "${pg_service}" >&2 || return 1
     fi
 
-    local i
+    local i ready=false
     for i in 1 2 3 4 5; do
-        sudo -u postgres psql -tAc 'SELECT 1' > /dev/null 2>&1 && break
+        if sudo -u postgres psql -X -w -p "$pg_port" -tAc 'SELECT 1' > /dev/null 2>&1; then
+            ready=true
+            break
+        fi
         sleep 1
     done
+    if [[ "$ready" != true ]]; then
+        echo "Local PostgreSQL is not ready on port $pg_port." >&2
+        return 1
+    fi
+    # An existing panel already has a role and database. Do not bootstrap a
+    # replacement, alter its password, or change its authentication rules.
+    [[ "${1:-}" == --server-only ]] && return 0
 
-    local existing_owner=""
-    existing_owner=$(sudo -u postgres psql -tAc \
-        "SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_database WHERE datname='${pg_db}'" 2> /dev/null \
-        | tr -d '[:space:]')
-    if [[ -n "${existing_owner}" && "${existing_owner}" != "postgres" ]]; then
-        pg_user="${existing_owner}"
-    else
-        pg_user=$(gen_random_string 8)
+    local existing_owner
+    existing_owner=$(sudo -u postgres psql -X -w -p "$pg_port" -tAc \
+        "SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_database WHERE datname='${pg_db}'") || return 1
+    if [[ -n "$existing_owner" ]]; then
+        echo "The local xui database already exists. Use its existing DSN for migration. No password changed." >&2
+        return 1
     fi
 
-    sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='${pg_user}'" 2> /dev/null \
-        | grep -q 1 \
-        || sudo -u postgres psql -c "CREATE USER \"${pg_user}\" WITH PASSWORD '${pg_pass}';" >&2 || return 1
-
-    sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='${pg_db}'" 2> /dev/null \
-        | grep -q 1 \
-        || sudo -u postgres psql -c "CREATE DATABASE \"${pg_db}\" OWNER \"${pg_user}\";" >&2 || return 1
-
-    sudo -u postgres psql -c "ALTER USER \"${pg_user}\" WITH PASSWORD '${pg_pass}';" >&2 || return 1
+    pg_user=$(gen_random_string 8)
+    pg_pass=$(gen_random_string 24)
+    [[ -n "$pg_user" && -n "$pg_pass" ]] || return 1
+    sudo -u postgres psql -X -w -p "$pg_port" -v ON_ERROR_STOP=1 \
+        <<< "CREATE USER \"$pg_user\" WITH PASSWORD '$pg_pass';" >&2 || return 1
+    sudo -u postgres psql -X -w -p "$pg_port" -c \
+        "CREATE DATABASE \"$pg_db\" OWNER \"$pg_user\";" >&2 || return 1
 
     pg_ensure_hba_password_auth "${pg_db}" \
         || echo -e "${yellow}Warning: could not update pg_hba.conf; PostgreSQL may reject the panel's TCP login (ident auth).${plain}" >&2
@@ -4308,10 +4312,113 @@ pg_write_env() {
     chmod 600 "$envfile"
 }
 
+# Read the service file without executing it. Refuse ambiguous assignments.
+pg_service_setting() {
+    local file="$1" key="$2"
+    [[ -e "$file" || -L "$file" ]] || return 0
+    [[ -f "$file" && -r "$file" ]] || return 1
+    awk -v key="$key" '
+        { sub(/^[[:space:]]*/, ""); sub(/^export[[:space:]]+/, "") }
+        $0 ~ ("^" key "[[:space:]]*=") {
+            if (++seen > 1) exit 1
+            sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, "")
+            if (/^".*"$/ || /^\047.*\047$/) $0 = substr($0, 2, length($0)-2)
+            print
+        }
+    ' "$file"
+}
+
+pg_panel_backend() {
+    local kind
+    kind=$(pg_service_setting "$1" XUI_DB_TYPE) || return 1
+    kind="${kind:-${XUI_DB_TYPE:-sqlite}}"
+    case "${kind,,}" in
+        pg | postgres | postgresql) echo postgres ;;
+        sqlite) echo sqlite ;;
+        *) return 1 ;;
+    esac
+}
+
+# Verify the same TCP login as the panel, independently of the admin socket.
+pg_check_panel_login() {
+    (
+        unset PGHOSTADDR PGPASSWORD PGSERVICE PGOPTIONS
+        umask 077
+        local passfile
+        passfile=$(mktemp) || exit 1
+        trap 'rm -f -- "$passfile"' EXIT
+        printf '127.0.0.1:5432:xui:%s:%s\n' "$1" "$2" > "$passfile" || exit 1
+        LC_ALL=C PGPASSFILE="$passfile" PGSSLMODE=disable PGCONNECT_TIMEOUT=5 \
+            psql -X -w -h 127.0.0.1 -p 5432 -U "$1" -d xui -tAc 'SELECT 1' > /dev/null
+    )
+}
+
+pg_panel_owner_matches() {
+    local owner
+    owner=$(sudo -u postgres psql -X -w -p 5432 -tAc \
+        "SELECT r.rolname FROM pg_database d JOIN pg_roles r ON r.oid=d.datdba
+         WHERE d.datname='xui' AND r.rolcanlogin AND NOT r.rolsuper") || return 1
+    [[ "$owner" == "$1" && "$owner" != postgres ]]
+}
+
+pg_reinstall_local() {
+    local file="$1" dsn user pass diagnostic
+    # Only the DSN format generated by our local installer may be repaired.
+    local pattern='^postgres://([a-zA-Z0-9]+):([a-zA-Z0-9]{24})@127\.0\.0\.1:5432/xui\?sslmode=disable$'
+    if ! dsn=$(pg_service_setting "$file" XUI_DB_DSN) || [[ ! "$dsn" =~ $pattern ]]; then
+        LOGE "No installer-managed local PostgreSQL connection in $file. Check the configured server."
+        return 1
+    fi
+    user="${BASH_REMATCH[1]}"
+    pass="${BASH_REMATCH[2]}"
+    pg_install_local --server-only || return 1
+    if diagnostic=$(pg_check_panel_login "$user" "$pass" 2>&1); then
+        LOGI "The configured PostgreSQL login works. Credentials are unchanged."
+        return 0
+    elif [[ "$diagnostic" != *"password authentication failed for user"* ]]; then
+        LOGE "Could not verify the panel's PostgreSQL connection. Credentials are unchanged."
+        return 1
+    fi
+
+    # Older menu versions reset the database owner's password without updating
+    # the service file. Offer recovery only for the matching local owner.
+    if ! pg_panel_owner_matches "$user"; then
+        LOGE "No matching local panel database owner. Credentials are unchanged."
+        return 1
+    fi
+    LOGE "Panel login failed. Other clients using this role may need to update their passwords."
+    confirm "Reset the local xui owner's password to the value saved in $file?" "n" || return 1
+    local current
+    if ! pg_panel_owner_matches "$user" || [[ "$(pg_panel_backend "$file")" != postgres ]] ||
+        ! current=$(pg_service_setting "$file" XUI_DB_DSN) || [[ "$current" != "$dsn" ]]; then
+        LOGE "Database configuration changed during setup. Cancelled."
+        return 1
+    fi
+    if ! sudo -u postgres psql -X -w -p 5432 -v ON_ERROR_STOP=1 \
+        <<< "ALTER USER \"$user\" WITH PASSWORD '$pass';" > /dev/null ||
+        ! pg_check_panel_login "$user" "$pass"; then
+        LOGE "Could not verify the configured PostgreSQL login. Check the local server."
+        return 1
+    fi
+    LOGI "Restored and verified the configured PostgreSQL login."
+}
+
 pg_install_server_action() {
+    local file backend
+    file=$(xui_env_file_path) || return 1
+    if ! backend=$(pg_panel_backend "$file"); then
+        LOGE "Cannot determine the database type from $file."
+        return 1
+    fi
     if postgresql_installed; then
         LOGI "PostgreSQL already appears to be installed on this system."
         confirm "Run setup anyway (ensures the xui database/user exist)?" "n" || return 0
+    fi
+    if [[ "$backend" == postgres ]]; then
+        PG_LAST_DSN=""
+        pg_reinstall_local "$file" || return 1
+        pg_ensure_client || LOGE "Could not install pg_dump/pg_restore (panel DB backup may be unavailable)."
+        return 0
     fi
     LOGI "Installing PostgreSQL server and creating a dedicated user/database..."
     local dsn
@@ -4330,6 +4437,10 @@ pg_install_server_action() {
 
 # Copies the current SQLite data into PostgreSQL, then switches the panel over.
 migrate_to_postgres() {
+    if [[ "$(pg_panel_backend "$(xui_env_file_path)")" != sqlite ]]; then
+        LOGE "SQLite migration requires a panel configured for SQLite. Check your database settings."
+        return 1
+    fi
     if [[ ! -x "${xui_folder}/x-ui" ]]; then
         LOGE "x-ui is not installed."
         return 1
