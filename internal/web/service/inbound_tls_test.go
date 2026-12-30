@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -222,7 +223,7 @@ func TestUpdateInboundRejectsConcurrentActivationAfterRead(t *testing.T) {
 	svc := &InboundService{}
 	ib := model.Inbound{
 		Tag: "activating", Port: 44322, Protocol: model.VLESS,
-		Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`,
 	}
 	if err := db.Create(&ib).Error; err != nil {
 		t.Fatal(err)
@@ -302,10 +303,14 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 	vless := func(settings, stream string) *model.Inbound {
 		return &model.Inbound{Enable: true, Port: 44401, Protocol: model.VLESS, Settings: settings, StreamSettings: stream}
 	}
+	// With TLS in place nothing but the push guard is left to refuse it.
+	certificate, key := writeTestCertificate(t)
+	hysteriaTLS := `"network":"hysteria","security":"tls","tlsSettings":{"certificates":[{"certificateFile":` +
+		strconv.Quote(certificate) + `,"keyFile":` + strconv.Quote(key) + `}]}`
 	for name, ib := range map[string]*model.Inbound{
 		"file masquerade behind a repeated key": {
 			Enable: true, Port: 44401, Protocol: model.Hysteria, Settings: `{"clients":[]}`,
-			StreamSettings: `{"network":"hysteria","HysteriaSettings":{"masquerade":{"Type":"FILE","dir":"/"}},"hysteriaSettings":{"masquerade":{"type":"404"}}}`,
+			StreamSettings: `{` + hysteriaTLS + `,"HysteriaSettings":{"masquerade":{"Type":"FILE","dir":"/"}},"hysteriaSettings":{"masquerade":{"type":"404"}}}`,
 		},
 		"masterKeyLog":               vless(`{"clients":[]}`, `{"network":"tcp","security":"tls","tlsSettings":{"masterKeyLog":"/root/.ssh/authorized_keys"}}`),
 		"tun inbound":                {Enable: true, Port: 44401, Protocol: model.Protocol("tun"), Settings: `{}`},
@@ -336,7 +341,12 @@ func TestUpdateInboundKeepsAHostReachTheNodeAlreadyStores(t *testing.T) {
 	setupConflictDB(t)
 	mgr := useTestRuntimeManager(t)
 	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
-	stream := `{"network":"hysteria","hysteriaSettings":{"masquerade":{"type":"proxy","url":"https://news.example.com"}}}`
+	certificate, key := writeTestCertificate(t)
+	masquerade := func(url string) string {
+		return `{"network":"hysteria","security":"tls","tlsSettings":{"certificates":[{"certificateFile":` + strconv.Quote(certificate) +
+			`,"keyFile":` + strconv.Quote(key) + `}]},"hysteriaSettings":{"masquerade":{"type":"proxy","url":` + strconv.Quote(url) + `}}}`
+	}
+	stream := masquerade("https://news.example.com")
 	stored, _, err := (&InboundService{}).AddInbound(&model.Inbound{Tag: "hy", Enable: true, Port: 44410, Protocol: model.Hysteria, Settings: `{"clients":[]}`, StreamSettings: stream})
 	if err != nil {
 		t.Fatalf("admin add: %v", err)
@@ -347,7 +357,7 @@ func TestUpdateInboundKeepsAHostReachTheNodeAlreadyStores(t *testing.T) {
 		t.Fatalf("pushing back the stored row: %v", err)
 	}
 	changed := *stored
-	changed.StreamSettings = `{"network":"hysteria","hysteriaSettings":{"masquerade":{"type":"proxy","url":"http://127.0.0.1:2053"}}}`
+	changed.StreamSettings = masquerade("http://127.0.0.1:2053")
 	if _, _, err := push.UpdateInbound(&changed); err == nil {
 		t.Fatal("a push moved the masquerade proxy to the panel's own port")
 	}

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { OpenVPNOutboundSettingsSchema } from '../protocols/outbound/openvpn';
 
-import { PortSchema, SniffingSchema, type Sniffing } from '@/schemas/primitives';
+import { DEFAULT_SNIFFING, PortSchema, SniffingSchema } from '@/schemas/primitives';
 import { SSMethodSchema } from '@/schemas/protocols/shared/shadowsocks';
 import { VmessSecuritySchema } from '@/schemas/protocols/shared/vmess';
 import { SecuritySettingsSchema } from '@/schemas/protocols/security';
@@ -27,15 +27,6 @@ export type VmessOutboundFormSettings = z.infer<typeof VmessOutboundFormSettings
 // Reverse sniffing (VLESS) and loopback sniffing share the canonical
 // SniffingSchema — the same definition the inbound Sniffing tab uses — so
 // there is one source of truth for an xray SniffingConfig across the panel.
-const DEFAULT_SNIFFING: Sniffing = {
-  enabled: false,
-  destOverride: ['http', 'tls', 'quic', 'fakedns'],
-  metadataOnly: false,
-  routeOnly: false,
-  ipsExcluded: [],
-  domainsExcluded: [],
-};
-
 export const VlessOutboundFormSettingsSchema = z.object({
   address: z.string().default(''),
   port: PortSchema.default(443),

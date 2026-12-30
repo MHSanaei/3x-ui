@@ -44,7 +44,7 @@ func createWGInbound(t *testing.T, remark string, port int, peers []any) *model.
 
 func clearWGMigrationHistory(t *testing.T) {
 	t.Helper()
-	if err := db.Where("seeder_name = ?", "WireguardPeersToClients").Delete(&model.HistoryOfSeeders{}).Error; err != nil {
+	if err := db.Where("seeder_name LIKE ?", "WireguardPeersToClients%").Delete(&model.HistoryOfSeeders{}).Error; err != nil {
 		t.Fatalf("clear history: %v", err)
 	}
 }
@@ -110,6 +110,23 @@ func TestSeedWireguardPeersToClientsCreatesClients(t *testing.T) {
 	}
 	if settings["secretKey"] == nil || settings["mtu"] == nil {
 		t.Fatalf("server fields not preserved: %v", settings)
+	}
+}
+
+// Until inbounds were converted as they are added, one added after the first run kept its peers.
+func TestWireguardPeersAddedAfterTheFirstConversion(t *testing.T) {
+	initWGMigrationDB(t)
+	in := createWGInbound(t, "wg-late", 51821, []any{wgPeer("phone", "priv-1", "pub-1", "10.0.0.2/32", 0)})
+	clearWGMigrationHistory(t)
+	if err := db.Create(&model.HistoryOfSeeders{SeederName: "WireguardPeersToClients"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := seedWireguardPeersToClients(); err != nil {
+		t.Fatal(err)
+	}
+	clients, _ := reloadInboundSettings(t, in.Id)["clients"].([]any)
+	if len(clients) != 1 || clients[0].(map[string]any)["email"] != "wg-late-phone" {
+		t.Fatalf("clients after an upgrade = %v, want wg-late-phone", clients)
 	}
 }
 

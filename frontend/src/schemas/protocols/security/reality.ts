@@ -1,15 +1,13 @@
 import { z } from 'zod';
 
-import { UtlsFingerprintSchema } from '@/schemas/protocols/security/tls';
-
-export const RealityFingerprintSchema = UtlsFingerprintSchema.exclude(['unsafe']);
+import { StoredFingerprintSchema } from '@/schemas/protocols/security/tls';
 
 // Reality client-side handshake config (sits under the inbound's
 // realitySettings.settings on the wire — the panel's class names the field
 // `settings` even though it's the "client" half of Reality).
 export const RealityClientSettingsSchema = z.object({
   publicKey: z.string().default(''),
-  fingerprint: RealityFingerprintSchema.default('chrome'),
+  fingerprint: StoredFingerprintSchema.default('chrome'),
   serverName: z.string().default(''),
   spiderX: z.string().default('/'),
   mldsa65Verify: z.string().default(''),
@@ -28,7 +26,7 @@ export const RealityLimitFallbackSchema = z.object({
 export type RealityLimitFallback = z.infer<typeof RealityLimitFallbackSchema>;
 
 // Reads `dest`, a bare port and `maxTimeDiff` as the core does, so a config from another tool keeps
-// its target and clock check; "unsafe" becomes chrome because REALITY cannot run without uTLS.
+// its target and clock check; "unsafe" and "hellogolang" become chrome, as REALITY needs uTLS.
 export function canonicalRealityValues(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const { dest, maxTimeDiff, ...reality } = value as Record<string, unknown>;
@@ -37,7 +35,11 @@ export function canonicalRealityValues(value: unknown): unknown {
   if (reality.target === undefined) delete reality.target;
   if (maxTimeDiff !== undefined) reality.maxTimediff ??= maxTimeDiff;
   const client = reality.settings as Record<string, unknown> | undefined;
-  if (client?.fingerprint === 'unsafe') reality.settings = { ...client, fingerprint: 'chrome' };
+  if (typeof client?.fingerprint === 'string') {
+    const given = client.fingerprint.toLowerCase();
+    const fingerprint = ['', 'unsafe', 'hellogolang'].includes(given) ? 'chrome' : given;
+    reality.settings = { ...client, fingerprint };
+  }
   return reality;
 }
 
@@ -52,6 +54,8 @@ export const RealityStreamSettingsSchema = z.preprocess(
     show: z.boolean().default(false),
     xver: z.number().int().min(0).max(2).default(0),
     target: z.string().default(''),
+    // Not in the form: the core works out the network of `target` when this is absent.
+    type: z.string().optional(),
     serverNames: z.array(z.string()).default([]),
     privateKey: z.string().default(''),
     minClientVer: z.string().default(''),

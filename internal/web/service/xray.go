@@ -803,6 +803,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			enableMap[clientTraffic.Email] = clientTraffic.Enable
 		}
 
+		ssMethod, _ := settings["method"].(string)
 		finalClients := make([]any, 0, len(dbClients))
 		var wgPeers []any
 		excludedBefore := excludedClients
@@ -815,12 +816,13 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			if !c.Enable {
 				continue
 			}
-			flow := c.Flow
-			if flow == "xtls-rprx-vision-udp443" {
-				flow = "xtls-rprx-vision"
+			if err := clientCoreError(inbound.Protocol, ssMethod, c.ID, c.Password); err != nil {
+				warnClientLeftOut(inbound.Tag, c.Email, err)
+				continue
 			}
-			if !flowAllowed {
-				flow = ""
+			flow := ""
+			if flowAllowed {
+				flow = knownFlow(inbound.Tag, c.Email, c.Flow)
 			}
 			entry := map[string]any{"email": c.Email}
 			switch inbound.Protocol {
@@ -831,7 +833,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 				if flow != "" {
 					entry["flow"] = flow
 				}
-				if c.Reverse != nil {
+				if clientReverseTag(c.Reverse) != "" {
 					entry["reverse"] = c.Reverse
 				}
 			case model.VMESS:
@@ -884,16 +886,18 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}
 
 		var mutated bool
-		if inbound.Protocol == model.WireGuard {
+		// Peers without a client list are the core's own, as a hot add hands them over.
+		_, managed := settings["clients"]
+		ownPeers, _ := settings["peers"].([]any)
+		if inbound.Protocol == model.WireGuard && (managed || len(wgPeers) > 0 || len(ownPeers) == 0) {
 			delete(settings, "clients")
 			if wgPeers == nil {
 				wgPeers = []any{}
 			}
 			settings["peers"] = wgPeers
 			mutated = true
-		} else {
-			_, hadClients := settings["clients"]
-			mutated = hadClients || len(finalClients) > 0
+		} else if inbound.Protocol != model.WireGuard {
+			mutated = managed || len(finalClients) > 0
 			if mutated {
 				settings["clients"] = finalClients
 			}
@@ -943,25 +947,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 
 			delete(stream, "externalProxy")
 
-			if crashing := stripRealityCrashingMasks(stream); len(crashing) > 0 {
-				logger.Warningf("Inbound %q: dropping TCP finalmask %s, which crashes Xray-core under REALITY (XTLS/Xray-core#6453)", inbound.Tag, strings.Join(crashing, ", "))
+			for _, repair := range repairStreamForCore(stream) {
+				logger.Warningf("Inbound %q: %s", inbound.Tag, repair)
 			}
-
-			dropEmptyRandPackets(stream["finalmask"])
-
-			if dropped, reason := stripRefusedXmcMasks(stream); dropped > 0 {
-				logger.Warningf("Inbound %q: dropping %d XMC finalmask mask(s) Xray-core refuses — reconfigure them to restore the obfuscation: %v", inbound.Tag, dropped, reason)
-			}
-
-			// A row that skipped the save path can still carry an xdns shape older than 26.10.10.
-			maskcompat.UpgradeLegacyXdns(stream["finalmask"])
-			streamcompat.ReplaceRefusedValues(stream)
-
-			// xray-core v26.6.22 (#6258) renamed the XHTTP session keys and
-			// kept no fallback. Lift legacy sessionPlacement/sessionKey onto the
-			// new names here so inbounds stored before the rename keep working
-			// without the admin re-saving them.
-			liftXhttpSessionIDKeys(stream)
 
 			newStream, err := json.MarshalIndent(stream, "", "  ")
 			if err != nil {

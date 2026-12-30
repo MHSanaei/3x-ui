@@ -78,7 +78,7 @@ func TestGenXrayInboundConfigWireguardConvertsPeers(t *testing.T) {
 		Protocol: WireGuard,
 		Port:     51820,
 		Tag:      "wg-in",
-		Settings: `{"secretKey": "k", "peers": [], "clients": [{"email": "alice", "enable": true, "publicKey": "cHVi", "allowedIPs": ["10.0.0.2/32"]}]}`,
+		Settings: `{"secretKey": "k", "peers": [], "clients": [{"email": "alice", "enable": true, "publicKey": "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=", "allowedIPs": ["10.0.0.2/32"]}]}`,
 	}
 
 	cfg := ib.GenXrayInboundConfig()
@@ -91,7 +91,7 @@ func TestGenXrayInboundConfigWireguardConvertsPeers(t *testing.T) {
 	if !ok || len(peers) != 1 {
 		t.Fatalf("GenXrayInboundConfig did not emit peers: %v", parsed["peers"])
 	}
-	if peers[0].(map[string]any)["publicKey"] != "cHVi" {
-		t.Errorf("peer publicKey = %v, want cHVi", peers[0].(map[string]any)["publicKey"])
+	if peers[0].(map[string]any)["publicKey"] != "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=" {
+		t.Errorf("peer publicKey = %v, want aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=", peers[0].(map[string]any)["publicKey"])
 	}
 }

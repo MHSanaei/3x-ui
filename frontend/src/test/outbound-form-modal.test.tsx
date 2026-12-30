@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { QueryClientProvider } from '@tanstack/react-query';
 
@@ -1509,6 +1509,21 @@ describe('OutboundFormModal finalmask variables', () => {
     expect(finalmask.udp).toEqual([{ type: 'noise', settings: { reset: '60-120', noise: [] } }]);
   });
 });
+
+it.each(['wireguard', 'amneziawg'])(
+  'removes the allowed IP row that was clicked in a %s peer',
+  async (protocol) => {
+    const allowedIPs = ['10.1.0.0/16', '10.2.0.0/16', '10.3.0.0/16'];
+    const peer = { publicKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=', allowedIPs };
+    renderModal({ tag: 'wg', protocol, settings: { address: ['10.2.0.2/32'], peers: [peer] } });
+    const rows = () => screen.getAllByLabelText<HTMLInputElement>('Allowed IPs');
+    fireEvent.change(rows()[1], { target: { value: '' } });
+    const row = rows()[1].closest<HTMLElement>('.ant-space-compact')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(rows().map((input) => input.value)).toEqual(['10.1.0.0/16', '10.3.0.0/16']);
+  },
+);
 
 describe('OutboundFormModal JSON tab', () => {
   const WIREGUARD_WITHOUT_TAG = {

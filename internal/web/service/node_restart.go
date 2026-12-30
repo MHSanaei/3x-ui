@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func (s *NodeService) restartTarget(id int) (*model.Node, *runtime.Manager, error) {
+func (s *NodeService) enabledNodeTarget(id int) (*model.Node, *runtime.Manager, error) {
 	if id <= 0 {
 		return nil, nil, fmt.Errorf("invalid node ID")
 	}
@@ -34,7 +34,7 @@ func (s *NodeService) restartTarget(id int) (*model.Node, *runtime.Manager, erro
 }
 
 func (s *NodeService) RestartXray(ctx context.Context, id int) error {
-	node, mgr, err := s.restartTarget(id)
+	node, mgr, err := s.enabledNodeTarget(id)
 	if err != nil {
 		return err
 	}
@@ -48,7 +48,7 @@ func (s *NodeService) RestartXray(ctx context.Context, id int) error {
 }
 
 func (s *NodeService) RestartPanel(ctx context.Context, id int) error {
-	node, mgr, err := s.restartTarget(id)
+	node, mgr, err := s.enabledNodeTarget(id)
 	if err != nil {
 		return err
 	}

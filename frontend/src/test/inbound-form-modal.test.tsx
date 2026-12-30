@@ -49,6 +49,8 @@ function renderModal() {
   );
 }
 
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
 function chooseProtocol(optionText: string) {
   chooseSelectOption('protocol', optionText);
 }
@@ -122,6 +124,32 @@ describe('InboundFormModal', () => {
     row.nodeId = nodeId;
     await renderCloneLikeEdit(row);
     expect(screen.queryAllByText(/time zone Asia\/Tehran of the panel/)).toHaveLength(shown);
+  });
+
+  // The core reads a PROXY header from TCP connections alone.
+  it.each([
+    ['wireguard', {}, 1],
+    ['hysteria', { network: 'hysteria', security: 'tls', tlsSettings: { alpn: ['h3'] } }, 1],
+    ['masque', { network: 'masque', security: 'tls', tlsSettings: { alpn: ['h3'] } }, 1],
+    ['masque', { network: 'masque', security: 'tls', tlsSettings: { alpn: ['h3', 'h2'] } }, 0],
+    ['vless', { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h3'] } }, 1],
+    ['vless', { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h2', 'h3'] } }, 0],
+    ['vless', { network: 'kcp', security: 'none' }, 1],
+    ['vless', { network: 'tcp', security: 'none' }, 0],
+  ])('warns that PROXY protocol does nothing on %s with %o', async (protocol, stream, shown) => {
+    await renderCloneLikeEdit(
+      new DBInbound({
+        id: 1,
+        port: 23456,
+        protocol,
+        enable: true,
+        settings: {},
+        streamSettings: JSON.stringify({ ...stream, sockopt: { acceptProxyProtocol: true } }),
+        sniffing: { enabled: false },
+        shareAddrStrategy: 'listen',
+      }),
+    );
+    expect(screen.queryAllByText(/PROXY protocol is not supported/)).toHaveLength(shown);
   });
 
   it('field structure differs per protocol (not a vacuous snapshot loop)', async () => {
@@ -278,6 +306,13 @@ describe('InboundFormModal', () => {
     rerender(modal([node], true));
     await flush();
     expect(selectedStrategy()).toBe('Node address');
+    cleanup();
+
+    // A node that is only switched off still hosts its inbound.
+    render(modal([{ id: 1, name: 'arm2', enable: false, status: 'offline' } as never], true));
+    await flush();
+    expect(selectedStrategy()).toBe('Node address');
+    expect(screen.getByText('arm2 (offline)')).toBeTruthy();
   });
 
   it('surfaces a Reality validation error and switches to its tab', async () => {
@@ -412,6 +447,46 @@ describe('InboundFormModal', () => {
     expect(stream).toMatchObject({ network, security: 'none' });
     expect(stream).not.toHaveProperty('tlsSettings');
     expect(stream).not.toHaveProperty('realitySettings');
+  });
+
+  // WebSocket pins http/1.1. Left behind on gRPC, that list makes the server refuse h2 to clients
+  // that insist on it, while a list the operator chose must survive the switch.
+  it.each([
+    { stored: 'tcp', alpn: ['h2', 'http/1.1'], via: ['WebSocket'], want: ['http/1.1'] },
+    {
+      stored: 'tcp',
+      alpn: ['h2', 'http/1.1'],
+      via: ['WebSocket', 'gRPC'],
+      want: ['h2', 'http/1.1'],
+    },
+    { stored: 'ws', alpn: ['http/1.1'], via: ['XHTTP'], want: ['h2', 'http/1.1'] },
+    { stored: 'tcp', alpn: ['h3', 'h2'], via: ['XHTTP'], want: ['h3', 'h2'] },
+  ])('takes ALPN $alpn on $stored through $via to $want', async ({ stored, alpn, via, want }) => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    const certificates = [{ certificateFile: '/c.pem', keyFile: '/k.pem' }];
+    inbound.streamSettings = {
+      network: stored,
+      security: 'tls',
+      [`${stored}Settings`]: {},
+      tlsSettings: { serverName: 'example.com', certificates, alpn },
+    };
+    await renderCloneLikeEdit(inbound);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    for (const label of via) {
+      const transport = screen.getByRole('combobox', { name: 'Transmission' });
+      const option = within(transport).getByRole('option', { name: label }) as HTMLOptionElement;
+      fireEvent.change(transport, { target: { value: option.value } });
+      await act(async () => {});
+    }
+    fireEvent.click(primaryButton());
+
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { streamSettings: string };
+    expect(JSON.parse(payload.streamSettings).tlsSettings.alpn).toEqual(want);
   });
 
   // xray-core runs MASQUE only on its own transport behind TLS, and leases tunnel
@@ -748,6 +823,30 @@ describe('InboundFormModal', () => {
     });
   });
 
+  it.each([
+    ['the blank row itself', 1, 1, ['1.1.1.1', '9.9.9.9']],
+    ['a row after a blank one', 0, 2, ['8.8.8.8']],
+  ])('removes the TUN address row that was clicked: %s', async (_, blank, removed, saved) => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const seed = cloneLikeVlessInbound('203.0.113.9:8443');
+    const settings = { name: 'xray0', mtu: 1500, dns: ['1.1.1.1', '8.8.8.8', '9.9.9.9'] };
+    await renderCloneLikeEdit(
+      new DBInbound({ ...seed, protocol: 'tun', settings, streamSettings: {} }),
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    const rows = screen.getAllByLabelText('DNS');
+    fireEvent.change(rows[blank], { target: { value: '' } });
+    const list = rows[0].closest<HTMLElement>('.ant-form-item')!;
+    fireEvent.click(within(list).getAllByRole('button', { name: 'Remove' })[removed]);
+    fireEvent.click(primaryButton());
+
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { settings: string };
+    expect(JSON.parse(payload.settings).dns).toEqual(saved);
+  });
+
   // Clients and enable change through their own endpoints; the server keeps the
   // stored ones, so the edit form must neither send nor validate its stale copy.
   // The editor saves the whole form, so a form left on the old target undid the switch.
@@ -791,6 +890,7 @@ describe('InboundFormModal', () => {
     await renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
 
     fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    fireEvent.click(screen.getByRole('button', { name: /Keep REALITY working/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
     expect(await screen.findByDisplayValue('spare.example:443')).toBeTruthy();
     fireEvent.click(primaryButton());
@@ -830,6 +930,254 @@ describe('InboundFormModal', () => {
     cleanup();
     await renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
     expect(document.getElementById('inbound-enable')).toBeNull();
+  });
+});
+
+describe('switching the protocol of a new inbound', () => {
+  async function pickTransport(label: string) {
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    const transport = screen.getByRole('combobox', { name: 'Transmission' });
+    const option = within(transport).getByRole('option', { name: label }) as HTMLOptionElement;
+    fireEvent.change(transport, { target: { value: option.value } });
+    await settle();
+  }
+
+  async function pickSecurity(name: string) {
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    fireEvent.click(screen.getByRole('radio', { name }));
+    await settle();
+  }
+
+  async function savedPayload() {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    fireEvent.click(primaryButton());
+    const isAdd = ([url]: unknown[]) => url === '/panel/api/inbounds/add';
+    await waitFor(() => expect(post.mock.calls.some(isAdd)).toBe(true));
+    return post.mock.calls.find(isAdd)![1] as { streamSettings: string; tag: string };
+  }
+
+  // These run outside Xray or without a transport and show no Security tab to fix a refusal on.
+  it.each(['mtproto', 'amneziawg', 'tuic', 'tun'])(
+    'leaves no unfinished TLS block behind on %s',
+    async (protocol) => {
+      renderModal();
+      await pickSecurity('TLS');
+      chooseProtocol(protocol);
+      await settle();
+
+      expect((await savedPayload()).streamSettings).toBe('');
+    },
+  );
+
+  it('tags an MTProto inbound as TCP after mKCP was picked', async () => {
+    renderModal();
+    await pickTransport('mKCP');
+    chooseProtocol('mtproto');
+    await settle();
+
+    expect((await savedPayload()).tag).toMatch(/^in-\d+-tcp$/);
+  });
+
+  // The server refuses XDRIVE outside VLESS, and the transport list does not offer it there.
+  it.each(['vmess', 'trojan', 'shadowsocks'])('moves %s off an XDRIVE stream', async (protocol) => {
+    renderModal();
+    await pickTransport('XDRIVE');
+    chooseProtocol(protocol);
+    await settle();
+
+    const stream = JSON.parse((await savedPayload()).streamSettings) as Record<string, unknown>;
+    expect(stream).toMatchObject({ network: 'tcp', security: 'none' });
+    expect(stream).not.toHaveProperty('xdriveSettings');
+  });
+
+  it('keeps the transport of a protocol that offers it too', async () => {
+    renderModal();
+    await pickTransport('gRPC');
+    fireEvent.change(await screen.findByLabelText('Service Name'), { target: { value: 'svc' } });
+    chooseProtocol('trojan');
+    await settle();
+
+    expect(JSON.parse((await savedPayload()).streamSettings)).toMatchObject({
+      network: 'grpc',
+      grpcSettings: { serviceName: 'svc' },
+    });
+  });
+
+  it('offers h2 again on leaving a proxy inbound, which speaks HTTP/1.1 only', async () => {
+    renderModal();
+    chooseProtocol('http');
+    await settle();
+    await pickSecurity('TLS');
+    chooseProtocol('trojan');
+    await settle();
+    fireEvent.change(await screen.findByLabelText('Public Key'), { target: { value: '/c.pem' } });
+    fireEvent.change(screen.getByLabelText('Private Key'), { target: { value: '/k.pem' } });
+
+    const stream = JSON.parse((await savedPayload()).streamSettings);
+    expect(stream.tlsSettings.alpn).toEqual(['h2', 'http/1.1']);
+  });
+
+  it('drops REALITY where the new protocol does not offer it', async () => {
+    renderModal();
+    await pickSecurity('Reality');
+    chooseProtocol('shadowsocks');
+    await settle();
+
+    const stream = JSON.parse((await savedPayload()).streamSettings) as Record<string, unknown>;
+    expect(stream).toMatchObject({ network: 'tcp', security: 'none' });
+    expect(stream).not.toHaveProperty('realitySettings');
+  });
+});
+
+// The master's file of the same name is another certificate: its pin locks every client out.
+it.each([
+  [null, { certificateFile: '/c.pem', keyFile: '/k.pem' }, '/panel/api/server/getCertHash'],
+  [3, { certificateFile: '/c.pem', keyFile: '/k.pem' }, '/panel/api/nodes/certHash/3'],
+  [3, { certificate: ['PEM'], key: ['KEY'] }, '/panel/api/server/getCertHash'],
+])('pins the certificate of an inbound on node %s from the host that has it', async (...args) => {
+  const [nodeId, certificate, url] = args;
+  const row = cloneLikeVlessInbound('203.0.113.9:8443');
+  row.nodeId = nodeId;
+  const tlsSettings = { serverName: 'a.test', certificates: [certificate] };
+  row.streamSettings = { network: 'tcp', security: 'tls', tcpSettings: {}, tlsSettings };
+  await renderCloneLikeEdit(row);
+  fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+  const post = vi.mocked(HttpUtil.post);
+  post.mockClear();
+  post.mockResolvedValueOnce({ success: true, msg: '', obj: ['ab'.repeat(32)] });
+  fireEvent.click(await screen.findByRole('button', { name: /Fill from this inbound's/ }));
+  await waitFor(() => expect(screen.getByText('ab'.repeat(32))).toBeTruthy());
+  expect(post.mock.calls.map(([called]) => called)).toEqual([url]);
+});
+
+it('tags an XHTTP inbound by the UDP socket that h3 alone gives it', async () => {
+  const row = cloneLikeVlessInbound('203.0.113.9:8443');
+  const tlsSettings = {
+    alpn: ['h3', 'h2'],
+    certificates: [{ certificateFile: '/c', keyFile: '/k' }],
+  };
+  const streamSettings = { network: 'xhttp', security: 'tls', xhttpSettings: {}, tlsSettings };
+  await renderCloneLikeEdit(new DBInbound({ ...row, tag: `in-${row.port}-tcp`, streamSettings }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+  const h2 = document.querySelector('.ant-select-selection-item[title="h2"]')!;
+  fireEvent.click(h2.querySelector('.ant-select-selection-item-remove, .ant-tag-close-icon')!);
+  await settle();
+  const post = vi.mocked(HttpUtil.post);
+  post.mockClear();
+  fireEvent.click(primaryButton());
+  const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+  await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+  expect(post.mock.calls.find(isUpdate)![1]).toMatchObject({ tag: `in-${row.port}-udp` });
+});
+
+// Up to v3.13.5 the panel tagged this row "tcp"; renaming it over a remark would break routing by tag.
+it.each([
+  ['Remark', 'renamed', 'in-41234-tcp'],
+  ['Port', '8443', 'in-8443-udp'],
+])('keeps the former automatic tag until the inbound moves: %s', async (field, value, tag) => {
+  const row = cloneLikeVlessInbound('203.0.113.9:8443');
+  const tlsSettings = { alpn: ['h3'], certificates: [{ certificateFile: '/c', keyFile: '/k' }] };
+  const streamSettings = { network: 'xhttp', security: 'tls', xhttpSettings: {}, tlsSettings };
+  await renderCloneLikeEdit(new DBInbound({ ...row, tag: 'in-41234-tcp', streamSettings }));
+  fireEvent.change(screen.getByLabelText(field), { target: { value } });
+  await settle();
+  const post = vi.mocked(HttpUtil.post);
+  post.mockClear();
+  fireEvent.click(primaryButton());
+  const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+  await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+  expect(post.mock.calls.find(isUpdate)![1]).toMatchObject({ tag });
+});
+
+// The pin travels in every link, so it has to be the certificate the saved inbound presents.
+describe('pinning the certificate the inbound presents', () => {
+  const ownFile = { certificateFile: '/own.pem', keyFile: '/own.key' };
+
+  async function openSecurity(certificates: Record<string, unknown>[]) {
+    const row = cloneLikeVlessInbound('203.0.113.9:8443');
+    const tlsSettings = { serverName: 'a.test', certificates };
+    row.streamSettings = { network: 'tcp', security: 'tls', tcpSettings: {}, tlsSettings };
+    await renderCloneLikeEdit(row);
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+  }
+
+  async function hashedCertificate() {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    fireEvent.click(await screen.findByRole('button', { name: /Fill from this inbound's/ }));
+    await settle();
+    return post.mock.calls[0][1];
+  }
+
+  it('hashes the pasted certificate, not the path it replaced', async () => {
+    await openSecurity([ownFile]);
+    fireEvent.click(await screen.findByText('File Content'));
+    await settle();
+    fireEvent.change(screen.getByLabelText('Public Key'), { target: { value: 'NEWPEM' } });
+    await settle();
+    expect(await hashedCertificate()).toEqual({ certFile: '', certContent: 'NEWPEM' });
+  });
+
+  it('skips a certificate that only verifies clients', async () => {
+    await openSecurity([{ certificateFile: '/ca.pem', keyFile: '', usage: 'verify' }, ownFile]);
+    expect(await hashedCertificate()).toEqual({ certFile: '/own.pem', certContent: '' });
+  });
+});
+
+describe('clearing an optional number', () => {
+  const quic = { congestion: 'bbr', maxIdleTimeout: 30, maxIncomingStreams: 1024 };
+  const tls = { serverName: 'a.test', certificates: [{ certificateFile: '/c', keyFile: '/k' }] };
+
+  async function savedAfterClearing(row: Record<string, unknown>, fields: string[]) {
+    const seed = cloneLikeVlessInbound('203.0.113.9:8443');
+    await renderCloneLikeEdit(new DBInbound({ ...seed, ...row }));
+    for (const tab of ['Protocol', 'Stream', 'Security']) {
+      const button = screen.queryByRole('tab', { name: tab });
+      if (button) fireEvent.click(button);
+    }
+    for (const name of fields) {
+      fireEvent.change(await screen.findByLabelText(name), { target: { value: '' } });
+      await settle();
+    }
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    fireEvent.click(primaryButton());
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const body = post.mock.calls.find(isUpdate)![1] as Record<string, string>;
+    return {
+      subSortIndex: body.subSortIndex,
+      settings: JSON.parse(body.settings),
+      stream: body.streamSettings ? JSON.parse(body.streamSettings) : undefined,
+    };
+  }
+
+  it('saves the default of each field a REALITY inbound leaves empty', async () => {
+    const saved = await savedAfterClearing({ subSortIndex: 7 }, [
+      'Subscription sort order',
+      'Vision testseed 2',
+      'Xver',
+    ]);
+    expect(saved.subSortIndex).toBe(1);
+    expect(saved.settings.testseed).toEqual([900, 500, 900, 256]);
+    expect(saved.stream.realitySettings.xver).toBe(0);
+  });
+
+  it('leaves out the QUIC limits a Hysteria inbound no longer sets', async () => {
+    const streamSettings = {
+      network: 'hysteria',
+      security: 'tls',
+      hysteriaSettings: { version: 2, udpIdleTimeout: 90 },
+      tlsSettings: tls,
+      finalmask: { quicParams: quic },
+    };
+    const saved = await savedAfterClearing(
+      { protocol: 'hysteria', settings: { version: 2, clients: [] }, streamSettings },
+      ['UDP idle timeout (s)', 'Max Idle Timeout (s)', 'Max Incoming Streams'],
+    );
+    expect(saved.stream.hysteriaSettings.udpIdleTimeout).toBe(60);
+    expect(saved.stream.finalmask.quicParams).toEqual({ congestion: 'bbr' });
   });
 });
 
@@ -1087,6 +1435,115 @@ describe('Shadowsocks REALITY form', () => {
       ),
     );
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+it('lets a second HTTP path be typed after a comma', async () => {
+  const post = vi.mocked(HttpUtil.post);
+  post.mockClear();
+  const header = { type: 'http', request: { path: ['/a'], headers: {} } };
+  const inbound = new DBInbound({
+    id: 9,
+    port: 8443,
+    protocol: 'vless',
+    settings: { clients: [], decryption: 'none' },
+    streamSettings: { network: 'tcp', security: 'none', tcpSettings: { header } },
+  });
+  renderWithProviders(
+    <InboundFormModal
+      open
+      mode="edit"
+      dbInbound={inbound}
+      dbInbounds={[inbound]}
+      availableNodes={[]}
+      onClose={() => {}}
+      onSaved={() => {}}
+    />,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+  const path = screen.getByLabelText<HTMLInputElement>('Request path');
+  for (const typed of [',', '/', 'b', ',']) {
+    fireEvent.change(path, { target: { value: path.value + typed } });
+  }
+  expect(path.value).toBe('/a,/b,');
+  fireEvent.click(primaryButton());
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  const saved = JSON.parse((post.mock.calls[0][1] as { streamSettings: string }).streamSettings);
+  expect(saved.tcpSettings.header.request.path).toEqual(['/a', '/b']);
+});
+
+// Both would open the port's UDP socket, and the core then loses a share of the connections.
+describe('Shadowsocks over a transport that runs on UDP', () => {
+  const kcp = { network: 'kcp', security: 'none', kcpSettings: {} };
+  const h3 = {
+    network: 'xhttp',
+    security: 'tls',
+    tlsSettings: { alpn: ['h3'], certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }] },
+    xhttpSettings: { path: '/' },
+  };
+
+  async function openStored(streamSettings: Record<string, unknown>, network: string) {
+    messageError.mockClear();
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = new DBInbound({
+      id: 9,
+      port: 8443,
+      protocol: 'shadowsocks',
+      settings: { method: 'aes-256-gcm', password: 'p', network, clients: [] },
+      streamSettings,
+    });
+    renderWithProviders(
+      <InboundFormModal
+        open
+        mode="edit"
+        dbInbound={inbound}
+        dbInbounds={[inbound]}
+        availableNodes={[]}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    await settle();
+    return post;
+  }
+
+  const alertText = /already use this port for UDP/;
+
+  it.each([
+    ['mKCP', kcp],
+    ['XHTTP over HTTP/3', h3],
+  ])('refuses an edit that adds UDP over %s', async (_name, streamSettings) => {
+    const post = await openStored(streamSettings, 'tcp');
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    expect(screen.queryByText(alertText)).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    const select = screen.getByRole('combobox', { name: 'Network' });
+    const both = within(select).getByRole('option', { name: 'TCP, UDP' }) as HTMLOptionElement;
+    fireEvent.change(select, { target: { value: both.value } });
+    await settle();
+    fireEvent.click(primaryButton());
+    await waitFor(() =>
+      expect(messageError).toHaveBeenCalledWith(expect.stringMatching(alertText)),
+    );
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  // Refusing these would keep an operator from renaming or switching off a stored inbound.
+  it.each([
+    ['mKCP', kcp],
+    ['XHTTP over HTTP/3', h3],
+  ])('warns about one stored over %s and still saves it', async (_name, streamSettings) => {
+    const post = await openStored(streamSettings, 'tcp,udp');
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    const alert = screen.getByText(alertText).closest('.ant-alert');
+    expect(alert?.className).toContain('ant-alert-warning');
+    fireEvent.click(primaryButton());
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/panel/api/inbounds/update/9', expect.anything()),
+    );
+    expect(messageError).not.toHaveBeenCalled();
   });
 });
 

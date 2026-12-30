@@ -25,5 +25,7 @@ export type VmessClient = z.infer<typeof VmessClientSchema>;
 
 export const VmessInboundSettingsSchema = z.object({
   clients: z.array(VmessClientSchema).default([]),
+  // Not in the form: the policy level of clients that name none.
+  default: z.object({ level: z.number().int().min(0).optional() }).optional(),
 });
 export type VmessInboundSettings = z.infer<typeof VmessInboundSettingsSchema>;
