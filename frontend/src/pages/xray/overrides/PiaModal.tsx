@@ -12,6 +12,7 @@ import './PiaModal.css';
 interface PiaOutboundRow {
   tag?: string;
   piaHostname?: string;
+  settings?: unknown;
 }
 
 interface PiaModalProps {
@@ -125,6 +126,27 @@ function buildPiaOutbound(key: PiaKey): Record<string, unknown> {
           keepAlive: 25,
         },
       ],
+    },
+  };
+}
+
+/** Puts a new key on a stored outbound and leaves the rest of it as the operator set it. */
+function renewPiaOutbound(existing: PiaOutboundRow, key: PiaKey): Record<string, unknown> {
+  const fresh = buildPiaOutbound(key);
+  const freshSettings = fresh.settings as Record<string, unknown>;
+  const stored = (existing.settings ?? {}) as { peers?: unknown };
+  const storedPeer = Array.isArray(stored.peers) ? stored.peers[0] : undefined;
+  const [freshPeer] = freshSettings.peers as Record<string, unknown>[];
+  return {
+    ...fresh,
+    ...existing,
+    piaHostname: key.hostname,
+    settings: {
+      ...freshSettings,
+      ...stored,
+      secretKey: key.secretKey,
+      address: [key.address],
+      peers: [{ ...freshPeer, ...storedPeer, publicKey: key.publicKey, endpoint: key.endpoint }],
     },
   };
 }
@@ -281,6 +303,8 @@ export default function PiaModal({
 
   async function fetchServers(newCountryCode: string) {
     const session = sessionRef.current;
+    const wanted = () =>
+      sessionRef.current === session && methods.getValues('countryCode') === newCountryCode;
     setLoading(true);
     setServers([]);
     setRegions([]);
@@ -291,21 +315,18 @@ export default function PiaModal({
         '/panel/api/xray/pia/servers',
         { countryCode: newCountryCode },
       );
-      if (sessionRef.current !== session || !msg?.success || !msg.obj) return;
+      if (!wanted() || !msg?.success || !msg.obj) return;
       const nextRegions = msg.obj.regions || [];
       const nextServers = msg.obj.servers || [];
       setRegions(nextRegions);
       setServers(nextServers);
       if (nextServers.length === 0) messageApi.warning(t('pages.xray.pia.noServers'));
     } finally {
-      if (sessionRef.current === session) setLoading(false);
+      if (wanted()) setLoading(false);
     }
   }
 
-  async function provisionOutbound(
-    selectedHostname: string,
-    session: number,
-  ): Promise<Record<string, unknown> | null> {
+  async function provisionKey(selectedHostname: string, session: number): Promise<PiaKey | null> {
     if (!selectedHostname) return null;
     const msg = await HttpUtil.post<PiaKey>('/panel/api/xray/pia/addKey', {
       hostname: selectedHostname,
@@ -315,7 +336,7 @@ export default function PiaModal({
       messageApi.error(t('pages.xray.pia.provisionFailed'));
       return null;
     }
-    return buildPiaOutbound(msg.obj);
+    return msg.obj;
   }
 
   async function addOutbound() {
@@ -324,8 +345,9 @@ export default function PiaModal({
     const session = sessionRef.current;
     setLoading(true);
     try {
-      const ob = await provisionOutbound(selected, session);
-      if (sessionRef.current !== session || !ob) return;
+      const key = await provisionKey(selected, session);
+      if (sessionRef.current !== session || !key) return;
+      const ob = buildPiaOutbound(key);
       const tag = typeof ob.tag === 'string' ? ob.tag : '';
       if (tag && templateSettings?.outbounds?.some((outbound) => outbound?.tag === tag)) return;
       onAddOutbound(ob);
@@ -336,18 +358,18 @@ export default function PiaModal({
   }
 
   async function resetOutbound(index: number, selectedHostname: string) {
-    if (!selectedHostname) return;
+    const existing = templateSettings?.outbounds?.[index];
+    if (!selectedHostname || !existing?.tag) return;
     const session = sessionRef.current;
     setLoading(true);
     try {
-      const ob = await provisionOutbound(selectedHostname, session);
-      if (sessionRef.current !== session || !ob) return;
-      const oldTag = templateSettings?.outbounds?.[index]?.tag;
+      const key = await provisionKey(selectedHostname, session);
+      if (sessionRef.current !== session || !key) return;
       onResetOutbound({
         index,
-        outbound: ob,
-        oldTag,
-        newTag: ob.tag as string,
+        outbound: renewPiaOutbound(existing, key),
+        oldTag: existing.tag,
+        newTag: existing.tag,
       });
       messageApi.success(t('pages.xray.pia.outboundUpdated'));
     } finally {
