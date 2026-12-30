@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 
 import { FinalMaskField } from '@/lib/xray/forms/fields';
 import { FinalMaskStreamSettingsSchema } from '@/schemas/protocols/stream/finalmask';
@@ -42,6 +42,28 @@ describe('FinalMaskForm item types', () => {
     // An opened dropdown stays in the DOM, so read header-custom's before noise's.
     expect(listSelectOptions('finalmask_udp_1_settings_client_0_type')).not.toContain('Expression');
     expect(listSelectOptions('finalmask_udp_0_settings_noise_0_type')).toContain('Expression');
+  });
+});
+
+describe('FinalMaskForm header-custom groups', () => {
+  it('removes one item of a TCP group and keeps the others', async () => {
+    const onChange = vi.fn();
+    const items = ['aa', 'bb', 'cc'].map((packet) => ({ type: 'hex', packet, delay: '0' }));
+    renderWithProviders(
+      <FinalMaskField
+        network="tcp"
+        protocol="vless"
+        value={{ tcp: [{ type: 'header-custom', settings: { clients: [items] } }], udp: [] }}
+        onChange={onChange}
+      />,
+    );
+
+    const second = screen.getByText('Item 2');
+    fireEvent.click(within(second).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => {
+      const [group] = onChange.mock.lastCall?.[0].tcp[0].settings.clients ?? [];
+      expect(group?.map((item: { packet: string }) => item.packet)).toEqual(['aa', 'cc']);
+    });
   });
 });
 

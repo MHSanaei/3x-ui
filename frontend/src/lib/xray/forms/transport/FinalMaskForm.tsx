@@ -1382,21 +1382,32 @@ function HeaderCustomGroups({
                             onClick={() => addItem(defaultClientServerItem())}
                           />
                         </Form.Item>
-                        {items.map((item) => (
-                          <ItemEditor
-                            key={item.key}
-                            fieldName={item.name}
-                            form={form}
-                            absoluteItemPath={[
-                              ...absoluteSettingsPath,
-                              groupKey,
-                              group.name,
-                              item.name,
-                            ]}
-                            showDelay
-                            allowVariables
-                            onRemove={() => removeItem(item.name)}
-                          />
+                        {items.map((item, ii) => (
+                          <div key={item.key}>
+                            <Divider style={{ margin: 0 }}>
+                              Item {ii + 1}
+                              <DeleteOutlined
+                                className="danger-icon"
+                                role="button"
+                                tabIndex={0}
+                                aria-label={t('remove')}
+                                onClick={() => removeItem(item.name)}
+                                onKeyDown={activateOnKey(() => removeItem(item.name))}
+                              />
+                            </Divider>
+                            <ItemEditor
+                              fieldName={item.name}
+                              form={form}
+                              absoluteItemPath={[
+                                ...absoluteSettingsPath,
+                                groupKey,
+                                group.name,
+                                item.name,
+                              ]}
+                              showDelay
+                              allowVariables
+                            />
+                          </div>
                         ))}
                       </>
                     )}
@@ -1926,7 +1937,6 @@ function UdpHeaderCustom({
                     form={form}
                     absoluteItemPath={[...absoluteSettingsPath, groupKey, item.name]}
                     allowVariables
-                    onRemove={() => remove(item.name)}
                   />
                 </div>
               ))}
@@ -2364,7 +2374,6 @@ function NoiseItemList({
                   absoluteItemPath={[...absoluteSettingsPath, 'noise', item.name]}
                   showDelay
                   isNoise
-                  onRemove={() => remove(item.name)}
                 />
               </div>
             ))}
@@ -2453,7 +2462,6 @@ function ItemEditor({
   showDelay = false,
   isNoise = false,
   allowVariables = false,
-  onRemove: _onRemove,
 }: {
   fieldName: number;
   form: FormInstance;
@@ -2461,7 +2469,6 @@ function ItemEditor({
   showDelay?: boolean;
   isNoise?: boolean;
   allowVariables?: boolean;
-  onRemove?: () => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();
