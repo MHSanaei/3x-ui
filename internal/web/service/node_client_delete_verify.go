@@ -76,6 +76,38 @@ func (s *ClientService) removeBoundVLESSRemnants(ctx context.Context, record *mo
 
 // VerifyNodeClientDeletion checks the running core and outstanding child deletes.
 func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string) (bool, error) {
+	return s.verifyClientGone(ctx, email, func(tx *gorm.DB) error {
+		return refuseLegacyMembership(tx, email, runtime.DeleteLegacyMembership)
+	})
+}
+
+// VerifyNodeReplicaRetirement is the same for a retired copy, and tells of a child that refuses to retire its own.
+func (s *XrayService) VerifyNodeReplicaRetirement(ctx context.Context, email string) (bool, error) {
+	return s.verifyClientGone(ctx, email, func(tx *gorm.DB) error {
+		var refused bool
+		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM node_pending_replica_retirements WHERE email = ? AND recovery_state NOT IN ('', ?))",
+			email, replicaRetireStateUnsupported).Scan(&refused).Error; err != nil {
+			return err
+		}
+		if refused {
+			return runtime.ReplicaConflictChildConflict
+		}
+		return refuseLegacyMembership(tx, email, runtime.ReplicaConflictHasMemberships)
+	})
+}
+
+// refuseLegacyMembership is reason while the settings of an inbound still name email.
+func refuseLegacyMembership(tx *gorm.DB, email string, reason error) error {
+	inbounds, err := (&ClientService{}).findInboundIdsByClientEmail(tx, email)
+	if err != nil || len(inbounds) == 0 {
+		return err
+	}
+	return reason
+}
+
+// verifyClientGone reports whether nothing here or below holds email any more: storage, the queues to the
+// children and the running core, which must not change during the check. remnant looks for what else would count.
+func (s *XrayService) verifyClientGone(ctx context.Context, email string, remnant func(tx *gorm.DB) error) (bool, error) {
 	mgr := runtime.GetManager()
 	if mgr == nil {
 		return false, nil
@@ -116,14 +148,7 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 		if blocked != "" {
 			return runtime.DeletePendingReason(blocked)
 		}
-		legacyMemberships, err := (&ClientService{}).findInboundIdsByClientEmail(tx, email)
-		if err != nil {
-			return err
-		}
-		if len(legacyMemberships) != 0 {
-			return runtime.DeleteLegacyMembership
-		}
-		return nil
+		return remnant(tx)
 	}); err != nil {
 		return false, err
 	}

@@ -31,9 +31,10 @@ func (s *InboundService) CheckTagChange(userID, inboundID int, newTag string) (*
 	var meta struct {
 		UserId int    `gorm:"column:user_id"`
 		Tag    string `gorm:"column:tag"`
+		NodeID *int   `gorm:"column:node_id"`
 	}
 	err := database.GetDB().Table("inbounds").
-		Select("user_id", "tag").
+		Select("user_id", "tag", "node_id").
 		Where("id = ?", inboundID).
 		First(&meta).Error
 	if err != nil {
@@ -65,7 +66,7 @@ func (s *InboundService) CheckTagChange(userID, inboundID int, newTag string) (*
 		check.Reason = inboundTagReasonTooLong
 		return check, nil
 	}
-	taken, err := s.tagExists(newTag, inboundID)
+	taken, err := s.tagExists(newTag, meta.NodeID, inboundID)
 	if err != nil {
 		return nil, err
 	}

@@ -37,7 +37,8 @@ func TestProbeRejectsOversizedStatusBody(t *testing.T) {
 		t.Fatalf("parse port: %v", err)
 	}
 	n := &model.Node{
-		Id: 1, Name: "big", Scheme: "http", Address: u.Hostname(), Port: port,
+		ApiToken: "t",
+		Id:       1, Name: "big", Scheme: "http", Address: u.Hostname(), Port: port,
 		BasePath: "/", Enable: true, AllowPrivateAddress: true, TlsVerifyMode: "skip",
 	}
 
@@ -61,7 +62,7 @@ func TestProbeRefusesAnOversizedPanelGuid(t *testing.T) {
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 	port, _ := strconv.Atoi(u.Port())
-	n := &model.Node{Id: 1, Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/", Enable: true, AllowPrivateAddress: true}
+	n := &model.Node{Id: 1, Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "t", Enable: true, AllowPrivateAddress: true}
 	patch, err := (&NodeService{}).Probe(context.Background(), n)
 	if err == nil || patch.Guid != "" || !strings.Contains(patch.LastError, "panelGuid") {
 		t.Fatalf("Probe = guid %d bytes, %v (%q); want the heartbeat refused", len(patch.Guid), err, patch.LastError)
@@ -99,7 +100,7 @@ func TestProbePresenceReportEnvelope(t *testing.T) {
 			defer srv.Close()
 			u, _ := url.Parse(srv.URL)
 			port, _ := strconv.Atoi(u.Port())
-			node := &model.Node{Id: 1, Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/", Enable: true, AllowPrivateAddress: true}
+			node := &model.Node{Id: 1, Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "t", Enable: true, AllowPrivateAddress: true}
 			patch, err := (&NodeService{}).ProbePresence(t.Context(), node)
 			if !errors.Is(err, tc.wantError) || patch.SupportsOnline != tc.capable {
 				t.Fatalf("probe returned capable=%t, err=%v", patch.SupportsOnline, err)

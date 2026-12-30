@@ -119,7 +119,7 @@ func (r *Remote) SupportsConditionalReplicaRetire(ctx context.Context, recheckLe
 	if err != nil || supported || !recheckLegacy {
 		return supported, err
 	}
-	if _, err := r.loadInboundCatalog(ctx, ""); err != nil {
+	if _, err := r.loadInboundCatalog(ctx, nil); err != nil {
 		return false, err
 	}
 	return r.nodeSupports(ctx, wirecodec.CapConditionalReplicaRetire)
@@ -142,8 +142,7 @@ func (r *Remote) RetireManagedReplica(ctx context.Context, req RetireReplicaRequ
 	env, err := r.do(ctx, http.MethodPost, "panel/api/clients/retireReplica", body)
 	r.forgetPushedClient(req.Email)
 	if err != nil {
-		var httpErr *remoteHTTPError
-		if errors.As(err, &httpErr) && (httpErr.code == http.StatusNotFound || httpErr.code == http.StatusMethodNotAllowed) {
+		if NodeEndpointUnsupported(err) {
 			r.mu.Lock()
 			r.nodeCaps = nil
 			r.supportsProtobuf = false

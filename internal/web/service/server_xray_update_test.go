@@ -659,10 +659,7 @@ func fakeLegacyGeodataCore(version string, requireAsset bool, badVersionOutput b
 		check += "if grep -q 'geoip_IR.dat' \"$4\" && [ ! -f \"$(dirname \"$0\")/geoip_IR.dat\" ]; then echo 'invalid geodata asset file: geoip_IR.dat'; exit 23; fi; "
 	}
 	check += "exit 0"
-	runCmd := "exec sleep 60"
-	if bin, err := testxray.FakeCoreBinary(); err == nil && bin != "" {
-		runCmd = fmt.Sprintf("exec %q -c \"$2\"", bin)
-	}
+	runCmd := testxray.RunCoreCommand()
 	return "#!/bin/sh\n" +
 		"case \"$*\" in\n" +
 		"-version) echo '" + verOut + "' ;;\n" +
@@ -941,10 +938,7 @@ func TestUpdateXrayUnscheduledGeodata(t *testing.T) {
 		barrierDir := t.TempDir()
 		entered := filepath.Join(barrierDir, "entered")
 		proceed := filepath.Join(barrierDir, "proceed")
-		runCmd := "exec sleep 60"
-		if bin, err := testxray.FakeCoreBinary(); err == nil && bin != "" {
-			runCmd = fmt.Sprintf("exec %q -c \"$2\"", bin)
-		}
+		runCmd := testxray.RunCoreCommand()
 		slowCheckCore := fmt.Sprintf("#!/bin/sh\n"+
 			"case \"$*\" in\n"+
 			"-version) echo 'Xray 26.12.23 (fake)' ;;\n"+
@@ -1138,10 +1132,7 @@ func TestUpdateXrayUnscheduledGeodata(t *testing.T) {
 			barrierDir := t.TempDir()
 			entered := filepath.Join(barrierDir, "entered")
 			proceed := filepath.Join(barrierDir, "proceed")
-			runCmd := "exec sleep 60"
-			if bin, err := testxray.FakeCoreBinary(); err == nil && bin != "" {
-				runCmd = fmt.Sprintf("exec %q -c \"$2\"", bin)
-			}
+			runCmd := testxray.RunCoreCommand()
 			slowLegacyCore := fmt.Sprintf("#!/bin/sh\n"+
 				"case \"$*\" in\n"+
 				"-version) echo 'Xray 26.10.21 (fake)' ;;\n"+

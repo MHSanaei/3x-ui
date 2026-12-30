@@ -38,6 +38,10 @@
   margin: 10px 0;
 }
 
+.compact-form .ant-form-item {
+  margin-bottom: 16px;
+}
+
 .nowrap {
   white-space: nowrap;
 }

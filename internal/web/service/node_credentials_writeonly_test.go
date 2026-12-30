@@ -35,7 +35,7 @@ func TestNodeViewExposesOnlyCredentialPresence(t *testing.T) {
 		Address:  "127.0.0.1",
 		Port:     2096,
 		ApiToken: &reqToken,
-		Enable:   true,
+		Enable:   new(true),
 	})
 	if err != nil {
 		t.Fatalf("create from request: %v", err)
@@ -72,7 +72,7 @@ func TestNodeCredentialMutationSemantics(t *testing.T) {
 		Address:  "127.0.0.1",
 		Port:     2096,
 		ApiToken: &initial,
-		Enable:   true,
+		Enable:   new(true),
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -87,7 +87,7 @@ func TestNodeCredentialMutationSemantics(t *testing.T) {
 		Scheme:  "https",
 		Address: "127.0.0.1",
 		Port:    2096,
-		Enable:  true,
+		Enable:  new(true),
 	}); err != nil {
 		t.Fatalf("keep-token update: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestNodeCredentialMutationSemantics(t *testing.T) {
 		Address:  "127.0.0.1",
 		Port:     2096,
 		ApiToken: &blank,
-		Enable:   true,
+		Enable:   new(true),
 	}); err != nil {
 		t.Fatalf("blank apiToken should keep existing token on update: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestNodeCredentialMutationSemantics(t *testing.T) {
 		Address:  "127.0.0.1",
 		Port:     2096,
 		ApiToken: &next,
-		Enable:   true,
+		Enable:   new(true),
 	}); err != nil {
 		t.Fatalf("replace token: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestNodeCredentialMutationSemantics(t *testing.T) {
 		Address:       "127.0.0.1",
 		Port:          2096,
 		ClearApiToken: true,
-		Enable:        true,
+		Enable:        new(true),
 	}); err == nil {
 		t.Fatal("enabled non-mtls node must not clear apiToken")
 	}
@@ -141,7 +141,7 @@ func TestNodeCredentialMutationSemantics(t *testing.T) {
 		Address:       "127.0.0.1",
 		Port:          2096,
 		ClearApiToken: true,
-		Enable:        false,
+		Enable:        new(false),
 	}); err != nil {
 		t.Fatalf("clear disabled token: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestNodeCredentialMutationSemantics(t *testing.T) {
 		Scheme:        "https",
 		Address:       "127.0.0.1",
 		Port:          2097,
-		Enable:        true,
+		Enable:        new(true),
 		TlsVerifyMode: "mtls",
 	}); err != nil {
 		t.Fatalf("mtls create without token: %v", err)
@@ -170,7 +170,7 @@ func TestNodeUpdateRequiresTokenWhenNoStoredTokenAndMtlsDisabled(t *testing.T) {
 		Scheme:        "https",
 		Address:       "127.0.0.1",
 		Port:          2098,
-		Enable:        true,
+		Enable:        new(true),
 		TlsVerifyMode: "mtls",
 	})
 	if err != nil {
@@ -183,7 +183,7 @@ func TestNodeUpdateRequiresTokenWhenNoStoredTokenAndMtlsDisabled(t *testing.T) {
 		Address:     "127.0.0.1",
 		Port:        2098,
 		ApiToken:    &blank,
-		Enable:      true,
+		Enable:      new(true),
 		BasePath:    "/",
 		OutboundTag: "",
 	}); err == nil {

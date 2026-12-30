@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
@@ -27,6 +27,8 @@ type XrayTrafficJob struct {
 	outboundService outbound.OutboundService
 	runMu           sync.Mutex
 	pending         *xrayTrafficSample
+	outgoingMu      sync.Mutex
+	outgoing        []*xrayTrafficSample
 	externalInform  externalTrafficInform
 	clockFn         func() time.Time
 	presenceDiag    xrayPresenceDiag
@@ -45,6 +47,7 @@ type xrayTrafficSample struct {
 	traffics    []*xray.Traffic
 	clients     []*xray.ClientTraffic
 	source      *inboundmove.ParticipantRequest
+	generation  uint64
 }
 
 type xrayPresenceDiag struct {
@@ -221,6 +224,7 @@ func (j *XrayTrafficJob) pollTraffic(collect trafficCollectFunc, diag *xrayPrese
 func (j *XrayTrafficJob) persistTrafficSample(collect trafficCollectFunc, source *inboundmove.ParticipantRequest, diag *xrayPresenceAttempt) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
 	if j.pending == nil {
 		collectedAt := j.now()
+		generation := database.RestoreGeneration()
 		collectStarted := time.Now()
 		traffics, clients, core, coverage, err := collect()
 		if diag != nil {
@@ -229,7 +233,7 @@ func (j *XrayTrafficJob) persistTrafficSample(collect trafficCollectFunc, source
 		if err != nil {
 			return nil, false, false, err
 		}
-		j.pending = &xrayTrafficSample{id: uuid.NewString(), core: core, collectedAt: collectedAt, coverage: coverage, traffics: traffics, clients: clients, source: source}
+		j.pending = &xrayTrafficSample{id: uuid.NewString(), core: core, collectedAt: collectedAt, coverage: coverage, traffics: traffics, clients: clients, source: source, generation: generation}
 	}
 	sample = j.pending
 	commitStarted := time.Now()
@@ -248,6 +252,86 @@ func (j *XrayTrafficJob) persistTrafficSample(collect trafficCollectFunc, source
 	return sample, needRestart, clientsDisabled, nil
 }
 
+// CollectOutgoingCore queues the last counters of a core about to stop; the next poll commits them.
+// The caller holds the Xray lifecycle lock, which a poll takes while it holds runMu.
+func (j *XrayTrafficJob) CollectOutgoingCore(ctx context.Context) error {
+	collectedAt := j.now()
+	generation := database.RestoreGeneration()
+	traffics, clients, core, coverage, err := j.xrayService.GetXrayTrafficWithCoverageContext(ctx)
+	if err != nil {
+		return err
+	}
+	j.outgoingMu.Lock()
+	defer j.outgoingMu.Unlock()
+	j.outgoing = append(j.outgoing, &xrayTrafficSample{id: uuid.NewString(), core: core, collectedAt: collectedAt, coverage: coverage, traffics: traffics, clients: clients, generation: generation})
+	return nil
+}
+
+// discardReplacedDatabaseSamples drops usage measured for data that a restore has replaced.
+func (j *XrayTrafficJob) discardReplacedDatabaseSamples() {
+	replaced := func(sample *xrayTrafficSample) bool { return sample.generation != database.RestoreGeneration() }
+	if j.pending != nil && replaced(j.pending) {
+		j.pending = nil
+	}
+	j.outgoingMu.Lock()
+	defer j.outgoingMu.Unlock()
+	j.outgoing = slices.DeleteFunc(j.outgoing, replaced)
+}
+
+func (j *XrayTrafficJob) hasOutgoing() bool {
+	j.outgoingMu.Lock()
+	defer j.outgoingMu.Unlock()
+	return len(j.outgoing) > 0
+}
+
+func (j *XrayTrafficJob) takeOutgoing() *xrayTrafficSample {
+	j.outgoingMu.Lock()
+	defer j.outgoingMu.Unlock()
+	if len(j.outgoing) == 0 {
+		return nil
+	}
+	sample := j.outgoing[0]
+	j.outgoing = j.outgoing[1:]
+	return sample
+}
+
+// commitOutgoing commits the queue through pending. The receipt holds one batch ID, so a sample
+// with an unconfirmed commit must be retried before any other one is committed.
+func (j *XrayTrafficJob) commitOutgoing(polledAt time.Time) error {
+	for j.pending == nil {
+		if j.pending = j.takeOutgoing(); j.pending == nil {
+			return nil
+		}
+		if err := j.commitPending(polledAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (j *XrayTrafficJob) commitPending(polledAt time.Time) error {
+	sample, needRestart, clientsDisabled, err := j.persistTrafficSample(nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	j.applyCommittedSample(polledAt, sample, needRestart, clientsDisabled)
+	return nil
+}
+
+// FlushStoppedTraffic commits and reports what is left when no poll will follow.
+func (j *XrayTrafficJob) FlushStoppedTraffic() error {
+	j.runMu.Lock()
+	defer j.runMu.Unlock()
+	defer j.externalInform.flush()
+	j.discardReplacedDatabaseSamples()
+	if j.pending != nil {
+		if err := j.commitPending(j.now()); err != nil {
+			return err
+		}
+	}
+	return j.commitOutgoing(j.now())
+}
+
 // FlushDrainedTCPInbound commits outstanding traffic before collecting a verified final sample.
 // It must run on the same job instance that regularly polls the source core.
 func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inboundmove.ParticipantRequest, expected *xray.Process, tag string, port int, checkWorkers func(context.Context) error) (string, error) {
@@ -258,6 +342,7 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 		return "", errors.New("the Xray traffic collector is busy")
 	}
 	defer j.runMu.Unlock()
+	j.discardReplacedDatabaseSamples()
 
 	collect := func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
 		traffics, clients, err := j.xrayService.GetDrainedXrayTraffic(ctx, expected, tag, port, checkWorkers)
@@ -289,6 +374,9 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 			return pending.id, nil
 		}
 	}
+	if err := j.commitOutgoing(j.now()); err != nil {
+		return "", err
+	}
 	sample, restart, disabled, err := j.persistTrafficSample(collect, &source, nil)
 	if err != nil {
 		return "", err
@@ -298,12 +386,16 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 }
 
 func (j *XrayTrafficJob) applyTrafficMaintenance(needRestart, clientsDisabled bool) {
+	j.xrayService.ApplyTrafficMaintenance(needRestart, clientsDisabled)
 	if clientsDisabled {
-		j.xrayService.ApplyPendingDepletionRestart()
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 	}
-	if needRestart {
-		j.xrayService.SetToNeedRestartFrom(service.XrayOriginTrafficAccounting)
+}
+
+func (j *XrayTrafficJob) applyCommittedSample(polledAt time.Time, sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
+	j.applyTrafficMaintenance(needRestart, clientsDisabled)
+	if batch, uri := j.externalInform.collect(polledAt, sample.traffics, sample.clients); batch != nil {
+		j.externalInform.deliverAsync(batch, uri)
 	}
 }
 
@@ -315,7 +407,8 @@ func (j *XrayTrafficJob) Run() {
 	runStarted := time.Now()
 	j.runMu.Lock()
 	defer j.runMu.Unlock()
-	if j.pending == nil && !j.xrayService.IsXrayRunning() {
+	j.discardReplacedDatabaseSamples()
+	if j.pending == nil && !j.hasOutgoing() && !j.xrayService.IsXrayRunning() {
 		return
 	}
 	var diag xrayPresenceAttempt
@@ -329,7 +422,16 @@ func (j *XrayTrafficJob) Run() {
 		j.presenceDiag.observe(j.now(), diag)
 	}()
 
-	sample, needRestart, clientsDisabled, pollErr := j.pollTraffic(j.xrayService.GetXrayTrafficWithCoverage, &diag)
+	var (
+		sample                       *xrayTrafficSample
+		needRestart, clientsDisabled bool
+	)
+	pollErr := j.commitOutgoing(polledAt)
+	if pollErr != nil {
+		logger.Warning("stopped Xray core's traffic commit not confirmed, retaining sample for retry:", pollErr)
+	} else {
+		sample, needRestart, clientsDisabled, pollErr = j.pollTraffic(j.xrayService.GetXrayTrafficWithCoverage, &diag)
+	}
 	if sample == nil {
 		if pollErr != nil && j.xrayService.IsXrayRunning() {
 			recordDiag = true
@@ -357,12 +459,8 @@ func (j *XrayTrafficJob) Run() {
 	}
 	traffics, clientTraffics := sample.traffics, sample.clients
 	maintStarted := time.Now()
-	j.applyTrafficMaintenance(needRestart, clientsDisabled)
+	j.applyCommittedSample(polledAt, sample, needRestart, clientsDisabled)
 	diag.maintenance = time.Since(maintStarted)
-	if batch, uri := j.externalInform.collect(polledAt, traffics, clientTraffics); batch != nil {
-		// Off the accounting tick: a slow receiver must not delay the next poll.
-		common.GoRecover("external-traffic-inform", func() { j.externalInform.deliver(batch, uri) })
-	}
 
 	// Live online statistics require a running core. The committed sample does not.
 	if !j.xrayService.IsXrayRunning() {

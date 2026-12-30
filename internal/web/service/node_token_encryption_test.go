@@ -2,7 +2,12 @@ package service
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gorm.io/gorm"
@@ -106,7 +111,7 @@ func TestNodeToken_UpdateBlankKeepsExisting(t *testing.T) {
 
 	// Update with empty token must not wipe or change the stored ciphertext.
 	upd := &model.Node{Name: "enc2-renamed", Address: "127.0.0.1", Port: 2096, ApiToken: "", Enable: true}
-	if err := svc.Update(n.Id, upd); err != nil {
+	if err := saveNode(n.Id, upd); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 	if after := rawStoredToken(t, n.Id); after != before {
@@ -176,5 +181,31 @@ func TestNodeToken_MigrationRejectsCorruptActiveCiphertext(t *testing.T) {
 	}
 	if _, _, err := (&NodeService{}).MigrateNodeTokensToActiveKey(); err == nil {
 		t.Fatal("migration trusted a corrupt active-key ciphertext")
+	}
+}
+
+// The node answers a call without a token with a bare 401 or 404, which sends the operator
+// looking at the node while the token is unreadable on this panel.
+func TestProbeWithoutAReadableTokenSaysSo(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &model.Node{Scheme: "http", Address: u.Hostname(), Port: port, AllowPrivateAddress: true, TlsVerifyMode: "verify"}
+
+	patch, err := (&NodeService{}).Probe(t.Context(), node)
+	const want = "the node's API token is missing or cannot be decrypted; enter it again"
+	if err == nil || patch.LastError != want || calls.Load() != 0 {
+		t.Fatalf("last error = %q after %d calls, want %q and none", patch.LastError, calls.Load(), want)
 	}
 }

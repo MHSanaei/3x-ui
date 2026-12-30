@@ -49,7 +49,7 @@ func TestNodeHeartbeatPublishesTelemetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		patch.Status = "online"
-		if err := svc.UpdateHeartbeat(node.Id, patch); err != nil {
+		if err := beat(node.Id, patch); err != nil {
 			t.Fatal(err)
 		}
 		nodes, err := svc.GetNodeTreeView()
@@ -72,7 +72,7 @@ func TestNodeHeartbeatPublishesTelemetry(t *testing.T) {
 			t.Errorf("%s = %v, want %v", key, got, want)
 		}
 	}
-	response(`{"success":true,"obj":{"cpu":0,"resourceScope":"container","cpuCores":4,"logicalPro":2,"unavailableMetrics":["cpu","tcpCount"],"tcpCount":0,"loads":[1e999,-1,0]}}`)
+	response(`{"success":true,"obj":{"cpu":0,"resourceScope":"container","cpuCores":4,"logicalPro":2,"unavailableMetrics":["cpu","tcpCount"],"tcpCount":0,"udpCount":9007199254740992,"loads":[1e999,-1,0]}}`)
 	partial := read()
 	for _, field := range []string{"cpuPct", "physicalCores", "tcpCount", "udpCount", "memUsedBytes", "load1", "load5", "netUp"} {
 		if got := partial[field]; got != nil {
@@ -82,7 +82,7 @@ func TestNodeHeartbeatPublishesTelemetry(t *testing.T) {
 	if partial["logicalCores"] != float64(2) || partial["load15"] != float64(0) {
 		t.Fatalf("lost valid partial metrics: %v", partial)
 	}
-	if err := svc.UpdateHeartbeat(node.Id, HeartbeatPatch{Status: "offline", LastHeartbeat: time.Now().Unix()}); err != nil {
+	if err := beat(node.Id, HeartbeatPatch{Status: "offline", ProbedAt: time.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
 	view, err := svc.GetViewById(node.Id)
@@ -403,7 +403,7 @@ func BenchmarkNodeOverviewFleetScale(b *testing.B) {
 				b.Fatal(err)
 			}
 			patch.Status = "online"
-			if err := svc.UpdateHeartbeat(nodes[i].Id, patch); err != nil {
+			if err := beat(nodes[i].Id, patch); err != nil {
 				b.Fatal(err)
 			}
 		}

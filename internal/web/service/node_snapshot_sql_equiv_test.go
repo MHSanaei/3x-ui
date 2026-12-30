@@ -72,7 +72,7 @@ func TestNodeTrafficSnapshotMatchesLegacyAttachedRoster(t *testing.T) {
 			Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").
 			Where("ib.user_id = ? AND c.email <> ?", userID, "")
 		if err := db.Model(&xray.ClientTraffic{}).
-			Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, last_online").
+			Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, counter_epoch, last_online").
 			Where("inbound_id IN (?) OR email IN (?)", owned, legacyAttached).
 			Order("id").Find(&legacyClients).Error; err != nil {
 			t.Fatal(err)

@@ -530,6 +530,7 @@ export default function OutboundFormModal({
       >
         <FormProvider {...methods}>
           <Form
+            className="compact-form"
             disabled={importing}
             colon={false}
             labelCol={{ md: { span: 8 } }}

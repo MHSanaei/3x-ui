@@ -180,3 +180,67 @@ func max(a, b int) int {
 }
 
 var _ = io.Discard
+
+// An edit notifies nobody: a node that went down again after a return changed the card of its first outage,
+// above the message that it was back.
+func TestASecondOutagePostsItsOwnCard(t *testing.T) {
+	srv, calls := noticeServer(t)
+	swapTestBot(t, srv.URL)
+	defer srv.Close()
+	setTestAdmins(t, 1)
+	tb := initReportDB(t)
+	for _, tc := range []struct {
+		events         string
+		posted, edited int
+	}{
+		{"node.down,node.up", 3, 1},
+		{"node.down", 2, 1},
+	} {
+		notices.reset()
+		if err := tb.settingService.SetTgEnabledEvents(tc.events); err != nil {
+			t.Fatal(err)
+		}
+		before := calls()
+		for _, kind := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp, eventbus.EventNodeDown, eventbus.EventNodeDown} {
+			tb.HandleEvent(eventbus.Event{Type: kind, Source: "nl"})
+		}
+		got := calls()[len(before):]
+		if posted, edited := countMethod(got, "sendMessage"), countMethod(got, "editMessageText"); posted != tc.posted || edited != tc.edited {
+			t.Errorf("%s: down, up, down and a repeat posted %d and edited %d, want %d and %d", tc.events, posted, edited, tc.posted, tc.edited)
+		}
+	}
+}
+
+// Nodes told of together return one by one: the next joint outage must not edit the card of the last one.
+func TestASecondOutageOfManyNodesPostsItsOwnCard(t *testing.T) {
+	srv, calls := noticeServer(t)
+	swapTestBot(t, srv.URL)
+	defer srv.Close()
+	setTestAdmins(t, 1)
+	tb := initReportDB(t)
+	if err := tb.settingService.SetTgEnabledEvents("node.down,node.up"); err != nil {
+		t.Fatal(err)
+	}
+	notices.reset()
+	joint := eventbus.Event{Type: eventbus.EventNodeDown, Source: "n1, n2 (+4)", Sources: []string{"n1", "n2", "n3", "n4", "n5", "n6"}}
+	one := func(kind eventbus.EventType, name string) eventbus.Event {
+		return eventbus.Event{Type: kind, Source: name}
+	}
+	for i, step := range []struct {
+		event  eventbus.Event
+		method string
+	}{
+		{joint, "sendMessage"},
+		{joint, "editMessageText"},
+		{one(eventbus.EventNodeUp, "n6"), "sendMessage"},
+		{joint, "sendMessage"},
+		{one(eventbus.EventNodeUp, "elsewhere"), "sendMessage"},
+		{joint, "editMessageText"},
+	} {
+		before := len(calls())
+		tb.HandleEvent(step.event)
+		if got := calls()[before:]; countMethod(got, step.method) != 1 {
+			t.Errorf("step %d, %s %s: calls %v, want one %s", i, step.event.Type, step.event.Source, got, step.method)
+		}
+	}
+}

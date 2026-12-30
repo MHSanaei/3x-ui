@@ -61,6 +61,13 @@ func (r InboundConfigRejection) Error() string {
 	}
 }
 
+// RefusedFallbacks is an InboundFallbackInvalid that names the dests the receiver does not take.
+type RefusedFallbacks []string
+
+func (RefusedFallbacks) Error() string { return InboundFallbackInvalid.Error() }
+
+func (RefusedFallbacks) Unwrap() error { return InboundFallbackInvalid }
+
 func ParseInboundConfigRejection(code string) (InboundConfigRejection, bool) {
 	r := InboundConfigRejection(code)
 	switch r {

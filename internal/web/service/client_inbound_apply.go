@@ -533,7 +533,9 @@ func (s *ClientService) otherTunnelAllowedIPs(db *gorm.DB, inboundSvc *InboundSe
 	return used, nil
 }
 
-func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[string]existingClientIdentity) string {
+// checkEmailsExistAgainstIdentities names a client whose email is another client's: the same one has the same
+// subscription. What master, the panel these come from, put here itself stays its own whatever it changes.
+func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[string]existingClientIdentity, master string) string {
 	seen := make(map[string]string, len(clients))
 	for _, client := range clients {
 		if client.Email == "" {
@@ -548,6 +550,9 @@ func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[stri
 		}
 		seen[key] = client.SubID
 		if rec, ok := existing[key]; ok {
+			if !rec.Ambiguous && master != "" && rec.Owner == master && rec.Email == client.Email {
+				continue
+			}
 			if rec.Ambiguous || client.SubID == "" || rec.SubID == "" || rec.SubID != client.SubID {
 				return client.Email
 			}
@@ -556,12 +561,12 @@ func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[stri
 	return ""
 }
 
-func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, clients []model.Client) (string, error) {
+func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, clients []model.Client, master string) (string, error) {
 	identities, err := inboundSvc.emailIdentitiesForClients(clients)
 	if err != nil {
 		return "", err
 	}
-	return checkEmailsExistAgainstIdentities(clients, identities), nil
+	return checkEmailsExistAgainstIdentities(clients, identities, master), nil
 }
 
 // normalizeReusedInboundAddClientsTx revalidates reuse inside tx and aligns
@@ -571,7 +576,7 @@ func normalizeReusedInboundAddClientsTx(tx *gorm.DB, clients []model.Client, int
 	if err != nil {
 		return false, err
 	}
-	if existEmail := checkEmailsExistAgainstIdentities(addedClients, existingByEmail); existEmail != "" {
+	if existEmail := checkEmailsExistAgainstIdentities(addedClients, existingByEmail, ""); existEmail != "" {
 		return false, common.NewError("Duplicate email:", existEmail)
 	}
 	changed := false
@@ -670,7 +675,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 	interfaceClients := settings["clients"].([]any)
 	nowTs := defaultNow
 	if nowTs == 0 {
-		nowTs = time.Now().Unix() * 1000
+		nowTs = time.Now().UnixMilli()
 	}
 	for i := range interfaceClients {
 		if cm, ok := interfaceClients[i].(map[string]any); ok {
@@ -706,7 +711,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 	// Explicit attachment binds each existing row in its write transaction.
 	// The add-by-email preflight cannot recognize that row's missing legacy SubID.
 	if bindings == nil {
-		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients)
+		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients, s.pushingMaster())
 		if err != nil {
 			return false, err
 		}
@@ -787,7 +792,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 
 	var portCtx portConflictContext
 	if oldInbound.Protocol == model.AmneziaWG {
-		portCtx, err = inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID)
+		portCtx, err = inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID, oldInbound.Id)
 		if err != nil {
 			return false, err
 		}
@@ -861,7 +866,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 			}
 		}
 		if oldInbound.Protocol == model.AmneziaWG {
-			txPortCtx, pErr := inboundSvc.loadPortConflictContext(tx, oldInbound.NodeID)
+			txPortCtx, pErr := inboundSvc.loadPortConflictContext(tx, oldInbound.NodeID, oldInbound.Id)
 			if pErr != nil {
 				return pErr
 			}
@@ -914,6 +919,14 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 		}
 		if err := s.ApplyInboundClientDelta(tx, oldInbound.Id, addedClients, nil); err != nil {
 			return err
+		}
+		if bindings != nil && push && oldInbound.NodeID != nil {
+			// Only a sync of the node can tell whose version of a client is newer, that here or the one there.
+			joins, err := anyRunsElsewhereOnNode(tx, *oldInbound.NodeID, oldInbound.Id, addedClients)
+			if err != nil {
+				return err
+			}
+			push = !joins
 		}
 		return nil
 	}
@@ -977,7 +990,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 				mutation.unlock()
 				client := clients[0]
 				// Create already selected the effective addresses for this inbound.
-				client.AllowedIPsByInbound = nil
+				client = client.ForOtherPanel()
 				raw, err := json.Marshal(client)
 				if err != nil {
 					s.recordClientNodePush(*oldInbound.NodeID, true, runtime.ClientApplyResult{}, err)
@@ -1105,7 +1118,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 
 	if clients[0].Email != oldEmail {
-		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients)
+		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients, "")
 		if err != nil {
 			return false, err
 		}
@@ -1184,7 +1197,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		return false, err
 	}
 	if oldInbound.Protocol == model.AmneziaWG {
-		portCtx, err := inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID)
+		portCtx, err := inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID, oldInbound.Id)
 		if err != nil {
 			return false, err
 		}
@@ -1217,7 +1230,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	if len(interfaceClients) > 0 {
 		if newMap, ok := interfaceClients[0].(map[string]any); ok {
 			if preservedCreated == nil {
-				preservedCreated = time.Now().Unix() * 1000
+				preservedCreated = time.Now().UnixMilli()
 			}
 			newMap["created_at"] = preservedCreated
 			newSub, _ := newMap["subId"].(string)
@@ -1260,7 +1273,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 					delete(newMap, "updated_at")
 				}
 			} else {
-				newMap["updated_at"] = time.Now().Unix() * 1000
+				newMap["updated_at"] = time.Now().UnixMilli()
 			}
 			interfaceClients[0] = newMap
 		}
@@ -1345,7 +1358,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 		}
 		if oldInbound.Protocol == model.AmneziaWG {
-			txPortCtx, pErr := inboundSvc.loadPortConflictContext(tx, oldInbound.NodeID)
+			txPortCtx, pErr := inboundSvc.loadPortConflictContext(tx, oldInbound.NodeID, oldInbound.Id)
 			if pErr != nil {
 				return pErr
 			}
@@ -1504,7 +1517,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 		} else if push {
 			mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
-				if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])) {
+				if !batch.acknowledge(updateUserOn(ctx, rt, oldInbound, oldEmail, clients[0])) {
 					return false
 				}
 				return advancePushedInbound(ctx, rt, prevSettings, string(newSettings), oldInbound, batch)
@@ -1824,6 +1837,9 @@ func (s *ClientService) ToggleClientEnableByEmail(inboundSvc *InboundService, cl
 	needRestart, err := s.applyClientFieldByEmail(inboundSvc, clientEmail, func(c map[string]any) {
 		c["enable"] = target
 	})
+	if err == nil {
+		err = noteClientSwitch(database.GetDB(), []string{clientEmail}, target)
+	}
 	if err != nil {
 		return false, needRestart, err
 	}
@@ -1841,6 +1857,9 @@ func (s *ClientService) SetClientEnableByEmail(inboundSvc *InboundService, clien
 	needRestart, err := s.applyClientFieldByEmail(inboundSvc, clientEmail, func(c map[string]any) {
 		c["enable"] = enable
 	})
+	if err == nil {
+		err = noteClientSwitch(database.GetDB(), []string{clientEmail}, enable)
+	}
 	if err != nil {
 		return false, needRestart, err
 	}
@@ -1905,7 +1924,7 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 			}
 			if c["email"] == clientEmail {
 				mutate(c)
-				c["updated_at"] = time.Now().Unix() * 1000
+				c["updated_at"] = time.Now().UnixMilli()
 				newClients = append(newClients, any(c))
 			}
 		}

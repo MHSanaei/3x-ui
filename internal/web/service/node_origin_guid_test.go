@@ -420,45 +420,51 @@ func TestSetRemoteTraffic_PreservesLocalShareAddressStrategy(t *testing.T) {
 	}
 }
 
-func TestSetRemoteTraffic_DefaultsShareAddressFieldsForNewCentralInbound(t *testing.T) {
-	setupConflictDB(t)
-	db := database.GetDB()
-
-	const nodeID = 1
-	if err := db.Create(&model.Node{
-		Id:       nodeID,
-		Name:     "node2",
-		Address:  "10.0.0.2",
-		Port:     2053,
-		ApiToken: "t",
-		Guid:     "node2-guid",
-	}).Error; err != nil {
-		t.Fatalf("create node: %v", err)
-	}
-
-	snap := &runtime.TrafficSnapshot{
-		Inbounds: []*model.Inbound{{
-			Tag:               "remote-in",
-			Enable:            true,
-			Port:              8443,
-			Protocol:          model.VLESS,
-			Settings:          `{"clients":[]}`,
-			ShareAddrStrategy: "custom",
-			ShareAddr:         "remote.example.com",
-		}},
-	}
-
-	svc := InboundService{}
-	if _, err := svc.setRemoteTrafficLocked(nodeID, snap, false, false); err != nil {
-		t.Fatalf("setRemoteTrafficLocked: %v", err)
-	}
-
-	var ib model.Inbound
-	if err := db.Where("tag = ?", "remote-in").First(&ib).Error; err != nil {
-		t.Fatalf("load inbound: %v", err)
-	}
-	if ib.ShareAddrStrategy != "node" || ib.ShareAddr != "" {
-		t.Fatalf("new central inbound share fields = (%q, %q), want (node, empty)", ib.ShareAddrStrategy, ib.ShareAddr)
+// The links of an inbound have to name the address its admin chose, on whichever panel that was.
+func TestShareAddressOfANodeInbound(t *testing.T) {
+	type address struct{ strategy, addr string }
+	for _, tc := range []struct {
+		name string
+		// panel is what this panel has for an inbound it knows already; reported is what the node says.
+		panel    *address
+		reported address
+		want     address
+	}{
+		{"new with one of its own", nil, address{"custom", " Remote.example.com "}, address{"custom", "Remote.example.com"}},
+		{"new with its listener's", nil, address{"listen", ""}, address{"listen", ""}},
+		{"new without one", nil, address{"", ""}, address{"node", ""}},
+		{"new with one no link can carry", nil, address{"custom", "https://remote.example.com/x"}, address{"node", ""}},
+		{"set on the node later", &address{"node", ""}, address{"custom", "remote.example.com"}, address{"custom", "remote.example.com"}},
+		{"set here on a node that never took it", &address{"custom", "here.example.com"}, address{"node", ""}, address{"custom", "here.example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			db := database.GetDB()
+			node := &model.Node{Id: 1, Name: "node2", Address: "10.0.0.2", Port: 2053, ApiToken: "t", Guid: "node2-guid"}
+			if err := db.Create(node).Error; err != nil {
+				t.Fatalf("create node: %v", err)
+			}
+			inbound := model.Inbound{Tag: "remote-in", Enable: true, Port: 8443, Protocol: model.VLESS, Settings: `{"clients":[]}`, TrafficReset: "never", TrafficResetDay: 1}
+			if tc.panel != nil {
+				known := inbound
+				known.UserId, known.NodeID, known.OriginNodeGuid = 1, &node.Id, node.Guid
+				known.ShareAddrStrategy, known.ShareAddr = tc.panel.strategy, tc.panel.addr
+				if err := db.Create(&known).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			inbound.ShareAddrStrategy, inbound.ShareAddr = tc.reported.strategy, tc.reported.addr
+			if _, err := (&InboundService{}).setRemoteTrafficLocked(node.Id, &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{&inbound}}, false, false); err != nil {
+				t.Fatalf("setRemoteTrafficLocked: %v", err)
+			}
+			var stored model.Inbound
+			if err := db.Where("tag = ?", "remote-in").First(&stored).Error; err != nil {
+				t.Fatalf("load inbound: %v", err)
+			}
+			if got := (address{stored.ShareAddrStrategy, stored.ShareAddr}); got != tc.want {
+				t.Fatalf("share address = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

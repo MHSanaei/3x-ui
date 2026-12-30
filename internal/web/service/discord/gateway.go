@@ -496,10 +496,7 @@ func (g *GatewayClient) sendStatus(ctx context.Context) {
 		hostname = "3x-ui"
 	}
 
-	var onlines []string
-	if process := service.XrayProcess(); process != nil && process.IsRunning() {
-		onlines = process.GetOnlineClients()
-	}
+	onlines := (&service.InboundService{}).GetOnlineClients()
 
 	load1, load2, load3 := 0.0, 0.0, 0.0
 	if len(status.Loads) > 0 {

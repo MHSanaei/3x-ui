@@ -970,10 +970,6 @@ export default function ClientFormModal({
         className="client-form-modal"
         width={720}
         zIndex={CLIENT_FORM_MODAL_Z_INDEX}
-        style={{ top: 20 }}
-        styles={{
-          body: { maxHeight: 'calc(100vh - 160px)', overflowY: 'auto', overflowX: 'hidden' },
-        }}
         onCancel={close}
         afterClose={() => setActiveTab('basic')}
         footer={
@@ -1019,7 +1015,7 @@ export default function ClientFormModal({
         }
       >
         <FormProvider {...methods}>
-          <Form layout="vertical">
+          <Form className="compact-form" layout="vertical">
             <Tabs
               activeKey={activeTab}
               onChange={setActiveTab}
@@ -1234,15 +1230,14 @@ export default function ClientFormModal({
                             </FormField>
                           </Col>
                         )}
+                        <ClientRenewalFields
+                          active={open}
+                          delayedStart={delayedStart}
+                          expiryTime={delayedStart ? delayedExpiry(delayedDays) : expiryDate || 0}
+                          resetCount={client?.traffic?.resetCount || 0}
+                          setExpiry={(expiry) => methods.setValue('expiryDate', expiry)}
+                        />
                       </Row>
-
-                      <ClientRenewalFields
-                        active={open}
-                        delayedStart={delayedStart}
-                        expiryTime={delayedStart ? delayedExpiry(delayedDays) : expiryDate || 0}
-                        resetCount={client?.traffic?.resetCount || 0}
-                        setExpiry={(expiry) => methods.setValue('expiryDate', expiry)}
-                      />
 
                       <Row gutter={16}>
                         <Col xs={24} md={12}>
@@ -1299,10 +1294,7 @@ export default function ClientFormModal({
                             </FormField>
                           </Col>
                         )}
-                      </Row>
-
-                      {tgBotEnable && (
-                        <Row gutter={16}>
+                        {tgBotEnable && (
                           <Col xs={24} md={12}>
                             <FormField
                               name="tgId"
@@ -1317,8 +1309,8 @@ export default function ClientFormModal({
                               />
                             </FormField>
                           </Col>
-                        </Row>
-                      )}
+                        )}
+                      </Row>
 
                       <Form.Item
                         label={t('pages.clients.attachedInbounds')}
