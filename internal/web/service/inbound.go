@@ -1949,6 +1949,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 
 	// Secure client ID
+	ssMethod := shadowsocksMethodOf(inbound)
 	for _, client := range clients {
 		if err := validateClientProtocolCredentials(inbound.Protocol, client); err != nil {
 			return inbound, false, err
@@ -1957,6 +1958,11 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		if client.Enable && !s.FromNodeSync {
 			if err := checkNewClientID(inbound.Protocol, client); err != nil {
 				return inbound, false, err
+			}
+			if inbound.Protocol == model.Shadowsocks {
+				if err := checkShadowsocksPassword(ssMethod, client); err != nil {
+					return inbound, false, err
+				}
 			}
 		}
 		if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
@@ -2721,7 +2727,7 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 
 // existing holds the stored clients, or none across a protocol switch, where each needs the credential of
 // the new protocol.
-func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []model.Client, newProtocol bool) error {
+func validateUpdatedInboundClients(protocol model.Protocol, ssMethod string, clients, existing []model.Client, newProtocol bool) error {
 	if err := validateClientsRenewal(clients); err != nil {
 		return err
 	}
@@ -2732,6 +2738,11 @@ func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []
 		if newProtocol {
 			if err := validateNewClientCredentials(protocol, client); err != nil {
 				return err
+			}
+			if protocol == model.Shadowsocks {
+				if err := checkShadowsocksPassword(ssMethod, client); err != nil {
+					return err
+				}
 			}
 		}
 		switch protocol {
@@ -3035,7 +3046,8 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			sameProtocolClients = storedClients
 		}
 		newProtocol := inbound.Protocol != stored.Protocol && !s.FromNodeSync
-		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients, newProtocol); err != nil {
+		ssMethod, _ := fields["method"].(string)
+		if err := validateUpdatedInboundClients(inbound.Protocol, ssMethod, newClients, sameProtocolClients, newProtocol); err != nil {
 			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
 		clearFallbacks := s.ClearIncompatibleFallbacks && !s.FromNodeSync &&

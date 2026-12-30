@@ -262,6 +262,63 @@ func TestAProtocolChangeNeedsClientsOfTheNewOne(t *testing.T) {
 	}
 }
 
+// A save makes the keys of a 2022 cipher itself. With an older one a blank password is a client the config
+// leaves out, so the panel would show it as working.
+func TestAnOlderShadowsocksCipherNeedsClientPasswords(t *testing.T) {
+	const (
+		older = `{"method":"aes-256-gcm","password":"x","network":"tcp","clients":[%s]}`
+		newer = `{"method":"2022-blake3-aes-256-gcm","password":"` + coreCheckKey + `","network":"tcp","clients":[%s]}`
+		vless = `{"decryption":"none","clients":[{"email":"a","enable":true,"id":"` + coreCheckUUID + `"}]}`
+		blank = `{"email":"a","enable":true,"password":""}`
+	)
+	add := func(t *testing.T, protocol model.Protocol, settings string, push bool) (*model.Inbound, error) {
+		setupConflictDB(t)
+		row, _, err := (&InboundService{FromNodeSync: push}).AddInbound(&model.Inbound{UserId: 1, Port: 46150, Protocol: protocol, Settings: settings, StreamSettings: `{"network":"tcp"}`})
+		return row, err
+	}
+	change := func(t *testing.T, from model.Protocol, settings, cipher string) error {
+		row, err := add(t, from, settings, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = (&InboundService{}).UpdateInbound(&model.Inbound{Id: row.Id, UserId: 1, Port: 46150, Protocol: model.Shadowsocks, Settings: fmt.Sprintf(cipher, ""), StreamSettings: `{"network":"tcp"}`})
+		return err
+	}
+	for name, tc := range map[string]struct {
+		save    func(t *testing.T) error
+		refused bool
+	}{
+		"added": {func(t *testing.T) error {
+			_, err := add(t, model.Shadowsocks, fmt.Sprintf(older, blank), false)
+			return err
+		}, true},
+		"added, 2022": {func(t *testing.T) error {
+			_, err := add(t, model.Shadowsocks, fmt.Sprintf(newer, blank), false)
+			return err
+		}, false},
+		"added, but off": {func(t *testing.T) error {
+			_, err := add(t, model.Shadowsocks, fmt.Sprintf(older, strings.Replace(blank, "true", "false", 1)), false)
+			return err
+		}, false},
+		"pushed by a master": {func(t *testing.T) error {
+			_, err := add(t, model.Shadowsocks, fmt.Sprintf(older, blank), true)
+			return err
+		}, false},
+		"changed from VLESS":       {func(t *testing.T) error { return change(t, model.VLESS, vless, older) }, true},
+		"changed from VLESS, 2022": {func(t *testing.T) error { return change(t, model.VLESS, vless, newer) }, false},
+		"changed from Trojan": {func(t *testing.T) error {
+			return change(t, model.Trojan, `{"clients":[{"email":"a","enable":true,"password":"pw"}]}`, older)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := tc.save(t)
+			if refused := err != nil && strings.Contains(err.Error(), `client "a": the password is empty`); refused != tc.refused || (err != nil && !refused) {
+				t.Fatalf("got error %v", err)
+			}
+		})
+	}
+}
+
 func TestTheClientAPIJudgesANewID(t *testing.T) {
 	inbound := func(t *testing.T, id string) *model.Inbound {
 		return storeInboundWithClients(t, model.VLESS, `{"decryption":"none","clients":[{"email":"a","enable":true,"subId":"s","id":"`+id+`"}]}`, `{"network":"tcp"}`)

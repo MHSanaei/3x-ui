@@ -70,3 +70,12 @@ func validateNewClientCredentials(protocol model.Protocol, client model.Client) 
 	}
 	return checkNewClientID(protocol, client)
 }
+
+// checkShadowsocksPassword wants the password an older cipher takes from the client. The keys of a 2022
+// cipher are made by the save.
+func checkShadowsocksPassword(method string, client model.Client) error {
+	if client.Password != "" || shadowsocksKeyBytes(method) > 0 {
+		return nil
+	}
+	return common.NewErrorf("client %q: the password is empty", client.Email)
+}
