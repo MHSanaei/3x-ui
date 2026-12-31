@@ -123,19 +123,12 @@ func attachFilter(sourceID int, search, group string) (string, []any) {
 		args = append(args, group)
 	}
 	if search = strings.TrimSpace(search); search != "" {
-		col := "c.group_name"
-		if sourceID > 0 {
-			col = "c.comment"
+		columns := []string{"c.email", "c.comment"}
+		if sourceID == 0 {
+			columns = append(columns, "c.group_name")
 		}
-		const like = " LIKE ? ESCAPE '\\'"
-		predicates := []string{"LOWER(c.email)" + like, "LOWER(" + col + ")" + like}
-		pattern := "%" + EscapeLikeLiteral(strings.ToLower(search)) + "%"
-		args = append(args, pattern, pattern)
-		for _, variant := range caseVariants(search) {
-			pattern := "%" + EscapeLikeLiteral(variant) + "%"
-			predicates = append(predicates, "c.email"+like, col+like)
-			args = append(args, pattern, pattern)
-		}
+		predicates, searchArgs := clientTextSearch(caseVariants(search), columns)
+		args = append(args, searchArgs...)
 		clauses = append(clauses, "("+strings.Join(predicates, " OR ")+")")
 	}
 	return strings.Join(clauses, " AND "), args

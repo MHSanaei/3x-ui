@@ -208,6 +208,85 @@ func testFrozenAttachSelectionFollowsFilter(t *testing.T) {
 	}
 }
 
+func TestAttachExistingSearchMatchesComment(t *testing.T) {
+	setupBulkDB(t)
+	testAttachExistingSearchMatchesComment(t)
+}
+
+func TestAttachExistingSearchMatchesCommentPostgres(t *testing.T) {
+	durablePostgresDB(t)
+	testAttachExistingSearchMatchesComment(t)
+}
+
+func testAttachExistingSearchMatchesComment(t *testing.T) {
+	t.Helper()
+	db := database.GetDB()
+	ctx := context.Background()
+	svc := &ClientService{}
+	suffix := time.Now().UnixNano()
+	source := durableTestInbound(nil, fmt.Sprintf("comment-source-%d", suffix), 42546)
+	target := durableTestInbound(nil, fmt.Sprintf("comment-target-%d", suffix), 42547)
+	if err := db.Create(source).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(target).Error; err != nil {
+		t.Fatal(err)
+	}
+	email := func(i int) string { return fmt.Sprintf("comment-%d-%d@x", suffix, i) }
+	clients := make([]model.Client, 3)
+	for i := range clients {
+		clients[i] = model.Client{
+			Email: email(i), SubID: fmt.Sprintf("comment%d", i), Enable: true,
+			ID: fmt.Sprintf("33333333-3333-4333-8333-%012d", i),
+		}
+	}
+	clients[0].Comment = fmt.Sprintf("Журнал %d", suffix)
+	clients[1].Group = fmt.Sprintf("журнал %d", suffix)
+	if err := svc.SyncInbound(nil, source.Id, clients); err != nil {
+		t.Fatal(err)
+	}
+
+	targets := strconv.Itoa(target.Id)
+	search := fmt.Sprintf("ЖУРНАЛ %d", suffix)
+	page, err := svc.ListAttachCandidates(ctx, AttachCandidateParams{Targets: targets, Search: search})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, row := range page.Items {
+		found = append(found, row.Email)
+	}
+	if want := []string{email(0), email(1)}; !slices.Equal(found, want) {
+		t.Fatalf("search found %v, want the comment match and the group match %v", found, want)
+	}
+
+	// The dialog hides the group when it opens from an inbound, so a group match must not be taken along.
+	sourced, err := svc.ListAttachCandidates(ctx, AttachCandidateParams{SourceID: source.Id, Targets: targets, Search: search})
+	if err != nil || len(sourced.Items) != 1 || sourced.Items[0].Email != email(0) {
+		t.Fatalf("search with a source = %+v, err=%v, want only the comment match", sourced, err)
+	}
+
+	all, err := svc.ListAttachCandidates(ctx, AttachCandidateParams{Targets: targets, Search: fmt.Sprintf("comment-%d", suffix), ScopeSearch: search})
+	if err != nil || len(all.Items) != 3 {
+		t.Fatalf("page under a frozen comment search = %+v, err=%v", all, err)
+	}
+	for i, row := range all.Items {
+		if row.InScope != (i != 2) {
+			t.Fatalf("row %d %s inScope = %t", i, row.Email, row.InScope)
+		}
+	}
+
+	scope, err := svc.ListAttachCandidates(ctx, AttachCandidateParams{Targets: targets, Search: search, Freeze: true})
+	if err != nil || scope.Eligible != 2 {
+		t.Fatalf("frozen comment search = %+v, err=%v, want 2 eligible clients", scope, err)
+	}
+	request := AttachSelection{Mode: "allMatching", ScopeToken: scope.ScopeToken, Search: search}
+	result, _, err := svc.BulkAttachSelection(ctx, &InboundService{}, []int{target.Id}, request)
+	if err != nil || result.Attached != 2 || result.Errors != 0 {
+		t.Fatalf("attach by comment search = %+v, err=%v, want 2 attached", result, err)
+	}
+}
+
 func BenchmarkAttachCandidateScale(b *testing.B) {
 	for _, count := range []int{1000, 10000, 50000} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
