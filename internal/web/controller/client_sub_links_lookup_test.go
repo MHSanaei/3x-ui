@@ -195,3 +195,70 @@ func TestPagedClientSubscriptionLinkIdentities(t *testing.T) {
 		}
 	}
 }
+
+// Until rows carried an id, API callers could edit a paged row and post it back.
+func TestPagedClientRowCanBeSentBack(t *testing.T) {
+	router := groupTestRouter(t)
+	db := database.GetDB()
+	const storedUUID, rotatedUUID = "8d3cbb0e-4f0f-4a42-9c6c-0d0d5d7a1e11", "5b1f5d2e-7a51-4c0c-8a57-2f3f0f1f9c22"
+	inbound := model.Inbound{
+		Tag: "row-round-trip", Protocol: model.VLESS, Port: 12345,
+		Settings: `{"clients":[{"id":"` + storedUUID + `","email":"row@example.test","subId":"row-sub","enable":true}],"decryption":"none"}`,
+	}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	record := model.ClientRecord{Email: "row@example.test", SubID: "row-sub", UUID: storedUUID, Enable: true}
+	if err := db.Create(&record).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: record.Id, InboundId: inbound.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	post := func(route string, body any) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := groupAPIRequest(router, http.MethodPost, route, string(raw))
+		var reply struct{ Success bool }
+		if err := json.Unmarshal(out.Body.Bytes(), &reply); err != nil || !reply.Success {
+			t.Errorf("%s with %s answered %s (decode=%v)", route, raw, out.Body, err)
+		}
+	}
+	stored := func(email string) model.ClientRecord {
+		t.Helper()
+		var row model.ClientRecord
+		if err := db.Where("email = ?", email).First(&row).Error; err != nil {
+			t.Fatalf("%s: %v", email, err)
+		}
+		return row
+	}
+
+	var page struct {
+		Obj struct{ Items []map[string]any }
+	}
+	list := groupAPIRequest(router, http.MethodGet, "/list/paged", "")
+	if err := json.Unmarshal(list.Body.Bytes(), &page); err != nil || len(page.Obj.Items) != 1 {
+		t.Fatalf("paged list returned %s (decode=%v)", list.Body, err)
+	}
+	row := page.Obj.Items[0]
+
+	row["comment"] = "edited"
+	post("/update/row@example.test", row)
+	if got := stored("row@example.test"); got.Comment != "edited" || got.UUID != storedUUID {
+		t.Errorf("after sending the row back: comment %q uuid %q, want edited and the stored UUID", got.Comment, got.UUID)
+	}
+
+	post("/update/row@example.test", map[string]any{"id": rotatedUUID})
+	if got := stored("row@example.test").UUID; got != rotatedUUID {
+		t.Errorf("a UUID sent as id was not applied: %q, want %q", got, rotatedUUID)
+	}
+
+	row["email"], row["subId"] = "copy@example.test", "copy-sub"
+	post("/bulkCreate", []any{map[string]any{"client": row, "inboundIds": []int{inbound.Id}}})
+	if got := stored("copy@example.test").UUID; len(got) != len(storedUUID) || got == rotatedUUID {
+		t.Errorf("a client created from a row got uuid %q, want a new one", got)
+	}
+}
