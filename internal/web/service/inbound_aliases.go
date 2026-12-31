@@ -151,12 +151,27 @@ var shadowsocksMethodAliases = map[string]string{
 	"xchacha20-poly1305":      "xchacha20-ietf-poly1305",
 }
 
+func canonicalShadowsocksMethod(method string) string {
+	method = strings.ToLower(method)
+	if alias, ok := shadowsocksMethodAliases[method]; ok {
+		return alias
+	}
+	return method
+}
+
+// ShadowsocksClientMethod names a method for client apps. "chacha20-poly1305" is stored as the
+// panel's form offers it, but mihomo and sing-box know only the ietf name.
+func ShadowsocksClientMethod(method string) string {
+	method = canonicalShadowsocksMethod(method)
+	if method == "chacha20-poly1305" {
+		return "chacha20-ietf-poly1305"
+	}
+	return method
+}
+
 func useCanonicalShadowsocksMethod(settings map[string]any) bool {
 	method, _ := settings["method"].(string)
-	canonical := strings.ToLower(method)
-	if alias, ok := shadowsocksMethodAliases[canonical]; ok {
-		canonical = alias
-	}
+	canonical := canonicalShadowsocksMethod(method)
 	if canonical == method {
 		return false
 	}
