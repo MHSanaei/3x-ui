@@ -320,6 +320,14 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 	if err := persistFencedClientCounters(tx, writes); err != nil {
 		return nil, model.Node{}, model.Node{}, err
 	}
+	limits, err := loadNodeLimitMeter(tx, node.Id, authority)
+	if err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	limits.count(writes)
+	if err := limits.save(tx); err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
 	if err := upsertNodeBaselines(tx, changes); err != nil {
 		return nil, model.Node{}, model.Node{}, err
 	}

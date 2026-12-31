@@ -1,6 +1,7 @@
 package service
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -279,6 +280,133 @@ func TestNodeLimitCutsTheClientOffOnceItIsUsedUp(t *testing.T) {
 	}
 	if total := readTraffic(t, database.GetDB(), "a"); total.Down != 75 {
 		t.Fatalf("the client's own counter is at %d, want the 75 used on the node", total.Down)
+	}
+}
+
+// The first poll after a push counts usage on its own path, as do those before one that is owed.
+func TestNodeLimitCountsUsageReportedAroundAPush(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	n.sync()
+	n.limitThere("a", 0, 100)
+	n.sync()
+	n.useThere("a", 40)
+	n.tick()
+	if err := (&NodeService{}).MarkNodeDirty(n.node.Id); err != nil {
+		t.Fatal(err)
+	}
+	n.useThere("a", 100)
+	n.tick()
+	if got := nodeLimitOf(t, "a", n.node.Id).Down; got != 100 {
+		t.Fatalf("%d of the limit are used, want the 100 counted there", got)
+	}
+	n.tick()
+	if got := n.clientStates("a"); got != offOnlyThere {
+		t.Fatalf("states are %q, want %q", got, offOnlyThere)
+	}
+}
+
+// Only a node that does not take the switch-off is told less and less often.
+func TestNodeLimitUsedUpAgainCutsOffAtOnce(t *testing.T) {
+	clients := &ClientService{}
+	for name, more := range map[string]func(n *syncedNode) error{
+		"limit raised": func(n *syncedNode) error {
+			return clients.SetNodeLimitsByEmail("a", []NodeLimitInput{{NodeID: n.node.Id, Total: 200}})
+		},
+		"traffic reset": func(n *syncedNode) error {
+			_, err := clients.ResetTrafficByEmail(n.svc, "a")
+			return err
+		},
+		"usage lowered": func(n *syncedNode) error {
+			_, err := clients.SetTrafficByEmail(n.svc, "a", 0, 0)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil)
+			n.add("a", 443, oursUUID)
+			n.sync()
+			n.limitThere("a", 0, 100)
+			n.sync()
+			n.useThere("a", 100)
+			n.tick()
+			n.tick()
+			if err := more(n); err != nil {
+				t.Fatal(err)
+			}
+			n.sync()
+			if got := n.clientStates("a"); got != allOn {
+				t.Fatalf("with usage left the states are %q, want %q", got, allOn)
+			}
+			n.useThere("a", n.remote.inbounds()[0].Down+100)
+			n.tick()
+			n.tick()
+			if got := n.clientStates("a"); got != offOnlyThere {
+				t.Fatalf("with %d of the limit used again the states are %q, want %q", nodeLimitOf(t, "a", n.node.Id).Down, got, offOnlyThere)
+			}
+		})
+	}
+}
+
+// A mark on the node inside its own merge makes that report look out of date.
+func TestRenewalOfAClientOverItsNodeLimitKeepsTheReport(t *testing.T) {
+	for _, revision := range []string{"", "negotiated"} {
+		t.Run("revision "+revision, func(t *testing.T) {
+			db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "renewed.db"))
+			if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", scheduledSharedEmail).
+				Updates(map[string]any{"expiry_time": renewFirstExpiry, "reset": renewPeriodDays}).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range []any{
+				&model.NodeClientTraffic{NodeId: node.Id, Email: scheduledSharedEmail, Up: 100, Down: 100},
+				&model.ClientNodeLimit{ClientId: lookupClientRecord(t, scheduledSharedEmail).Id, NodeId: node.Id, Total: 200, Up: 100, Down: 100},
+			} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			snap := scheduledSharedSnapshot(inbounds, revision, 5, 5)
+			for _, ib := range snap.Inbounds {
+				ib.ClientStats[0].ExpiryTime, ib.ClientStats[0].Reset = renewSecondExpiry, renewPeriodDays
+			}
+			if err := runScheduledAccounting(t, &InboundService{}, &NodeConfigFence{}, node, snap, nil); err != nil {
+				t.Fatalf("the report was refused: %v", err)
+			}
+			if got := readTraffic(t, db, scheduledSharedEmail); got.Up != 5 || got.ExpiryTime != renewSecondExpiry {
+				t.Errorf("the client used %d until %d, want 5 until %d", got.Up, got.ExpiryTime, renewSecondExpiry)
+			}
+			if got := nodeLimitOf(t, scheduledSharedEmail, node.Id); got.Up != 5 || got.Down != 5 {
+				t.Errorf("%d up and %d down of the limit are used, want 5 and 5", got.Up, got.Down)
+			}
+			if !reloadNode(t, node.Id).ConfigDirty {
+				t.Error("the node is not told that the client may be on again")
+			}
+		})
+	}
+}
+
+// A client can stay over its limit for weeks, so its node's unchanged reports have to stay cheap to merge.
+func TestReportsOfANodeWithAUsedUpLimitAreCached(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	n.sync()
+	n.limitThere("a", 10, 10)
+	n.tick()
+	n.tick()
+	if got := n.clientStates("a"); got != offOnlyThere {
+		t.Fatalf("states are %q, want %q", got, offOnlyThere)
+	}
+	if n.svc.snapshotMerges[n.node.Id] == nil {
+		t.Fatal("the unchanged report is merged in full again")
+	}
+	// Nothing but the limit tells now that the client should be on there.
+	if err := database.GetDB().Model(&model.ClientNodeLimit{}).Where("node_id = ?", n.node.Id).Update("down", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	n.tick()
+	n.tick()
+	if got := n.clientStates("a"); got != allOn {
+		t.Fatalf("with usage left the states are %q, want %q", got, allOn)
 	}
 }
 

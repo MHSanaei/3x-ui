@@ -456,8 +456,8 @@ so both begin a period at the same moment and a cap is spent once in each; the z
 inbound with a period of their own too. The job keeps the time of its last run (setting `trafficResetsRunAt`) and
 resets what began since, so a period that began while the panel was down is made up at its next start.
 
-A client can also have a cap per node (`model.ClientNodeLimit`, `service/client_node_limits.go`). The node sync adds
-the delta of each report to it. Once it is used up, pushes to that node carry the client switched off
+A client can also have a cap per node (`model.ClientNodeLimit`, `service/client_node_limits.go`). Both merges of a
+report, the full one and the usage-only one around a push, add what they credit to the client to it. Once it is used up, pushes to that node carry the client switched off
 (`withNodeLimits`) while it stays on here: a client left out of a push would be deleted there, and then here. What a
 node reports is never rewritten, so a client that it runs against its cap is noticed and pushed off again. Every reset
 and renewal passes `archiveClosedWindowsTx`, which starts the caps anew.

@@ -80,7 +80,8 @@ to block, or `{"blocked": false}` to unblock. The device list includes a
   servers keep working. Usage there still counts toward the client's own quota,
   and resetting the client's traffic starts the limits anew. The section shows up
   in the client form when the panel has nodes. The cut-off follows the node sync,
-  so a client can go a few seconds over its limit.
+  so a client can go a few seconds over its limit. Servers that a node manages
+  itself count toward the limit on that node.
 - **Limit IP** caps simultaneous source IPs. Enforcement relies on Fail2ban —
   see [Security](/docs/operations/security). You can view a client's recent IPs
   and clear them from the client's actions.

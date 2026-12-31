@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -152,9 +153,14 @@ type nodeLimitMeter struct {
 	added  map[string]nodeTrafficCounter
 	// on are the clients with a limit that the node runs.
 	on map[string]struct{}
+	// renewed are the clients whose period the node ended, and owesNode is that one may be on there again.
+	renewed  []int
+	owesNode bool
 }
 
-func loadNodeLimitMeter(tx *gorm.DB, nodeID int) (*nodeLimitMeter, error) {
+// loadNodeLimitMeter also has the pacing of switch-offs forget the clients with usage left: once that is gone too,
+// it is no repeat of the last time.
+func loadNodeLimitMeter(tx *gorm.DB, nodeID int, authority *NodeSnapshotAuthority) (*nodeLimitMeter, error) {
 	var rows []struct {
 		model.ClientNodeLimit
 		Email string
@@ -170,7 +176,22 @@ func loadNodeLimitMeter(tx *gorm.DB, nodeID int) (*nodeLimitMeter, error) {
 	for i := range rows {
 		m.limits[rows[i].Email] = &rows[i].ClientNodeLimit
 	}
+	if authority != nil {
+		maps.DeleteFunc(authority.fence.overLimit.keptOff, func(email string, _ time.Time) bool { return !m.usedUp(email) })
+	}
 	return m, nil
+}
+
+// count adds what a report credits to the clients themselves. Every path that writes such credits has to pass here:
+// the baseline moves on with them, so what is left out once is never counted.
+func (m *nodeLimitMeter) count(writes []nodeClientTrafficWrite) {
+	for _, write := range writes {
+		if write.renewed {
+			m.renew(write.stats.Email, write.canon)
+		} else {
+			m.add(write.stats.Email, write.deltaUp, write.deltaDown)
+		}
+	}
 }
 
 func (m *nodeLimitMeter) add(email string, up, down int64) {
@@ -181,14 +202,28 @@ func (m *nodeLimitMeter) add(email string, up, down int64) {
 	}
 }
 
-// renew starts the period the node has begun by itself, with what it counted in it. The stored usage of the last
-// one goes with recordRenewedPeriodsTx, so save has to come after that.
+// renew starts the period the node has begun by itself, with what it counted in it.
 func (m *nodeLimitMeter) renew(email string, counted nodeTrafficCounter) {
 	if limit := m.limits[email]; limit != nil {
+		wasOff := limit.UsedUp()
 		limit.Up, limit.Down = 0, 0
 		delete(m.added, email)
 		m.add(email, counted.Up, counted.Down)
+		m.renewed = append(m.renewed, limit.ClientId)
+		m.owesNode = m.owesNode || wasOff && !limit.UsedUp()
 	}
+}
+
+// endRenewedPeriods clears what the renewed clients used here before recordRenewedPeriodsTx would, which marks each
+// node that keeps one off: a mark on this node during its own merge makes the report look out of date.
+func (m *nodeLimitMeter) endRenewedPeriods(tx *gorm.DB) error {
+	for _, batch := range chunkInts(m.renewed, sqlInChunk) {
+		if err := tx.Model(&model.ClientNodeLimit{}).Where("node_id = ? AND client_id IN ?", m.nodeID, batch).
+			Updates(map[string]any{"up": 0, "down": 0}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *nodeLimitMeter) seenOn(email string) {
