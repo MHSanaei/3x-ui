@@ -1622,16 +1622,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			txReused := make([]bool, len(prep))
 			txExistingLimitHwid := make([]int, len(prep))
 
-			existingByEmail := make(map[string]model.ClientRecord, len(lowerEmails))
-			for start := 0; start < len(lowerEmails); start += lookupChunk {
-				end := min(start+lookupChunk, len(lowerEmails))
-				var rows []model.ClientRecord
-				if e := tx.Where("LOWER(email) IN ?", lowerEmails[start:end]).Find(&rows).Error; e != nil {
-					return e
-				}
-				for i := range rows {
-					existingByEmail[strings.ToLower(rows[i].Email)] = rows[i]
-				}
+			existingByEmail, e := clientRecordsByFoldedEmail(tx, emails...)
+			if e != nil {
+				return e
 			}
 			existingSubOwners := make(map[string]map[string]struct{}, len(subIDs))
 			for start := 0; start < len(subIDs); start += lookupChunk {
@@ -2278,16 +2271,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 	db := database.GetDB()
 	const lookupChunk = 400
-	existingByEmail := make(map[string]model.ClientRecord, len(emails))
-	for start := 0; start < len(lowerEmails); start += lookupChunk {
-		end := min(start+lookupChunk, len(lowerEmails))
-		var rows []model.ClientRecord
-		if e := db.Where("LOWER(email) IN ?", lowerEmails[start:end]).Find(&rows).Error; e != nil {
-			return result, nil, false, e
-		}
-		for i := range rows {
-			existingByEmail[strings.ToLower(rows[i].Email)] = rows[i]
-		}
+	existingByEmail, err := clientRecordsByFoldedEmail(db, emails...)
+	if err != nil {
+		return result, nil, false, err
 	}
 	existingSubOwner := make(map[string]string, len(subIDs))
 	for start := 0; start < len(subIDs); start += lookupChunk {

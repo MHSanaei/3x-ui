@@ -1100,7 +1100,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		return false, common.NewError("mtproto client ad tag must be 32 hex characters")
 	}
 
-	if clients[0].Email != oldEmail {
+	if !strings.EqualFold(clients[0].Email, oldEmail) {
 		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients, "")
 		if err != nil {
 			return false, err

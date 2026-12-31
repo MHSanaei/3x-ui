@@ -337,12 +337,14 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		}
 	}
 
-	existing := &model.ClientRecord{}
-	err := database.GetDB().Where("LOWER(email) = LOWER(?)", client.Email).First(existing).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	found, err := clientRecordsByFoldedEmail(database.GetDB(), client.Email)
+	if err != nil {
 		return false, err
 	}
-	emailTaken := !errors.Is(err, gorm.ErrRecordNotFound)
+	existing, emailTaken := found[strings.ToLower(client.Email)]
+	if !emailTaken {
+		existing = &model.ClientRecord{}
+	}
 	if emailTaken {
 		if existing.SubID == "" || existing.SubID != client.SubID {
 			return false, common.NewError("email already in use:", client.Email)
@@ -576,12 +578,14 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 		}
 	}()
 	txErr := runSerializedTxThen(func(tx *gorm.DB) error {
-		existing := &model.ClientRecord{}
-		err := tx.Where("LOWER(email) = LOWER(?)", client.Email).First(existing).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		found, err := clientRecordsByFoldedEmail(tx, client.Email)
+		if err != nil {
 			return err
 		}
-		emailTaken := !errors.Is(err, gorm.ErrRecordNotFound)
+		existing, emailTaken := found[strings.ToLower(client.Email)]
+		if !emailTaken {
+			existing = &model.ClientRecord{}
+		}
 		if emailTaken {
 			if existing.SubID == "" || existing.SubID != client.SubID {
 				return common.NewError("email already in use:", client.Email)
@@ -1523,8 +1527,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 
 	if updated.Email != existing.Email {
 		var collisionCount int64
+		spellings := EmailSpellings([]string{updated.Email})
 		if err := database.GetDB().Model(&model.ClientRecord{}).
-			Where("email = ? AND id <> ?", updated.Email, id).
+			Where("id <> ? AND (LOWER(email) IN ? OR email IN ?)", id, spellings, spellings).
 			Count(&collisionCount).Error; err != nil {
 			return false, err
 		}

@@ -513,3 +513,22 @@ func clientRecordsByEmail(tx *gorm.DB, emails []string) (map[string]*model.Clien
 	}
 	return byEmail, nil
 }
+
+// clientRecordsByFoldedEmail finds the clients an identity check compares with: case is ignored,
+// non-ASCII included, and the result is keyed by the lower-cased email.
+func clientRecordsByFoldedEmail(db *gorm.DB, emails ...string) (map[string]*model.ClientRecord, error) {
+	byEmail := make(map[string]*model.ClientRecord, len(emails))
+	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
+		var rows []*model.ClientRecord
+		if err := db.Session(&gorm.Session{}).Where("LOWER(email) IN ? OR email IN ?", batch, batch).
+			Order("id").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if key := strings.ToLower(row.Email); byEmail[key] == nil {
+				byEmail[key] = row
+			}
+		}
+	}
+	return byEmail, nil
+}
