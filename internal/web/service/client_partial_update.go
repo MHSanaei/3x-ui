@@ -31,7 +31,11 @@ func (s *ClientService) UpdateByEmailClient(inboundSvc *InboundService, email st
 	}
 	keys := payloadKeys{names: presentKeys}
 	fillAbsentClientFields(rec, &updated, &limitHwid, keys)
-	return s.update(inboundSvc, rec.Id, updated, limitHwid, !keys.has("flow"), inboundFilter)
+	return s.update(inboundSvc, rec.Id, updated, limitHwid, clientUpdateScope{
+		inboundIDs:       inboundFilter,
+		keepFlows:        !keys.has("flow"),
+		dropPreSharedKey: keys.has("preSharedKey") && updated.PreSharedKey == "",
+	})
 }
 
 // payloadKeys is a struct so tools/openapigen, which exports every named

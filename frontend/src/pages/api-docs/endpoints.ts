@@ -1864,7 +1864,7 @@ export const sections: readonly Section[] = [
         summary:
           'Update an existing client by email. Changes propagate to every attached inbound. Body is the JSON client payload: omitted fields keep their current values, and an explicit zero, empty or null value clears a field, except as noted below.',
         description:
-          'An omitted `flow` leaves every attached inbound on its own flow. Send `"reverse": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.' +
+          'An omitted `flow` leaves every attached inbound on its own flow. Send `"reverse": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. An empty `preSharedKey` removes the WireGuard/AmneziaWG preshared key. On a client with several WireGuard/AmneziaWG inbounds, `privateKey`, `publicKey`, `preSharedKey` and `keepAlive` reach every one of them only when they differ from the stored client, so sending a client back unchanged leaves each peer its own values. Set the address of one of them with `allowedIPsByInbound` (`{"7": ["10.0.0.5/32"]}`); a new `allowedIPs` alone is refused there. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.' +
           clientNodeApplyDescription,
         params: [
           {
@@ -1872,6 +1872,13 @@ export const sections: readonly Section[] = [
             in: 'path',
             type: 'string',
             desc: 'Current client email (unique identifier).',
+          },
+          {
+            name: 'inboundIds',
+            in: 'query',
+            type: 'string',
+            desc: 'Comma-separated inbound ids to limit the edit to. Refused when the client is on none of them.',
+            optional: true,
           },
         ],
         body: '{\n  "email": "alice@example.com",\n  "totalGB": 107374182400,\n  "expiryTime": 1767225600000,\n  "limitHwid": 2,\n  "tgId": 123456789,\n  "enable": true\n}',

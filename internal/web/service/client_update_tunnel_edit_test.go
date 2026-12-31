@@ -1,0 +1,212 @@
+package service
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// seedTunnelPeers puts one client on a WireGuard and on a second tunnel inbound, with its own keys
+// and address on each, and returns both peers. The record holds the fields of the first.
+func seedTunnelPeers(t *testing.T, email string, second model.Protocol) (ids [2]int, peers [2]model.Client) {
+	t.Helper()
+	svc := &ClientService{}
+	protocols := [2]model.Protocol{model.WireGuard, second}
+	addresses := [2]string{"10.10.151.5/32", "10.8.1.5/32"}
+	for i := range protocols {
+		priv, pub := wgTestKeypair(t, byte(0x11*(i+1)))
+		psk, _ := wgTestKeypair(t, byte(0x51+i))
+		keepAlive := model.KeepAliveValue(strconv.Itoa(20 + i))
+		peers[i] = model.Client{
+			Email: email, SubID: "sub-" + email, Enable: true, KeepAlive: &keepAlive,
+			PrivateKey: priv, PublicKey: pub, PreSharedKey: psk, AllowedIPs: []string{addresses[i]},
+		}
+		ib := mkInbound(t, 51861+i, protocols[i], clientsSettings(t, peers[i:i+1]))
+		if err := svc.SyncInbound(nil, ib.Id, peers[i:i+1]); err != nil {
+			t.Fatalf("seed linkage: %v", err)
+		}
+		ids[i] = ib.Id
+	}
+	if rec := lookupClientRecord(t, email); rec.PrivateKey != peers[0].PrivateKey || rec.PreSharedKey != peers[0].PreSharedKey {
+		t.Fatalf("seed: the record must hold the peer of the first inbound, got %+v", rec)
+	}
+	return ids, peers
+}
+
+func peerFields(c model.Client) string {
+	keepAlive := "unset"
+	if c.KeepAlive != nil {
+		keepAlive = string(*c.KeepAlive)
+	}
+	return fmt.Sprintf("%s|%s|%s|%v|%s", c.PrivateKey, c.PublicKey, c.PreSharedKey, c.AllowedIPs, keepAlive)
+}
+
+// The edit form sends the peer fields of the client record with every save.
+func TestUnrelatedEditKeepsThePeerOfEachTunnelInbound(t *testing.T) {
+	for _, second := range []model.Protocol{model.WireGuard, model.AmneziaWG} {
+		for _, byInbound := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s byInbound=%t", second, byInbound), func(t *testing.T) {
+				setupBulkDB(t)
+				const email = "own@peers"
+				ids, peers := seedTunnelPeers(t, email, second)
+				edit := peers[0]
+				edit.Comment = "renamed"
+				if byInbound {
+					edit.AllowedIPsByInbound = map[int][]string{ids[0]: peers[0].AllowedIPs, ids[1]: peers[1].AllowedIPs}
+				}
+				if _, err := (&ClientService{}).Update(&InboundService{}, lookupClientRecord(t, email).Id, edit, 0); err != nil {
+					t.Fatalf("Update: %v", err)
+				}
+				for i, id := range ids {
+					got := inboundClientByEmail(t, id, email)
+					if peerFields(got) != peerFields(peers[i]) {
+						t.Errorf("inbound %d peer = %s, want %s", id, peerFields(got), peerFields(peers[i]))
+					}
+					if got.Comment != "renamed" {
+						t.Errorf("inbound %d comment = %q, want the edit", id, got.Comment)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A field the caller did change is meant for the client, so every tunnel inbound takes it.
+func TestChangedPeerFieldsReachEveryTunnelInbound(t *testing.T) {
+	for _, second := range []model.Protocol{model.WireGuard, model.AmneziaWG} {
+		t.Run(string(second), func(t *testing.T) {
+			setupBulkDB(t)
+			const email = "rotated@peers"
+			ids, peers := seedTunnelPeers(t, email, second)
+			newPriv, newPub := wgTestKeypair(t, 0x66)
+			newPSK, _ := wgTestKeypair(t, 0x77)
+			keepAlive := model.KeepAliveValue("7")
+			edit := peers[0]
+			edit.PrivateKey, edit.PublicKey, edit.PreSharedKey, edit.KeepAlive = newPriv, newPub, newPSK, &keepAlive
+			if _, err := (&ClientService{}).Update(&InboundService{}, lookupClientRecord(t, email).Id, edit, 0); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			for i, id := range ids {
+				want := peers[i]
+				want.PrivateKey, want.PublicKey, want.PreSharedKey, want.KeepAlive = newPriv, newPub, newPSK, &keepAlive
+				if got := inboundClientByEmail(t, id, email); peerFields(got) != peerFields(want) {
+					t.Errorf("inbound %d peer = %s, want %s", id, peerFields(got), peerFields(want))
+				}
+			}
+		})
+	}
+}
+
+// One address cannot belong to two peers, and nothing says which of them is meant.
+func TestSharedAddressEditOnSeveralTunnelInboundsIsRefused(t *testing.T) {
+	setupBulkDB(t)
+	const email = "address@peers"
+	ids, peers := seedTunnelPeers(t, email, model.WireGuard)
+	svc, recID := &ClientService{}, lookupClientRecord(t, email).Id
+
+	edit := peers[0]
+	edit.AllowedIPs = []string{"10.10.151.77/32"}
+	if _, err := svc.Update(&InboundService{}, recID, edit, 0); err == nil || !strings.Contains(err.Error(), "allowedIPsByInbound") {
+		t.Fatalf("Update error = %v, want one that names allowedIPsByInbound", err)
+	}
+
+	edit.AllowedIPsByInbound = map[int][]string{ids[0]: edit.AllowedIPs}
+	if _, err := svc.Update(&InboundService{}, recID, edit, 0); err != nil {
+		t.Fatalf("Update by inbound: %v", err)
+	}
+	if got := inboundClientByEmail(t, ids[0], email).AllowedIPs; !reflect.DeepEqual(got, edit.AllowedIPs) {
+		t.Errorf("first inbound address = %v, want %v", got, edit.AllowedIPs)
+	}
+	if got := inboundClientByEmail(t, ids[1], email).AllowedIPs; !reflect.DeepEqual(got, peers[1].AllowedIPs) {
+		t.Errorf("second inbound address = %v, want its own %v", got, peers[1].AllowedIPs)
+	}
+}
+
+// An omitted key keeps the preshared key and an explicit empty one removes it.
+func TestUpdateByEmailPreSharedKeyPresence(t *testing.T) {
+	for _, attached := range []bool{true, false} {
+		for _, tc := range []struct {
+			name, body string
+			removed    bool
+		}{
+			{"omitted", `{"comment":"edited"}`, false},
+			{"explicit empty", `{"comment":"edited","preSharedKey":""}`, true},
+		} {
+			t.Run(fmt.Sprintf("%s attached=%t", tc.name, attached), func(t *testing.T) {
+				setupBulkDB(t)
+				const email = "psk@peer"
+				priv, pub := wgTestKeypair(t, 0x31)
+				psk, _ := wgTestKeypair(t, 0x32)
+				peer := model.Client{Email: email, SubID: "sub-psk", Enable: true, PrivateKey: priv, PublicKey: pub, PreSharedKey: psk, AllowedIPs: []string{"10.10.151.5/32"}}
+				ib := mkInbound(t, 51871, model.WireGuard, clientsSettings(t, []model.Client{peer}))
+				if err := (&ClientService{}).SyncInbound(nil, ib.Id, []model.Client{peer}); err != nil {
+					t.Fatalf("seed linkage: %v", err)
+				}
+				if !attached {
+					if _, err := (&ClientService{}).Detach(&InboundService{}, lookupClientRecord(t, email).Id, []int{ib.Id}); err != nil {
+						t.Fatalf("Detach: %v", err)
+					}
+				}
+				updateByEmailJSON(t, &ClientService{}, email, tc.body)
+
+				want := psk
+				if tc.removed {
+					want = ""
+				}
+				if rec := lookupClientRecord(t, email); rec.PreSharedKey != want || rec.Comment != "edited" {
+					t.Errorf("record preSharedKey %q comment %q, want %q and the edit", rec.PreSharedKey, rec.Comment, want)
+				}
+				if attached {
+					if got := inboundClientByEmail(t, ib.Id, email).PreSharedKey; got != want {
+						t.Errorf("inbound preSharedKey = %q, want %q", got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A master sends the whole peer, so a peer without a preshared key means there is none.
+func TestMasterPushRemovesPreSharedKey(t *testing.T) {
+	setupBulkDB(t)
+	const email = "psk@pushed"
+	ids, peers := seedTunnelPeers(t, email, model.WireGuard)
+	svc := &ClientService{FromNodeSync: true, MasterGuid: "master"}
+	pushed := peers[1]
+	pushed.PreSharedKey = ""
+	keys := []string{"email", "subId", "enable", "privateKey", "publicKey", "allowedIPs", "keepAlive"}
+	if _, err := svc.UpdateByEmailClient(&InboundService{}, email, pushed, 0, keys, ids[1]); err != nil {
+		t.Fatalf("UpdateByEmailClient: %v", err)
+	}
+	if got := inboundClientByEmail(t, ids[1], email); got.PreSharedKey != "" || got.PrivateKey != peers[1].PrivateKey {
+		t.Errorf("pushed inbound peer = %s, want no preshared key", peerFields(got))
+	}
+	if got := inboundClientByEmail(t, ids[0], email); peerFields(got) != peerFields(peers[0]) {
+		t.Errorf("other inbound peer = %s, want it unchanged", peerFields(got))
+	}
+}
+
+func TestUpdateRefusesInboundsTheClientIsNotOn(t *testing.T) {
+	setupBulkDB(t)
+	client, inbounds := seedLimitedClient(t, "elsewhere@update", 40050, 1)
+	other := mkInbound(t, 40052, model.VLESS, `{"clients":[]}`)
+	before := lookupClientRecord(t, client.Email)
+	client.TotalGB = 5
+	_, err := (&ClientService{}).Update(&InboundService{}, before.Id, client, 0, other.Id)
+	if !errors.Is(err, ErrClientNotInInbound) {
+		t.Fatalf("Update error = %v, want ErrClientNotInInbound", err)
+	}
+	if after := lookupClientRecord(t, client.Email); !reflect.DeepEqual(after, before) {
+		t.Errorf("a refused update changed the record: total %d, want %d", after.TotalGB, before.TotalGB)
+	}
+	var ib model.Inbound
+	if err := database.GetDB().First(&ib, inbounds[0].Id).Error; err != nil || ib.Settings != inbounds[0].Settings {
+		t.Errorf("a refused update changed the inbound (err %v)", err)
+	}
+}

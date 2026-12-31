@@ -929,14 +929,20 @@ _openapi:
           `"reverse": null` to remove the reverse tag. Credentials (`id`,
           `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG
           `allowedIPs` are never cleared: an empty value keeps the stored one.
-          The inbounds are applied concurrently and independently: one that
-          fails no longer stops the others. Every inbound error names the
-          inbound it came from (`inbound 7: <message>`), and several failures
-          are reported together, one per line. So a `success:false` response can
-          still have applied the edit to the remaining inbounds. The client
-          record is written after the inbounds, so a failure there is reported
-          without an `inbound <id>:` prefix and leaves the inbound edits in
-          place.
+          An empty `preSharedKey` removes the WireGuard/AmneziaWG preshared key.
+          On a client with several WireGuard/AmneziaWG inbounds, `privateKey`,
+          `publicKey`, `preSharedKey` and `keepAlive` reach every one of them
+          only when they differ from the stored client, so sending a client back
+          unchanged leaves each peer its own values. Set the address of one of
+          them with `allowedIPsByInbound` (`{"7": ["10.0.0.5/32"]}`); a new
+          `allowedIPs` alone is refused there. The inbounds are applied
+          concurrently and independently: one that fails no longer stops the
+          others. Every inbound error names the inbound it came from (`inbound
+          7: <message>`), and several failures are reported together, one per
+          line. So a `success:false` response can still have applied the edit to
+          the remaining inbounds. The client record is written after the
+          inbounds, so a failure there is reported without an `inbound <id>:`
+          prefix and leaves the inbound edits in place.
 
 
           For node-backed inbounds, `obj.nodeResults` reports each affected

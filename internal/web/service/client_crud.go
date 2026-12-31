@@ -27,6 +27,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -1405,16 +1406,92 @@ func applyShadowsocksClientMethod(clients []any, settings map[string]any) {
 	}
 }
 
-func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, inboundFilter ...int) (bool, error) {
-	return s.update(inboundSvc, id, updated, limitHwid, false, inboundFilter)
+// clientWithoutPreSharedKey is a client entry that says its preshared key is removed. The field of
+// model.Client is left out when it is blank, which reads as "keep the stored one".
+type clientWithoutPreSharedKey struct {
+	model.Client
+	PreSharedKey string `json:"preSharedKey"`
 }
 
-// keepInboundFlows: the caller sent no flow, so every inbound keeps its own and an
-// unlinked record keeps its stored one.
-func (s *ClientService) update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, keepInboundFlows bool, inboundFilter []int) (bool, error) {
+// keepUnchangedPeerFields blanks the peer fields that are still those of the record, so each of
+// several tunnel inbounds keeps its own. A changed one is meant for the client and reaches them all.
+func keepUnchangedPeerFields(updated *model.Client, rec *model.ClientRecord) error {
+	if updated.PrivateKey != "" && updated.PrivateKey != rec.PrivateKey && updated.PublicKey == "" {
+		publicKey, err := wgutil.PublicKeyFromPrivate(updated.PrivateKey)
+		if err != nil {
+			return err
+		}
+		updated.PublicKey = publicKey
+	}
+	if (updated.PrivateKey == "" || updated.PrivateKey == rec.PrivateKey) && (updated.PublicKey == "" || updated.PublicKey == rec.PublicKey) {
+		updated.PrivateKey, updated.PublicKey = "", ""
+	}
+	if updated.PreSharedKey == rec.PreSharedKey {
+		updated.PreSharedKey = ""
+	}
+	if updated.KeepAlive != nil && *updated.KeepAlive == rec.KeepAlive {
+		updated.KeepAlive = nil
+	}
+	return nil
+}
+
+// checkSharedAddressEdit refuses a new address for a client on several tunnel inbounds that does not
+// say which of them it is for. An address one of them already has is a client sent back unchanged.
+func checkSharedAddressEdit(inboundSvc *InboundService, rec *model.ClientRecord, updated model.Client, inboundIDs []int) error {
+	if len(updated.AllowedIPsByInbound) > 0 {
+		return nil
+	}
+	wanted, err := normalizeWireguardAllowedIPs(updated.AllowedIPs)
+	if err != nil || len(wanted) == 0 {
+		return err
+	}
+	isWanted := func(addresses []string) bool {
+		current, err := normalizeWireguardAllowedIPs(addresses)
+		return err == nil && slices.Equal(current, wanted)
+	}
+	if isWanted(strings.Split(rec.AllowedIPs, ",")) {
+		return nil
+	}
+	var inbounds []*model.Inbound
+	if err := database.GetDB().Where("id IN ? AND protocol IN ?", inboundIDs, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+		Find(&inbounds).Error; err != nil {
+		return err
+	}
+	for _, inbound := range inbounds {
+		clients, err := inboundSvc.GetClients(inbound)
+		if err != nil {
+			return err
+		}
+		for _, client := range clients {
+			if strings.EqualFold(client.Email, rec.Email) && isWanted(client.AllowedIPs) {
+				return nil
+			}
+		}
+	}
+	return common.NewError("client is on several WireGuard/AmneziaWG inbounds: set allowedIPsByInbound to change the address on one of them")
+}
+
+func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, inboundFilter ...int) (bool, error) {
+	return s.update(inboundSvc, id, updated, limitHwid, clientUpdateScope{inboundIDs: inboundFilter})
+}
+
+// clientUpdateScope says how much of a client an update reaches.
+type clientUpdateScope struct {
+	inboundIDs []int // empty reaches every inbound of the client
+	// keepFlows: the caller sent no flow, so every inbound keeps its own and an unlinked record
+	// keeps its stored one.
+	keepFlows bool
+	// dropPreSharedKey: a blank preshared key was sent as such, so it is removed and not kept.
+	dropPreSharedKey bool
+}
+
+func (s *ClientService) update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, scope clientUpdateScope) (bool, error) {
 	if s.FromNodeSync {
 		updated = updated.ForOtherPanel()
+		// A master sends the whole peer, so one without a preshared key has none.
+		scope.dropPreSharedKey = updated.PublicKey != "" && updated.PreSharedKey == ""
 	}
+	keepInboundFlows := scope.keepFlows
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
@@ -1427,9 +1504,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// The rename rewrites the one shared client record, so every node holding
 	// this client goes stale — not just the ones an inboundIds filter applies.
 	attachedIds := append([]int(nil), inboundIds...)
-	if len(inboundFilter) > 0 {
-		allow := make(map[int]struct{}, len(inboundFilter))
-		for _, fid := range inboundFilter {
+	if len(scope.inboundIDs) > 0 {
+		allow := make(map[int]struct{}, len(scope.inboundIDs))
+		for _, fid := range scope.inboundIDs {
 			allow[fid] = struct{}{}
 		}
 		filtered := inboundIds[:0:0]
@@ -1437,6 +1514,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			if _, ok := allow[ibId]; ok {
 				filtered = append(filtered, ibId)
 			}
+		}
+		if len(filtered) == 0 {
+			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, existing.Email)
 		}
 		inboundIds = filtered
 	}
@@ -1594,6 +1674,15 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if tcErr != nil {
 		return false, tcErr
 	}
+	if tunnelCount > 1 {
+		if err := checkSharedAddressEdit(inboundSvc, existing, updated, inboundIds); err != nil {
+			return false, err
+		}
+		if err := keepUnchangedPeerFields(&updated, existing); err != nil {
+			return false, err
+		}
+		scope.dropPreSharedKey = scope.dropPreSharedKey && existing.PreSharedKey != ""
+	}
 	if updated.ForwardedPorts != nil && updated.ForwardedPortsSpec() == existing.ForwardedPorts {
 		amneziaCount, err := inboundCountOf(inboundIds, model.AmneziaWG)
 		if err != nil {
@@ -1664,31 +1753,23 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			clientForInbound.WireguardDevices = nil
 		}
 		clientForInbound.Flow = requestedFlow
+		isTunnel := inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG
 		if ips, ok := updated.AllowedIPsByInbound[ibId]; ok {
 			clientForInbound.AllowedIPs = ips
-		} else if tunnelCount > 1 && (inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG) {
-			// One shared peer field set cannot describe several peers: broadcast
-			// it and they all end up with the same keys and tunnel address.
-			clientForInbound.AllowedIPs = nil
-			clientForInbound.PrivateKey = ""
-			clientForInbound.PublicKey = ""
-			clientForInbound.PreSharedKey = ""
-		} else if !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
-			// A single shared AllowedIPs field (the common case for a caller
-			// that never sends AllowedIPsByInbound) must never overwrite an
-			// inbound it doesn't belong to -- e.g. a client attached to both
-			// wg and awg saving its wg-labeled address would otherwise get
-			// that same address silently written into the awg peer config
-			// too. Clearing it here makes UpdateInboundClient's own
-			// empty-AllowedIPs carry-forward (see its WireGuard/AmneziaWG
-			// branch) preserve THIS inbound's existing, correct value
-			// instead.
+		} else if (isTunnel && tunnelCount > 1) || !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
+			// Blank keeps the address this inbound has: one address cannot serve two peers, and one
+			// from another subnet would leave this peer unreachable.
 			clientForInbound.AllowedIPs = nil
 		}
+		clientForInbound.AllowedIPsByInbound = nil
 		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, existing.Email); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(clientForInbound, inbound)}})
+		var entry any = clientWithInboundFlow(clientForInbound, inbound)
+		if isTunnel && scope.dropPreSharedKey {
+			entry = clientWithoutPreSharedKey{Client: clientWithInboundFlow(clientForInbound, inbound)}
+		}
+		settingsPayload, mErr := json.Marshal(map[string][]any{"clients": {entry}})
 		if mErr != nil {
 			return false, mErr
 		}
@@ -1728,6 +1809,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		merged := *existing
 		merged.Email = updated.Email
 		applyClientRecordMerge(&merged, updated.ToRecord())
+		if updated.PreSharedKey == "" && !scope.dropPreSharedKey {
+			merged.PreSharedKey = existing.PreSharedKey
+		}
 		keepAliveLegacy, keepAliveRange, keepAliveErr := model.KeepAliveStorage(merged.KeepAlive)
 		if keepAliveErr != nil {
 			return needRestart, keepAliveErr

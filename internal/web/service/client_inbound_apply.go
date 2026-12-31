@@ -1012,6 +1012,16 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 	return needRestart, nil
 }
 
+// sentBlankPreSharedKey reports an entry that removes its preshared key; one without the field keeps it.
+func sentBlankPreSharedKey(entries []any) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	entry, _ := entries[0].(map[string]any)
+	key, sent := entry["preSharedKey"].(string)
+	return sent && key == ""
+}
+
 func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (restartNeeded bool, saveErr error) {
 	return s.updateInboundClient(inboundSvc, data, oldEmail, false)
 }
@@ -1161,7 +1171,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 				clients[0].AllowedIPs = normalized
 			}
 		}
-		if clients[0].PreSharedKey == "" {
+		if clients[0].PreSharedKey == "" && !sentBlankPreSharedKey(interfaceClients) {
 			clients[0].PreSharedKey = old.PreSharedKey
 		}
 		if clients[0].KeepAlive == nil {
@@ -1254,6 +1264,8 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 				}
 				if clients[0].PreSharedKey != "" {
 					newMap["preSharedKey"] = clients[0].PreSharedKey
+				} else {
+					delete(newMap, "preSharedKey")
 				}
 				if clients[0].KeepAlive != nil {
 					newMap["keepAlive"] = clients[0].KeepAlive
