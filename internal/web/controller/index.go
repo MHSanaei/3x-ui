@@ -170,14 +170,23 @@ func loginFailureReason(err error) string {
 }
 
 func (a *IndexController) logout(c *gin.Context) {
-	user := session.GetLoginUser(c)
+	c.Header("Cache-Control", "no-store")
+	user, err := session.CheckLogin(c)
+	if err == nil && user != nil {
+		err = a.userService.EndLogin(session.LoginID(c))
+	}
+	if err != nil {
+		// The browser keeps its cookie: without it nobody could end the login any more.
+		logger.Warning("Unable to end the session on logout:", err)
+		pureJsonMsg(c, http.StatusOK, false, I18nWeb(c, "somethingWentWrong"))
+		return
+	}
 	if user != nil {
 		logger.Infof("logged out successfully: username=%q", user.Username)
 	}
 	if err := session.ClearSession(c); err != nil {
 		logger.Warning("Unable to clear session on logout:", err)
 	}
-	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 

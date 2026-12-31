@@ -8934,7 +8934,7 @@
         "tags": [
           "Authentication"
         ],
-        "summary": "Clear the session cookie. Requires the CSRF header for browser sessions.",
+        "summary": "End this session: every copy of its cookie stops working, other logins stay signed in. If that cannot be recorded, the answer is a failure and the session goes on. Requires the CSRF header for browser sessions.",
         "operationId": "post_logout",
         "responses": {
           "200": {
@@ -8955,6 +8955,28 @@
                 },
                 "example": {
                   "success": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "example": {
+                  "success": false,
+                  "msg": "Something went wrong"
                 }
               }
             }
