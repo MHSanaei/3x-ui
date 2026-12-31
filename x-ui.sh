@@ -268,9 +268,10 @@ ip_ssl_shell_quote() {
 
 ip_ssl_enable_openrc_cron() {
     [[ "$1" == alpine ]] || return 0
-    # The Docker image is Alpine without OpenRC, where crond has no service to enable.
+    # The Docker image is Alpine without OpenRC, where crond has no service to enable. A crond
+    # that died there stays listed as a zombie: the panel is PID 1 and does not reap it.
     if ! command -v rc-service >/dev/null; then
-        if pgrep -x crond >/dev/null || crond; then return 0; fi
+        if ps -e -o stat,comm | awk '$1 !~ /^Z/ && $2 == "crond" {found = 1} END {exit !found}' || crond; then return 0; fi
         printf 'Could not start crond for IP certificate renewal.\n' >&2
         return 1
     fi
@@ -2428,6 +2429,16 @@ ssl_cert_issue_main() {
     esac
 }
 
+# Run by the image's entrypoint. A new container has no crontab, and a certificate that came from
+# a server still names a service manager, which the image does not have.
+restore_ip_ssl_job() {
+    local dir="$1" acme_home="$2" config="$1/.xui-ip-ssl/current/config"
+    if [[ -f "$config" ]]; then
+        sed -i "s/^managed_reload=.*/managed_reload='x-ui restart'/" "$config" || return 1
+    fi
+    ip_ssl_refresh_runner "$dir" && ip_ssl_schedule "$dir/.xui-ip-ssl" "$acme_home"
+}
+
 ssl_cert_issue_for_ip() {
     local certPath="${1:-/root/cert/ip}"
     LOGI "Starting automatic SSL certificate generation for server IP..."
@@ -2552,7 +2563,7 @@ ssl_cert_issue_for_ip() {
 
     # Reload command - restarts panel after renewal
     local reloadCmd="systemctl restart x-ui 2>/dev/null || rc-service x-ui restart 2>/dev/null"
-    if [[ "${running_in_docker}" == "true" ]]; then
+    if [[ "${XUI_IN_DOCKER:-}" == "true" ]]; then
         reloadCmd="x-ui restart"
     fi
 
@@ -4823,8 +4834,7 @@ if [[ $# -gt 0 ]]; then
             ip_ssl_refresh_runner /root/cert/ip
             ;;
         "restore-ip-ssl-job")
-            ip_ssl_refresh_runner /root/cert/ip &&
-                ip_ssl_schedule /root/cert/ip/.xui-ip-ssl /root/.acme.sh
+            restore_ip_ssl_job /root/cert/ip /root/.acme.sh
             ;;
         "update")
             check_install 0 && update 0

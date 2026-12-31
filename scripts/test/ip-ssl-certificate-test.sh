@@ -628,9 +628,9 @@ source /dev/stdin < <(awk '/^restart\(\) \{/,/^\}/' "$ROOT/x-ui.sh")
 PANEL
 chmod +x "$TEMP/mockbin/x-ui"
 apk() { :; }
-pgrep() { return 1; }
+ps() { :; }
 crond() { :; }
-export ROOT release=alpine running_in_docker=true
+export ROOT release=alpine XUI_IN_DOCKER=true
 printf 'y\ny\n%s\ny\n' "$port" > "$TEMP/menu-input-docker"
 run_menu_success 'container issuance' "$TEMP/menu-docker" "$TEMP/menu-input-docker" ''
 assert_menu_success_state 'container issuance' "$TEMP/menu-docker" "$port"
@@ -638,8 +638,27 @@ assert_menu_success_state 'container issuance' "$TEMP/menu-docker" "$port"
 [[ ! -e "$TEMP/menu-docker/.xui-ip-ssl/current/reload-pending" ]] || fail 'container reload stayed pending after it succeeded'
 PANEL_GONE=1 run_menu_success 'container issuance without a panel' "$TEMP/menu-docker" "$TEMP/menu-input-docker" ''
 [[ -f "$TEMP/menu-docker/.xui-ip-ssl/current/reload-pending" ]] || fail 'a container reload that reached no panel was not kept for retry'
-export release=ubuntu running_in_docker=false
 printf 'PASS: container issuance reloads the panel by signal and retries when none is running\n'
+
+# A new container has the volumes but no crontab, and the certificate may come from a server.
+docker_state="$TEMP/menu-docker/.xui-ip-ssl"
+source_function "$ROOT/x-ui.sh" restore_ip_ssl_job
+printf "managed_reload='systemctl restart x-ui || rc-service x-ui restart'\n" >> "$docker_state/current/config"
+printf '13 0 * * * /unrelated-cron\n' > "$CRON_FILE"
+: > "$RELOAD_LOG"
+restore_ip_ssl_job "$TEMP/menu-docker" "${acme%/*}" || fail 'the renewal job was not restored'
+[[ "$(cat "$CRON_FILE")" == "13 0 * * * /unrelated-cron"$'\n'"19 * * * * '$docker_state/renew-v1' # x-ui managed IP certificate" ]] ||
+    { cat "$CRON_FILE"; fail 'a recreated container lost its renewal job'; }
+"$docker_state/renew-v1" || fail 'the restored renewal job failed'
+grep -qx 'signal HUP' "$RELOAD_LOG" || { cat "$RELOAD_LOG"; fail 'the restored job reloads the panel with a command the image lacks'; }
+[[ ! -e "$docker_state/current/reload-pending" ]] || fail 'the restored job left its reload pending'
+printf 'PASS: a recreated container renews again and reloads its own panel\n'
+
+unset XUI_IN_DOCKER
+running_in_docker=true run_menu_success 'container with its own init' "$TEMP/menu-init" "$TEMP/menu-input-docker" ''
+grep -qx 'systemctl restart x-ui' "$RELOAD_LOG" || { cat "$RELOAD_LOG"; fail 'a container with its own init does not reload through it'; }
+export release=ubuntu
+printf 'PASS: a container with its own init reloads the panel through it\n'
 
 export MOCK_SS_BUSY_PORTS=""
 unset -f is_port_in_use
