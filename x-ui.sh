@@ -268,6 +268,13 @@ ip_ssl_shell_quote() {
 
 ip_ssl_enable_openrc_cron() {
     [[ "$1" == alpine ]] || return 0
+    # The Docker image is Alpine without OpenRC, where crond has no service to enable. A crond
+    # that died there stays listed as a zombie: the panel is PID 1 and does not reap it.
+    if ! command -v rc-service >/dev/null; then
+        if ps -e -o stat,comm | awk '$1 !~ /^Z/ && $2 == "crond" {found = 1} END {exit !found}' || crond; then return 0; fi
+        printf 'Could not start crond for IP certificate renewal.\n' >&2
+        return 1
+    fi
     if rc-service crond status >/dev/null 2>&1; then return 0; fi
     if ! rc-update add dcron default || ! rc-service dcron start; then
         printf 'Could not enable the OpenRC cron service for IP certificate renewal.\n' >&2
@@ -1366,12 +1373,14 @@ stop() {
 
 restart() {
     if [[ "${running_in_docker}" == "true" ]]; then
+        local signal_failed=0
         if signal_xui HUP; then
             sleep 1
             signal_xui USR1
             LOGI "Restart signal sent to the panel and xray-core."
         else
             LOGE "Could not find the running panel process to signal."
+            signal_failed=1
         fi
         sleep 2
         check_status
@@ -1383,7 +1392,8 @@ restart() {
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
-        return 0
+        # Certificate renewals retry the reload until this reports success.
+        return "$signal_failed"
     fi
     if [[ $release == "alpine" ]]; then
         rc-service x-ui restart
@@ -2419,6 +2429,16 @@ ssl_cert_issue_main() {
     esac
 }
 
+# Run by the image's entrypoint. A new container has no crontab, and a certificate that came from
+# a server still names a service manager, which the image does not have.
+restore_ip_ssl_job() {
+    local dir="$1" acme_home="$2" config="$1/.xui-ip-ssl/current/config"
+    if [[ -f "$config" ]]; then
+        sed -i "s/^managed_reload=.*/managed_reload='x-ui restart'/" "$config" || return 1
+    fi
+    ip_ssl_refresh_runner "$dir" && ip_ssl_schedule "$dir/.xui-ip-ssl" "$acme_home"
+}
+
 ssl_cert_issue_for_ip() {
     local certPath="${1:-/root/cert/ip}"
     LOGI "Starting automatic SSL certificate generation for server IP..."
@@ -2543,6 +2563,9 @@ ssl_cert_issue_for_ip() {
 
     # Reload command - restarts panel after renewal
     local reloadCmd="systemctl restart x-ui 2>/dev/null || rc-service x-ui restart 2>/dev/null"
+    if [[ "${XUI_IN_DOCKER:-}" == "true" ]]; then
+        reloadCmd="x-ui restart"
+    fi
 
     ip_ssl_enable_openrc_cron "$release" || return 1
     if ! ip_ssl_issue_and_install "$HOME/.acme.sh/acme.sh" "$server_ip" "$ipv6_addr" "$WebPort" "$certPath" "$reloadCmd"; then
@@ -4809,6 +4832,9 @@ if [[ $# -gt 0 ]]; then
             ;;
         "refresh-ip-ssl-job")
             ip_ssl_refresh_runner /root/cert/ip
+            ;;
+        "restore-ip-ssl-job")
+            restore_ip_ssl_job /root/cert/ip /root/.acme.sh
             ;;
         "update")
             check_install 0 && update 0
