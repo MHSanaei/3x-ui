@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -1459,8 +1457,8 @@ func allocateBulkSubIDs(payloads []ClientCreatePayload) ([]ClientCreatePayload, 
 	return payloads, nil
 }
 
-// bulkCreate also returns the payload indexes that inserted a new client record;
-// a Created payload whose email already existed only reused that client.
+// bulkCreate also returns the payload indexes that inserted a new client record; a Created payload
+// whose email already existed only reused that client, which an import must never do.
 func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, []int, bool, error) {
 	result := BulkCreateResult{}
 	if len(payloads) == 0 {
@@ -1473,6 +1471,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		}
 		result.Skipped = append(result.Skipped, BulkCreateReport{Email: email, Reason: reason})
 	}
+	reuseExisting := s.WriteOrigin != ClientWriteOriginLocalImport
 
 	type prepared struct {
 		client       model.Client
@@ -1494,48 +1493,14 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 	for i := range payloads {
 		client := payloads[i].Client
-		email := strings.TrimSpace(client.Email)
-		if email == "" {
-			skip("", "client email is required")
+		if err := prepareNewClient(&client); err != nil {
+			skip(client.Email, err.Error())
 			continue
 		}
-		if verr := validateClientEmail(email); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientSubID(client.SubID); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientRenewal(client); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if client.TotalGB < 0 {
-			skip(email, "totalGB must be >= 0")
-			continue
-		}
-		if verr := validateClientResetMax(client.ResetMax); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		normalizeClientTrafficReset(&client)
-		if client.ForwardedPortsSpec() == "" {
-			client.ForwardedPorts = nil
-		}
-		client.ClientHostRuleIds = model.NormalizeClientHostRuleIds(client.ClientHostRuleIds)
+		email := client.Email
 		if len(payloads[i].InboundIds) == 0 {
 			skip(email, "at least one inbound is required")
 			continue
-		}
-
-		client.Email = email
-		if client.SubID == "" {
-			client.SubID = uuid.NewString()
 		}
 		// Preserve enable (omit→true in UnmarshalJSON; explicit false kept) (#6478).
 		rawCreatedAt := client.CreatedAt
@@ -1646,7 +1611,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			for idx := range prep {
 				le := lowerEmails[idx]
 				if rec, ok := existingByEmail[le]; ok {
-					if rec.SubID == "" || rec.SubID != txClients[idx].SubID {
+					if !reuseExisting || rec.SubID == "" || rec.SubID != txClients[idx].SubID {
 						txFailed[idx] = true
 						txReason[idx] = "email already in use: " + txClients[idx].Email
 						continue
@@ -2310,7 +2275,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	for idx := range prep {
 		le := strings.ToLower(prep[idx].client.Email)
 		if rec, ok := existingByEmail[le]; ok {
-			if rec.SubID == "" || rec.SubID != prep[idx].client.SubID {
+			if !reuseExisting || rec.SubID == "" || rec.SubID != prep[idx].client.SubID {
 				failed[idx] = true
 				reason[idx] = "email already in use: " + prep[idx].client.Email
 				continue

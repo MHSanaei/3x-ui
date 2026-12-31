@@ -2,6 +2,8 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -255,10 +257,8 @@ func TestExportImportPreservesTrafficCounters(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("bump live traffic: %v", err)
 	}
-	// Same email+subId is a BulkCreate reuse (may count as Created), not a hard
-	// skip — traffic apply must still refuse to overwrite the live counters.
-	if _, _, err := svc.ImportClients(inboundSvc, roundTrip); err != nil {
-		t.Fatalf("second ImportClients: %v", err)
+	if res, _, err := svc.ImportClients(inboundSvc, roundTrip); err != nil || res.Created != 0 || len(res.Skipped) != 1 {
+		t.Fatalf("second ImportClients result=%+v err=%v, want the existing client skipped", res, err)
 	}
 	var live xray.ClientTraffic
 	if err := db.Where("email = ?", email).First(&live).Error; err != nil {
@@ -455,5 +455,175 @@ func TestImportClientsDuplicateEmailRestoresCreatedCopy(t *testing.T) {
 				t.Fatalf("traffic up=%d down=%d, want the created copy's 11/12", row.Up, row.Down)
 			}
 		})
+	}
+}
+
+func TestImportLeavesExistingClientUntouched(t *testing.T) {
+	const email = "owner@import"
+	cases := []struct {
+		name    string
+		email   string
+		targets func(t *testing.T) []int
+	}{
+		{name: "attached to a local inbound", email: email, targets: func(t *testing.T) []int {
+			return []int{mkInbound(t, 25102, model.VLESS, `{"clients":[]}`).Id}
+		}},
+		{name: "attached to a node inbound", email: email, targets: func(t *testing.T) []int {
+			nodeID, _ := setupNodeRuntime(t)
+			return []int{nodeInbound(t, nodeID, 25103, nil).Id}
+		}},
+		{name: "unattached and spelled in another case", email: "Owner@Import", targets: func(*testing.T) []int { return nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			svc := &ClientService{}
+			inboundSvc := &InboundService{}
+			home := mkInbound(t, 25101, model.VLESS, `{"clients":[]}`)
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: email, SubID: "sub-owner", Enable: true, TotalGB: 10 << 30, Comment: "live"},
+				InboundIds: []int{home.Id},
+				LimitHwid:  3,
+			}); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			before := lookupClientRecord(t, email)
+
+			res, _, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+				Client:     model.Client{Email: tc.email, SubID: "sub-owner", Enable: false, TotalGB: 1 << 30, Comment: "old"},
+				InboundIds: tc.targets(t),
+				LimitHwid:  1,
+			}})
+			if err != nil {
+				t.Fatalf("ImportClients: %v", err)
+			}
+			want := []BulkCreateReport{{Email: tc.email, Reason: "email already in use: " + tc.email}}
+			if res.Created != 0 || !reflect.DeepEqual(res.Skipped, want) {
+				t.Fatalf("ImportClients result=%+v, want only %+v", res, want)
+			}
+			if after := lookupClientRecord(t, email); !reflect.DeepEqual(after, before) {
+				t.Fatalf("import changed the live client:\nbefore %+v\nafter  %+v", before, after)
+			}
+			ids, err := svc.GetInboundIdsForEmail(nil, email)
+			if err != nil || !reflect.DeepEqual(ids, []int{home.Id}) {
+				t.Fatalf("inbounds after import = %v (err %v), want only %d", ids, err, home.Id)
+			}
+		})
+	}
+}
+
+func TestExportImportKeepsExternalLinks(t *testing.T) {
+	for _, attached := range []bool{true, false} {
+		t.Run(fmt.Sprintf("attached=%t", attached), func(t *testing.T) {
+			setupBulkDB(t)
+			svc := &ClientService{}
+			inboundSvc := &InboundService{}
+			ib := mkInbound(t, 25110, model.VLESS, `{"clients":[]}`)
+			const email = "linked@portable"
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: email, SubID: "sub-linked", Enable: true},
+				InboundIds: []int{ib.Id},
+			}); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			rec := lookupClientRecord(t, email)
+			off := false
+			if err := svc.SetExternalLinksForRecord(rec.Id, []ExternalLinkInput{
+				{Kind: model.ExternalLinkKindSubscription, Value: "https://other.example/sub/abc", Remark: "Backup", NamePrefix: "B-", ExpiryTime: 1_900_000_000_000},
+				{Kind: model.ExternalLinkKindLink, Value: "trojan://pw@other.example:443?security=tls#x", Enable: &off},
+			}); err != nil {
+				t.Fatalf("SetExternalLinksForRecord: %v", err)
+			}
+			if !attached {
+				if _, err := svc.Detach(inboundSvc, rec.Id, []int{ib.Id}); err != nil {
+					t.Fatalf("Detach: %v", err)
+				}
+			}
+
+			exported, err := svc.ExportAll()
+			if err != nil {
+				t.Fatalf("ExportAll: %v", err)
+			}
+			raw, err := json.Marshal(exported)
+			if err != nil {
+				t.Fatalf("marshal export: %v", err)
+			}
+			if _, err := svc.Delete(inboundSvc, rec.Id, false); err != nil {
+				t.Fatalf("Delete: %v", err)
+			}
+			var items []ClientCreatePayload
+			if err := json.Unmarshal(raw, &items); err != nil {
+				t.Fatalf("unmarshal export: %v", err)
+			}
+			if res, _, err := svc.ImportClients(inboundSvc, items); err != nil || res.Created != 1 {
+				t.Fatalf("ImportClients result=%+v err=%v, want 1 created", res, err)
+			}
+
+			links, err := svc.GetExternalLinksForRecord(lookupClientRecord(t, email).Id)
+			if err != nil {
+				t.Fatalf("GetExternalLinksForRecord: %v", err)
+			}
+			got := make([]string, 0, len(links))
+			for _, l := range links {
+				got = append(got, fmt.Sprintf("%s|%s|%s|%s|%d|%t", l.Kind, l.Value, l.Remark, l.NamePrefix, l.ExpiryTime, *l.Enable))
+			}
+			want := []string{
+				"subscription|https://other.example/sub/abc|Backup|B-|1900000000000|true",
+				"link|trojan://pw@other.example:443?security=tls#x|||0|false",
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("external links after re-import = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestImportClientsSkipsInvalidExternalLinkBeforeCreating(t *testing.T) {
+	setupBulkDB(t)
+	svc := &ClientService{}
+	ib := mkInbound(t, 25111, model.VLESS, `{"clients":[]}`)
+	var items []ClientCreatePayload
+	raw := fmt.Sprintf(`[{"client":{"email":"bad@link","subId":"sub-bad-link"},"inboundIds":[%d],
+		"externalLinks":[{"kind":"subscription","value":"ftp://other.example/x"}]}]`, ib.Id)
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	res, _, err := svc.ImportClients(&InboundService{}, items)
+	if err != nil {
+		t.Fatalf("ImportClients: %v", err)
+	}
+	if res.Created != 0 || len(res.Skipped) != 1 || res.Skipped[0].Email != "bad@link" {
+		t.Fatalf("ImportClients result=%+v, want bad@link skipped", res)
+	}
+	var n int64
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", "bad@link").Count(&n).Error; err != nil || n != 0 {
+		t.Fatalf("skipped client left %d records (err %v), want 0", n, err)
+	}
+}
+
+// An unattached client goes through the same checks and the same group row as an attached one.
+func TestImportUnattachedFollowsCreateRules(t *testing.T) {
+	setupBulkDB(t)
+	svc := &ClientService{}
+	if err := svc.CreateGroup("VIP", nil); err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	res, _, err := svc.ImportClients(&InboundService{}, []ClientCreatePayload{
+		{Client: model.Client{Email: "negative@import", SubID: "sub-neg", Enable: true, TotalGB: -1}},
+		{Client: model.Client{Email: "member@import", SubID: "sub-member", Enable: true, Group: " vip "}},
+		{Client: model.Client{Email: "MEMBER@import", SubID: "sub-member-2", Enable: true}},
+	})
+	if err != nil {
+		t.Fatalf("ImportClients: %v", err)
+	}
+	want := []BulkCreateReport{
+		{Email: "negative@import", Reason: "totalGB must be >= 0"},
+		{Email: "MEMBER@import", Reason: "email already in use: MEMBER@import"},
+	}
+	if res.Created != 1 || !reflect.DeepEqual(res.Skipped, want) {
+		t.Fatalf("ImportClients result=%+v, want 1 created and %+v", res, want)
+	}
+	if got := lookupClientRecord(t, "member@import").Group; got != "VIP" {
+		t.Fatalf("group of the imported client = %q, want the existing VIP", got)
 	}
 }

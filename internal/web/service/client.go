@@ -65,12 +65,15 @@ type ClientService struct {
 // between the clients table and the inbound's settings JSON.
 var ErrClientNotInInbound = errors.New("client not found in inbound")
 
+// ClientCreatePayload is one client to create. Traffic and ExternalLinks are part of
+// the export format, and only an import restores them.
 type ClientCreatePayload struct {
-	Client      model.Client           `json:"client"`
-	InboundIds  []int                  `json:"inboundIds"`
-	LimitHwid   int                    `json:"-"`
-	Traffic     *ClientPortableTraffic `json:"traffic,omitempty"`
-	SubIDPrefix string                 `json:"subIdPrefix,omitempty"`
+	Client        model.Client           `json:"client"`
+	InboundIds    []int                  `json:"inboundIds"`
+	LimitHwid     int                    `json:"-"`
+	Traffic       *ClientPortableTraffic `json:"traffic,omitempty"`
+	ExternalLinks []ExternalLinkInput    `json:"externalLinks,omitempty"`
+	SubIDPrefix   string                 `json:"subIdPrefix,omitempty"`
 }
 
 const sqlInChunk = 400
@@ -100,10 +103,11 @@ func (p *clientPayloadWithHwid) UnmarshalJSON(data []byte) error {
 
 func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Client      json.RawMessage        `json:"client"`
-		InboundIds  []int                  `json:"inboundIds"`
-		Traffic     *ClientPortableTraffic `json:"traffic"`
-		SubIDPrefix string                 `json:"subIdPrefix"`
+		Client        json.RawMessage        `json:"client"`
+		InboundIds    []int                  `json:"inboundIds"`
+		Traffic       *ClientPortableTraffic `json:"traffic"`
+		ExternalLinks []ExternalLinkInput    `json:"externalLinks"`
+		SubIDPrefix   string                 `json:"subIdPrefix"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -118,6 +122,7 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	p.InboundIds = raw.InboundIds
 	p.LimitHwid = withHwid.LimitHwid
 	p.Traffic = raw.Traffic
+	p.ExternalLinks = raw.ExternalLinks
 	p.SubIDPrefix = raw.SubIDPrefix
 	// Omit enable → true (legacy API); explicit false is preserved (#6478).
 	var keys map[string]json.RawMessage
@@ -131,14 +136,16 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 
 func (p ClientCreatePayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Client      clientPayloadWithHwid  `json:"client"`
-		InboundIds  []int                  `json:"inboundIds"`
-		Traffic     *ClientPortableTraffic `json:"traffic,omitempty"`
-		SubIDPrefix string                 `json:"subIdPrefix,omitempty"`
+		Client        clientPayloadWithHwid  `json:"client"`
+		InboundIds    []int                  `json:"inboundIds"`
+		Traffic       *ClientPortableTraffic `json:"traffic,omitempty"`
+		ExternalLinks []ExternalLinkInput    `json:"externalLinks,omitempty"`
+		SubIDPrefix   string                 `json:"subIdPrefix,omitempty"`
 	}{
-		Client:      clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
-		InboundIds:  p.InboundIds,
-		Traffic:     p.Traffic,
-		SubIDPrefix: p.SubIDPrefix,
+		Client:        clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
+		InboundIds:    p.InboundIds,
+		Traffic:       p.Traffic,
+		ExternalLinks: p.ExternalLinks,
+		SubIDPrefix:   p.SubIDPrefix,
 	})
 }

@@ -125,6 +125,38 @@ func validateClientRenewal(client model.Client) error {
 	return nil
 }
 
+// prepareNewClient checks and normalizes a client that a batch is about to create.
+func prepareNewClient(client *model.Client) error {
+	client.Email = strings.TrimSpace(client.Email)
+	if client.Email == "" {
+		return errors.New("client email is required")
+	}
+	if err := validateClientsNames([]model.Client{*client}); err != nil {
+		return err
+	}
+	if err := validateClientRenewal(*client); err != nil {
+		return err
+	}
+	if client.TotalGB < 0 {
+		return errors.New("totalGB must be >= 0")
+	}
+	if err := validateClientResetMax(client.ResetMax); err != nil {
+		return err
+	}
+	if err := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); err != nil {
+		return err
+	}
+	normalizeClientTrafficReset(client)
+	if client.ForwardedPortsSpec() == "" {
+		client.ForwardedPorts = nil
+	}
+	client.ClientHostRuleIds = model.NormalizeClientHostRuleIds(client.ClientHostRuleIds)
+	if client.SubID == "" {
+		client.SubID = uuid.NewString()
+	}
+	return nil
+}
+
 func validateClientsRenewal(clients []model.Client) error {
 	for _, client := range clients {
 		if err := validateClientRenewal(client); err != nil {

@@ -958,7 +958,8 @@ func (a *ClientController) importClients(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	result, needRestart, err := a.clientService.ImportClients(&a.inboundService, items)
+	clientSvc := a.clientService.TrackNodeApplies()
+	result, needRestart, err := clientSvc.ImportClients(&a.inboundService, items)
 	// Flagged before the error check: a failed traffic restore still leaves the
 	// clients created before it committed, and those need the restart and refresh.
 	if needRestart {
@@ -970,6 +971,9 @@ func (a *ClientController) importClients(c *gin.Context) {
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if report := clientSvc.NodeApplyResponse(); report != nil {
+		result.ClientNodeApplyResponse = *report
 	}
 	jsonObj(c, result, nil)
 }
