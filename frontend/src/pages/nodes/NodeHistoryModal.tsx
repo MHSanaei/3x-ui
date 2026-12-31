@@ -6,9 +6,11 @@ import { DashboardOutlined, DatabaseOutlined, GlobalOutlined } from '@ant-design
 
 import { Sparkline } from '@/components/viz';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useSpeedUnit } from '@/hooks/useSpeedUnit';
 import {
   EMPTY_HISTORY_CHART,
   formatFullTimestamp,
+  historyTooltipFormatter,
   historyValueFormatter,
   loadHistoryChart,
 } from '@/lib/history-chart';
@@ -99,7 +101,11 @@ export default function NodeHistoryModal({ node, summary, onClose }: NodeHistory
   }
 
   const metric = useMemo(() => METRICS.find((m) => m.key === activeKey) ?? METRICS[0], [activeKey]);
-  const yFormatter = useMemo(() => historyValueFormatter(metric.unit, metric.key), [metric]);
+  const speedUnit = useSpeedUnit();
+  const yFormatter = useMemo(
+    () => historyValueFormatter(metric.unit, metric.key, speedUnit),
+    [metric, speedUnit],
+  );
   const timestampByLabel = useMemo(() => {
     const byLabel = new Map<string, number>();
     for (let i = 0; i < labels.length; i++) byLabel.set(labels[i], timestamps[i]);
@@ -195,6 +201,7 @@ export default function NodeHistoryModal({ node, summary, onClose }: NodeHistory
           valueMin={0}
           valueMax={metric.valueMax}
           yFormatter={yFormatter}
+          tooltipFormatter={historyTooltipFormatter(metric.key, speedUnit)}
           tooltipLabelFormatter={tooltipLabelFormatter}
           extrema={{ show: !metric.key2, formatter: yFormatter }}
         />

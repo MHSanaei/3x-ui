@@ -50,8 +50,8 @@ describe('counts follow the panel language', () => {
   });
 
   it('labels packet rates and connection counts on history charts', () => {
-    expect(historyValueFormatter('pkt/s', 'netPacketsIn')(12345)).toBe('۱۲٬۳۴۵/s');
-    expect(historyValueFormatter('', 'tcpCount')(12345)).toBe('۱۲٬۳۴۵');
+    expect(historyValueFormatter('pkt/s', 'netPacketsIn', 'bytes')(12345)).toBe('۱۲٬۳۴۵/s');
+    expect(historyValueFormatter('', 'tcpCount', 'bytes')(12345)).toBe('۱۲٬۳۴۵');
   });
 
   it('shows the dashboard connection counts', () => {
