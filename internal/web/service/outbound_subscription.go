@@ -25,6 +25,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
+	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netproxy"
@@ -426,8 +427,8 @@ func (s *OutboundSubscriptionService) RefreshAllEnabled() (refreshed, changed in
 	return refreshed, changed, nil
 }
 
-// subscriptionFetchClient builds the HTTP client used to fetch a subscription. The panel looks the name up, checks
-// the address and connects to that one, unless what connects through the panel outbound checks it by itself.
+// subscriptionFetchClient builds the HTTP client used to fetch a subscription. Whoever connects also checks the
+// address, on the connection it makes: this panel, or Xray when the panel is pinned to an outbound.
 func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Duration, allowInsecure bool) *http.Client {
 	bridge, err := s.settingService.PanelEgressProxyURL()
 	if err != nil {
@@ -442,22 +443,41 @@ func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Durat
 			return &http.Client{Timeout: timeout, Transport: refusedTransport{err}}
 		}
 	}
-	transport, ok := client.Transport.(*http.Transport)
-	if !ok {
-		return client
-	}
-	if allowInsecure {
-		if transport.TLSClientConfig == nil {
-			transport.TLSClientConfig = &tls.Config{}
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		if bridge != "" {
+			// A proxy from the environment would look the name up in place of Xray.
+			transport.Proxy = nil
+			transport.DialContext = dialPublicEgress(transport.DialContext)
 		}
-		transport.TLSClientConfig.InsecureSkipVerify = true
-	}
-	if bridge != "" {
-		if exit := uncheckedExit(PanelEgressInboundTag); exit != nil {
-			client.Transport = newCheckedAddressTransport(transport, exit)
+		if allowInsecure {
+			if transport.TLSClientConfig == nil {
+				transport.TLSClientConfig = &tls.Config{}
+			}
+			transport.TLSClientConfig.InsecureSkipVerify = true
 		}
 	}
 	return client
+}
+
+type dialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// dialPublicEgress sends a request through the bridge that reaches public addresses only, unless the request
+// allows private ones: those take the panel's ordinary bridge.
+func dialPublicEgress(ordinary dialContextFunc) dialContextFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if netsafe.AllowPrivateFromContext(ctx) {
+			return ordinary(ctx, network, addr)
+		}
+		target, err := tuic.ParseAddress(addr)
+		if err != nil {
+			return nil, err
+		}
+		bridge := egressBridgeAddress(PanelEgressPublicInboundTag)
+		if bridge == "" {
+			return nil, ErrNodeEgressDown
+		}
+		return (&tuic.Relay{Addr: bridge}).DialTCP(ctx, PanelEgressPublicInboundTag, target)
+	}
 }
 
 // subscriptionFetch is what one download of a subscription produces, before it is stored.

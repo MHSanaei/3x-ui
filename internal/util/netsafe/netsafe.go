@@ -113,37 +113,24 @@ func SSRFGuardedDialContext(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
+	// One budget for the whole call, shared by the addresses as net.Dialer does: a name the
+	// peer controls may resolve to thousands of addresses that never answer.
 	ctx, cancel := context.WithTimeout(ctx, defaultDialer.Timeout)
 	defer cancel()
-	var conn net.Conn
-	err = EachCheckedAddress(ctx, host, slices.Clone, func(ip net.IPAddr, limit time.Duration) error {
-		attemptCtx, attemptCancel := context.WithTimeout(ctx, limit)
-		defer attemptCancel()
-		var dialErr error
-		conn, dialErr = defaultDialer.DialContext(attemptCtx, network, net.JoinHostPort(ip.IP.String(), port))
-		return dialErr
-	})
-	return conn, err
-}
-
-// EachCheckedAddress calls try with the addresses of host that ctx permits, as order arranges them, until one works. They
-// share the time ctx has left, as net.Dialer does: a peer's name may have thousands of addresses that never answer.
-func EachCheckedAddress(ctx context.Context, host string, order func([]net.IPAddr) []net.IPAddr, try func(ip net.IPAddr, limit time.Duration) error) error {
 	allowPrivate := AllowPrivateFromContext(ctx)
 	var ips []net.IPAddr
 	if ip := net.ParseIP(host); ip != nil {
 		ips = []net.IPAddr{{IP: ip}}
 	} else {
-		var err error
-		if ips, err = net.DefaultResolver.LookupIPAddr(ctx, host); err != nil {
-			return err
+		ips, err = net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
 		}
 	}
-	ips = order(ips)
 	var lastErr, blockedErr error
-	for i, ip := range ips {
-		if !allowPrivate && IsBlockedIP(ip.IP) {
-			blockedErr = fmt.Errorf("%w %s", ErrPrivateAddressBlocked, ip.IP)
+	for i, ipAddr := range ips {
+		if !allowPrivate && IsBlockedIP(ipAddr.IP) {
+			blockedErr = fmt.Errorf("%w %s", ErrPrivateAddressBlocked, ipAddr.IP)
 			continue
 		}
 		deadline, _ := ctx.Deadline()
@@ -151,23 +138,27 @@ func EachCheckedAddress(ctx context.Context, host string, order func([]net.IPAdd
 		if remaining <= 0 {
 			break
 		}
-		limit := max(remaining/time.Duration(len(ips)-i), min(minDialAttempt, remaining))
-		if lastErr = try(ip, limit); lastErr == nil {
-			return nil
+		attempt := max(remaining/time.Duration(len(ips)-i), min(minDialAttempt, remaining))
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, attempt)
+		conn, derr := defaultDialer.DialContext(attemptCtx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+		attemptCancel()
+		if derr == nil {
+			return conn, nil
 		}
+		lastErr = derr
 	}
 	// A dual-stack name can mix refused and merely unreachable addresses, so the
 	// refusal is reported alongside instead of being lost to the last failure.
 	if blockedErr != nil {
 		if lastErr != nil {
-			return fmt.Errorf("%w; %w", blockedErr, lastErr)
+			return nil, fmt.Errorf("%w; %w", blockedErr, lastErr)
 		}
-		return blockedErr
+		return nil, blockedErr
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no usable address for %s", host)
 	}
-	return lastErr
+	return nil, lastErr
 }
 
 var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)

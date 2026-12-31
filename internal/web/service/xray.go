@@ -1100,18 +1100,22 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 // HTTP clients dial through it to egress via the chosen outbound.
 const PanelEgressInboundTag = "panel-egress"
 
+// PanelEgressPublicInboundTag is the bridge for an address that someone else names. It speaks Trojan because Xray
+// refuses private addresses to what enters that way, when it connects, unless the outbound's own rules allow them.
+const PanelEgressPublicInboundTag = "panel-egress-public"
+
 // panelEgressBasePort is the first port tried for the egress bridge; ports
 // already taken by other inbounds in the generated config are skipped.
 const panelEgressBasePort = 62790
 
-// injectPanelEgress appends a loopback SOCKS inbound and routing rule only when
+// injectPanelEgress appends the panel's two loopback inbounds and their routing rule only when
 // outboundTag resolves in the final outbound or balancer set. Otherwise the
 // entire injection is skipped. Generated state is hot-appliable and never
 // modifies the stored template or restarts the core.
 func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 	for i := range cfg.InboundConfigs {
-		if cfg.InboundConfigs[i].Tag == PanelEgressInboundTag {
-			logger.Warning("panel egress: inbound tag [", PanelEgressInboundTag, "] already exists, skipping injection")
+		if tag := cfg.InboundConfigs[i].Tag; tag == PanelEgressInboundTag || tag == PanelEgressPublicInboundTag {
+			logger.Warning("panel egress: inbound tag [", tag, "] already exists, skipping injection")
 			return
 		}
 	}
@@ -1132,7 +1136,7 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 	rules, _ := routing["rules"].([]any)
 	rule := map[string]any{
 		"type":       "field",
-		"inboundTag": []any{PanelEgressInboundTag},
+		"inboundTag": []any{PanelEgressInboundTag, PanelEgressPublicInboundTag},
 	}
 	// The configured tag may name a routing balancer instead of a concrete
 	// outbound. A field rule can target either, so emit the matching key —
@@ -1149,6 +1153,14 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 		logger.Warning("panel egress: failed to rebuild routing section, skipping injection:", err)
 		return
 	}
+	// The user has no email, so that Xray keeps no traffic counter for it.
+	publicSettings, err := json.Marshal(map[string]any{
+		"clients": []any{map[string]any{"password": tuic.RelayPassword(PanelEgressPublicInboundTag)}},
+	})
+	if err != nil {
+		logger.Warning("panel egress: failed to build the public bridge, skipping injection:", err)
+		return
+	}
 	cfg.RouterConfig = json_util.RawMessage(newRouting)
 
 	used := make(map[int]struct{}, len(cfg.InboundConfigs))
@@ -1156,20 +1168,20 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 		used[cfg.InboundConfigs[i].Port] = struct{}{}
 	}
 	port := panelEgressBasePort
-	for {
-		if _, taken := used[port]; !taken {
-			break
+	for _, bridge := range []xray.InboundConfig{
+		{Tag: PanelEgressInboundTag, Protocol: "socks", Settings: json_util.RawMessage(`{"auth":"noauth","udp":false}`)},
+		{Tag: PanelEgressPublicInboundTag, Protocol: "trojan", Settings: json_util.RawMessage(publicSettings)},
+	} {
+		for {
+			if _, taken := used[port]; !taken {
+				break
+			}
+			port++
 		}
-		port++
+		used[port] = struct{}{}
+		bridge.Listen, bridge.Port = json_util.RawMessage(`"127.0.0.1"`), port
+		cfg.InboundConfigs = append(cfg.InboundConfigs, bridge)
 	}
-
-	cfg.InboundConfigs = append(cfg.InboundConfigs, xray.InboundConfig{
-		Listen:   json_util.RawMessage(`"127.0.0.1"`),
-		Port:     port,
-		Protocol: "socks",
-		Settings: json_util.RawMessage(`{"auth":"noauth","udp":false}`),
-		Tag:      PanelEgressInboundTag,
-	})
 }
 
 func outboundTagExists(outbounds json_util.RawMessage, tag string) bool {
