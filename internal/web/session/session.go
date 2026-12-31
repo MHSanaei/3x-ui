@@ -12,7 +12,6 @@ import (
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -22,8 +21,8 @@ const (
 	apiAuthUserKey    = "api_auth_user"
 	sessionCookieName = "3x-ui"
 
-	// signedCookieLifetime is how long the cookie store accepts a cookie after signing it.
-	signedCookieLifetime = 30 * 24 * time.Hour
+	// SignedCookieLifetime is how long the cookie store accepts a cookie after signing it.
+	SignedCookieLifetime = 30 * 24 * time.Hour
 )
 
 func init() {
@@ -44,26 +43,15 @@ func SetLoginUser(c *gin.Context, user *model.User) error {
 	return s.Save()
 }
 
-// Revoke ends the login of this request's cookie, and with it every copy of that cookie. It
-// reports false for a login from before sessions had an id, which only the epoch can end.
-func Revoke(c *gin.Context) (bool, error) {
+// LoginID names the login of this request's cookie and every copy of that cookie. It is empty
+// for an anonymous request and for a login from before sessions had an id.
+func LoginID(c *gin.Context) string {
 	id, _ := sessions.Default(c).Get(sessionIDKey).(string)
-	if id == "" {
-		return false, nil
-	}
-	db, now := database.GetDB(), time.Now()
-	if err := db.Where("expires_at < ?", now.UnixMilli()).Delete(&model.RevokedSession{}).Error; err != nil {
-		return false, err
-	}
-	record := &model.RevokedSession{Id: id, ExpiresAt: now.Add(signedCookieLifetime).UnixMilli()}
-	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(record).Error; err != nil {
-		return false, err
-	}
-	return true, nil
+	return id
 }
 
-func sessionRevoked(s sessions.Session) (bool, error) {
-	id, _ := s.Get(sessionIDKey).(string)
+func loginRevoked(c *gin.Context) (bool, error) {
+	id := LoginID(c)
 	if id == "" {
 		return false, nil
 	}
@@ -80,15 +68,25 @@ func SetAPIAuthUser(c *gin.Context, user *model.User) {
 }
 
 func GetLoginUser(c *gin.Context) *model.User {
+	user, err := CheckLogin(c)
+	if err != nil {
+		logger.Warning("session: failed to check the login:", err)
+	}
+	return user
+}
+
+// CheckLogin is GetLoginUser for a caller that must not take a login it could not check for no
+// login at all. A failed check leaves the cookie alone.
+func CheckLogin(c *gin.Context) (*model.User, error) {
 	if v, ok := c.Get(apiAuthUserKey); ok {
 		if u, ok2 := v.(*model.User); ok2 {
-			return u
+			return u, nil
 		}
 	}
 	s := sessions.Default(c)
 	obj := s.Get(loginUserKey)
 	if obj == nil {
-		return nil
+		return nil, nil
 	}
 	userID, ok := sessionUserID(obj)
 	if !ok {
@@ -97,7 +95,7 @@ func GetLoginUser(c *gin.Context) *model.User {
 		if err := s.Save(); err != nil {
 			logger.Warning("session: failed to drop stale user payload:", err)
 		}
-		return nil
+		return nil, nil
 	}
 	if legacyUserID, ok := legacySessionUserID(obj); ok {
 		s.Set(loginUserKey, legacyUserID)
@@ -106,6 +104,9 @@ func GetLoginUser(c *gin.Context) *model.User {
 		}
 	}
 	user, err := getUserByID(userID)
+	if err != nil && !database.IsNotFound(err) {
+		return nil, err
+	}
 	if err != nil {
 		logger.Warning("session: failed to load user:", err)
 		s.Delete(loginUserKey)
@@ -113,7 +114,7 @@ func GetLoginUser(c *gin.Context) *model.User {
 		if saveErr := s.Save(); saveErr != nil {
 			logger.Warning("session: failed to drop missing user:", saveErr)
 		}
-		return nil
+		return nil, nil
 	}
 	if !sessionEpochMatches(s.Get(loginEpochKey), user.LoginEpoch) {
 		s.Delete(loginUserKey)
@@ -121,12 +122,11 @@ func GetLoginUser(c *gin.Context) *model.User {
 		if saveErr := s.Save(); saveErr != nil {
 			logger.Warning("session: failed to drop stale epoch:", saveErr)
 		}
-		return nil
+		return nil, nil
 	}
-	revoked, err := sessionRevoked(s)
+	revoked, err := loginRevoked(c)
 	if err != nil {
-		logger.Warning("session: failed to check for a revocation:", err)
-		return nil
+		return nil, err
 	}
 	if revoked {
 		s.Delete(loginUserKey)
@@ -134,9 +134,9 @@ func GetLoginUser(c *gin.Context) *model.User {
 		if saveErr := s.Save(); saveErr != nil {
 			logger.Warning("session: failed to drop a revoked login:", saveErr)
 		}
-		return nil
+		return nil, nil
 	}
-	return user
+	return user, nil
 }
 
 func sessionEpochMatches(cookieVal any, userEpoch int64) bool {

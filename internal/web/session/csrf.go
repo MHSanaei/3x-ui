@@ -26,7 +26,9 @@ func EnsureCSRFToken(c *gin.Context) (string, error) {
 		return "", err
 	}
 	// Saving signs the cookie anew, so an ended login has to leave it first.
-	GetLoginUser(c)
+	if _, err := CheckLogin(c); err != nil {
+		return "", err
+	}
 	s.Set(csrfTokenKey, token)
 	return token, s.Save()
 }

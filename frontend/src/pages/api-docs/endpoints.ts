@@ -246,8 +246,9 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/logout',
         summary:
-          'End this session: every copy of its cookie stops working, other logins stay signed in. Requires the CSRF header for browser sessions.',
+          'End this session: every copy of its cookie stops working, other logins stay signed in. If that cannot be recorded, the answer is a failure and the session goes on. Requires the CSRF header for browser sessions.',
         response: '{\n  "success": true\n}',
+        errorResponse: '{\n  "success": false,\n  "msg": "Something went wrong"\n}',
       },
       {
         method: 'GET',

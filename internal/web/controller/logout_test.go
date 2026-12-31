@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
@@ -111,6 +113,13 @@ func loginCookie(t *testing.T, engine *gin.Engine, path string) *http.Cookie {
 
 func postLogout(t *testing.T, engine *gin.Engine, cookie *http.Cookie, token string) string {
 	t.Helper()
+	body, _ := postLogoutCookie(t, engine, cookie, token)
+	return body
+}
+
+// postLogoutCookie also returns the cookie a browser holds after the answer.
+func postLogoutCookie(t *testing.T, engine *gin.Engine, cookie *http.Cookie, token string) (string, *http.Cookie) {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/logout", nil)
 	req.AddCookie(cookie)
 	req.Header.Set("X-CSRF-Token", token)
@@ -119,11 +128,15 @@ func postLogout(t *testing.T, engine *gin.Engine, cookie *http.Cookie, token str
 	if rec.Code != http.StatusOK {
 		t.Fatalf("logout = %d: %s", rec.Code, rec.Body.String())
 	}
-	return rec.Body.String()
+	if next := findSessionCookie(rec); next != nil {
+		cookie = next
+	}
+	return rec.Body.String(), cookie
 }
 
 func TestLogoutEndsEveryCopyOfItsOwnSessionOnly(t *testing.T) {
 	engine := newLogoutTestEngine(t)
+	before := time.Now()
 	copied := loginCookie(t, engine, "/test-login")
 	other := loginCookie(t, engine, "/test-login")
 	token, cookie := csrfTokenFor(t, engine, copied)
@@ -147,6 +160,14 @@ func TestLogoutEndsEveryCopyOfItsOwnSessionOnly(t *testing.T) {
 		t.Errorf("another login = %d after logout, want 200", code)
 	}
 
+	var ended model.RevokedSession
+	if err := database.GetDB().Take(&ended).Error; err != nil {
+		t.Fatal(err)
+	}
+	if left := ended.ExpiresAt - before.UnixMilli(); left < int64(30*24*time.Hour/time.Millisecond) {
+		t.Errorf("the record is kept for %d ms, less than the 30 days the store accepts a cookie", left)
+	}
+
 	// The record is dropped once no copy can be valid, so asking for a token must not renew one.
 	_, renewed := csrfTokenFor(t, engine, copied)
 	if err := database.GetDB().Where("1 = 1").Delete(&model.RevokedSession{}).Error; err != nil {
@@ -154,6 +175,26 @@ func TestLogoutEndsEveryCopyOfItsOwnSessionOnly(t *testing.T) {
 	}
 	if code := protectedStatus(t, engine, renewed); code != http.StatusUnauthorized {
 		t.Errorf("copy renewed through /csrf-token = %d, want 401", code)
+	}
+}
+
+func TestLogoutDropsTheRecordsNoCopyCanUseAnyMore(t *testing.T) {
+	engine := newLogoutTestEngine(t)
+	now := time.Now()
+	for id, expires := range map[string]time.Time{"expired": now.Add(-time.Minute), "running": now.Add(time.Minute)} {
+		if err := database.GetDB().Create(&model.RevokedSession{Id: id, ExpiresAt: expires.UnixMilli()}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	token, cookie := csrfTokenFor(t, engine, loginCookie(t, engine, "/test-login"))
+	postLogout(t, engine, cookie, token)
+
+	var kept []string
+	if err := database.GetDB().Model(&model.RevokedSession{}).Where("id IN ?", []string{"expired", "running"}).Pluck("id", &kept).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(kept, []string{"running"}) {
+		t.Fatalf("records kept = %v, want only the running one", kept)
 	}
 }
 
@@ -170,20 +211,77 @@ func TestLogoutOfALoginWithoutAnIDEndsItsCopies(t *testing.T) {
 	}
 }
 
-func TestLogoutReportsARevocationThatFailed(t *testing.T) {
+// failTable makes every read or write of one table fail until the returned func restores it.
+func failTable(t *testing.T, operation, table string) (restore func()) {
+	t.Helper()
+	const name = "fail_table"
+	fail := func(tx *gorm.DB) {
+		if tx.Statement.Table == table {
+			_ = tx.AddError(errors.New("disk I/O error"))
+		}
+	}
+	callbacks := database.GetDB().Callback()
+	register, remove := callbacks.Query().Before("gorm:query").Register, callbacks.Query().Remove
+	if operation == "write" {
+		register, remove = callbacks.Create().Before("gorm:create").Register, callbacks.Create().Remove
+	}
+	if err := register(name, fail); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAFailedLogoutSaysSoAndCanBeRetried(t *testing.T) {
+	for _, tc := range []struct{ name, operation, table string }{
+		{"the user cannot be read", "read", "users"},
+		{"the ended logins cannot be read", "read", "revoked_sessions"},
+		{"the end cannot be recorded", "write", "revoked_sessions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newLogoutTestEngine(t)
+			copied := loginCookie(t, engine, "/test-login")
+			token, cookie := csrfTokenFor(t, engine, copied)
+
+			restore := failTable(t, tc.operation, tc.table)
+			body, next := postLogoutCookie(t, engine, cookie, token)
+			restore()
+			if body != `{"success":false,"msg":"somethingWentWrong","obj":null}` {
+				t.Fatalf("logout body = %s, want the failure", body)
+			}
+
+			if body, _ := postLogoutCookie(t, engine, next, token); body != `{"success":true}` {
+				t.Fatalf("second logout body = %s", body)
+			}
+			if code := protectedStatus(t, engine, copied); code != http.StatusUnauthorized {
+				t.Fatalf("copy after the second logout = %d, want 401", code)
+			}
+		})
+	}
+}
+
+func TestAnEndedLoginStaysOutWhileItCannotBeChecked(t *testing.T) {
 	engine := newLogoutTestEngine(t)
 	copied := loginCookie(t, engine, "/test-login")
 	token, cookie := csrfTokenFor(t, engine, copied)
-	err := database.GetDB().Callback().Create().Before("gorm:create").Register("refuse_revocation", func(tx *gorm.DB) {
-		if tx.Statement.Table == "revoked_sessions" {
-			_ = tx.AddError(errors.New("disk full"))
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
+	postLogout(t, engine, cookie, token)
+
+	restore := failTable(t, "read", "revoked_sessions")
+	status := protectedStatus(t, engine, copied)
+	req := httptest.NewRequest(http.MethodGet, "/csrf-token", nil)
+	req.AddCookie(copied)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	restore()
+
+	if status != http.StatusUnauthorized {
+		t.Errorf("ended login = %d while the check fails, want 401", status)
 	}
-	if body := postLogout(t, engine, cookie, token); body != `{"success":false,"msg":"somethingWentWrong","obj":null}` {
-		t.Fatalf("logout body = %s, want the failure", body)
+	if signed := findSessionCookie(rec); signed != nil {
+		t.Error("/csrf-token signed the ended login again while the check failed")
 	}
 }
 
