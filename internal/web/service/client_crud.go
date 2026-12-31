@@ -426,13 +426,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
 		propagateMintedCredentials(&client, clientForInbound)
-		if ips, ok := client.AllowedIPsByInbound[ibId]; ok {
-			clientForInbound.AllowedIPs = ips
-		} else if !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
-			// Clear foreign-subnet AllowedIPs so defaultAmneziaWGClients allocates
-			// a fresh routable peer address for this inbound.
-			clientForInbound.AllowedIPs = nil
-		}
+		placeTunnelAddresses(&clientForInbound, inbound)
 		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, ""); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
@@ -2463,16 +2457,43 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 	return needRestart, nil
 }
 
-// hasTunnelAttachment reports whether any of inboundIds is a currently
-// existing WireGuard or AmneziaWG inbound. Inbounds that fail to load are
-// skipped rather than treated as an error -- Attach's own loop already
-// surfaces a real error for any inbound it can't load when it gets there.
-func (s *ClientService) hasTunnelAttachment(_ *InboundService, inboundIds []int) bool {
-	if len(inboundIds) == 0 {
-		return false
+// clientsOnTunnels returns which of the client records are on a WireGuard or AmneziaWG inbound.
+func clientsOnTunnels(recordIDs []int) (map[int]bool, error) {
+	onTunnel := make(map[int]bool, len(recordIDs))
+	for _, batch := range chunkInts(recordIDs, sqlInChunk) {
+		var ids []int
+		if err := database.GetDB().Model(&model.ClientInbound{}).
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("client_inbounds.client_id IN ? AND inbounds.protocol IN ?", batch, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+			Distinct().Pluck("client_inbounds.client_id", &ids).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			onTunnel[id] = true
+		}
 	}
-	cnt, err := tunnelInboundCount(inboundIds)
-	return err == nil && cnt > 0
+	return onTunnel, nil
+}
+
+// dropTunnelAddresses clears what a client off every tunnel has left from the last one: nothing
+// reserves those addresses any more, so its next inbound assigns free ones.
+func dropTunnelAddresses(client *model.Client) {
+	client.AllowedIPs = nil
+	client.WireguardDevices = model.CloneWireguardDevices(client.WireguardDevices)
+	for i := range client.WireguardDevices {
+		client.WireguardDevices[i].AllowedIPs = nil
+	}
+}
+
+// placeTunnelAddresses leaves client the addresses it is to have on inbound: those named for it, or
+// its own where they can work. The add assigns one where none is left.
+func placeTunnelAddresses(client *model.Client, inbound *model.Inbound) {
+	if ips, named := client.AllowedIPsByInbound[inbound.Id]; named {
+		client.AllowedIPs = ips
+	} else if !addressesFitAmneziaWGInbound(client.AllowedIPs, inbound) {
+		client.AllowedIPs = nil
+	}
+	client.AllowedIPsByInbound = nil
 }
 
 // tunnelInboundCount reports how many of inboundIds are WireGuard/AmneziaWG,
@@ -2617,12 +2638,12 @@ func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model
 		return nr, bErr
 	}
 
-	if !s.hasTunnelAttachment(inboundSvc, currentIds) {
-		clientWire.AllowedIPs = nil
-		clientWire.WireguardDevices = model.CloneWireguardDevices(clientWire.WireguardDevices)
-		for i := range clientWire.WireguardDevices {
-			clientWire.WireguardDevices[i].AllowedIPs = nil
-		}
+	onTunnel, err := clientsOnTunnels([]int{existing.Id})
+	if err != nil {
+		return false, err
+	}
+	if !onTunnel[existing.Id] {
+		dropTunnelAddresses(clientWire)
 	}
 
 	trafficDisabled, _ := isClientTrafficDisabled(database.GetDB(), existing.Email)
@@ -2637,9 +2658,7 @@ func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model
 		// would let a node-reported client choose ports on this host.
 		copyClient.ForwardedPorts = nil
 		prepareWireguardDeviceAddresses(&copyClient, inbound)
-		if !addressesFitAmneziaWGInbound(copyClient.AllowedIPs, inbound) {
-			copyClient.AllowedIPs = nil
-		}
+		placeTunnelAddresses(&copyClient, inbound)
 		if err := s.fillAttachProtocolDefaults(&copyClient, inbound); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}

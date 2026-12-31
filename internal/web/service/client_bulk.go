@@ -126,11 +126,19 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 		}
 	}
 
+	recordIDs := make([]int, 0, len(records))
+	for _, rec := range records {
+		recordIDs = append(recordIDs, rec.Id)
+	}
+	onTunnel, err := clientsOnTunnels(recordIDs)
+	if err != nil {
+		return result, false, err
+	}
+
 	needRestart := false
 	// Prepared in order first, as in Create: fillProtocolDefaults mints the
 	// shared credentials, so only the node pushes below may overlap.
 	attachIds := make([]int, 0, len(inboundIds))
-	attachPayloads := make([]string, 0, len(inboundIds))
 	attachClients := make([][]model.Client, 0, len(inboundIds))
 	attachAnyTunnel := false
 	trafficDisabledByEmail := make(map[string]bool)
@@ -183,7 +191,11 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 			bindings.prepare(&client)
 			// Forwards are set per inbound; see Attach.
 			client.ForwardedPorts = nil
+			if !onTunnel[rec.Id] {
+				dropTunnelAddresses(&client)
+			}
 			prepareWireguardDeviceAddresses(&client, inbound)
+			placeTunnelAddresses(&client, inbound)
 			if flow, ok := flowsByEmail[rec.Email]; ok && flow != "" {
 				client.Flow = flow
 			}
@@ -203,19 +215,21 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 			continue
 		}
 
-		payload, err := json.Marshal(map[string][]model.Client{"clients": clientsToAdd})
-		if err != nil {
-			logAttachError(result, "inbound %d: %v", ibId, err)
-			continue
-		}
 		attachIds = append(attachIds, ibId)
-		attachPayloads = append(attachPayloads, string(payload))
 		attachClients = append(attachClients, clientsToAdd)
 	}
 
+	refused := make([]map[int]error, len(attachIds))
 	attachResults, attachPanics := fanoutClientInboundResults(attachIds, addFanoutLimit(attachAnyTunnel), func(i int) inboundApplyOutcome {
-		nr, err := s.addInboundClient(inboundSvc, &model.Inbound{Id: attachIds[i], Settings: attachPayloads[i]}, false, nil, bindings)
-		return inboundApplyOutcome{needRestart: nr, err: err}
+		var nr bool
+		nr, refused[i] = addWithoutRefused(len(attachClients[i]), func(lo, hi int) (bool, error) {
+			payload, err := json.Marshal(map[string][]model.Client{"clients": attachClients[i][lo:hi]})
+			if err != nil {
+				return false, err
+			}
+			return s.addInboundClient(inboundSvc, &model.Inbound{Id: attachIds[i], Settings: string(payload)}, false, nil, bindings)
+		})
+		return inboundApplyOutcome{needRestart: nr}
 	})
 	for i, out := range attachResults {
 		err := out.err
@@ -232,12 +246,41 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 		if out.needRestart {
 			needRestart = true
 		}
-		for _, c := range attachClients[i] {
+		for j, c := range attachClients[i] {
+			if err := refused[i][j]; err != nil {
+				logAttachError(result, "%s -> inbound %d: %v", c.Email, attachIds[i], err)
+				continue
+			}
 			result.Attached = append(result.Attached, c.Email)
 		}
 	}
 
 	return result, needRestart, nil
+}
+
+// addWithoutRefused adds n clients through add, which writes a range of them or nothing. A refused
+// range is halved until only the refused clients are left out; those come back by index.
+func addWithoutRefused(n int, add func(lo, hi int) (bool, error)) (needRestart bool, refused map[int]error) {
+	refused = make(map[int]error)
+	var run func(lo, hi int)
+	run = func(lo, hi int) {
+		restart, err := add(lo, hi)
+		needRestart = needRestart || restart
+		if err == nil {
+			return
+		}
+		if hi-lo == 1 {
+			refused[lo] = err
+			return
+		}
+		mid := lo + (hi-lo)/2
+		run(lo, mid)
+		run(mid, hi)
+	}
+	if n > 0 {
+		run(0, n)
+	}
+	return needRestart, refused
 }
 
 func (s *ClientService) bulkAttachBatchedNonTunnel(
@@ -1670,12 +1713,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			docCache := make(map[int]*rawSettingsDoc)
 			existingInDocCache := make(map[int]map[string]struct{})
 			tunnelClientsCache := make(map[int][]model.Client)
-			type batchTunnelAlloc struct {
-				owner string
-				label string
-				addrs []string
-			}
-			batchTunnelAllocs := make(map[int][]batchTunnelAlloc)
+			// Read once for the batch, which adds its own as it goes.
+			var tunnelClaims []tunnelClaim
+			tunnelClaimsLoaded := false
 
 			loadDocInbound := func(ib *model.Inbound) (*rawSettingsDoc, map[string]struct{}, error) {
 				if doc, ok := docCache[ib.Id]; ok {
@@ -1814,11 +1854,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					}
 					c := clientWithInboundFlow(clientForInbound, ib)
 					c.WireguardDevices = model.CloneWireguardDevices(c.WireguardDevices)
-					if ips, hasIPs := clientForInbound.AllowedIPsByInbound[ibId]; hasIPs {
-						c.AllowedIPs = ips
-					} else if !addressesFitAmneziaWGInbound(c.AllowedIPs, ib) {
-						c.AllowedIPs = nil
-					}
+					placeTunnelAddresses(&c, ib)
 					if err := validateTuicClientEmails(ib.Protocol, []model.Client{c}); err != nil {
 						failClient(err)
 						clientOK = false
@@ -1856,26 +1892,14 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 							clientOK = false
 							break
 						}
-						selfEmails := map[string]struct{}{le: {}}
-						crossUsed, cErr := s.otherTunnelAllowedIPs(tx, inboundSvc, ib.Id, selfEmails)
-						if cErr != nil {
-							failClient(cErr)
-							clientOK = false
-							break
-						}
-						for otherIbID, allocs := range batchTunnelAllocs {
-							if otherIbID == ibId {
-								continue
+						if !tunnelClaimsLoaded {
+							var cErr error
+							if tunnelClaims, cErr = loadTunnelClaims(tx, inboundSvc, 0); cErr != nil {
+								return cErr
 							}
-							for _, alloc := range allocs {
-								if alloc.owner == le {
-									continue
-								}
-								for _, addr := range alloc.addrs {
-									crossUsed[addr] = alloc.label
-								}
-							}
+							tunnelClaimsLoaded = true
 						}
+						crossUsed := addressesClaimedElsewhere(tunnelClaims, ib.Id, map[string]struct{}{le: {}})
 						if ib.Protocol == model.WireGuard {
 							if dErr := defaultWireguardClients(ib.Settings, existingClients, []model.Client{finalClient}, interfaceClients, crossUsed); dErr != nil {
 								failClient(dErr)
@@ -1963,15 +1987,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 						ib := inboundsByID[st.ibId]
 						if ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG {
 							tunnelClientsCache[st.ibId] = append(tunnelClientsCache[st.ibId], st.client)
-							name := ib.Remark
-							if name == "" {
-								name = ib.Tag
-							}
-							batchTunnelAllocs[st.ibId] = append(batchTunnelAllocs[st.ibId], batchTunnelAlloc{
-								owner: le,
-								label: fmt.Sprintf("inbound '%s' (#%d)", name, ib.Id),
-								addrs: model.WireguardAllowedIPs(st.client),
-							})
+							tunnelClaims = append(tunnelClaims, newTunnelClaim(ib, st.client))
 						}
 					}
 				}
@@ -2330,6 +2346,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				break
 			}
 			propagateMintedCredentials(&prep[idx].client, c)
+			placeTunnelAddresses(&c, ib)
 			perInbound = append(perInbound, clientWithInboundFlow(c, ib))
 		}
 		if !ok {
@@ -2345,19 +2362,29 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	}
 
 	needRestart := false
+	refused := make([]map[int]error, len(inboundOrder))
 	createResults, createPanics := fanoutClientInboundResults(inboundOrder, addFanoutLimit(createAnyTunnel), func(i int) inboundApplyOutcome {
 		ibId := inboundOrder[i]
-		payload, e := json.Marshal(map[string][]model.Client{"clients": byInbound[ibId]})
-		if e != nil {
-			return inboundApplyOutcome{err: e}
-		}
 		rawCreated := make([]int64, len(idxByInbound[ibId]))
 		for j, prepIdx := range idxByInbound[ibId] {
 			rawCreated[j] = prep[prepIdx].rawCreatedAt
 		}
-		nr, e := s.addInboundClientWithCreated(inboundSvc, &model.Inbound{Id: ibId, Settings: string(payload)}, false, nil, nil, rawCreated, batchNow)
-		return inboundApplyOutcome{needRestart: nr, err: e}
+		var nr bool
+		nr, refused[i] = addWithoutRefused(len(rawCreated), func(lo, hi int) (bool, error) {
+			payload, e := json.Marshal(map[string][]model.Client{"clients": byInbound[ibId][lo:hi]})
+			if e != nil {
+				return false, e
+			}
+			return s.addInboundClientWithCreated(inboundSvc, &model.Inbound{Id: ibId, Settings: string(payload)}, false, nil, nil, rawCreated[lo:hi], batchNow)
+		})
+		return inboundApplyOutcome{needRestart: nr}
 	})
+	refuse := func(idx int, e error) {
+		failed[idx] = true
+		if reason[idx] == "" {
+			reason[idx] = e.Error()
+		}
+	}
 	for i, out := range createResults {
 		e := out.err
 		if createPanics[i] != nil {
@@ -2367,12 +2394,12 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		}
 		if e != nil {
 			for _, idx := range idxByInbound[inboundOrder[i]] {
-				failed[idx] = true
-				if reason[idx] == "" {
-					reason[idx] = e.Error()
-				}
+				refuse(idx, e)
 			}
 			continue
+		}
+		for j, e := range refused[i] {
+			refuse(idxByInbound[inboundOrder[i]][j], e)
 		}
 		if out.needRestart {
 			needRestart = true

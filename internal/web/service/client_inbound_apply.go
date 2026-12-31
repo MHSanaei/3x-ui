@@ -490,6 +490,49 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 // match there is never a real collision -- and Attach deliberately reuses one
 // address across every inbound it attaches the identity to.
 func (s *ClientService) otherTunnelAllowedIPs(db *gorm.DB, inboundSvc *InboundService, excludeID int, selfEmails map[string]struct{}) (map[string]string, error) {
+	claims, err := loadTunnelClaims(db, inboundSvc, excludeID)
+	if err != nil {
+		return nil, err
+	}
+	return addressesClaimedElsewhere(claims, excludeID, selfEmails), nil
+}
+
+// tunnelClaim is the addresses one client has on one WireGuard/AmneziaWG inbound.
+type tunnelClaim struct {
+	inboundID    int
+	inboundLabel string
+	email        string // lower case
+	addresses    []string
+}
+
+func newTunnelClaim(ib *model.Inbound, client model.Client) tunnelClaim {
+	name := ib.Remark
+	if name == "" {
+		name = ib.Tag
+	}
+	return tunnelClaim{
+		inboundID:    ib.Id,
+		inboundLabel: fmt.Sprintf("inbound '%s' (#%d)", name, ib.Id),
+		email:        strings.ToLower(client.Email),
+		addresses:    model.WireguardAllowedIPs(client),
+	}
+}
+
+func addressesClaimedElsewhere(claims []tunnelClaim, inboundID int, selfEmails map[string]struct{}) map[string]string {
+	used := make(map[string]string)
+	for _, claim := range claims {
+		if _, self := selfEmails[claim.email]; self || claim.inboundID == inboundID {
+			continue
+		}
+		for _, addr := range claim.addresses {
+			used[addr] = claim.inboundLabel
+		}
+	}
+	return used
+}
+
+// loadTunnelClaims reads the claims of every tunnel inbound but excludeID; 0 excludes none.
+func loadTunnelClaims(db *gorm.DB, inboundSvc *InboundService, excludeID int) ([]tunnelClaim, error) {
 	var inbounds []*model.Inbound
 	err := db.Model(model.Inbound{}).
 		Where("protocol IN ? AND id != ?", []model.Protocol{model.WireGuard, model.AmneziaWG}, excludeID).
@@ -497,27 +540,37 @@ func (s *ClientService) otherTunnelAllowedIPs(db *gorm.DB, inboundSvc *InboundSe
 	if err != nil {
 		return nil, err
 	}
-	used := make(map[string]string)
+	var claims []tunnelClaim
 	for _, ib := range inbounds {
 		clients, cErr := inboundSvc.GetClients(ib)
 		if cErr != nil {
 			continue
 		}
-		name := ib.Remark
-		if name == "" {
-			name = ib.Tag
-		}
-		label := fmt.Sprintf("inbound '%s' (#%d)", name, ib.Id)
 		for _, c := range clients {
-			if _, self := selfEmails[strings.ToLower(c.Email)]; self {
-				continue
-			}
-			for _, addr := range model.WireguardAllowedIPs(c) {
-				used[addr] = label
-			}
+			claims = append(claims, newTunnelClaim(ib, c))
 		}
 	}
-	return used, nil
+	return claims, nil
+}
+
+// checkAddedTunnelAddresses refuses an address an edit gives a client while a client of another
+// tunnel inbound has it. One the client already had passes: an old overlap must not block other edits.
+func (s *ClientService) checkAddedTunnelAddresses(db *gorm.DB, inboundSvc *InboundService, inboundID int, email string, wanted, stored []string) error {
+	if normalized, err := normalizeWireguardAllowedIPs(stored); err == nil {
+		stored = normalized
+	}
+	added := slices.DeleteFunc(slices.Clone(wanted), func(address string) bool { return slices.Contains(stored, address) })
+	if len(added) == 0 {
+		return nil
+	}
+	used, err := s.otherTunnelAllowedIPs(db, inboundSvc, inboundID, map[string]struct{}{strings.ToLower(email): {}})
+	if err != nil {
+		return err
+	}
+	if entry, taken := wireguardAllowedIPsOverlap(added, slices.Collect(maps.Keys(used))); taken != "" {
+		return common.NewError("allowedIPs entry", entry, "overlaps", taken, "used by a client on", used[taken])
+	}
+	return nil
 }
 
 // checkEmailsExistAgainstIdentities names a client whose email is another client's: the same one has the same
@@ -1182,6 +1235,13 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			clients[0].ForwardedPorts = old.ForwardedPorts
 		}
 	}
+	// What a master sends was checked there, against more inbounds than this panel knows.
+	checkAddresses := !s.FromNodeSync && (oldInbound.Protocol == model.WireGuard || oldInbound.Protocol == model.AmneziaWG)
+	if checkAddresses {
+		if err := s.checkAddedTunnelAddresses(database.GetDB(), inboundSvc, oldInbound.Id, oldEmail, clients[0].AllowedIPs, oldClients[clientIndex].AllowedIPs); err != nil {
+			return false, err
+		}
+	}
 	if oldInbound.Protocol == model.WireGuard {
 		crossUsed, err := s.otherTunnelAllowedIPs(database.GetDB(), inboundSvc, oldInbound.Id, map[string]struct{}{strings.ToLower(oldEmail): {}})
 		if err != nil {
@@ -1354,6 +1414,11 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
 		// Same re-check-inside-the-writer rule as AddInboundClient (#6225):
 		// the pre-tx pass can race a concurrent writer on another inbound.
+		if checkAddresses {
+			if err := s.checkAddedTunnelAddresses(tx, inboundSvc, oldInbound.Id, oldEmail, clients[0].AllowedIPs, oldClients[clientIndex].AllowedIPs); err != nil {
+				return err
+			}
+		}
 		if oldInbound.Protocol == model.WireGuard {
 			crossUsed, err := s.otherTunnelAllowedIPs(tx, inboundSvc, oldInbound.Id, map[string]struct{}{strings.ToLower(oldEmail): {}})
 			if err != nil {
