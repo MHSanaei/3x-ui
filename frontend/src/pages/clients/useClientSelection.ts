@@ -14,19 +14,23 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
     pageRowsRef.current = pageRows;
   }, [pageRows]);
 
-  // Same id: refresh (e.g. a regenerated subId). New id under that email is a recreated
-  // client, so drop the pick. Keyed on record identity; pageRows is rebuilt while loading.
-  let refreshed: Map<string, ClientRecord | undefined> | null = null;
-  for (const [email, remembered] of selection) {
-    const fresh = pageRows.get(email);
-    if (!fresh || fresh === remembered) continue;
-    refreshed ??= new Map(selection);
-    if (remembered && fresh.id !== remembered.id) refreshed.delete(email);
-    else refreshed.set(email, fresh);
-  }
-  if (refreshed) setSelection(refreshed);
+  // Same id: refresh (e.g. a regenerated subId). New id under that email is a
+  // recreated client, so drop the pick. Derived during render — writing this
+  // back into state re-rendered on every row refresh and could hit React's
+  // update-depth limit after a bulk delete.
+  const effectiveSelection = useMemo(() => {
+    let next: Map<string, ClientRecord | undefined> | null = null;
+    for (const [email, remembered] of selection) {
+      const fresh = pageRows.get(email);
+      if (!fresh || fresh === remembered) continue;
+      next ??= new Map(selection);
+      if (remembered && fresh.id !== remembered.id) next.delete(email);
+      else next.set(email, fresh);
+    }
+    return next ?? selection;
+  }, [selection, pageRows]);
 
-  const selectedRowKeys = useMemo(() => [...selection.keys()], [selection]);
+  const selectedRowKeys = useMemo(() => [...effectiveSelection.keys()], [effectiveSelection]);
 
   const setSelectedRowKeys = useCallback((next: SetStateAction<string[]>) => {
     setSelection((prev) => {
@@ -52,12 +56,12 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
   );
 
   const selectedClients = useMemo(
-    () => [...selection.values()].filter((record) => record !== undefined),
-    [selection],
+    () => [...effectiveSelection.values()].filter((record) => record !== undefined),
+    [effectiveSelection],
   );
 
   let selectedOnPage = 0;
-  for (const email of pageRows.keys()) if (selection.has(email)) selectedOnPage++;
+  for (const email of pageRows.keys()) if (effectiveSelection.has(email)) selectedOnPage++;
   const pageAllSelected = pageRows.size > 0 && selectedOnPage === pageRows.size;
   const pageSomeSelected = selectedOnPage > 0 && !pageAllSelected;
 

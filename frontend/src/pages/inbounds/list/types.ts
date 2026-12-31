@@ -51,7 +51,7 @@ export interface ClientCountEntry {
   onlineTotal?: number | null;
 }
 
-export type ClientBadgeCategory = 'active' | 'disabled' | 'depleted' | 'online';
+export type ClientBadgeCategory = 'active' | 'disabled' | 'depleted' | 'expiring' | 'online';
 
 export interface InboundSpeedEntry {
   up: number;

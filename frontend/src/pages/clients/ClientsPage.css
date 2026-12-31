@@ -287,6 +287,13 @@
   margin-inline-end: 0;
 }
 
+/* A remaining figure ("1024.00 MB") is one token: wrapping it breaks the tag
+   into two lines, and tabular figures keep the column aligned. */
+.clients-page .client-remaining-tag {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .clients-page .client-group-tag {
   display: inline-block;
   margin: 0;

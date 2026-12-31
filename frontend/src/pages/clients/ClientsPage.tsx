@@ -1456,8 +1456,9 @@ export default function ClientsPage() {
         width: widthFor('remaining'),
         onHeaderCell: headerCellFor('remaining', remainingLabelText),
         className: 'client-nowrap-col',
+        align: 'right',
         render: (_v, record) => (
-          <Tag color={remainingColor(record)} className="client-inline-tag">
+          <Tag color={remainingColor(record)} className="client-inline-tag client-remaining-tag">
             {remainingLabel(record)}
           </Tag>
         ),
@@ -1816,7 +1817,6 @@ export default function ClientsPage() {
                               danger
                               icon={<DeleteOutlined aria-hidden />}
                               onClick={onBulkDelete}
-                              style={{ marginInlineStart: 'auto' }}
                               aria-label={t('delete')}
                             >
                               {!isMobile && t('delete')}

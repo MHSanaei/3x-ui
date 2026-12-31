@@ -458,6 +458,7 @@ export function useInboundColumns({
             cc.onlineAttribution === 'node' ? `(${t('pages.inbounds.node')})` : undefined;
           const disabled = cc.summary?.disabled ?? cc.deactive.length;
           const depleted = cc.summary?.depleted ?? cc.depleted.length;
+          const expiring = cc.summary?.expiring ?? cc.expiring.length;
           const online = (cc.summary ? cc.onlineTotal : cc.online.length) ?? 0;
           return (
             <>
@@ -495,6 +496,17 @@ export function useInboundColumns({
                   emails={cc.depleted}
                   color="red"
                   title={t('depleted')}
+                />
+              )}
+              {expiring > 0 && (
+                <ClientEmailBadge
+                  id={record.id}
+                  category="expiring"
+                  paged={!!cc.summary}
+                  count={expiring}
+                  emails={cc.expiring}
+                  color="orange"
+                  title={t('depletingSoon')}
                 />
               )}
               {cc.onlineAttribution && online === 0 && (

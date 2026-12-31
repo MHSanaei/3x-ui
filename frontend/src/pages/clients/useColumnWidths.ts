@@ -16,7 +16,7 @@ export const CLIENT_COLUMN_SIZING = {
   expiryTime: { defaultWidth: 116, minWidth: 84 },
   statusSpeed: { defaultWidth: 210, minWidth: 148 },
   traffic: { defaultWidth: 300, minWidth: 300 },
-  remaining: { defaultWidth: 90, minWidth: 68 },
+  remaining: { defaultWidth: 100, minWidth: 80 },
 } as const;
 
 export type ClientColumnKey = keyof typeof CLIENT_COLUMN_SIZING;
