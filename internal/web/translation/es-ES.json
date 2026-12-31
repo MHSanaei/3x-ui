@@ -1570,7 +1570,7 @@
       "pageSize": "Tamaño de paginación",
       "pageSizeDesc": "Defina el tamaño de página para la tabla de entradas. Establezca 0 para desactivar",
       "panelOutbound": "Salida del tráfico del panel",
-      "panelOutboundDesc": "Enruta las peticiones del propio panel — comprobaciones de versión y descargas de panel/Xray, Telegram y la actualización normal de archivos geo — a través de esta salida de Xray para sortear el filtrado de GitHub/Telegram en el servidor. Una entrada puente local se añade automáticamente a la configuración en ejecución y se aplica en vivo. La Autoactualización de Geodata nativa de Xray no se ve afectada; tiene su propia salida de descarga. Deja vacío para conexión directa.",
+      "panelOutboundDesc": "Enruta las peticiones del propio panel — comprobaciones de versión y descargas de panel/Xray, Telegram, las solicitudes de cuenta de WARP/NordVPN/PIA y la actualización normal de archivos geo — a través de esta salida de Xray para sortear el filtrado de GitHub/Telegram en el servidor. Una entrada puente local se añade automáticamente a la configuración en ejecución y se aplica en vivo. La Autoactualización de Geodata nativa de Xray no se ve afectada; tiene su propia salida de descarga. Deja vacío para conexión directa.",
       "panelOutboundPh": "Conexión directa",
       "datepicker": "selector de fechas",
       "datepickerPlaceholder": "Seleccionar fecha",
@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "Selecciona una salida para encadenar",
         "dialerProxyHint": "Conecta esta salida a través de otra salida (por etiqueta) para crear una cadena de proxy. Déjalo vacío para conectar directamente.",
         "dialerProxyMissing": "No hay ninguna salida con esta etiqueta disponible para encadenar.",
+        "fragmentPacketsInvalid": "Usa \"tlshello\" o un rango de paquetes como 1-3",
         "targetStrategyHint": "Cómo se resuelve el dominio de destino antes de conectar: AsIs (predeterminado) lo envía sin resolver, UseIP… resuelve con respaldo, ForceIP… exige resolución.",
         "addressRequired": "La dirección es obligatoria",
         "portRequired": "El puerto es obligatorio",
@@ -2580,6 +2581,9 @@
         "bulkDeleteTitle": "¿Eliminar {count} salidas?",
         "bulkDeleteStale": "La lista de salidas cambió. Revisa la selección y confirma de nuevo.",
         "testAll": "Probar todo",
+        "testAllSkipped": "No se probaron porque la prueba puede interrumpir un túnel WireGuard en uso. Pruébalas de una en una:",
+        "testWireguardTitle": "¿Probar {tag}?",
+        "testWireguardContent": "La prueba abre un segundo túnel WireGuard con la misma clave. El tráfico del túnel en uso puede detenerse unos 15 segundos.",
         "httpStatus": "Estado HTTP",
         "breakdownConnect": "Conexión al proxy",
         "breakdownTls": "TLS vía salida",
@@ -2618,7 +2622,7 @@
         "intervalHint": "Por defecto 10 minutos. La tarea en segundo plano comprueba con frecuencia; cada suscripción solo vuelve a descargarse cuando ha transcurrido su propio intervalo.",
         "enabled": "Habilitado",
         "allowPrivate": "Permitir direcciones privadas",
-        "allowPrivateHint": "Permite localhost, la red local (LAN) y las IP privadas en la URL de esta suscripción. Desactivado por defecto por seguridad; actívalo solo para una fuente local de confianza.",
+        "allowPrivateHint": "Permite localhost, la red local (LAN) y las IP privadas en la URL de esta suscripción y en los servidores que contiene. Desactivado por defecto por seguridad; actívalo solo para una fuente local de confianza.",
         "prepend": "Antes de las salidas manuales",
         "prependHint": "Coloca las salidas de esta suscripción antes de las configuradas manualmente, de modo que una de ellas pueda convertirse en la predeterminada.",
         "preview": "Vista previa",
@@ -2642,11 +2646,9 @@
         "toastLoadFailed": "No se pudieron cargar las suscripciones",
         "toastUrlRequired": "La URL de suscripción es obligatoria",
         "toastAdded": "Suscripción añadida",
-        "toastAddFailed": "No se pudo añadir la suscripción",
         "toastRefreshed": "Actualizada",
         "toastRefreshFailed": "Error al actualizar",
-        "toastDeleted": "Eliminada",
-        "toastDeleteFailed": "Error al eliminar"
+        "toastDeleted": "Eliminada"
       },
       "pia": {
         "menu": "PIA",
@@ -2703,7 +2705,9 @@
         "header": "Al eliminar esto también se actualiza tu enrutamiento:",
         "ruleRemoved": "Regla {label} — eliminada (sin destino restante)",
         "ruleModified": "Regla {label} — conservada (ahora usa {keeps})",
-        "balancerRemoved": "Balanceador {tag} — eliminado (sin destinos restantes)"
+        "balancerRemoved": "Balanceador {tag} — eliminado (sin destinos restantes)",
+        "fallbackCleared": "Balanceador {tag} — conservado (ya sin respaldo)",
+        "chainUnlinked": "Salida {tag} — conservada (ahora se conecta directamente)"
       },
       "balancer": {
         "balancerStrategy": "Estrategia",

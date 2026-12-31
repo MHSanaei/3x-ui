@@ -386,7 +386,9 @@ describe('OutboundsTab bulk delete', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: /Import Outbounds/ }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('json-editor'), {
-      target: { value: JSON.stringify([{ tag: 'proxy-a', protocol: 'vless' }]) },
+      target: {
+        value: JSON.stringify([{ tag: 'proxy-a', protocol: 'vless', enabled: false }]),
+      },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Import Outbounds' }));
 
@@ -422,5 +424,46 @@ describe('OutboundsTab bulk delete', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     act(() => control.setIsMobile(false));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('OutboundsTab import', () => {
+  async function importText(value: string) {
+    fireEvent.click(
+      screen
+        .getAllByRole('button', { name: 'more' })
+        .find((button) => button.textContent?.trim() === 'more')!,
+    );
+    fireEvent.click(await screen.findByText('Import Outbounds'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('json-editor'), { target: { value } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Import Outbounds' }));
+  }
+
+  it.each([
+    { name: 'a tag that is taken', list: [{ tag: 'new' }, { tag: 'proxy-a' }], says: /: proxy-a$/ },
+    { name: 'a tag it holds twice', list: [{ tag: 'new' }, { tag: 'new' }], says: /: new$/ },
+    { name: 'an entry that is no outbound', list: [{ tag: 'new' }, null], says: /^Invalid JSON/ },
+  ])('refuses a list with $name', async ({ list, says }) => {
+    const control = renderTab();
+    await importText(JSON.stringify(list));
+    expect(await screen.findByText(says)).toBeTruthy();
+    expect(control.apply).not.toHaveBeenCalled();
+  });
+
+  it('leaves out the balancer loopbacks an exported list carries', async () => {
+    const control = renderTab();
+    await importText(
+      JSON.stringify({ outbounds: [{ tag: '_bl_bal1', protocol: 'loopback' }, { tag: 'new' }] }),
+    );
+    await waitFor(() =>
+      expect(outboundTags(control.current)).toEqual([
+        'proxy-a',
+        '_bl_bal1',
+        'proxy-b',
+        'proxy-c',
+        'new',
+      ]),
+    );
   });
 });

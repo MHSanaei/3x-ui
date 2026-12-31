@@ -1570,7 +1570,7 @@
       "pageSize": "Tamanho da Paginação",
       "pageSizeDesc": "Definir o tamanho da página para a tabela de entradas. (0 = desativado)",
       "panelOutbound": "Saída do tráfego do painel",
-      "panelOutboundDesc": "Encaminha as requisições do próprio painel — verificações de versão e downloads do painel/Xray, Telegram e a atualização normal de arquivos geo — por esta saída do Xray para contornar a filtragem de GitHub/Telegram no servidor. Uma entrada ponte local é adicionada automaticamente à configuração em execução e aplicada ao vivo. A Atualização Automática de Geodata nativa do Xray não é afetada; ela tem sua própria saída de download. Deixe vazio para conexão direta.",
+      "panelOutboundDesc": "Encaminha as requisições do próprio painel — verificações de versão e downloads do painel/Xray, Telegram, as solicitações de conta de WARP/NordVPN/PIA e a atualização normal de arquivos geo — por esta saída do Xray para contornar a filtragem de GitHub/Telegram no servidor. Uma entrada ponte local é adicionada automaticamente à configuração em execução e aplicada ao vivo. A Atualização Automática de Geodata nativa do Xray não é afetada; ela tem sua própria saída de download. Deixe vazio para conexão direta.",
       "panelOutboundPh": "Conexão direta",
       "datepicker": "Tipo de Calendário",
       "datepickerPlaceholder": "Selecionar data",
@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "Selecione uma saída para encadear",
         "dialerProxyHint": "Conecte esta saída através de outra saída (por tag) para criar uma cadeia de proxy. Deixe vazio para conectar diretamente.",
         "dialerProxyMissing": "Nenhuma saída com esta tag está disponível para encadear.",
+        "fragmentPacketsInvalid": "Use \"tlshello\" ou um intervalo de pacotes como 1-3",
         "targetStrategyHint": "Como o domínio de destino é resolvido antes de conectar: AsIs (padrão) envia sem resolver, UseIP… resolve com fallback, ForceIP… exige resolução.",
         "addressRequired": "Endereço é obrigatório",
         "portRequired": "Porta é obrigatória",
@@ -2580,6 +2581,9 @@
         "bulkDeleteTitle": "Excluir {count} saídas?",
         "bulkDeleteStale": "A lista de saídas mudou. Revise a seleção e confirme novamente.",
         "testAll": "Testar todos",
+        "testAllSkipped": "Não testadas, pois o teste pode interromper um túnel WireGuard em uso. Teste uma de cada vez:",
+        "testWireguardTitle": "Testar {tag}?",
+        "testWireguardContent": "O teste abre um segundo túnel WireGuard com a mesma chave. O tráfego do túnel em uso pode parar por cerca de 15 segundos.",
         "httpStatus": "Status HTTP",
         "breakdownConnect": "Conexão do proxy",
         "breakdownTls": "TLS via saída",
@@ -2618,7 +2622,7 @@
         "intervalHint": "Padrão de 10 minutos. A tarefa em segundo plano verifica com frequência; cada assinatura só é buscada novamente quando o seu próprio intervalo é atingido.",
         "enabled": "Ativado",
         "allowPrivate": "Permitir endereço privado",
-        "allowPrivateHint": "Permite localhost / LAN / IPs privados para a URL desta assinatura. Desativado por padrão por segurança — ative apenas para uma fonte local confiável.",
+        "allowPrivateHint": "Permite localhost / LAN / IPs privados para a URL desta assinatura e para os servidores que ela contém. Desativado por padrão por segurança — ative apenas para uma fonte local confiável.",
         "prepend": "Antes das saídas manuais",
         "prependHint": "Coloca as saídas desta assinatura antes das suas saídas configuradas manualmente, para que uma delas possa se tornar a padrão.",
         "preview": "Pré-visualizar",
@@ -2642,11 +2646,9 @@
         "toastLoadFailed": "Falha ao carregar as assinaturas",
         "toastUrlRequired": "A URL da assinatura é obrigatória",
         "toastAdded": "Assinatura adicionada",
-        "toastAddFailed": "Falha ao adicionar a assinatura",
         "toastRefreshed": "Atualizado",
         "toastRefreshFailed": "Falha na atualização",
-        "toastDeleted": "Excluído",
-        "toastDeleteFailed": "Falha ao excluir"
+        "toastDeleted": "Excluído"
       },
       "pia": {
         "menu": "PIA",
@@ -2703,7 +2705,9 @@
         "header": "Excluir isto também atualiza o seu roteamento:",
         "ruleRemoved": "Regra {label} — removida (sem destino restante)",
         "ruleModified": "Regra {label} — mantida (agora usa {keeps})",
-        "balancerRemoved": "Balanceador {tag} — removido (sem destinos restantes)"
+        "balancerRemoved": "Balanceador {tag} — removido (sem destinos restantes)",
+        "fallbackCleared": "Balanceador {tag} — mantido (sem fallback a partir de agora)",
+        "chainUnlinked": "Saída {tag} — mantida (agora se conecta diretamente)"
       },
       "balancer": {
         "balancerStrategy": "Estratégia",

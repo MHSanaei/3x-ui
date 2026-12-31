@@ -1570,7 +1570,7 @@
       "pageSize": "Sayfa Boyutu",
       "pageSizeDesc": "Gelen Bağlantılar tablosu için sayfa boyutunu belirler. (0 = devre dışı)",
       "panelOutbound": "Panel Trafiği Gideni",
-      "panelOutboundDesc": "Panelin kendi isteklerini — panel/Xray sürüm kontrolleri ve indirmeleri, Telegram ve normal geo dosyası güncellemesi — bu Xray gideni üzerinden yönlendirir; sunucu tarafındaki GitHub/Telegram filtrelemesini aşmak için. Yerel bir köprü gelen bağlantısı çalışan yapılandırmaya otomatik eklenir ve canlı uygulanır. Xray'in yerel Geodata Otomatik Güncellemesi etkilenmez; kendi indirme gidenine sahiptir. Doğrudan bağlantı için boş bırakın.",
+      "panelOutboundDesc": "Panelin kendi isteklerini — panel/Xray sürüm kontrolleri ve indirmeleri, Telegram, WARP/NordVPN/PIA hesap istekleri ve normal geo dosyası güncellemesi — bu Xray gideni üzerinden yönlendirir; sunucu tarafındaki GitHub/Telegram filtrelemesini aşmak için. Yerel bir köprü gelen bağlantısı çalışan yapılandırmaya otomatik eklenir ve canlı uygulanır. Xray'in yerel Geodata Otomatik Güncellemesi etkilenmez; kendi indirme gidenine sahiptir. Doğrudan bağlantı için boş bırakın.",
       "panelOutboundPh": "Doğrudan bağlantı",
       "datepicker": "Takvim Türü",
       "datepickerPlaceholder": "Tarih Seçin",
@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "Zincirlemek için bir giden bağlantı seçin",
         "dialerProxyHint": "Bir proxy zinciri oluşturmak için bu giden bağlantıyı başka bir giden bağlantı (etikete göre) üzerinden bağlayın. Doğrudan bağlanmak için boş bırakın.",
         "dialerProxyMissing": "Bu etikete sahip, zincirleme kullanılabilecek bir giden bağlantı yok.",
+        "fragmentPacketsInvalid": "\"tlshello\" veya 1-3 gibi bir paket aralığı kullanın",
         "targetStrategyHint": "Bağlanmadan önce hedef alan adının nasıl çözümleneceği: AsIs (varsayılan) olduğu gibi gönderir, UseIP… çözümler ve başarısızsa geri döner, ForceIP… çözümleme zorunludur.",
         "addressRequired": "Adres zorunludur",
         "portRequired": "Port zorunludur",
@@ -2580,6 +2581,9 @@
         "bulkDeleteTitle": "{count} giden bağlantı silinsin mi?",
         "bulkDeleteStale": "Giden bağlantı listesi değişti. Seçimi gözden geçirip yeniden onaylayın.",
         "testAll": "Tümünü Test Et",
+        "testAllSkipped": "Test, kullanılan bir WireGuard tünelini kesebileceği için bunlar atlandı. Tek tek test edin:",
+        "testWireguardTitle": "{tag} test edilsin mi?",
+        "testWireguardContent": "Test, aynı anahtarla ikinci bir WireGuard tüneli açar. Kullanılan tüneldeki trafik yaklaşık 15 saniye durabilir.",
         "httpStatus": "HTTP durumu",
         "breakdownConnect": "Proxy bağlantısı",
         "breakdownTls": "Giden üzerinden TLS",
@@ -2618,7 +2622,7 @@
         "intervalHint": "Varsayılan 10 dakika. Arka plan görevi sık sık kontrol eder; her abonelik yalnızca kendi güncelleme süresi dolduğunda yeniden getirilir.",
         "enabled": "Etkin",
         "allowPrivate": "Özel ağ adreslerine izin ver",
-        "allowPrivateHint": "Bu aboneliğin URL'si için localhost / LAN / özel IP adreslerine izin verir. Güvenlik nedeniyle varsayılan olarak kapalıdır — yalnızca güvenilen bir yerel kaynak için etkinleştirin.",
+        "allowPrivateHint": "Bu aboneliğin URL'si ve içindeki sunucular için localhost / LAN / özel IP adreslerine izin verir. Güvenlik nedeniyle varsayılan olarak kapalıdır — yalnızca güvenilen bir yerel kaynak için etkinleştirin.",
         "prepend": "Manuel giden bağlantılarndan önce",
         "prependHint": "Bu aboneliğin giden bağlantılarnı manuel olanlarınızın öncesine ekler, böylece birisi varsayılan giden bağlantı olabilir.",
         "preview": "Önizleme",
@@ -2642,11 +2646,9 @@
         "toastLoadFailed": "Abonelikler yüklenemedi",
         "toastUrlRequired": "Abonelik URL'si gereklidir",
         "toastAdded": "Abonelik eklendi",
-        "toastAddFailed": "Abonelik eklenemedi",
         "toastRefreshed": "Yenilendi",
         "toastRefreshFailed": "Yenileme başarısız",
-        "toastDeleted": "Silindi",
-        "toastDeleteFailed": "Silme işlemi başarısız"
+        "toastDeleted": "Silindi"
       },
       "pia": {
         "menu": "PIA",
@@ -2703,7 +2705,9 @@
         "header": "Bunu silmek yönlendirmenizi de günceller:",
         "ruleRemoved": "Kural {label} — kaldırıldı (hedef kalmadı)",
         "ruleModified": "Kural {label} — korundu (artık {keeps} kullanıyor)",
-        "balancerRemoved": "Dengeleyici {tag} — kaldırıldı (hedef kalmadı)"
+        "balancerRemoved": "Dengeleyici {tag} — kaldırıldı (hedef kalmadı)",
+        "fallbackCleared": "Dengeleyici {tag} — korundu (artık yedeği yok)",
+        "chainUnlinked": "Giden {tag} — korundu (artık doğrudan bağlanıyor)"
       },
       "balancer": {
         "balancerStrategy": "Strateji",

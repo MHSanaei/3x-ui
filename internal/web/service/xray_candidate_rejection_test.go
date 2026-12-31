@@ -490,8 +490,9 @@ func TestReconcileCollisionRetriesAddOnlyAfterConfirmedRemoval(t *testing.T) {
 				var err error
 				switch kind {
 				case "inbound":
-					raw := mustJSON(t, ib.GenXrayInboundConfig())
-					err = addInboundReconciling(process, api, raw, func(a *xray.XrayAPI) error { return a.AddInbound(raw) })
+					config := ib.GenXrayInboundConfig()
+					raw := mustJSON(t, config)
+					err = addInboundReconciling(process, api, config, func(a *xray.XrayAPI) error { return a.AddInbound(raw) })
 				case "outbound":
 					raw := []byte(`{"tag":"reused","protocol":"freedom"}`)
 					err = addOutboundReconciling(api, raw, func(a *xray.XrayAPI) error { return a.AddOutbound(raw) })

@@ -1570,7 +1570,7 @@
       "pageSize": "Ukuran Halaman",
       "pageSizeDesc": "Tentukan ukuran halaman untuk tabel masuk. (0 = nonaktif)",
       "panelOutbound": "Outbound lalu lintas panel",
-      "panelOutboundDesc": "Mengarahkan permintaan panel sendiri — pemeriksaan versi dan unduhan panel/Xray, Telegram, dan pembaruan file geo biasa — melalui outbound Xray ini untuk melewati pemfilteran GitHub/Telegram di sisi server. Inbound jembatan lokal ditambahkan secara otomatis ke konfigurasi yang berjalan dan diterapkan langsung. Pembaruan Otomatis Geodata bawaan Xray tidak terpengaruh; ia memiliki outbound unduhan sendiri. Kosongkan untuk koneksi langsung.",
+      "panelOutboundDesc": "Mengarahkan permintaan panel sendiri — pemeriksaan versi dan unduhan panel/Xray, Telegram, permintaan akun WARP/NordVPN/PIA, dan pembaruan file geo biasa — melalui outbound Xray ini untuk melewati pemfilteran GitHub/Telegram di sisi server. Inbound jembatan lokal ditambahkan secara otomatis ke konfigurasi yang berjalan dan diterapkan langsung. Pembaruan Otomatis Geodata bawaan Xray tidak terpengaruh; ia memiliki outbound unduhan sendiri. Kosongkan untuk koneksi langsung.",
       "panelOutboundPh": "Koneksi langsung",
       "datepicker": "Jenis Kalender",
       "datepickerPlaceholder": "Pilih tanggal",
@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "Pilih outbound untuk dirantai",
         "dialerProxyHint": "Hubungkan outbound ini melalui outbound lain (berdasarkan tag) untuk membuat rantai proxy. Kosongkan untuk terhubung langsung.",
         "dialerProxyMissing": "Tidak ada outbound dengan tag ini yang tersedia untuk dirantai.",
+        "fragmentPacketsInvalid": "Gunakan \"tlshello\" atau rentang paket seperti 1-3",
         "targetStrategyHint": "Cara domain tujuan diresolusi sebelum terhubung: AsIs (default) mengirim apa adanya, UseIP… meresolusi dengan fallback, ForceIP… wajib berhasil diresolusi.",
         "addressRequired": "Alamat wajib diisi",
         "portRequired": "Port wajib diisi",
@@ -2580,6 +2581,9 @@
         "bulkDeleteTitle": "Hapus {count} outbound?",
         "bulkDeleteStale": "Daftar outbound berubah. Tinjau pilihan dan konfirmasi lagi.",
         "testAll": "Tes semua",
+        "testAllSkipped": "Tidak dites karena tes dapat mengganggu tunnel WireGuard yang sedang berjalan. Tes satu per satu:",
+        "testWireguardTitle": "Tes {tag}?",
+        "testWireguardContent": "Tes ini membuka tunnel WireGuard kedua dengan kunci yang sama. Lalu lintas di tunnel yang berjalan dapat terhenti sekitar 15 detik.",
         "httpStatus": "Status HTTP",
         "breakdownConnect": "Koneksi proxy",
         "breakdownTls": "TLS melalui outbound",
@@ -2618,7 +2622,7 @@
         "intervalHint": "Default 10 menit. Tugas latar belakang memeriksa secara berkala; setiap langganan hanya diambil ulang ketika intervalnya sendiri telah terlewati.",
         "enabled": "Aktif",
         "allowPrivate": "Izinkan alamat privat",
-        "allowPrivateHint": "Izinkan localhost / LAN / IP privat untuk URL langganan ini. Nonaktif secara default demi keamanan — aktifkan hanya untuk sumber lokal yang tepercaya.",
+        "allowPrivateHint": "Izinkan localhost / LAN / IP privat untuk URL langganan ini dan server di dalamnya. Nonaktif secara default demi keamanan — aktifkan hanya untuk sumber lokal yang tepercaya.",
         "prepend": "Sebelum outbound manual",
         "prependHint": "Tempatkan outbound dari langganan ini sebelum outbound manual Anda, sehingga salah satunya dapat menjadi default.",
         "preview": "Pratinjau",
@@ -2642,11 +2646,9 @@
         "toastLoadFailed": "Gagal memuat langganan",
         "toastUrlRequired": "URL langganan wajib diisi",
         "toastAdded": "Langganan ditambahkan",
-        "toastAddFailed": "Gagal menambahkan langganan",
         "toastRefreshed": "Disegarkan",
         "toastRefreshFailed": "Gagal menyegarkan",
-        "toastDeleted": "Dihapus",
-        "toastDeleteFailed": "Gagal menghapus"
+        "toastDeleted": "Dihapus"
       },
       "pia": {
         "menu": "PIA",
@@ -2703,7 +2705,9 @@
         "header": "Menghapus ini juga memperbarui perutean Anda:",
         "ruleRemoved": "Aturan {label} — dihapus (tidak ada tujuan tersisa)",
         "ruleModified": "Aturan {label} — dipertahankan (kini memakai {keeps})",
-        "balancerRemoved": "Balancer {tag} — dihapus (tidak ada target tersisa)"
+        "balancerRemoved": "Balancer {tag} — dihapus (tidak ada target tersisa)",
+        "fallbackCleared": "Balancer {tag} — dipertahankan (tidak lagi punya fallback)",
+        "chainUnlinked": "Outbound {tag} — dipertahankan (kini terhubung langsung)"
       },
       "balancer": {
         "balancerStrategy": "Strategi",

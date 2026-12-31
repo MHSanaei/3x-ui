@@ -21,10 +21,13 @@ import { selectTagRender } from '@/components/form/SelectTag';
 import { RandomUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { OutboundProtocols } from '@/schemas/primitives';
+import type { UdpMaskType } from '@/schemas/protocols/stream/finalmask';
 import { isCertPinList } from '@/schemas/protocols/security/tls';
 import { TCP_MASK_PRESETS } from '@/lib/xray/finalmask-presets';
+import { isFragmentPackets } from '@/lib/xray/fragment-packets';
 import { upgradeLegacyUdpHop } from '@/lib/xray/udphop-mask';
 import { canonicalMasks } from '@/lib/xray/finalmask-aliases';
+import { udpMaskChoice, XDNS_KCP_MTU, type UdpMaskChoice } from '@/lib/xray/udp-mask-choice';
 import { upgradeLegacyXdnsMasks, XDNS_LEGACY_EDNS0 } from '@/lib/xray/xdns-mask';
 
 export interface FinalMaskFormProps {
@@ -44,9 +47,8 @@ export interface FinalMaskFormProps {
 }
 
 const TCP_NETWORKS = ['raw', 'tcp', 'httpupgrade', 'ws', 'grpc', 'xhttp', 'xdrive', 'masque'];
-const XDNS_KCP_MTU = 900;
 
-const UDP_MASK_LABELS = {
+const UDP_MASK_LABELS: Record<UdpMaskType, string> = {
   salamander: 'Salamander',
   'mkcp-legacy': 'mKCP Legacy',
   xdns: 'xDNS',
@@ -58,49 +60,7 @@ const UDP_MASK_LABELS = {
   udphop: 'UDP Hop',
   turn: 'TURN relay',
   filter: 'Filter (source IPs)',
-} as const;
-type UdpMask = keyof typeof UDP_MASK_LABELS;
-
-interface UdpMaskChoice {
-  types: UdpMask[];
-  initial: UdpMask;
-}
-
-// What each carrier was seen to work with on core 26.12.22: QUIC packets overflow xDNS answers, a
-// Shadowsocks listener takes noise for a client, and a storage API undoes no mask at all.
-function udpMaskChoice(
-  protocol: string,
-  network: string,
-  side: 'server' | 'client',
-): UdpMaskChoice {
-  const oneSided: UdpMask[] = side === 'client' ? ['udphop', 'turn'] : ['filter'];
-  const all: UdpMask[] = [
-    'salamander',
-    'mkcp-legacy',
-    'xdns',
-    'xicmp',
-    'realm',
-    'header-custom',
-    'noise',
-    'sudoku',
-    ...oneSided,
-  ];
-  const without = (...excluded: UdpMask[]) => all.filter((type) => !excluded.includes(type));
-  switch (protocol) {
-    case 'freedom':
-      return { types: all, initial: 'turn' };
-    case 'wireguard':
-      return { types: all, initial: 'salamander' };
-    case 'hysteria':
-    case 'masque':
-      return { types: without('xdns', 'xicmp'), initial: 'salamander' };
-  }
-  if (network === 'xdrive') return { types: ['noise'], initial: 'noise' };
-  if (protocol === 'shadowsocks' && network !== 'kcp' && network !== 'xhttp') {
-    return { types: without('xdns', 'xicmp', 'realm', 'noise'), initial: 'salamander' };
-  }
-  return { types: all, initial: 'mkcp-legacy' };
-}
+};
 
 const DEFAULT_GECKO_PACKET_SIZE = { min: 512, max: 1200 };
 // Xray-core caps the Gecko output packet size at its internal buffer (2048)
@@ -1049,15 +1009,9 @@ function SudokuSettings({ fieldName }: { fieldName: number }) {
   );
 }
 
-// xray's fragment `packets` accepts "tlshello" or an arbitrary packet-number
-// range like "1-3" (#5075 — presets only covered the common cases).
+// Presets only cover the common ranges (#5075).
 function validateFragmentPackets(_rule: unknown, value: unknown): Promise<void> {
-  const str = typeof value === 'string' ? value.trim() : String(value ?? '').trim();
-  // Packets count from 1, and the core takes a lone number as a range of one.
-  const [from, to = from] = str.split('-').map(Number);
-  if (str === '' || str === 'tlshello' || (/^\d+(-\d+)?$/.test(str) && Math.min(from, to) > 0)) {
-    return Promise.resolve();
-  }
+  if (isFragmentPackets(value)) return Promise.resolve();
   return Promise.reject(new Error('Use "tlshello" or a packet range like 1-3'));
 }
 
@@ -1460,7 +1414,7 @@ function UdpMaskItem({
   displayIndex: number;
   form: FormInstance;
   listPath: (string | number)[];
-  types: UdpMask[];
+  types: UdpMaskType[];
   warnLinkLoss: boolean;
   onKcpMtu?: (mtu: number) => void;
   onRemove: () => void;
@@ -1471,7 +1425,7 @@ function UdpMaskItem({
   const linkLosesMask =
     warnLinkLoss && maskType !== undefined && !HYSTERIA_LINK_MASKS.includes(maskType);
 
-  const onTypeChange = (v: UdpMask) => {
+  const onTypeChange = (v: UdpMaskType) => {
     form.setFieldValue([...absolutePath, 'settings'], defaultUdpMaskSettings(v));
     if (v === 'xdns') onKcpMtu?.(XDNS_KCP_MTU);
   };

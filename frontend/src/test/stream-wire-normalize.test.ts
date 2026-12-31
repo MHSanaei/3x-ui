@@ -748,3 +748,32 @@ describe('signed keep-alive normalization', () => {
     expect(out.xmux).toMatchObject({ hKeepAlivePeriod: -1 });
   });
 });
+
+describe('normalizeStreamSettingsForWire nested values the form leaves behind', () => {
+  // The core refuses `"headers": []` and an empty range wherever an XHTTP block is read.
+  it('cleans the XHTTP block of a separate download like the main one', () => {
+    const xhttpSettings = { path: '/', headers: [], sessionIDLength: '', xPaddingBytes: '1-2' };
+    const downloadSettings = { network: 'xhttp', address: 'd.example', port: 443, xhttpSettings };
+    const out = normalizeStreamSettingsForWire(
+      { network: 'xhttp', xhttpSettings: { path: '/up', downloadSettings } },
+      { side: 'outbound' },
+    );
+    expect(out.xhttpSettings).toEqual({
+      path: '/up',
+      downloadSettings: { ...downloadSettings, xhttpSettings: { path: '/', xPaddingBytes: '1-2' } },
+    });
+  });
+
+  // The core sends a request line without a path for an empty entry.
+  it.each([
+    [['/a', ''], { version: '1.1', path: ['/a'] }],
+    [['', ''], { version: '1.1' }],
+  ])('drops the empty paths of a RAW request: %j', (path, request) => {
+    const header = (value: object) => ({ header: { type: 'http', request: value } });
+    const out = normalizeStreamSettingsForWire(
+      { network: 'tcp', tcpSettings: header({ version: '1.1', path }) },
+      { side: 'outbound' },
+    );
+    expect(out.tcpSettings).toEqual(header(request));
+  });
+});

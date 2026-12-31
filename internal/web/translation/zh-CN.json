@@ -1570,7 +1570,7 @@
       "pageSize": "分页大小",
       "pageSizeDesc": "定义入站表的页面大小。设置 0 表示禁用",
       "panelOutbound": "面板流量出站",
-      "panelOutboundDesc": "通过此 Xray 出站路由面板自身的请求(面板/Xray 版本检查与下载、Telegram、普通 geo 文件更新),以绕过服务端对 GitHub/Telegram 的过滤。本地桥接入站会自动添加到运行中的配置并实时生效。Xray 原生的 Geodata 自动更新不受影响,它有自己的下载出站。留空表示直连。",
+      "panelOutboundDesc": "通过此 Xray 出站路由面板自身的请求(面板/Xray 版本检查与下载、Telegram、WARP/NordVPN/PIA 账户请求、普通 geo 文件更新),以绕过服务端对 GitHub/Telegram 的过滤。本地桥接入站会自动添加到运行中的配置并实时生效。Xray 原生的 Geodata 自动更新不受影响,它有自己的下载出站。留空表示直连。",
       "panelOutboundPh": "直连",
       "datepicker": "日期选择器",
       "datepickerPlaceholder": "选择日期",
@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "选择要串联的出站",
         "dialerProxyHint": "让此出站通过另一个出站（按标签）拨号，以建立代理链。留空则直接连接。",
         "dialerProxyMissing": "没有带此标签的出站可供串联。",
+        "fragmentPacketsInvalid": "请使用 \"tlshello\" 或类似 1-3 的数据包范围",
         "targetStrategyHint": "连接前如何解析目标域名：AsIs（默认）原样发送，UseIP… 解析失败时回退，ForceIP… 必须解析成功。",
         "addressRequired": "地址为必填项",
         "portRequired": "端口为必填项",
@@ -2580,6 +2581,9 @@
         "bulkDeleteTitle": "删除 {count} 个出站？",
         "bulkDeleteStale": "出站列表已更改。请检查选择并再次确认。",
         "testAll": "全部测试",
+        "testAllSkipped": "未测试：测试可能会中断正在使用的 WireGuard 隧道。请逐个测试：",
+        "testWireguardTitle": "测试 {tag}？",
+        "testWireguardContent": "测试会用同一密钥打开第二条 WireGuard 隧道，正在使用的隧道流量可能会中断约 15 秒。",
         "httpStatus": "HTTP 状态",
         "breakdownConnect": "代理连接",
         "breakdownTls": "经由出站的 TLS",
@@ -2618,7 +2622,7 @@
         "intervalHint": "默认 10 分钟。后台任务会频繁检查；每个订阅仅在自身间隔到期后才重新拉取。",
         "enabled": "启用",
         "allowPrivate": "允许私有地址",
-        "allowPrivateHint": "允许此订阅 URL 使用 localhost / 局域网（LAN）/ 私有 IP 地址。出于安全考虑默认关闭，仅在使用可信的本地来源时才开启。",
+        "allowPrivateHint": "允许此订阅的 URL 及其中的服务器使用 localhost / 局域网（LAN）/ 私有 IP 地址。出于安全考虑默认关闭，仅在使用可信的本地来源时才开启。",
         "prepend": "置于手动出站之前",
         "prependHint": "将此订阅的出站排在手动配置的出站之前，使其中之一可成为默认出站。",
         "preview": "预览",
@@ -2642,11 +2646,9 @@
         "toastLoadFailed": "加载订阅失败",
         "toastUrlRequired": "订阅 URL 为必填项",
         "toastAdded": "订阅已添加",
-        "toastAddFailed": "添加订阅失败",
         "toastRefreshed": "已刷新",
         "toastRefreshFailed": "刷新失败",
-        "toastDeleted": "已删除",
-        "toastDeleteFailed": "删除失败"
+        "toastDeleted": "已删除"
       },
       "pia": {
         "menu": "PIA",
@@ -2703,7 +2705,9 @@
         "header": "删除此项还会更新你的路由：",
         "ruleRemoved": "规则 {label} — 已移除（没有剩余出口）",
         "ruleModified": "规则 {label} — 已保留（现使用 {keeps}）",
-        "balancerRemoved": "负载均衡器 {tag} — 已移除（没有剩余目标）"
+        "balancerRemoved": "负载均衡器 {tag} — 已移除（没有剩余目标）",
+        "fallbackCleared": "负载均衡器 {tag} — 已保留（不再有备用）",
+        "chainUnlinked": "出站 {tag} — 已保留（现在直接连接）"
       },
       "balancer": {
         "balancerStrategy": "策略",

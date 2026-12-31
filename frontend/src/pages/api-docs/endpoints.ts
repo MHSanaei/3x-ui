@@ -130,7 +130,7 @@ const outboundSubscriptionBodyParams: EndpointParam[] = [
     name: 'allowPrivate',
     in: 'body (form)',
     type: 'boolean',
-    desc: 'Allow the URL to point at a private/internal/loopback address. Default false.',
+    desc: 'Allow the URL, and the servers the subscription lists, to be at a private/internal/loopback address. Default false.',
     optional: true,
     defaultValue: false,
   },
@@ -3490,9 +3490,9 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/xray/',
         summary:
-          'Return the Xray config template (JSON string), available inbound tags, client reverse tags, and the configured outbound test URL in one response.',
+          'Return the Xray config template, available inbound tags, client reverse tags, and the configured outbound test URL. `obj` is one JSON string that holds them all.',
         response:
-          '{\n  "success": true,\n  "obj": {\n    "xraySetting": "{...raw xray config...}",\n    "inboundTags": "[\\"in-443-tcp\\"]",\n    "clientReverseTags": "[]",\n    "outboundTestUrl": "https://www.google.com/generate_204"\n  }\n}',
+          '{\n  "success": true,\n  "obj": "{\\"xraySetting\\":{\\"outbounds\\":[{\\"tag\\":\\"direct\\",\\"protocol\\":\\"freedom\\"}]},\\"inboundTags\\":[\\"in-443-tcp\\"],\\"clientReverseTags\\":[],\\"outboundTestUrl\\":\\"https://www.google.com/generate_204\\"}"\n}',
       },
       {
         method: 'GET',
@@ -3542,7 +3542,7 @@ export const sections: readonly Section[] = [
             name: 'action',
             in: 'path',
             type: 'string',
-            desc: 'data — return Warp stats. del — delete Warp data. config — return current config. reg — register (sends keys). regMasque — register a separate device enrolled for MASQUE and return its warp key pair, addresses and endpoint. changeIp — rotate the endpoint. license — set a Warp+ key. interval — set automatic rotation in hours.',
+            desc: 'data — return Warp stats. del — delete Warp data. config — return current config. reg — register (sends keys). regMasque — register a separate device enrolled for MASQUE and return its warp key pair, addresses and endpoint. changeIp — rotate the endpoint. license — set a Warp+ key. interval — set automatic rotation in days.',
           },
           {
             name: 'privateKey',
@@ -3569,7 +3569,7 @@ export const sections: readonly Section[] = [
             name: 'interval',
             in: 'body (form)',
             type: 'integer',
-            desc: 'Non-negative hours between automatic rotations. Required when action=interval; 0 disables rotation.',
+            desc: 'Non-negative days between automatic rotations. Required when action=interval; 0 disables rotation.',
             optional: true,
           },
         ],
@@ -3764,7 +3764,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/xray/testOutbound',
         summary:
-          'Test an outbound configuration. Sends the outbound JSON (required), optionally all outbounds (to resolve sockopt.dialerProxy dependencies), and a mode flag.',
+          'Test an outbound configuration. Sends the outbound JSON (required), optionally all outbounds (to resolve sockopt.dialerProxy dependencies), and a mode flag. Testing a WireGuard outbound, or one that dials or resolves names through it, opens a second tunnel with the same key, which can stall the running one for about 15 seconds.',
         params: [
           {
             name: 'outbound',
@@ -3793,7 +3793,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/xray/testOutbounds',
         summary:
-          'Test a batch of outbounds (max 50) through one shared temp xray instance. Returns an array of results in input order, each with the outbound tag, delay, HTTP status and a connect/TLS/TTFB timing breakdown.',
+          'Test a batch of outbounds (max 50) through one shared temp xray instance. Returns an array of results in input order, each with the outbound tag, delay, HTTP status and a connect/TLS/TTFB timing breakdown. Testing a WireGuard outbound, or one that dials or resolves names through it, opens a second tunnel with the same key, which can stall the running one for about 15 seconds.',
         params: [
           {
             name: 'outbounds',
@@ -4063,7 +4063,7 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/xray/outbound-subs',
         summary:
-          'List all outbound subscriptions (remote URLs that supply additional outbounds), newest first.',
+          'List all outbound subscriptions (remote URLs that supply additional outbounds), in the order they are merged into the config.',
       },
       {
         method: 'POST',

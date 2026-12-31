@@ -1,19 +1,15 @@
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
   Button,
   Col,
   Dropdown,
-  Form,
-  Input,
-  InputNumber,
   Modal,
   Popconfirm,
   Radio,
   Row,
   Space,
-  Switch,
   Table,
   Tag,
   Tooltip,
@@ -26,22 +22,13 @@ import {
   MoreOutlined,
   RetweetOutlined,
   PlayCircleOutlined,
-  ReloadOutlined,
   DeleteOutlined,
-  EditOutlined,
-  EyeOutlined,
-  ArrowUpOutlined,
-  ArrowDownOutlined,
-  CheckCircleOutlined,
-  WarningOutlined,
   ExportOutlined,
   ImportOutlined,
 } from '@ant-design/icons';
 
 import { isOutboundProtocol } from '@/schemas/primitives';
-import { useDatepicker } from '@/hooks/useDatepicker';
-import { HttpUtil, IntlUtil } from '@/utils';
-import { onNumber } from '@/utils/onNumber';
+import { HttpUtil } from '@/utils';
 import PromptModal from '@/components/feedback/PromptModal';
 import TextModal from '@/components/feedback/TextModal';
 
@@ -51,23 +38,25 @@ import { propagateOutboundTagRename } from '../basics/helpers';
 import {
   planOutboundDeletion,
   applyOutboundDeletion,
+  emptyImpact,
   planOutboundsDeletion,
   applyOutboundsDeletion,
 } from '../reference-cleanup';
 import type { DeletionImpact } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
-import { useMasterRouting, type MasterRules } from '@/api/queries/useMasterRouting';
+import { useMasterRules } from '@/api/queries/useMasterRouting';
 import OutboundDisableImpactList from './OutboundDisableImpactList';
 import {
   keepOutboundSwitch,
   outboundLostVia,
   planOutboundDisable,
   resolveOutboundAvailability,
+  runningOutbounds,
   switchOutboundOn,
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
-import { outboundTestKey } from '@/hooks/useXraySetting';
+import { outboundTestKey, probeStartsWireguard, testAllQueues } from '@/hooks/useXraySetting';
 import type {
   XraySettingsValue,
   SetTemplate,
@@ -78,12 +67,15 @@ import type {
 import './OutboundsTab.css';
 
 import type { OutboundRow } from './outbounds-tab-types';
-import { originalOutboundIndex } from './outbounds-tab-helpers';
+import {
+  originalOutboundIndex,
+  outboundsToImport,
+  sharedOutboundTag,
+} from './outbounds-tab-helpers';
 import { useOutboundColumns } from './useOutboundColumns';
 import OutboundCardList from './OutboundCardList';
 import SubscriptionOutbounds from './SubscriptionOutbounds';
-
-const defaultOutboundSubscriptionUserAgent = '3x-ui-outbound-sub/1.0';
+import OutboundSubscriptionsModal from './OutboundSubscriptionsModal';
 
 const EMPTY_TAGS: ReadonlySet<string> = new Set();
 
@@ -146,23 +138,6 @@ interface TagSelection {
   tags: ReadonlySet<string>;
 }
 
-interface OutboundSub {
-  id: number;
-  remark?: string;
-  url?: string;
-  enabled?: boolean;
-  allowPrivate?: boolean;
-  allowInsecure?: boolean;
-  userAgent?: string;
-  prepend?: boolean;
-  priority?: number;
-  tagPrefix?: string;
-  updateInterval?: number;
-  lastUpdated?: number;
-  lastError?: string;
-  outboundCount?: number;
-}
-
 interface OutboundsTabProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
@@ -207,8 +182,6 @@ export default function OutboundsTab({
   onRefreshXrayData,
 }: OutboundsTabProps) {
   const { t } = useTranslation();
-  const uid = useId();
-  const { datepicker } = useDatepicker();
   const [modal, modalContextHolder] = Modal.useModal();
   const [messageApi, messageContextHolder] = message.useMessage();
   const [testMode, setTestMode] = useState<OutboundTestMode>('tcp');
@@ -218,48 +191,15 @@ export default function OutboundsTab({
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [existingTags, setExistingTags] = useState<string[]>([]);
 
-  // Subscription manager (CRUD + reorder + refresh + preview)
-  const [subDrawerOpen, setSubDrawerOpen] = useState(false);
-  const [subs, setSubs] = useState<OutboundSub[]>([]);
-  const [subsLoading, setSubsLoading] = useState(false);
-  const [newSub, setNewSub] = useState({
-    remark: '',
-    url: '',
-    tagPrefix: '',
-    userAgent: '',
-    updateInterval: 600,
-    enabled: true,
-    allowPrivate: false,
-    allowInsecure: false,
-    prepend: false,
-  });
-  const [editingSubId, setEditingSubId] = useState<number | null>(null);
-  const [savingSub, setSavingSub] = useState(false);
-  const [refreshingId, setRefreshingId] = useState<number | null>(null);
-  const [refreshingAll, setRefreshingAll] = useState(false);
-  const [busyId, setBusyId] = useState<number | null>(null);
-  const [previewing, setPreviewing] = useState(false);
-  const [previewData, setPreviewData] = useState<{ tag?: string; protocol?: string }[] | null>(
-    null,
-  );
+  const [subManagerOpen, setSubManagerOpen] = useState(false);
 
-  // Convenience: expose hours/minutes for the interval input
-  const intervalHours = Math.floor((newSub.updateInterval || 600) / 3600);
-  const intervalMinutes = Math.floor(((newSub.updateInterval || 600) % 3600) / 60);
-  function setIntervalHM(h: number, m: number) {
-    const secs = Math.max(60, (h || 0) * 3600 + (m || 0) * 60);
-    setNewSub((prev) => ({ ...prev, updateInterval: secs }));
-  }
-
+  const templateOutbounds: unknown = templateSettings?.outbounds;
   const outbounds = useMemo(
-    () =>
-      (Array.isArray(templateSettings?.outbounds)
-        ? templateSettings.outbounds
-        : []) as unknown as OutboundRow[],
-    [templateSettings?.outbounds],
+    () => (Array.isArray(templateOutbounds) ? templateOutbounds : []) as OutboundRow[],
+    [templateOutbounds],
   );
 
-  const { data: masterRouting = [] } = useMasterRouting();
+  const masterRules = useMasterRules();
   const availability = useMemo(
     () => resolveOutboundAvailability(templateSettings, externalOutbounds),
     [templateSettings, externalOutbounds],
@@ -289,16 +229,15 @@ export default function OutboundsTab({
         }),
     [outbounds, availability, openvpnEnabled, openvpnStatuses],
   );
-  const rowsRef = useRef<OutboundRow[]>([]);
-  rowsRef.current = rows;
+  const rowsRef = useRef(rows);
   // The memoized columns keep an older toggle, which must still see rules that load after the rows.
-  const masterRulesRef = useRef<MasterRules['rules']>([]);
-  masterRulesRef.current = masterRouting.flatMap((master) => master.rules);
+  const masterRulesRef = useRef(masterRules);
+  useLayoutEffect(() => {
+    rowsRef.current = rows;
+    masterRulesRef.current = masterRules;
+  }, [rows, masterRules]);
 
-  const tagCounts = useMemo(
-    () => outboundTagCounts(templateSettings?.outbounds),
-    [templateSettings?.outbounds],
-  );
+  const tagCounts = useMemo(() => outboundTagCounts(templateOutbounds), [templateOutbounds]);
   const isSelectable = useCallback(
     (row: OutboundRow) => isEligibleTag(row.tag, tagCounts),
     [tagCounts],
@@ -370,10 +309,6 @@ export default function OutboundsTab({
     setModalOpen(true);
   }
 
-  function openSubManager() {
-    setSubDrawerOpen(true);
-    loadSubs();
-  }
   function openEdit(idx: number) {
     const target = originalOutboundIndex(rowsRef.current, idx);
     setEditingOutbound(outbounds[target] as unknown as Record<string, unknown>);
@@ -398,7 +333,7 @@ export default function OutboundsTab({
         const oldTag = previous?.tag;
         tt.outbounds[editingIndex] = keepOutboundSwitch(previous, outbound) as never;
         if (oldTag && newTag && oldTag !== newTag) {
-          propagateOutboundTagRename(tt, oldTag, newTag);
+          propagateOutboundTagRename(tt, oldTag, newTag, externalOutbounds);
         }
       }
     });
@@ -408,8 +343,8 @@ export default function OutboundsTab({
   function confirmDelete(idx: number) {
     const target = originalOutboundIndex(rowsRef.current, idx);
     const impact = templateSettings
-      ? planOutboundDeletion(templateSettings, target)
-      : { rules: [], balancers: [], observatory: false, burst: false };
+      ? planOutboundDeletion(templateSettings, target, externalOutbounds, masterRulesRef.current)
+      : emptyImpact();
     modal.confirm({
       title: `${t('delete')} ${t('pages.xray.Outbounds')} #${idx + 1}?`,
       content: <DeletionImpactList impact={impact} />,
@@ -417,7 +352,7 @@ export default function OutboundsTab({
       okType: 'danger',
       cancelText: t('cancel'),
       onOk: () => {
-        mutate((tt) => applyOutboundDeletion(tt, target));
+        mutate((tt) => applyOutboundDeletion(tt, target, externalOutbounds));
       },
     });
   }
@@ -433,7 +368,7 @@ export default function OutboundsTab({
     setBulkConfirmation({
       snapshot: templateSettings,
       tags,
-      impact: planOutboundsDeletion(templateSettings, targets),
+      impact: planOutboundsDeletion(templateSettings, targets, externalOutbounds, masterRules),
     });
   }
   function applyBulkDelete() {
@@ -454,7 +389,7 @@ export default function OutboundsTab({
     setTemplateSettings((prev) => {
       if (prev !== confirmation.snapshot) return prev;
       const clone = JSON.parse(JSON.stringify(prev)) as XraySettingsValue;
-      applyOutboundsDeletion(clone, targets);
+      applyOutboundsDeletion(clone, targets, externalOutbounds);
       return clone;
     });
     setBulkConfirmation(null);
@@ -546,14 +481,14 @@ export default function OutboundsTab({
       messageApi.error(t('pages.xray.importInvalidJson'));
       return;
     }
-    const obj = parsed as { outbounds?: unknown };
-    const list = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(obj?.outbounds)
-        ? obj.outbounds
-        : null;
+    const list = outboundsToImport(parsed);
     if (!list) {
       messageApi.error(t('pages.xray.importInvalidJson'));
+      return;
+    }
+    const shared = sharedOutboundTag([...outbounds, ...list]);
+    if (shared) {
+      messageApi.error(`${t('pages.xray.outboundForm.tagDuplicate')}: ${shared}`);
       return;
     }
     mutate((tt) => {
@@ -561,215 +496,6 @@ export default function OutboundsTab({
       tt.outbounds.push(...(list as never[]));
     });
     setImportOpen(false);
-  }
-
-  // --- Subscription management (minimal inline UI) ---
-  async function loadSubs() {
-    setSubsLoading(true);
-    try {
-      const r = await HttpUtil.get('/panel/api/xray/outbound-subs');
-      if (r?.success) setSubs(Array.isArray(r.obj) ? r.obj : []);
-    } catch {
-      messageApi.error(t('pages.xray.outboundSub.toastLoadFailed'));
-    } finally {
-      setSubsLoading(false);
-    }
-  }
-  function subBody(src: {
-    remark?: string;
-    url?: string;
-    tagPrefix?: string;
-    userAgent?: string;
-    updateInterval?: number;
-    enabled?: boolean;
-    allowPrivate?: boolean;
-    allowInsecure?: boolean;
-    prepend?: boolean;
-  }) {
-    return {
-      remark: src.remark ?? '',
-      url: src.url ?? '',
-      tagPrefix: src.tagPrefix ?? '',
-      userAgent: src.userAgent ?? '',
-      updateInterval: src.updateInterval ?? 600,
-      enabled: src.enabled ?? true,
-      allowPrivate: src.allowPrivate ?? false,
-      allowInsecure: src.allowInsecure ?? false,
-      prepend: src.prepend ?? false,
-    };
-  }
-  function resetSubForm() {
-    setNewSub({
-      remark: '',
-      url: '',
-      tagPrefix: '',
-      userAgent: '',
-      updateInterval: 600,
-      enabled: true,
-      allowPrivate: false,
-      allowInsecure: false,
-      prepend: false,
-    });
-    setEditingSubId(null);
-    setPreviewData(null);
-  }
-  function openEditSub(sub: OutboundSub) {
-    setNewSub({
-      remark: sub.remark ?? '',
-      url: sub.url ?? '',
-      tagPrefix: sub.tagPrefix ?? '',
-      userAgent: sub.userAgent ?? '',
-      updateInterval: sub.updateInterval ?? 600,
-      enabled: sub.enabled ?? true,
-      allowPrivate: sub.allowPrivate ?? false,
-      allowInsecure: sub.allowInsecure ?? false,
-      prepend: sub.prepend ?? false,
-    });
-    setEditingSubId(sub.id);
-    setPreviewData(null);
-  }
-  async function saveSub() {
-    if (!newSub.url.trim()) {
-      messageApi.warning(t('pages.xray.outboundSub.toastUrlRequired'));
-      return;
-    }
-    setSavingSub(true);
-    try {
-      const url =
-        editingSubId != null
-          ? `/panel/api/xray/outbound-subs/${editingSubId}`
-          : '/panel/api/xray/outbound-subs';
-      const r = await HttpUtil.post<OutboundSub>(url, subBody(newSub));
-      if (r?.success) {
-        messageApi.success(
-          t(
-            editingSubId != null
-              ? 'pages.xray.outboundSub.toastUpdated'
-              : 'pages.xray.outboundSub.toastAdded',
-          ),
-        );
-        const createdId = editingSubId == null ? r.obj?.id : undefined;
-        resetSubForm();
-        await loadSubs();
-        if (createdId) await refreshOne(createdId);
-        onRefreshXrayData?.();
-      } else {
-        messageApi.error(r?.msg || t('pages.xray.outboundSub.toastAddFailed'));
-      }
-    } catch {
-      messageApi.error(t('pages.xray.outboundSub.toastAddFailed'));
-    } finally {
-      setSavingSub(false);
-    }
-  }
-  async function previewSub() {
-    if (!newSub.url.trim()) {
-      messageApi.warning(t('pages.xray.outboundSub.toastUrlRequired'));
-      return;
-    }
-    setPreviewing(true);
-    setPreviewData(null);
-    try {
-      const r = await HttpUtil.post<{ tag?: string; protocol?: string }[]>(
-        '/panel/api/xray/outbound-subs/parse',
-        {
-          url: newSub.url,
-          userAgent: newSub.userAgent,
-          allowPrivate: newSub.allowPrivate,
-          allowInsecure: newSub.allowInsecure,
-        },
-      );
-      if (r?.success && Array.isArray(r.obj)) {
-        setPreviewData(r.obj);
-        if (r.obj.length === 0) messageApi.info(t('pages.xray.outboundSub.previewEmpty'));
-      } else {
-        messageApi.error(r?.msg || t('pages.xray.outboundSub.previewEmpty'));
-      }
-    } catch {
-      messageApi.error(t('pages.xray.outboundSub.previewEmpty'));
-    } finally {
-      setPreviewing(false);
-    }
-  }
-  async function toggleEnabled(sub: OutboundSub) {
-    setBusyId(sub.id);
-    try {
-      const r = await HttpUtil.post(
-        `/panel/api/xray/outbound-subs/${sub.id}`,
-        subBody({ ...sub, enabled: !sub.enabled }),
-      );
-      if (r?.success) {
-        await loadSubs();
-        onRefreshXrayData?.();
-      } else {
-        messageApi.error(r?.msg || t('pages.xray.outboundSub.toastAddFailed'));
-      }
-    } catch {
-      messageApi.error(t('pages.xray.outboundSub.toastAddFailed'));
-    } finally {
-      setBusyId(null);
-    }
-  }
-  async function moveSub(id: number, dir: 'up' | 'down') {
-    setBusyId(id);
-    try {
-      const r = await HttpUtil.post(`/panel/api/xray/outbound-subs/${id}/move`, { dir });
-      if (r?.success) {
-        await loadSubs();
-        onRefreshXrayData?.();
-      }
-    } catch {
-      /* ignore */
-    } finally {
-      setBusyId(null);
-    }
-  }
-  async function refreshOne(id: number) {
-    setRefreshingId(id);
-    try {
-      const r = await HttpUtil.post(`/panel/api/xray/outbound-subs/${id}/refresh`);
-      if (r?.success) {
-        messageApi.success(t('pages.xray.outboundSub.toastRefreshed'));
-        await loadSubs();
-        onRefreshXrayData?.();
-      } else {
-        messageApi.error(r?.msg || t('pages.xray.outboundSub.toastRefreshFailed'));
-      }
-    } catch {
-      messageApi.error(t('pages.xray.outboundSub.toastRefreshFailed'));
-    } finally {
-      setRefreshingId(null);
-    }
-  }
-  async function refreshAllSubs() {
-    if (subs.length === 0) return;
-    setRefreshingAll(true);
-    try {
-      for (const s of subs) {
-        try {
-          await HttpUtil.post(`/panel/api/xray/outbound-subs/${s.id}/refresh`);
-        } catch {
-          /* continue */
-        }
-      }
-      messageApi.success(t('pages.xray.outboundSub.toastRefreshed'));
-      await loadSubs();
-      onRefreshXrayData?.();
-    } finally {
-      setRefreshingAll(false);
-    }
-  }
-  async function deleteOne(id: number) {
-    try {
-      const r = await HttpUtil.post(`/panel/api/xray/outbound-subs/${id}/del`);
-      if (r?.success) {
-        messageApi.success(t('pages.xray.outboundSub.toastDeleted'));
-        await loadSubs();
-        onRefreshXrayData?.();
-      }
-    } catch {
-      messageApi.error(t('pages.xray.outboundSub.toastDeleteFailed'));
-    }
   }
 
   const reconnectOpenVPN = useCallback(
@@ -786,7 +512,48 @@ export default function OutboundsTab({
     [modal, onRefreshXrayData, t],
   );
 
-  const testOutboundAt = (index: number, mode: string) => onTest(outbounds[index], mode);
+  function testOutbound(outbound: unknown, mode: string) {
+    const surroundings = {
+      template: runningOutbounds(outbounds, availability),
+      subscribed: subscriptionOutbounds ?? [],
+      dns: templateSettings?.dns,
+    };
+    if (!probeStartsWireguard(outbound, mode, surroundings)) {
+      onTest(outbound, mode);
+      return;
+    }
+    modal.confirm({
+      title: t('pages.xray.outbound.testWireguardTitle', { tag: outboundTagValue(outbound) ?? '' }),
+      content: t('pages.xray.outbound.testWireguardContent'),
+      okText: t('check'),
+      cancelText: t('cancel'),
+      onOk: () => {
+        onTest(outbound, mode);
+      },
+    });
+  }
+  const testOutboundAt = (index: number, mode: string) => testOutbound(outbounds[index], mode);
+
+  function testAll() {
+    const { wireguard } = testAllQueues(
+      templateSettings,
+      externalOutbounds ?? {},
+      subscriptionOutbounds ?? [],
+      testMode,
+    );
+    if (wireguard.length > 0) {
+      messageApi.info({
+        content: (
+          <>
+            {t('pages.xray.outbound.testAllSkipped')}
+            <div dir="ltr">{wireguard.map((o) => outboundTagValue(o)).join(', ')}</div>
+          </>
+        ),
+        duration: 8,
+      });
+    }
+    onTestAll(testMode);
+  }
 
   const columns = useOutboundColumns({
     testMode,
@@ -820,7 +587,7 @@ export default function OutboundsTab({
               >
                 {!isMobile && t('pages.xray.Outbounds')}
               </Button>
-              <Button icon={<CloudOutlined aria-hidden />} onClick={openSubManager}>
+              <Button icon={<CloudOutlined aria-hidden />} onClick={() => setSubManagerOpen(true)}>
                 {t('pages.xray.outboundSub.manage')}
               </Button>
               {!isMobile && selectedRows.length > 0 && (
@@ -901,7 +668,7 @@ export default function OutboundsTab({
                 loading={testingAll}
                 icon={<PlayCircleOutlined aria-hidden />}
                 aria-label={t('pages.xray.outbound.testAll')}
-                onClick={() => onTestAll(testMode)}
+                onClick={testAll}
               >
                 {!isMobile && t('pages.xray.outbound.testAll')}
               </Button>
@@ -1033,347 +800,17 @@ export default function OutboundsTab({
             outboundTestStates={outboundTestStates}
             testMode={testMode}
             isMobile={isMobile}
-            onTest={onTest}
+            onTest={testOutbound}
           />
         )}
       </Space>
 
-      <Modal
-        title={t('pages.xray.outboundSub.title')}
-        open={subDrawerOpen}
-        onCancel={() => setSubDrawerOpen(false)}
-        footer={null}
-        width={isMobile ? '100%' : 640}
-        destroyOnHidden
-      >
-        <Space orientation="vertical" style={{ width: '100%' }} size="large">
-          <div>
-            {editingSubId != null && (
-              <div style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Tag color="blue">{t('edit')}</Tag>
-                <span style={{ fontWeight: 600 }}>{newSub.remark || newSub.url}</span>
-              </div>
-            )}
-            <Form layout="vertical" size="small">
-              <Form.Item label={t('pages.xray.outboundSub.remark')} htmlFor={`${uid}-remark`}>
-                <Input
-                  id={`${uid}-remark`}
-                  value={newSub.remark}
-                  onChange={(e) => setNewSub({ ...newSub, remark: e.target.value })}
-                  placeholder={t('pages.xray.outboundSub.remarkPlaceholder')}
-                />
-              </Form.Item>
-              <Form.Item label={t('pages.xray.outboundSub.url')} htmlFor={`${uid}-url`} required>
-                <Input
-                  id={`${uid}-url`}
-                  value={newSub.url}
-                  onChange={(e) => setNewSub({ ...newSub, url: e.target.value })}
-                  placeholder={t('pages.xray.outboundSub.urlPlaceholder')}
-                />
-              </Form.Item>
-              <Form.Item label={t('pages.xray.outboundSub.tagPrefix')} htmlFor={`${uid}-tagPrefix`}>
-                <Input
-                  id={`${uid}-tagPrefix`}
-                  value={newSub.tagPrefix}
-                  onChange={(e) => setNewSub({ ...newSub, tagPrefix: e.target.value })}
-                  placeholder={t('pages.xray.outboundSub.tagPrefixPlaceholder')}
-                />
-              </Form.Item>
-              <Form.Item label={t('pages.xray.outboundSub.userAgent')} htmlFor={`${uid}-userAgent`}>
-                <Input
-                  id={`${uid}-userAgent`}
-                  value={newSub.userAgent}
-                  onChange={(e) => setNewSub({ ...newSub, userAgent: e.target.value })}
-                  placeholder={defaultOutboundSubscriptionUserAgent}
-                />
-              </Form.Item>
-              <Form.Item label={t('pages.xray.outboundSub.interval')} htmlFor={`${uid}-interval`}>
-                <Space>
-                  <InputNumber
-                    id={`${uid}-interval`}
-                    min={0}
-                    value={intervalHours}
-                    onChange={onNumber((v) => setIntervalHM(v, intervalMinutes))}
-                    style={{ width: 80 }}
-                  />{' '}
-                  {t('pages.xray.outboundSub.hours')}
-                  <InputNumber
-                    aria-label={t('pages.xray.outboundSub.minutes')}
-                    min={0}
-                    max={59}
-                    value={intervalMinutes}
-                    onChange={onNumber((v) => setIntervalHM(intervalHours, v))}
-                    style={{ width: 80 }}
-                  />{' '}
-                  {t('pages.xray.outboundSub.minutes')}
-                </Space>
-                <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>
-                  {t('pages.xray.outboundSub.intervalHint')}
-                </div>
-              </Form.Item>
-              <Form.Item label={t('pages.xray.outboundSub.enabled')} htmlFor={`${uid}-enabled`}>
-                <Switch
-                  id={`${uid}-enabled`}
-                  checked={newSub.enabled}
-                  onChange={(v) => setNewSub({ ...newSub, enabled: v })}
-                />
-              </Form.Item>
-              <Form.Item
-                label={t('pages.xray.outboundSub.allowPrivate')}
-                htmlFor={`${uid}-allowPrivate`}
-              >
-                <Switch
-                  id={`${uid}-allowPrivate`}
-                  checked={newSub.allowPrivate}
-                  onChange={(v) => setNewSub({ ...newSub, allowPrivate: v })}
-                />
-                <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>
-                  {t('pages.xray.outboundSub.allowPrivateHint')}
-                </div>
-              </Form.Item>
-              <Form.Item
-                label={t('pages.hosts.fields.allowInsecure')}
-                htmlFor={`${uid}-allowInsecure`}
-              >
-                <Switch
-                  id={`${uid}-allowInsecure`}
-                  checked={newSub.allowInsecure}
-                  onChange={(v) => setNewSub({ ...newSub, allowInsecure: v })}
-                />
-                <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>
-                  {t('pages.hosts.hints.allowInsecure')}
-                </div>
-              </Form.Item>
-              <Form.Item label={t('pages.xray.outboundSub.prepend')} htmlFor={`${uid}-prepend`}>
-                <Switch
-                  id={`${uid}-prepend`}
-                  checked={newSub.prepend}
-                  onChange={(v) => setNewSub({ ...newSub, prepend: v })}
-                />
-                <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>
-                  {t('pages.xray.outboundSub.prependHint')}
-                </div>
-              </Form.Item>
-              <Space wrap>
-                <Button
-                  type="primary"
-                  onClick={saveSub}
-                  loading={savingSub}
-                  icon={
-                    editingSubId != null ? (
-                      <EditOutlined aria-hidden />
-                    ) : (
-                      <PlusOutlined aria-hidden />
-                    )
-                  }
-                >
-                  {editingSubId != null ? t('save') : t('pages.xray.outboundSub.addButton')}
-                </Button>
-                <Button
-                  onClick={previewSub}
-                  loading={previewing}
-                  icon={<EyeOutlined aria-hidden />}
-                >
-                  {t('pages.xray.outboundSub.preview')}
-                </Button>
-                {editingSubId != null && <Button onClick={resetSubForm}>{t('cancel')}</Button>}
-              </Space>
-              {previewData && previewData.length > 0 && (
-                <div style={{ marginTop: 8 }}>
-                  <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>
-                    {previewData.length} · {t('pages.xray.Outbounds')}
-                  </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      gap: 4,
-                      maxHeight: 120,
-                      overflow: 'auto',
-                    }}
-                  >
-                    {previewData.map((o, i) => (
-                      <Tag key={i}>
-                        {o?.tag || '—'}
-                        {o?.protocol ? ` · ${o.protocol}` : ''}
-                      </Tag>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </Form>
-          </div>
-
-          <div>
-            <div
-              style={{
-                fontWeight: 600,
-                marginBottom: 8,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              {t('pages.xray.outboundSub.active')}
-              <Button
-                aria-label={t('refresh')}
-                size="small"
-                icon={<ReloadOutlined aria-hidden />}
-                onClick={loadSubs}
-                loading={subsLoading}
-              />
-              {subs.length > 0 && (
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<ReloadOutlined aria-hidden />}
-                  onClick={refreshAllSubs}
-                  loading={refreshingAll}
-                >
-                  {t('pages.xray.outboundSub.refreshAll')}
-                </Button>
-              )}
-            </div>
-            {subs.length === 0 ? (
-              <div style={{ color: '#888' }}>{t('pages.xray.outboundSub.empty')}</div>
-            ) : (
-              <Table
-                size="small"
-                dataSource={subs}
-                rowKey={(r) => r.id}
-                pagination={false}
-                scroll={{ x: true }}
-                columns={[
-                  {
-                    title: '',
-                    key: 'order',
-                    width: 56,
-                    render: (_: unknown, r: OutboundSub, index: number) => (
-                      <Space size={0}>
-                        <Button
-                          aria-label={t('pages.inbounds.form.moveUp')}
-                          type="text"
-                          size="small"
-                          icon={<ArrowUpOutlined aria-hidden />}
-                          disabled={index === 0 || busyId === r.id}
-                          onClick={() => moveSub(r.id, 'up')}
-                        />
-                        <Button
-                          aria-label={t('pages.inbounds.form.moveDown')}
-                          type="text"
-                          size="small"
-                          icon={<ArrowDownOutlined aria-hidden />}
-                          disabled={index === subs.length - 1 || busyId === r.id}
-                          onClick={() => moveSub(r.id, 'down')}
-                        />
-                      </Space>
-                    ),
-                  },
-                  {
-                    title: t('pages.xray.outboundSub.colRemark'),
-                    key: 'remark',
-                    render: (_: unknown, r: OutboundSub) => (
-                      <div>
-                        <div>{r.remark || <em>{t('pages.xray.outboundSub.auto')}</em>}</div>
-                        {r.tagPrefix && (
-                          <div style={{ fontSize: 11, color: '#888' }}>{r.tagPrefix}</div>
-                        )}
-                      </div>
-                    ),
-                  },
-                  {
-                    title: t('pages.xray.Outbounds'),
-                    dataIndex: 'outboundCount',
-                    key: 'outboundCount',
-                    align: 'center',
-                    render: (v) => v ?? 0,
-                  },
-                  {
-                    title: t('status'),
-                    key: 'status',
-                    align: 'center',
-                    render: (_: unknown, r: OutboundSub) =>
-                      r.lastError ? (
-                        <Tooltip title={r.lastError}>
-                          <WarningOutlined style={{ color: '#e04141' }} aria-label={r.lastError} />
-                        </Tooltip>
-                      ) : (
-                        <Tooltip title={t('pages.xray.outboundSub.statusOk')}>
-                          <CheckCircleOutlined
-                            style={{ color: '#008771' }}
-                            aria-label={t('pages.xray.outboundSub.statusOk')}
-                          />
-                        </Tooltip>
-                      ),
-                  },
-                  {
-                    title: t('pages.xray.outboundSub.colLastFetch'),
-                    dataIndex: 'lastUpdated',
-                    key: 'lastUpdated',
-                    render: (v: number) =>
-                      v
-                        ? IntlUtil.formatDate(v * 1000, datepicker)
-                        : t('pages.xray.outboundSub.never'),
-                  },
-                  {
-                    title: t('pages.xray.outboundSub.colEnabled'),
-                    key: 'enabled',
-                    align: 'center',
-                    render: (_: unknown, r: OutboundSub) => (
-                      <Switch
-                        size="small"
-                        aria-label={t('pages.xray.outboundSub.colEnabled')}
-                        checked={!!r.enabled}
-                        loading={busyId === r.id}
-                        onChange={() => toggleEnabled(r)}
-                      />
-                    ),
-                  },
-                  {
-                    title: '',
-                    key: 'actions',
-                    render: (_: unknown, r: OutboundSub) => (
-                      <Space>
-                        <Button
-                          aria-label={t('edit')}
-                          size="small"
-                          icon={<EditOutlined aria-hidden />}
-                          onClick={() => openEditSub(r)}
-                          title={t('edit')}
-                        />
-                        <Button
-                          aria-label={t('pages.xray.outboundSub.refreshNow')}
-                          size="small"
-                          icon={<ReloadOutlined aria-hidden />}
-                          loading={refreshingId === r.id}
-                          onClick={() => refreshOne(r.id)}
-                          title={t('pages.xray.outboundSub.refreshNow')}
-                        />
-                        <Popconfirm
-                          title={t('pages.xray.outboundSub.deleteConfirm')}
-                          okText={t('delete')}
-                          cancelText={t('cancel')}
-                          onConfirm={() => deleteOne(r.id)}
-                        >
-                          <Button
-                            aria-label={t('delete')}
-                            size="small"
-                            danger
-                            icon={<DeleteOutlined aria-hidden />}
-                          />
-                        </Popconfirm>
-                      </Space>
-                    ),
-                  },
-                ]}
-              />
-            )}
-            <div style={{ marginTop: 8, fontSize: 12, color: '#666' }}>
-              {t('pages.xray.outboundSub.restartHint')}
-            </div>
-          </div>
-        </Space>
-      </Modal>
+      <OutboundSubscriptionsModal
+        open={subManagerOpen}
+        isMobile={isMobile}
+        onClose={() => setSubManagerOpen(false)}
+        onOutboundsChanged={onRefreshXrayData}
+      />
     </>
   );
 }
