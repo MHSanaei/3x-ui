@@ -107,8 +107,9 @@ _openapi:
       title: List the geo databases (.dat files) in the Xray asset folder, with the
         layout detected from their contents, size, modification time and
         category count. A database that fails to parse is still listed, with the
-        reason in "error".
-      url: '#list-the-geo-databases-dat-files-in-the-xray-asset-folder-with-the-layout-detected-from-their-contents-size-modification-time-and-category-count-a-database-that-fails-to-parse-is-still-listed-with-the-reason-in-error'
+        reason in "error". "caseInsensitive" is true when the server opens the
+        file whatever letter case its name is typed in, as on Windows.
+      url: '#list-the-geo-databases-dat-files-in-the-xray-asset-folder-with-the-layout-detected-from-their-contents-size-modification-time-and-category-count-a-database-that-fails-to-parse-is-still-listed-with-the-reason-in-error-caseinsensitive-is-true-when-the-server-opens-the-file-whatever-letter-case-its-name-is-typed-in-as-on-windows'
     - depth: 2
       title: One page of a database's categories, each with its entry count and the
         attributes its domains carry (e.g. "ads", "cn").
@@ -235,8 +236,9 @@ _openapi:
       - content: List the geo databases (.dat files) in the Xray asset folder, with the
           layout detected from their contents, size, modification time and
           category count. A database that fails to parse is still listed, with
-          the reason in "error".
-        id: list-the-geo-databases-dat-files-in-the-xray-asset-folder-with-the-layout-detected-from-their-contents-size-modification-time-and-category-count-a-database-that-fails-to-parse-is-still-listed-with-the-reason-in-error
+          the reason in "error". "caseInsensitive" is true when the server opens
+          the file whatever letter case its name is typed in, as on Windows.
+        id: list-the-geo-databases-dat-files-in-the-xray-asset-folder-with-the-layout-detected-from-their-contents-size-modification-time-and-category-count-a-database-that-fails-to-parse-is-still-listed-with-the-reason-in-error-caseinsensitive-is-true-when-the-server-opens-the-file-whatever-letter-case-its-name-is-typed-in-as-on-windows
       - content: One page of a database's categories, each with its entry count and the
           attributes its domains carry (e.g. "ads", "cn").
         id: one-page-of-a-databases-categories-each-with-its-entry-count-and-the-attributes-its-domains-carry-eg-ads-cn

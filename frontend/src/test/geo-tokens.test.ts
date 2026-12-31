@@ -208,6 +208,11 @@ describe('mergeSelection', () => {
     ).toBe('ext:Rules.dat:corp, ext:rules.dat:corp');
   });
 
+  it('matches the shorthand to a default database that is GeoSite.dat on a case-insensitive disk', () => {
+    const known = new Set(['ext:GeoSite.dat:cn']);
+    expect(selectionFromValue('geosite:cn', known, ['GeoSite.dat'])).toEqual(['geosite:cn']);
+  });
+
   it('keeps a category beside the plain domain that an uppercase prefix makes of it', () => {
     const value = 'GEOSITE:google, geosite:google, EXT:my_rules.dat:corp, ext:my_rules.dat:corp';
     const selected = selectionFromValue(value, siteKnown);

@@ -987,6 +987,7 @@ export const GeoEntryPageSchema = z.object({
 export type GeoEntryPage = z.infer<typeof GeoEntryPageSchema>;
 
 export const GeoFileSchema = z.object({
+  caseInsensitive: z.boolean().optional(),
   categories: z.number().int(),
   error: z.string().optional(),
   kind: z.lazy(() => GeoKindSchema),

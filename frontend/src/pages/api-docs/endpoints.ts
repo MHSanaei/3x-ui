@@ -3959,7 +3959,7 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/xray/geodata/files',
         summary:
-          'List the geo databases (.dat files) in the Xray asset folder, with the layout detected from their contents, size, modification time and category count. A database that fails to parse is still listed, with the reason in "error".',
+          'List the geo databases (.dat files) in the Xray asset folder, with the layout detected from their contents, size, modification time and category count. A database that fails to parse is still listed, with the reason in "error". "caseInsensitive" is true when the server opens the file whatever letter case its name is typed in, as on Windows.',
       },
       {
         method: 'GET',
