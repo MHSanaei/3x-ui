@@ -242,9 +242,10 @@ export default function AttachClientPickerModal({
 
   const columns: ColumnsType<Candidate> = [
     { title: t('pages.inbounds.email'), dataIndex: 'email', ellipsis: true },
-    sourceId
-      ? { title: t('comment'), dataIndex: 'comment', ellipsis: true }
-      : { title: t('pages.clients.group'), dataIndex: 'group', ellipsis: true },
+    ...(sourceId
+      ? []
+      : [{ title: t('pages.clients.group'), dataIndex: 'group', ellipsis: true }]),
+    { title: t('comment'), dataIndex: 'comment', ellipsis: true },
     {
       title: t('enable'),
       key: 'status',
