@@ -30,7 +30,7 @@ func TestPostgresMenuReinstall(t *testing.T) {
 		{"cancel", active, "", false},
 		{"stopped", active, "probe\nserver start\nprobe\n", false},
 		{"notInstalled", active, "probe\nserver start\nserver setup\nprobe\n", false},
-		{"panelDown", active, "probe\nserver start\nprobe\nconfirm start\nreset-failed\nstart\n", false},
+		{"panelDown", active, "probe\nserver start\nprobe\nconfirm start\nreset-failed\nrestart\n", false},
 		{"stale", active, "probe\nprobe\nconfirm repair\nalter\nprobe\n", false},
 		{"translated", active, "probe\nprobe\nconfirm repair\nalter\nprobe\n", false},
 		{"decline", active, "probe\nprobe\nconfirm repair\n", true},
