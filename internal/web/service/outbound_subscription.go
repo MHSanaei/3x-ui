@@ -1082,9 +1082,53 @@ func xrayPortsFromTemplate(tmpl string) []string {
 	return ports
 }
 
-// internalDialTarget says why a subscription outbound must not be loaded, or "". Keys
-// match at any depth (xhttp downloadSettings is a second server) and case-folded like the core.
+// internalDialTarget says why a subscription outbound must not be loaded, or "".
 func internalDialTarget(outbound any, allowPrivate bool, ownPorts []string) string {
+	if reason := internalKeyTarget(outbound, allowPrivate, ownPorts); reason != "" {
+		return reason
+	}
+	ob, _ := outbound.(map[string]any)
+	stream, err := json.Marshal(ob["streamSettings"])
+	if err != nil {
+		return "its stream settings cannot be read"
+	}
+	targets := xray.ReadStreamTargets(stream)
+	for _, server := range targets.Servers {
+		if reason := internalServer(server, allowPrivate, ownPorts); reason != "" {
+			return reason
+		}
+	}
+	if allowPrivate {
+		return ""
+	}
+	if targets.MapsRouterPort {
+		return "it opens a port on the local router and allowPrivate is off"
+	}
+	for _, network := range targets.Networks {
+		if netsafe.HoldsBlockedIP(network) {
+			return fmt.Sprintf("it connects to the private/internal network %s and allowPrivate is off", network)
+		}
+	}
+	return ""
+}
+
+// internalServer judges one server, with or without a port, that the core would connect to.
+func internalServer(server string, allowPrivate bool, ownPorts []string) string {
+	if _, port, err := net.SplitHostPort(strings.TrimSpace(server)); err == nil {
+		// A dialer reads "+80" and "080" as 80.
+		if number, err := strconv.Atoi(port); err == nil && slices.Contains(ownPorts, strconv.Itoa(number)) {
+			return "its port belongs to Xray's own API or metrics listener"
+		}
+	}
+	if !allowPrivate && namesInternalHost(server) {
+		return fmt.Sprintf("it connects to the private/internal address %.64q and allowPrivate is off", server)
+	}
+	return ""
+}
+
+// internalKeyTarget looks at the outbound's own servers. Keys match at any depth (xhttp
+// downloadSettings is a second server) and case-folded like the core.
+func internalKeyTarget(outbound any, allowPrivate bool, ownPorts []string) string {
 	switch v := outbound.(type) {
 	case map[string]any:
 		for key, child := range v {
@@ -1104,20 +1148,17 @@ func internalDialTarget(outbound any, allowPrivate bool, ownPorts []string) stri
 				if !isText {
 					break
 				}
-				if _, port, err := net.SplitHostPort(strings.TrimSpace(text)); err == nil && slices.Contains(ownPorts, port) {
-					return "its port belongs to Xray's own API or metrics listener"
-				}
-				if !allowPrivate && namesInternalHost(text) {
-					return fmt.Sprintf("it connects to the private/internal address %.64q and allowPrivate is off", text)
+				if reason := internalServer(text, allowPrivate, ownPorts); reason != "" {
+					return reason
 				}
 			}
-			if reason := internalDialTarget(child, allowPrivate, ownPorts); reason != "" {
+			if reason := internalKeyTarget(child, allowPrivate, ownPorts); reason != "" {
 				return reason
 			}
 		}
 	case []any:
 		for _, child := range v {
-			if reason := internalDialTarget(child, allowPrivate, ownPorts); reason != "" {
+			if reason := internalKeyTarget(child, allowPrivate, ownPorts); reason != "" {
 				return reason
 			}
 		}
