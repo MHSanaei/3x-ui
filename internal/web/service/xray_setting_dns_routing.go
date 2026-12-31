@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,6 +20,10 @@ import (
 // managedDnsAllowRule) are ever stripped and rebuilt.
 const dnsAllowRuleTag = "xui-dns-allow"
 
+// dnsAllowPortRuleTag matches the tag of a managed rule after the first: the core refuses
+// a config in which two rules share a ruleTag, so each further port gets its own.
+var dnsAllowPortRuleTag = regexp.MustCompile("^" + dnsAllowRuleTag + "-[0-9]+$")
+
 // managedDnsAllowRule reports whether a routing rule was created by this
 // file. Current managed rules carry dnsAllowRuleTag. Rules written before
 // the tag existed are adopted only when their shape matches AND their
@@ -27,7 +32,7 @@ const dnsAllowRuleTag = "xui-dns-allow"
 // shape (e.g. a CIDR allow for a NAS on port 5000, #6056) never matches
 // and is left untouched.
 func managedDnsAllowRule(rule map[string]any, groups []dnsAllowPortGroup) bool {
-	if tag, _ := rule["ruleTag"].(string); tag == dnsAllowRuleTag {
+	if tag, _ := rule["ruleTag"].(string); tag == dnsAllowRuleTag || dnsAllowPortRuleTag.MatchString(tag) {
 		return true
 	}
 	if !dnsAllowRuleShape(rule) {
@@ -114,10 +119,7 @@ func readRuleIPs(raw any) []string {
 		}
 		return out
 	case string:
-		if v == "" {
-			return nil
-		}
-		return []string{v}
+		return splitCoreStringList(v)
 	default:
 		return nil
 	}
@@ -131,7 +133,7 @@ type dnsServerEndpoint struct {
 }
 
 // privateDnsServerEndpoint returns the private (ip, port) of a dns.servers string or object entry; an
-// object's "port" wins over the address's own except for remote DoH, which Xray dials from its URL.
+// object's "port" wins over the address's own except for a URL, which Xray dials as written.
 func privateDnsServerEndpoint(entry any) (dnsServerEndpoint, bool) {
 	var address string
 	explicitPort := 0
@@ -151,7 +153,7 @@ func privateDnsServerEndpoint(entry any) (dnsServerEndpoint, bool) {
 	if host == "" {
 		return dnsServerEndpoint{}, false
 	}
-	if explicitPort > 0 && !isRemoteDoh(address) {
+	if explicitPort > 0 && !strings.Contains(address, "://") {
 		port = explicitPort
 	}
 
@@ -378,10 +380,14 @@ func rebuildDnsAllowRules(rules []map[string]any, groups []dnsAllowPortGroup) []
 	}
 
 	managed := make([]map[string]any, 0, len(groups))
-	for _, g := range groups {
+	for i, g := range groups {
+		ruleTag := dnsAllowRuleTag
+		if i > 0 {
+			ruleTag += "-" + strconv.Itoa(g.port)
+		}
 		managed = append(managed, map[string]any{
 			"type":        "field",
-			"ruleTag":     dnsAllowRuleTag,
+			"ruleTag":     ruleTag,
 			"ip":          g.ips,
 			"port":        strconv.Itoa(g.port),
 			"outboundTag": "direct",

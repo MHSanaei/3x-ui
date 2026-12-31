@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Dropdown, Modal, Space, Table, Tabs, message } from 'antd';
+import { Button, Dropdown, Modal, Space, Table, Tabs, message } from 'antd';
 import {
   AimOutlined,
   ControlOutlined,
@@ -22,10 +22,15 @@ import RuleFormModal from './RuleFormModal';
 import type { RoutingRule } from './RuleFormModal';
 import RuleCardList from './RuleCardList';
 import { useRoutingColumns } from './useRoutingColumns';
-import { originalRuleIndex, toRuleRow } from './helpers';
+import { originalRuleIndex, toMatcherEntries, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
+import {
+  lostRuleTarget,
+  resolveOutboundAvailability,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { usePointerRowReorder } from '@/hooks/usePointerRowReorder';
 import './RoutingTab.css';
 
@@ -34,6 +39,7 @@ interface RoutingTabProps {
   setTemplateSettings: SetTemplate;
   inboundTags: string[];
   clientReverseTags: string[];
+  externalOutbounds?: ExternalOutbounds;
   subscriptionOutboundTags?: string[];
   isMobile: boolean;
 }
@@ -43,6 +49,7 @@ export default function RoutingTab({
   setTemplateSettings,
   inboundTags,
   clientReverseTags,
+  externalOutbounds,
   subscriptionOutboundTags,
   isMobile,
 }: RoutingTabProps) {
@@ -54,7 +61,6 @@ export default function RoutingTab({
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const rulesContainerRef = useRef<HTMLDivElement>(null);
 
-  const routingScript = templateSettings?.routing?.script ?? '';
   const rules = useMemo(
     () => (templateSettings?.routing?.rules || []) as RoutingRule[],
     [templateSettings?.routing?.rules],
@@ -62,13 +68,22 @@ export default function RoutingTab({
   const rulesRef = useRef(rules);
   const rowsRef = useRef<RuleRow[]>([]);
 
+  const availability = useMemo(
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
+  );
+
   const rows: RuleRow[] = useMemo(
     () =>
-      rules.map(toRuleRow).filter((r) => {
-        const inboundTags = (rules[r.key]?.inboundTag || []) as string[];
-        return !inboundTags.some(isBalancerLoopbackTag);
-      }),
-    [rules],
+      rules
+        .map((rule, index) => ({
+          ...toRuleRow(rule, index),
+          lostTarget: lostRuleTarget(rule, availability) || undefined,
+        }))
+        .filter((r) => {
+          return !toMatcherEntries(rules[r.key]?.inboundTag).some(isBalancerLoopbackTag);
+        }),
+    [rules, availability],
   );
 
   useEffect(() => {
@@ -263,7 +278,7 @@ export default function RoutingTab({
   const draggedIndex = drag?.from ?? null;
   const dropTargetIndex = drag?.to ?? null;
 
-  const hasSource = rows.some((r) => r.sourceIP || r.sourcePort || r.vlessRoute);
+  const hasSource = rows.some((r) => r.sourceIP || r.sourcePort || r.vlessRoute || r.process);
   const hasBalancer = rows.some((r) => r.balancerTag);
 
   const desktopColumns = useRoutingColumns({
@@ -288,14 +303,6 @@ export default function RoutingTab({
     <>
       {modalContextHolder}
       {messageContextHolder}
-      {routingScript.trim() !== '' && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12 }}
-          title={t('pages.xray.routingScriptActive', { section: t('pages.xray.basicTemplate') })}
-        />
-      )}
       <Tabs
         defaultActiveKey="basic"
         items={[
@@ -310,6 +317,7 @@ export default function RoutingTab({
               <RoutingBasic
                 templateSettings={templateSettings}
                 setTemplateSettings={setTemplateSettings}
+                externalOutbounds={externalOutbounds}
               />
             ),
           },
@@ -322,7 +330,7 @@ export default function RoutingTab({
             ),
             children: (
               <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-                <MasterRoutingNotice />
+                <MasterRoutingNotice availability={availability} />
                 <Space wrap>
                   <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAdd}>
                     {t('pages.xray.Routings')}
@@ -403,6 +411,10 @@ export default function RoutingTab({
         inboundTags={inboundTagOptions}
         outboundTags={outboundTagOptions}
         balancerTags={balancerTagOptions}
+        availability={availability}
+        takenRuleTags={rules.flatMap((rule, i) =>
+          rule.ruleTag && i !== editingIndex ? [rule.ruleTag] : [],
+        )}
         onClose={() => setRuleModalOpen(false)}
         onConfirm={onRuleConfirm}
       />

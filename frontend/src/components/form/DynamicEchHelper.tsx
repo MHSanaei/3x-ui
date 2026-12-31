@@ -49,17 +49,15 @@ export default function DynamicEchHelper({
     pairPresetOptions(t).flatMap((group) => group.options.map((o) => o.value)),
   );
 
-  const [preset, setPreset] = useState<string>(() => {
-    const current = value.trim();
-    if (presetValues.has(current)) return current;
-    if (!current || !parsed) return DEFAULT_ECH_PAIR;
-    return ADVANCED;
-  });
-  const [domainChoice, setDomainChoice] = useState<string>(
-    () => parsed?.domain ?? DEFAULT_ECH_DOMAIN,
-  );
-  const [domainInput, setDomainInput] = useState<string>(() => parsed?.domain ?? '');
-  const [dohChoice, setDohChoice] = useState<string>(() => parsed?.dohUrl ?? DEFAULT_DOH_ENDPOINT);
+  const current = value.trim();
+  const currentPreset = presetValues.has(current) ? current : parsed ? ADVANCED : DEFAULT_ECH_PAIR;
+  const currentDomain = parsed?.domain ?? DEFAULT_ECH_DOMAIN;
+  const currentDoh = parsed?.dohUrl ?? DEFAULT_DOH_ENDPOINT;
+
+  const [preset, setPreset] = useState<string>(currentPreset);
+  const [domainChoice, setDomainChoice] = useState<string>(currentDomain);
+  const [domainInput, setDomainInput] = useState<string>(parsed?.domain ?? '');
+  const [dohChoice, setDohChoice] = useState<string>(currentDoh);
   const [dohInput, setDohInput] = useState<string>(parsed?.dohUrl ?? '');
   const [preview, setPreview] = useState<string | null>(null);
 
@@ -68,6 +66,21 @@ export default function DynamicEchHelper({
   const doh = dohChoice === CUSTOM ? dohInput : dohChoice;
   const advancedBuilt = formatDynamicEch(domain, doh);
   const built = preset === ADVANCED ? advancedBuilt : preset;
+
+  // Follow the field only to another complete pair: half-typed text must not undo a choice made
+  // here, and the helper's own Apply must not replace "from the SNI" with the resolved name.
+  const [seenValue, setSeenValue] = useState(value);
+  if (value !== seenValue) {
+    setSeenValue(value);
+    if (parsed && formatDynamicEch(parsed.domain, parsed.dohUrl) !== built) {
+      setPreset(currentPreset);
+      setDomainChoice(parsed.domain);
+      setDomainInput(parsed.domain);
+      setDohChoice(parsed.dohUrl);
+      setDohInput(parsed.dohUrl);
+      setPreview(null);
+    }
+  }
 
   const apply = () => {
     if (!built) return;

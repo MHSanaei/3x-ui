@@ -1,18 +1,20 @@
 import { z } from 'zod';
 
-// FinalMask is xray-core's late-layer obfuscation wrapper applied AFTER
-// the network/security layers. It models per-type masks on TCP and UDP
-// plus optional QUIC tuning. The `settings` sub-object is polymorphic on
-// `type`; we model the wire-faithful shape with a permissive
-// record-of-unknown for `settings` and leave per-type tightening to
-// Step 6 — there are 8 UDP mask types plus 4 TCP mask types, each with
-// distinct setting fields, and modeling them all as discriminated unions
-// here would dwarf the rest of the stream module without buying anything
-// the safety net doesn't already cover.
+import { coreEnum } from '@/schemas/primitives/core-enum';
 
-// 'filter' (xray-core 26.10.21) screens a listener's source IPs, so only the server-side
-// editors offer it and the share-link generators drop it.
-export const TcpMaskTypeSchema = z.enum(['fragment', 'sudoku', 'header-custom', 'xmc', 'filter']);
+// xray-core's obfuscation layer under the transport. `settings` depends on `type` and stays an
+// open record here; FinalMaskForm knows each type's fields.
+
+// The share-link generators drop an inbound's own 'filter' (xray-core 26.10.21) and
+// 'proxy-protocol' (26.12.22, #7281): they face whatever connects to the listener.
+export const TcpMaskTypeSchema = z.enum([
+  'fragment',
+  'sudoku',
+  'header-custom',
+  'xmc',
+  'filter',
+  'proxy-protocol',
+]);
 export type TcpMaskType = z.infer<typeof TcpMaskTypeSchema>;
 
 export const TcpMaskSchema = z.object({
@@ -21,8 +23,8 @@ export const TcpMaskSchema = z.object({
 });
 export type TcpMask = z.infer<typeof TcpMaskSchema>;
 
-// 'udphop' is client-only in xray-core (it refuses to wrap a server socket),
-// so only the client-side mask editors offer it.
+// 'udphop' and 'turn' (26.12.22, #7532) are client-only in xray-core (they refuse to wrap
+// a server socket), so only the client-side mask editors offer them.
 export const UdpMaskTypeSchema = z.enum([
   'salamander',
   'mkcp-legacy',
@@ -34,6 +36,7 @@ export const UdpMaskTypeSchema = z.enum([
   'realm',
   'udphop',
   'filter',
+  'turn',
 ]);
 export type UdpMaskType = z.infer<typeof UdpMaskTypeSchema>;
 
@@ -43,10 +46,11 @@ export const UdpMaskSchema = z.object({
 });
 export type UdpMask = z.infer<typeof UdpMaskSchema>;
 
-export const QuicCongestionSchema = z.enum(['reno', 'bbr', 'brutal', 'force-brutal']);
+// Absent or empty lets the carrier pick: Hysteria negotiates a rate, the others run BBR.
+export const QuicCongestionSchema = coreEnum(['', 'reno', 'bbr', 'brutal', 'force-brutal'], '');
 export type QuicCongestion = z.infer<typeof QuicCongestionSchema>;
 
-export const BbrProfileSchema = z.enum(['conservative', 'standard', 'aggressive']);
+export const BbrProfileSchema = coreEnum(['', 'conservative', 'standard', 'aggressive'], '');
 export type BbrProfile = z.infer<typeof BbrProfileSchema>;
 
 // udpHop declares the hop range advertised to clients as `mport`. xray-core
@@ -61,8 +65,11 @@ export const QuicUdpHopSchema = z.object({
 });
 export type QuicUdpHop = z.infer<typeof QuicUdpHopSchema>;
 
+// The core reads 0 as "use the default" where a value otherwise has a range.
+const zeroOr = (range: z.ZodNumber) => z.union([z.literal(0), range]).optional();
+
 export const QuicParamsSchema = z.object({
-  congestion: QuicCongestionSchema.default('bbr'),
+  congestion: QuicCongestionSchema.optional(),
   bbrProfile: BbrProfileSchema.optional(),
   debug: z.boolean().optional(),
   brutalUp: z.string().optional(),
@@ -73,12 +80,12 @@ export const QuicParamsSchema = z.object({
   maxStreamReceiveWindow: z.number().int().min(0).optional(),
   initConnectionReceiveWindow: z.number().int().min(0).optional(),
   maxConnectionReceiveWindow: z.number().int().min(0).optional(),
-  maxIdleTimeout: z.number().int().min(4).max(120).optional(),
-  keepAlivePeriod: z.number().int().min(2).max(60).optional(),
+  maxIdleTimeout: zeroOr(z.number().int().min(4).max(120)),
+  keepAlivePeriod: zeroOr(z.number().int().min(2).max(60)),
   disablePathMTUDiscovery: z.boolean().optional(),
   disableChromeParrot: z.boolean().optional(),
   disableGSO: z.boolean().optional(),
-  maxIncomingStreams: z.number().int().min(8).optional(),
+  maxIncomingStreams: zeroOr(z.number().int().min(8)),
   disableStatelessReset: z.boolean().optional(),
 });
 export type QuicParams = z.infer<typeof QuicParamsSchema>;

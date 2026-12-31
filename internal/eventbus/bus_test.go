@@ -211,21 +211,6 @@ func TestBusSubscriberRunsSerially(t *testing.T) {
 	}
 }
 
-func TestBusBufferFull(t *testing.T) {
-	b := New(2)
-	defer b.Stop()
-
-	b.Subscribe("slow", func(e Event) {
-		time.Sleep(100 * time.Millisecond)
-	})
-
-	b.Publish(Event{Type: EventOutboundDown})
-	b.Publish(Event{Type: EventOutboundUp})
-	b.Publish(Event{Type: EventXrayCrash})
-
-	time.Sleep(50 * time.Millisecond)
-}
-
 func TestBusZeroTimestamp(t *testing.T) {
 	b := New(16)
 	defer b.Stop()
@@ -272,5 +257,34 @@ func TestBusSubscribeAfterStopIsNoop(t *testing.T) {
 	b.mu.RUnlock()
 	if n != 0 {
 		t.Fatalf("Subscribe after Stop registered %d subscriber(s), want 0 (a stopped bus must not accept new subscribers, and must not call wg.Add after wg.Wait has been entered)", n)
+	}
+}
+
+// The bus once skipped a sharing alert whenever a subscriber had two events waiting, without a
+// log line, while the detector had already counted that alert as sent.
+func TestBusDeliversEveryEventOfOneTypeToABusySubscriber(t *testing.T) {
+	bus := New(16)
+	defer bus.Stop()
+
+	release := make(chan struct{})
+	var delivered atomic.Int32
+	done := make(chan struct{})
+	bus.Subscribe("busy", func(Event) {
+		<-release
+		if delivered.Add(1) == 4 {
+			close(done)
+		}
+	})
+	for range 4 {
+		bus.Publish(Event{Type: EventSubLeakDetected})
+	}
+	// Let the dispatcher hand all four over before the subscriber takes its first.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("delivered %d of 4 events", delivered.Load())
 	}
 }

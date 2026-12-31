@@ -145,7 +145,6 @@ it('publishes during structural and regular storms and retains a single trailing
     f.emit('inbounds', []);
     f.emit('traffic', { onlineByGuid: {} });
     f.emit('client_stats', { clients: [{ id: 1 }] });
-    void invalidateInboundQueries(f.queryClient);
   };
 
   try {
@@ -179,7 +178,42 @@ it('publishes during structural and regular storms and retains a single trailing
   }
 });
 
-it.each(['restore', 'logout'])(
+it('refreshes immediately after a local mutation and fences an in-flight summary', async () => {
+  const f = summaryFixture();
+  const oldSummary = deferred<string[]>();
+  let oldSignal: AbortSignal | undefined;
+  const fetchRows = vi
+    .fn()
+    .mockImplementationOnce(({ signal }) => {
+      oldSignal = signal;
+      return oldSummary.promise;
+    })
+    .mockResolvedValue(['after mutation']);
+  f.queryClient.setQueryData(f.key, ['before mutation']);
+  const view = renderHook(
+    () => {
+      useQuery({ queryKey: f.key, queryFn: fetchRows, staleTime: Infinity });
+      useSummaryLive(true, undefined, 0);
+    },
+    { wrapper: f.wrapper },
+  );
+  try {
+    act(() => {
+      void f.queryClient.refetchQueries({ queryKey: f.key });
+    });
+    expect(fetchRows).toHaveBeenCalledTimes(1);
+    await act(() => invalidateInboundQueries(f.queryClient));
+    expect(fetchRows).toHaveBeenCalledTimes(2);
+    expect(oldSignal?.aborted).toBe(true);
+    await act(async () => oldSummary.resolve(['stale request']));
+    expect(f.queryClient.getQueryData(f.key)).toEqual(['after mutation']);
+  } finally {
+    view.unmount();
+    f.cleanup();
+  }
+});
+
+it.each(['disconnect', 'pagehide', 'logout'])(
   'fences late summaries and badge pages across %s',
   async (transition) => {
     const f = summaryFixture();
@@ -217,13 +251,15 @@ it.each(['restore', 'logout'])(
       expect(fetchBadge).toHaveBeenCalledOnce();
       act(() => {
         if (transition === 'logout') endPanelSession();
+        else if (transition === 'pagehide') window.dispatchEvent(new Event('pagehide'));
         else f.sockets[0].dispatchEvent(new CloseEvent('close', { code: 1006 }));
       });
       expect(summarySignal?.aborted).toBe(true);
       expect(badgeSignal?.aborted).toBe(true);
       expect(f.queryClient.getQueryData(f.key)).toBeUndefined();
       await f.advance(1500);
-      if (transition === 'restore') {
+      if (transition === 'pagehide') act(() => window.dispatchEvent(new Event('pageshow')));
+      if (transition === 'disconnect') {
         expect(f.sockets).toHaveLength(2);
         act(() => f.sockets[1].dispatchEvent(new Event('open')));
       }
@@ -234,9 +270,9 @@ it.each(['restore', 'logout'])(
       });
       expect(f.queryClient.getQueryData(badgeKey)).toBeUndefined();
       expect(f.queryClient.getQueryData(f.key)).toEqual(
-        transition === 'restore' ? ['same inbound ID, new database'] : undefined,
+        transition === 'logout' ? undefined : ['same inbound ID, new database'],
       );
-      expect(fetchRows).toHaveBeenCalledTimes(transition === 'restore' ? 2 : 1);
+      expect(fetchRows).toHaveBeenCalledTimes(transition === 'logout' ? 1 : 2);
     } finally {
       view.unmount();
       f.cleanup();

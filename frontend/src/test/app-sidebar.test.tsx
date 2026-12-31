@@ -136,3 +136,33 @@ test('preserves the active submenu open state across unpinned rail hover collaps
   fireEvent.mouseLeave(sidebarRoot);
   await act(async () => {});
 });
+
+test('collapses the xray submenu when navigating to sibling XrayPage routes', async () => {
+  localStorage.setItem('sidebar-pinned', 'true');
+  const view = await renderSidebar(['/xray#basic']);
+  const xrayTitle = submenuTitle(view.container, '/xray')!;
+  expect(xrayTitle.getAttribute('aria-expanded')).toBe('true');
+
+  await act(async () => {
+    view.navigateTo('/outbound');
+  });
+  await act(async () => {});
+  expect(xrayTitle.getAttribute('aria-expanded')).toBe('false');
+});
+
+test('collapses a manually expanded submenu when navigating between non-submenu routes', async () => {
+  localStorage.setItem('sidebar-pinned', 'true');
+  const view = await renderSidebar(['/outbound']);
+  const xrayTitle = submenuTitle(view.container, '/xray')!;
+  expect(xrayTitle.getAttribute('aria-expanded')).toBe('false');
+
+  fireEvent.click(xrayTitle);
+  await act(async () => {});
+  expect(xrayTitle.getAttribute('aria-expanded')).toBe('true');
+
+  await act(async () => {
+    view.navigateTo('/routing');
+  });
+  await act(async () => {});
+  expect(xrayTitle.getAttribute('aria-expanded')).toBe('false');
+});

@@ -32,7 +32,7 @@ func TestAddInboundRefusesAPortAnAmneziaWGPeerForwards(t *testing.T) {
 
 			_, _, err := (&InboundService{}).AddInbound(&model.Inbound{
 				Tag: "user-inbound", Enable: true, Listen: "0.0.0.0", Port: tc.port,
-				Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[]}`,
+				Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
 			})
 			if !tc.wantErr {
 				if err != nil {
@@ -82,7 +82,7 @@ func TestAddInboundAllowsAPortNoPeerCanActuallyForward(t *testing.T) {
 
 			if _, _, err := (&InboundService{}).AddInbound(&model.Inbound{
 				Tag: "user-inbound", Enable: true, Listen: "0.0.0.0", Port: 8443,
-				Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[]}`,
+				Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
 			}); err != nil {
 				t.Fatalf("nothing binds 8443 for this peer; the create must be allowed: %v", err)
 			}
@@ -99,7 +99,7 @@ func TestForwardedPortRefusalNamesTheWildcardBind(t *testing.T) {
 
 	_, _, err := (&InboundService{}).AddInbound(&model.Inbound{
 		Tag: "user-inbound", Enable: true, Listen: "10.0.0.5", Port: 8443,
-		Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[]}`,
+		Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
 	})
 	if err == nil {
 		t.Fatal("the port is forwarded on every interface, including 10.0.0.5; the create must be refused")
@@ -130,7 +130,7 @@ func TestAddInboundAllowsANodeRowOnALocallyForwardedPort(t *testing.T) {
 	}
 	if _, _, err := (&InboundService{}).AddInbound(&model.Inbound{
 		Tag: "node-inbound", Enable: true, Listen: "0.0.0.0", Port: 8443,
-		Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[]}`,
+		Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`, Settings: `{"clients":[],"decryption":"none"}`,
 		NodeID: &node.Id,
 	}); err != nil {
 		t.Fatalf("a node row does not bind here; the create must be allowed: %v", err)
@@ -151,10 +151,10 @@ func TestAddInboundRefusesARelayPortAnAmneziaWGPeerForwards(t *testing.T) {
 				Protocol: model.AmneziaWG, Settings: awgRelayWindowSettings(t, "awg-next"),
 			}
 		}},
-		{"tuic", tuic.SOCKSPortForInbound, func(t *testing.T) *model.Inbound {
+		{"tuic", tuic.RelayPortForInbound, func(t *testing.T) *model.Inbound {
 			return &model.Inbound{
 				Tag: "tuic-next", Enable: true, Listen: "0.0.0.0", Port: 8443,
-				Protocol: model.TUIC, Settings: `{"clients":[]}`,
+				Protocol: model.TUIC, Settings: `{"clients":[],"decryption":"none"}`,
 			}
 		}},
 	}

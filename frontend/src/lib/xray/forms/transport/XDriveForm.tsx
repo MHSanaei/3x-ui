@@ -7,7 +7,10 @@ import { useFormContext, useWatch } from 'react-hook-form';
 import { JsonEditor } from '@/components/form';
 import { selectTagRender } from '@/components/form/SelectTag';
 import { FormField } from '@/components/form/rhf';
+import { useExternalRevision } from '@/hooks/useExternalRevision';
 import { XDriveServiceSchema } from '@/schemas/protocols/stream/xdrive';
+
+import { XmuxSection } from './XmuxFields';
 
 const BASE = ['streamSettings', 'xdriveSettings'] as const;
 
@@ -44,13 +47,26 @@ const S3_SECRETS = [
   ['sessionToken', false],
 ] as const;
 
-function TemplateEditor({
-  value,
-  onChange,
-}: {
+interface TemplateEditorProps {
   value?: Record<string, unknown>;
   onChange?: (next: Record<string, unknown> | undefined) => void;
-}) {
+}
+
+function TemplateEditor({ value, onChange }: TemplateEditorProps) {
+  const { revision, noteEmit } = useExternalRevision(value);
+  return (
+    <TemplateText
+      key={revision}
+      value={value}
+      onChange={(next) => {
+        noteEmit();
+        onChange?.(next);
+      }}
+    />
+  );
+}
+
+function TemplateText({ value, onChange }: TemplateEditorProps) {
   const { t } = useTranslation();
   const [text, setText] = useState(() => (value ? JSON.stringify(value, null, 2) : ''));
   const [invalid, setInvalid] = useState(false);
@@ -210,6 +226,13 @@ export default function XDriveForm() {
           />
         </FormField>
       ))}
+      <XmuxSection
+        base="streamSettings.xdriveSettings.xmux"
+        defaults={{
+          maxConnections: service === 'google-drive' ? 4 : 1,
+          hMaxReusableSecs: '1800-3000',
+        }}
+      />
     </>
   );
 }

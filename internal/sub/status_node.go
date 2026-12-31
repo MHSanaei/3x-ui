@@ -39,9 +39,7 @@ func (n statusNode) outbound() json_util.RawMessage {
 	if !n.blocked {
 		address, port := n.endpoint()
 		outbound["protocol"] = "socks"
-		outbound["settings"] = map[string]any{
-			"servers": []any{map[string]any{"address": address, "port": port}},
-		}
+		outbound["settings"] = map[string]any{"address": address, "port": port}
 	}
 	raw, _ := json.Marshal(outbound)
 	return raw

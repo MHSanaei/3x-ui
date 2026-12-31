@@ -3,44 +3,18 @@
 package testxray
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"sync"
 )
 
-var (
-	fakeBinOnce sync.Once
-	fakeBinPath string
-	fakeBinErr  error
-)
+// A test binary that imports this package runs as the stand-in core when this is set, so
+// no second binary is built and left behind: go test removes its own binaries.
+const asCoreEnv = "TESTXRAY_ACT_AS_CORE"
 
-// FakeCoreBinary compiles and caches the stand-in test Xray binary once per test process.
-func FakeCoreBinary() (string, error) {
-	fakeBinOnce.Do(func() {
-		_, file, _, ok := runtime.Caller(0)
-		if !ok {
-			fakeBinErr = fmt.Errorf("resolve testxray package path")
-			return
-		}
-		srcDir := filepath.Join(filepath.Dir(file), "fakecore")
-		binName := fmt.Sprintf("3x-ui-testxray-%d", os.Getpid())
-		if runtime.GOOS == "windows" {
-			binName += ".exe"
-		}
-		out := filepath.Join(os.TempDir(), binName)
-		cmd := exec.CommandContext(context.Background(), "go", "build", "-o", out, srcDir)
-		cmd.Dir = filepath.Dir(file)
-		if combined, err := cmd.CombinedOutput(); err != nil {
-			fakeBinErr = fmt.Errorf("build testxray fakecore: %w: %s", err, string(combined))
-			return
-		}
-		fakeBinPath = out
-	})
-	return fakeBinPath, fakeBinErr
+func init() {
+	if os.Getenv(asCoreEnv) == "1" {
+		runCore(os.Args[1:])
+	}
 }
 
 // CoreScript handles only the command lines the panel uses to run a core. It exits 99
@@ -55,10 +29,28 @@ func CoreScriptWithPreStart(version string, acceptsConfig bool, preStart string)
 	if !acceptsConfig {
 		check = "echo 'Failed to start: fake core refuses this config'; exit 23"
 	}
-	runCmd := "exec sleep 60"
-	if bin, err := FakeCoreBinary(); err == nil && bin != "" {
-		runCmd = fmt.Sprintf("exec %q -c \"$2\"", bin)
+	return coreScript(version, check, preStart)
+}
+
+// CoreScriptRequiringAsset refuses every config while asset is missing next to the core,
+// as a core before 26.10.31 does for each geodata asset its config lists.
+func CoreScriptRequiringAsset(version, asset string) string {
+	check := fmt.Sprintf("[ -f \"$(dirname \"$0\")/%s\" ] || { echo 'Failed to start: invalid geodata asset file: %s'; exit 23; }; exit 0", asset, asset)
+	return coreScript(version, check, "")
+}
+
+// RunCoreCommand is the command a core script runs for `-c`: the script becomes the
+// stand-in core, serving the config passed as "$2".
+func RunCoreCommand() string {
+	self, err := os.Executable()
+	if err != nil {
+		panic(fmt.Sprintf("testxray: locate the test binary: %v", err))
 	}
+	return fmt.Sprintf("export %s=1; exec %q -c \"$2\"", asCoreEnv, self)
+}
+
+func coreScript(version, check, preStart string) string {
+	runCmd := RunCoreCommand()
 	if preStart != "" {
 		runCmd = preStart + "; " + runCmd
 	}

@@ -67,4 +67,48 @@ func TestPrepareSQLiteForMigration(t *testing.T) {
 			}
 		}
 	})
+
+	// The upgrade creates the removal table, so a later start no longer sees the backup predates it.
+	t.Run("marks removals an old backup never recorded", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "old.db")
+		inboundID := writeBackupWithoutRosterRemovals(t, dbPath)
+
+		if err := PrepareSQLiteForMigration(dbPath); err != nil {
+			t.Fatalf("PrepareSQLiteForMigration: %v", err)
+		}
+
+		var rows []model.NodeRosterRemoval
+		if err := openCopyTestDB(t, dbPath).Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].InboundId != inboundID || rows[0].Email != "" {
+			t.Fatalf("removal rows = %+v, want one unnamed row for inbound %d", rows, inboundID)
+		}
+	})
+}
+
+// writeBackupWithoutRosterRemovals returns the id of the inbound on the node still owed a push.
+func writeBackupWithoutRosterRemovals(t *testing.T, dbPath string) int {
+	t.Helper()
+	old := openCopyTestDB(t, dbPath)
+	for _, m := range migrationModels() {
+		if _, added := m.(*model.NodeRosterRemoval); added {
+			continue
+		}
+		if err := old.AutoMigrate(m); err != nil {
+			t.Fatalf("automigrate %T: %v", m, err)
+		}
+	}
+	dirty := &model.Node{Name: "dirty", Address: "a", Port: 1, ApiToken: "t", ConfigDirty: true}
+	if err := old.Create(dirty).Error; err != nil {
+		t.Fatal(err)
+	}
+	owed := &model.Inbound{Tag: "owed", Port: 1, NodeID: &dirty.Id}
+	local := &model.Inbound{Tag: "local", Port: 2}
+	for _, ib := range []*model.Inbound{owed, local} {
+		if err := old.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	return owed.Id
 }

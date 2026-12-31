@@ -1,12 +1,15 @@
 import { useEffect } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { Form } from 'antd';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import { XhttpDownloadForm } from '@/lib/xray/forms/transport/XhttpDownloadForm';
 import { AdvancedAllEditor, AdvancedSliceEditor } from '@/pages/inbounds/form/advanced-editors';
+import XhttpForm from '@/pages/inbounds/form/transport/xhttp';
 
-vi.mock('@/components/form', () => ({
+vi.mock('@/components/form', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   JsonEditor: ({ value, onChange }: { value: string; onChange: (next: string) => void }) => (
     <textarea
       aria-label="Advanced inbound JSON"
@@ -159,7 +162,8 @@ it.each([
     xhttpSettings: { path: '/up', ...(wrapped ? { extra: tuning } : tuning) },
   };
   fireEvent.change(json, { target: { value: JSON.stringify(pasted) } });
-  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  const separateDownload = screen.getByRole('switch', { name: 'Use separate download' });
+  expect(separateDownload.getAttribute('aria-checked')).toBe('true');
   fireEvent.change(screen.getByDisplayValue('old.example'), { target: { value: 'new.example' } });
   await flushFormEffects();
   const saved = JSON.parse(json.value).streamSettings.xhttpSettings;
@@ -171,4 +175,56 @@ it.each([
     downloadSettings: { address: 'new.example' },
   });
   expect(saved).not.toHaveProperty('extra');
+});
+
+function StoredXhttpHarness({ slice }: { slice: boolean }) {
+  const methods = useForm({
+    defaultValues: {
+      streamSettings: {
+        network: 'xhttp',
+        xhttpSettings: {
+          path: '/x',
+          serverMaxHeaderBytes: 9000,
+          h2Params: { MaxReadFrameSize: 16384 },
+        },
+      },
+    },
+  });
+  const stored = useWatch({ control: methods.control, name: 'streamSettings.xhttpSettings' });
+  return (
+    <FormProvider {...methods}>
+      {slice ? (
+        <AdvancedSliceEditor path="streamSettings" wrapKey="streamSettings" />
+      ) : (
+        <AdvancedAllEditor streamEnabled sniffingEnabled={false} />
+      )}
+      <Form>
+        <XhttpForm />
+      </Form>
+      <output data-testid="stored">{JSON.stringify(stored)}</output>
+    </FormProvider>
+  );
+}
+
+// #7739: the fields kept showing the opened values, so the form hid what a save would drop.
+it.each([true, false])('empties the fields whose keys the JSON drops (slice=%s)', async (slice) => {
+  render(<StoredXhttpHarness slice={slice} />);
+  const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
+  const frameSize = field('HTTP/2 Max Frame Size');
+  expect(frameSize.value).toBe('16384');
+
+  const edited = JSON.parse(editor().value);
+  edited.streamSettings.xhttpSettings = { path: '/x' };
+  fireEvent.change(editor(), { target: { value: JSON.stringify(edited) } });
+  await flushFormEffects();
+
+  expect(frameSize.value).toBe('');
+  expect(field('Server Max Header Bytes').value).toBe('');
+  expect(field('Path').value).toBe('/x');
+
+  fireEvent.change(frameSize, { target: { value: '16384' } });
+  await flushFormEffects();
+  expect(JSON.parse(screen.getByTestId('stored').textContent!).h2Params).toEqual({
+    MaxReadFrameSize: 16384,
+  });
 });

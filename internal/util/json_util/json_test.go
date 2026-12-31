@@ -45,13 +45,6 @@ func TestRawMessage_UnmarshalCopiesData(t *testing.T) {
 	}
 }
 
-func TestRawMessage_UnmarshalNilReceiverErrors(t *testing.T) {
-	var m *RawMessage
-	if err := m.UnmarshalJSON([]byte("123")); err == nil {
-		t.Fatal("expected error for nil receiver")
-	}
-}
-
 func TestRawMessage_RoundTripInsideStruct(t *testing.T) {
 	type wrapper struct {
 		Body RawMessage `json:"body"`

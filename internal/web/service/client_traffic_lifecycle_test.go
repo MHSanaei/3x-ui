@@ -94,7 +94,7 @@ func seedTrafficLifecycleInbound(t testing.TB, svc *InboundService, clients []mo
 	t.Helper()
 	inbound, _, err := svc.AddInbound(&model.Inbound{
 		UserId: 1, Tag: "lifecycle-edit", Remark: "before", Port: 43021,
-		Enable: true, Protocol: model.VLESS, Settings: clientsSettings(t, clients),
+		Enable: true, Protocol: model.VLESS, Settings: vlessClientsSettings(t, clients),
 		StreamSettings: `{"network":"tcp","security":"none"}`,
 	})
 	if err != nil {

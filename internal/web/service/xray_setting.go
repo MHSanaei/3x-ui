@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -62,7 +64,25 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	// back here. Strip it before validation/storage, otherwise we save
 	// garbage the next read can't recover from without this same call.
 	newXraySettings = UnwrapXrayTemplateConfig(newXraySettings)
+	var sections struct {
+		Routing json.RawMessage `json:"routing"`
+	}
+	if err := json.Unmarshal([]byte(newXraySettings), &sections); err == nil {
+		if err := xray.ValidateRouting(sections.Routing); err != nil {
+			return common.NewError("xray template", err)
+		}
+	}
+	return s.saveEditedTemplate(newXraySettings)
+}
+
+// saveEditedTemplate stores a stored template after the panel's own edit of it. It lets a broken
+// routing rule through: that rule is not part of the edit, and refusing would lose the edit.
+func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
+	newXraySettings, _ = outboundcompat.UpgradeTemplate(newXraySettings, outboundcompat.Upgrade)
 	if err := s.CheckXrayConfig(newXraySettings); err != nil {
+		return err
+	}
+	if err := checkOutboundChange(database.GetDB(), newXraySettings); err != nil {
 		return err
 	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
@@ -102,8 +122,11 @@ func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 		if err := validateVlessTestseed(inbound.Protocol, string(inbound.Settings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
 		}
-		if err := validateTunWfpBlockLeak(inbound.Protocol, string(inbound.Settings)); err != nil {
+		if err := validateTunSettings(inbound.Protocol, string(inbound.Settings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
+		}
+		if err := templateInboundCoreBuildError(inbound); err != nil {
+			return common.NewError("xray core rejects inbound \""+inbound.Tag+"\":", err)
 		}
 	}
 	if len(xrayConfig.OutboundConfigs) > 0 {
@@ -180,16 +203,65 @@ func checkTemplateLuaScripts(cfg *xray.Config) error {
 	return nil
 }
 
+type xrayGeodataSchedule struct {
+	Cron   *string `json:"cron"`
+	Assets []struct {
+		File string `json:"file"`
+	} `json:"assets"`
+}
+
+func decodeGeodataConfig(raw []byte) (xrayGeodataSchedule, bool) {
+	var geodata xrayGeodataSchedule
+	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil {
+		return xrayGeodataSchedule{}, false
+	}
+	return geodata, true
+}
+
+func parseScheduledGeodata(raw []byte) (xrayGeodataSchedule, bool) {
+	geodata, ok := decodeGeodataConfig(raw)
+	if !ok || geodata.Cron == nil || *geodata.Cron == "" {
+		return xrayGeodataSchedule{}, false
+	}
+	return geodata, true
+}
+
+// visitScheduledGeofiles visits asset filenames when a non-empty cron schedule is set.
+func visitScheduledGeofiles(config *xray.Config, visit func(string)) {
+	if config == nil {
+		return
+	}
+	if geodata, ok := parseScheduledGeodata(config.Geodata); ok {
+		for _, asset := range geodata.Assets {
+			if asset.File != "" {
+				visit(asset.File)
+			}
+		}
+	}
+}
+
+// visitUnscheduledGeofiles visits asset filenames when cron is omitted or null.
+// Explicit empty cron ("") fails cron.ParseStandard on every core and is excluded.
+func visitUnscheduledGeofiles(config *xray.Config, visit func(string)) {
+	if config == nil {
+		return
+	}
+	geodata, ok := decodeGeodataConfig(config.Geodata)
+	if !ok || geodata.Cron != nil {
+		return
+	}
+	for _, asset := range geodata.Assets {
+		if asset.File != "" {
+			visit(asset.File)
+		}
+	}
+}
+
 // checkTemplateGeodata applies the checks xray-core 26.10.29 (#7267) runs on a scheduled geodata
 // section only when the core starts, where a refusal stops every inbound.
 func checkTemplateGeodata(raw []byte) error {
-	var geodata struct {
-		Cron   string `json:"cron"`
-		Assets []struct {
-			File string `json:"file"`
-		} `json:"assets"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil || geodata.Cron == "" {
+	geodata, ok := parseScheduledGeodata(raw)
+	if !ok {
 		return nil
 	}
 	if len(geodata.Assets) > 100 {
@@ -200,7 +272,7 @@ func checkTemplateGeodata(raw []byte) error {
 			return common.NewError(`xray template geodata: file extension must be .dat, not "` + asset.File + `".`)
 		}
 	}
-	schedule, err := cron.ParseStandard(geodata.Cron)
+	schedule, err := cron.ParseStandard(*geodata.Cron)
 	if err != nil {
 		return common.NewError("xray template geodata: invalid geodata cron:", err)
 	}
@@ -233,31 +305,14 @@ func shouldSkipLegacyUnencryptedOutboundRejection(coreVersion string, outbound [
 	return slices.ContainsFunc(legacyPrivateIPPrefixes, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
-// unencryptedOutboundServerAddress reads the server address of a vless or trojan outbound in
-// any of the shapes the core loader accepts: flat, vless "vnext" or trojan "servers".
 func unencryptedOutboundServerAddress(outbound []byte) string {
-	type server struct {
-		Address string `json:"address"`
-	}
 	var probe struct {
 		Settings struct {
-			Address string   `json:"address"`
-			Vnext   []server `json:"vnext"`
-			Servers []server `json:"servers"`
+			Address string `json:"address"`
 		} `json:"settings"`
 	}
-	if json.Unmarshal(outbound, &probe) != nil {
-		return ""
-	}
-	switch {
-	case probe.Settings.Address != "":
-		return probe.Settings.Address
-	case len(probe.Settings.Vnext) > 0:
-		return probe.Settings.Vnext[0].Address
-	case len(probe.Settings.Servers) > 0:
-		return probe.Settings.Servers[0].Address
-	}
-	return ""
+	_ = json.Unmarshal(outbound, &probe)
+	return probe.Settings.Address
 }
 
 func compareXrayCoreVersions(a, b string) (int, bool) {
@@ -277,6 +332,19 @@ func compareXrayCoreVersions(a, b string) (int, bool) {
 	return 0, true
 }
 
+const (
+	legacyUnscheduledGeodataMinVersion = "26.6.27"
+	legacyUnscheduledGeodataMaxVersion = "26.10.31"
+)
+
+// xrayCoreRequiresUnscheduledGeodata reports a supported legacy core (>=26.6.27, <26.10.31)
+// whose GeodataAssetConfig.Build stats every asset even when cron is omitted or null.
+func xrayCoreRequiresUnscheduledGeodata(version string) bool {
+	minCmp, okMin := compareXrayCoreVersions(version, legacyUnscheduledGeodataMinVersion)
+	maxCmp, okMax := compareXrayCoreVersions(version, legacyUnscheduledGeodataMaxVersion)
+	return okMin && okMax && minCmp >= 0 && maxCmp < 0
+}
+
 func parseXrayCoreVersionParts(version string) ([3]int, bool) {
 	var result [3]int
 	parts := strings.Split(strings.TrimPrefix(strings.TrimSpace(version), "v"), ".")
@@ -285,7 +353,7 @@ func parseXrayCoreVersionParts(version string) ([3]int, bool) {
 	}
 	for i, part := range parts {
 		n, err := strconv.Atoi(part)
-		if err != nil {
+		if err != nil || n < 0 {
 			return result, false
 		}
 		result[i] = n
@@ -375,7 +443,7 @@ func (s *XraySettingService) UpdateWarpXraySetting(warpData map[string]string, w
 		if err != nil {
 			return err
 		}
-		return s.SaveXraySetting(string(outJSON))
+		return s.saveEditedTemplate(string(outJSON))
 	}
 
 	return nil
@@ -456,9 +524,16 @@ func EnsureStatsRouting(raw string) (string, error) {
 		return raw, err
 	}
 
+	var sections struct {
+		Routing json.RawMessage `json:"routing"`
+	}
+	_ = json.Unmarshal([]byte(raw), &sections)
+	normalized := normalizeRoutingTargets(sections.Routing)
+	routingChanged := !bytes.Equal(normalized, sections.Routing)
+	routingChanged = normalizeTargetField(cfg, "routing", json.RawMessage(normalized)) || routingChanged
 	var routing map[string]json.RawMessage
-	if r, ok := cfg["routing"]; ok && len(r) > 0 {
-		if err := json.Unmarshal(r, &routing); err != nil {
+	if len(normalized) > 0 {
+		if err := json.Unmarshal(normalized, &routing); err != nil {
 			return raw, err
 		}
 	}
@@ -475,7 +550,15 @@ func EnsureStatsRouting(raw string) (string, error) {
 
 	apiIdx := findApiRule(rules)
 	if apiIdx == 0 {
-		return raw, nil // already correct, don't churn the JSON
+		if !routingChanged {
+			return raw, nil
+		}
+		cfg["routing"] = json.RawMessage(normalized)
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			return raw, err
+		}
+		return string(out), nil
 	}
 
 	var apiRule map[string]any
@@ -517,29 +600,7 @@ func isApiRule(rule map[string]any) bool {
 	if outTag, _ := rule["outboundTag"].(string); outTag != "api" {
 		return false
 	}
-	raw, ok := rule["inboundTag"]
-	if !ok {
-		return false
-	}
-	// inboundTag is usually []string but can come as []any from a
-	// roundtrip through map[string]any. Accept both shapes.
-	switch tags := raw.(type) {
-	case []any:
-		for _, t := range tags {
-			if s, ok := t.(string); ok && s == "api" {
-				return true
-			}
-		}
-	case []string:
-		if slices.Contains(tags, "api") {
-			return true
-		}
-	case string:
-		if tags == "api" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(readInboundTags(rule["inboundTag"]), "api")
 }
 
 // findApiRule returns the index of the routing rule that targets the

@@ -206,7 +206,8 @@ func TestNodeSnapshotSharedCacheRevalidatesLifecycleWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, query := range log.statements {
-				if strings.Contains(query, "SELECT * FROM `inbounds`") || strings.Contains(query, "SELECT * FROM \"inbounds\"") {
+				// Switching the client off reads its inbounds by id; only an uncached merge reads the node's.
+				if strings.Contains(query, "SELECT * FROM `inbounds` WHERE node_id") || strings.Contains(query, "SELECT * FROM \"inbounds\" WHERE node_id") {
 					t.Fatal("fixture did not exercise lifecycle writes from a selected cache")
 				}
 			}

@@ -67,7 +67,7 @@ func ParseProxyLink(raw string) (*ParseResult, error) {
 			return nil, errProxyPort
 		}
 	}
-	users := []any{}
+	settings := map[string]any{"address": host, "port": port}
 	if hasCredentials {
 		rawUser, rawPass, _ := strings.Cut(rawCredentials, ":")
 		user, userErr := url.PathUnescape(rawUser)
@@ -76,14 +76,12 @@ func ParseProxyLink(raw string) (*ParseResult, error) {
 			!utf8.ValidString(user) || !utf8.ValidString(pass) {
 			return nil, errProxyCredentials
 		}
-		users = []any{map[string]any{"user": user, "pass": pass}}
+		settings["user"], settings["pass"] = user, pass
 	}
 	ob := Outbound{
 		"protocol": spec.protocol,
 		"tag":      decodeHash(m[3]),
-		"settings": map[string]any{
-			"servers": []any{map[string]any{"address": host, "port": port, "users": users}},
-		},
+		"settings": settings,
 	}
 	if spec.targetStrategy != "" {
 		ob["targetStrategy"] = spec.targetStrategy

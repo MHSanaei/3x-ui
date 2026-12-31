@@ -43,45 +43,65 @@ const summaryScaleToken = "disposable-inbound-summary-scale-token"
 type summaryScaleSQL struct {
 	gormlog.Interface
 	count atomic.Int64
+	nanos atomic.Int64
 }
 
-func (m *summaryScaleSQL) Trace(context.Context, time.Time, func() (string, int64), error) {
+func (m *summaryScaleSQL) Trace(_ context.Context, start time.Time, _ func() (string, int64), _ error) {
 	m.count.Add(1)
+	m.nanos.Add(time.Since(start).Nanoseconds())
 }
 
 type summaryHTTPSample struct {
-	Decoded int           `json:"decodedBytes"`
-	Wire    int           `json:"gzipBytes"`
-	Request time.Duration `json:"requestNs"`
-	TTFB    time.Duration `json:"ttfbNs"`
-	Queries int64         `json:"sqlCalls"`
+	Decoded   int           `json:"decodedBytes"`
+	Wire      int           `json:"gzipBytes"`
+	Request   time.Duration `json:"requestNs"`
+	TTFB      time.Duration `json:"ttfbNs"`
+	Queries   int64         `json:"sqlCalls"`
+	SQL       time.Duration `json:"sqlNs"`
+	Allocated uint64        `json:"allocatedBytes"`
+	Allocs    uint64        `json:"allocations"`
+	HeapAfter uint64        `json:"heapAfterBytes"`
+	GC        uint32        `json:"gcCycles"`
+	PoolWait  time.Duration `json:"poolWaitNs"`
 }
 
 // TestAuthenticatedInboundSummaryScale compares the real routes under the same bearer-authenticated workload.
 func TestAuthenticatedInboundSummaryScale(t *testing.T) {
 	type fixture struct {
-		members int
-		mixed   bool
+		members           int
+		mixed             bool
+		inbounds          int
+		perInboundDisable bool
 	}
-	fixtures := []fixture{{1000, false}, {1000, true}}
+	fixtures := []fixture{{1000, false, 20, false}, {1000, true, 20, false}}
 	samples, warmups := 1, 1
 	contention := os.Getenv("XUI_SUMMARY_CONTENTION_TEST") == "1"
 	scaled := os.Getenv("XUI_SUMMARY_SCALE_TEST") == "1"
+	prodShape := os.Getenv("XUI_SUMMARY_PROD_SHAPE_TEST") == "1"
 	payloadDir := os.Getenv("XUI_SUMMARY_PAYLOAD_DIR")
 	if scaled {
-		fixtures = append(fixtures, fixture{10000, false}, fixture{54000, false}, fixture{108000, false})
+		fixtures = append(fixtures,
+			fixture{10000, false, 20, false},
+			fixture{54000, false, 20, false},
+			fixture{108000, false, 20, false},
+		)
 		samples, warmups = 31, 3
+	}
+	if prodShape {
+		// #7823 production-shaped workload: 35 inbounds, ~222,530 shared memberships with per-inbound enable overrides.
+		fixtures = []fixture{{222530, false, 35, true}}
+		samples, warmups = 5, 2
 	}
 	if contention {
 		if !scaled {
 			samples = 7
 		}
-		fixtures = []fixture{{54000, false}}
+		fixtures = []fixture{{54000, false, 20, false}}
 		if scaled {
-			fixtures = append(fixtures, fixture{108000, false})
+			fixtures = append(fixtures, fixture{108000, false, 20, false})
 		}
-	} else if payloadDir != "" {
-		fixtures = []fixture{{54000, false}}
+	} else if payloadDir != "" && !prodShape {
+		fixtures = []fixture{{54000, false, 20, false}}
 	}
 	samples = summaryScaleSetting(t, "XUI_SUMMARY_SAMPLES", samples)
 	warmups = summaryScaleSetting(t, "XUI_SUMMARY_WARMUPS", warmups)
@@ -99,7 +119,7 @@ func TestAuthenticatedInboundSummaryScale(t *testing.T) {
 			}
 			t.Cleanup(cleanup)
 			dbtest.InitDB(t, filepath.Join(t.TempDir(), "summary-scale.db"))
-			inbounds, expected := seedSummaryScaleFixture(t, f.members, f.mixed)
+			inbounds, expected := seedSummaryScaleFixtureWithShape(t, f.members, f.mixed, f.inbounds, f.perInboundDisable)
 			memberships := 0
 			for _, inbound := range expected {
 				memberships += inbound.members
@@ -304,31 +324,44 @@ func summaryFixtureRequest(ctx context.Context, server *httptest.Server, method,
 }
 
 type summaryExpectedRow struct {
-	row     model.Inbound
-	members int
+	row      model.Inbound
+	members  int
+	disabled int
 }
 
-func seedSummaryScaleFixture(t *testing.T, memberships int, mixed bool) ([]model.Inbound, map[int]summaryExpectedRow) {
+func seedSummaryScaleFixtureWithShape(t *testing.T, memberships int, mixed bool, inboundCount int, perInboundDisable bool) ([]model.Inbound, map[int]summaryExpectedRow) {
 	t.Helper()
 	db := database.GetDB()
-	const inboundCount, membershipsPerClient = 20, 5
-	const groups = inboundCount / membershipsPerClient
+	membershipsPerClient := 5
+	if inboundCount == 35 {
+		membershipsPerClient = 7
+	}
+	groups := inboundCount / membershipsPerClient
 	records := make([]model.ClientRecord, memberships/membershipsPerClient)
-	var byInbound [inboundCount][]model.Client
+	byInbound := make([][]model.Client, inboundCount)
+	disabledByInbound := make([]int, inboundCount)
 	assignments := make([][]int, len(records))
 	for i := range records {
 		email := fmt.Sprintf("fixture-%06d@example.test", i)
 		uuid := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
 		records[i] = model.ClientRecord{Email: email, UUID: uuid, Enable: true}
 		start := i % groups * membershipsPerClient
-		indices := []int{start, start + 1, start + 2, start + 3, start + 4}
-		if mixed && start == 15 {
+		indices := make([]int, membershipsPerClient)
+		for k := range membershipsPerClient {
+			indices[k] = start + k
+		}
+		if mixed && inboundCount == 20 && start == 15 {
 			// Each identity belongs to exactly one of three disjoint inbounds.
 			indices = []int{start + (i/groups)%3}
 		}
 		assignments[i] = indices
-		for _, index := range indices {
-			byInbound[index] = append(byInbound[index], model.Client{Email: email, ID: uuid, Enable: true, Comment: "scale fixture"})
+		for pos, index := range indices {
+			memberEnable := true
+			if perInboundDisable && pos == 1 && i%10 == 0 {
+				memberEnable = false
+				disabledByInbound[index]++
+			}
+			byInbound[index] = append(byInbound[index], model.Client{Email: email, ID: uuid, Enable: memberEnable, Comment: "scale fixture"})
 		}
 	}
 	if err := db.CreateInBatches(&records, 100).Error; err != nil {
@@ -376,7 +409,7 @@ func seedSummaryScaleFixture(t *testing.T, memberships int, mixed bool) ([]model
 	}
 	expected := make(map[int]summaryExpectedRow, len(rows))
 	for i, row := range rows {
-		expected[row.Id] = summaryExpectedRow{row, len(byInbound[i])}
+		expected[row.Id] = summaryExpectedRow{row: row, members: len(byInbound[i]), disabled: disabledByInbound[i]}
 	}
 	return rows, expected
 }
@@ -410,7 +443,14 @@ func measureSummaryHTTP(t *testing.T, server *httptest.Server, meter *summarySca
 	}
 	request.Header.Set("Authorization", "Bearer "+summaryScaleToken)
 	request.Header.Set("Accept-Encoding", "gzip")
-	before := meter.count.Load()
+	pool, err := database.GetDB().DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var memBefore, memAfter runtime.MemStats
+	runtime.ReadMemStats(&memBefore)
+	waitBefore := pool.Stats().WaitDuration
+	before, sqlBefore := meter.count.Load(), meter.nanos.Load()
 	start := time.Now()
 	var ttfb time.Duration
 	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
@@ -423,6 +463,9 @@ func measureSummaryHTTP(t *testing.T, server *httptest.Server, meter *summarySca
 	defer response.Body.Close()
 	wire, err := io.ReadAll(response.Body)
 	elapsed := time.Since(start)
+	sqlCalls, sqlTime := meter.count.Load()-before, time.Duration(meter.nanos.Load()-sqlBefore)
+	wait := pool.Stats().WaitDuration - waitBefore
+	runtime.ReadMemStats(&memAfter)
 	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Content-Encoding") != "gzip" {
 		t.Fatalf("%s: status=%d encoding=%q error=%v", route, response.StatusCode, response.Header.Get("Content-Encoding"), err)
 	}
@@ -435,7 +478,6 @@ func measureSummaryHTTP(t *testing.T, server *httptest.Server, meter *summarySca
 	if err != nil || !bytes.HasPrefix(decoded, []byte(`{"success":true`)) {
 		t.Fatalf("read %s response: bytes=%d err=%v", route, len(decoded), err)
 	}
-	sqlCalls := meter.count.Load() - before
 	verifySummaryScaleHTTP(t, route, decoded, expected)
 	if payloadDir != "" {
 		name := strings.ReplaceAll(route, "/", "-") + ".json"
@@ -443,7 +485,11 @@ func measureSummaryHTTP(t *testing.T, server *httptest.Server, meter *summarySca
 			t.Fatal(err)
 		}
 	}
-	return summaryHTTPSample{Decoded: len(decoded), Wire: len(wire), Request: elapsed, TTFB: ttfb, Queries: sqlCalls}
+	return summaryHTTPSample{
+		Decoded: len(decoded), Wire: len(wire), Request: elapsed, TTFB: ttfb, Queries: sqlCalls,
+		SQL: sqlTime, Allocated: memAfter.TotalAlloc - memBefore.TotalAlloc, Allocs: memAfter.Mallocs - memBefore.Mallocs,
+		HeapAfter: memAfter.HeapAlloc, GC: memAfter.NumGC - memBefore.NumGC, PoolWait: wait,
+	}
 }
 
 func verifySummaryScaleHTTP(t *testing.T, route string, raw []byte, expected map[int]summaryExpectedRow) {
@@ -482,7 +528,8 @@ func verifySummaryScaleHTTP(t *testing.T, route string, raw []byte, expected map
 		case !want.row.Enable:
 			counts.Disabled, attribution = want.members, "inbound"
 		default:
-			counts.Active = want.members
+			counts.Disabled = want.disabled
+			counts.Active = want.members - want.disabled
 		}
 		onlineMatches := row.Online == nil
 		if attribution == "inbound" {

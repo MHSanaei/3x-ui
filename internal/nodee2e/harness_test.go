@@ -142,7 +142,7 @@ func preparePanel(t *testing.T, bin, name string) *panel {
 	p.cli("setting", "-username", "e2e", "-password", "e2e-pass", "-port", strconv.Itoa(p.port), "-webBasePath", "/")
 	db, closeDB := p.openDB(false)
 	defer closeDB()
-	if core := os.Getenv("XUI_NODE_E2E_XRAY_BINARY"); core != "" {
+	if core := fixtureCoreFor(t, bin); core != "" {
 		installFixtureCore(t, p, core)
 		p.corePort = freePort(t)
 		if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: fixtureXrayTemplate(p.corePort, 0)}).Error; err != nil {
@@ -155,6 +155,44 @@ func preparePanel(t *testing.T, bin, name string) *panel {
 	}
 	t.Cleanup(p.stop)
 	return p
+}
+
+// fixtureCoreFor returns the core a panel ships with. An older panel cannot hot-apply to a
+// newer core that renamed a message, as 26.12.22 did with raw.Config (#7582).
+func fixtureCoreFor(t *testing.T, bin string) string {
+	t.Helper()
+	current := os.Getenv("XUI_NODE_E2E_XRAY_BINARY")
+	if current == "" {
+		return ""
+	}
+	for _, older := range []struct{ panel, core string }{
+		{"XUI_NODE_E2E_OLD_BINARY", "XUI_NODE_E2E_OLD_XRAY_BINARY"},
+		{"XUI_NODE_E2E_PRE_UPGRADE_BINARY", "XUI_NODE_E2E_PRE_UPGRADE_XRAY_BINARY"},
+	} {
+		if bin != os.Getenv(older.panel) {
+			continue
+		}
+		core := os.Getenv(older.core)
+		if core == "" {
+			t.Fatalf("set %s to the core pinned by the go.mod of %s", older.core, older.panel)
+		}
+		return core
+	}
+	return current
+}
+
+// upgrade replaces a stopped panel and its core together, as a release archive does.
+func (p *panel) upgrade(bin string) {
+	p.t.Helper()
+	p.bin = bin
+	core := fixtureCoreFor(p.t, bin)
+	if core == "" {
+		return
+	}
+	if err := os.Remove(filepath.Join(p.dir, "bin", xray.GetBinaryName())); err != nil {
+		p.t.Fatalf("%s: remove the old core: %v", p.name, err)
+	}
+	installFixtureCore(p.t, p, core)
 }
 
 func installFixtureCore(t *testing.T, p *panel, source string) {
@@ -335,6 +373,41 @@ func (p *panel) setClientTrafficHome(email string, inboundID int) {
 	}
 }
 
+// switchClientOffUnmarked leaves a client off as a copy from an older state would: nothing says that anyone did it.
+func (p *panel) switchClientOffUnmarked(email string, port int) {
+	p.t.Helper()
+	if p.cmd != nil {
+		p.t.Fatalf("%s: switchClientOffUnmarked on a running panel", p.name)
+	}
+	db, closeDB := p.openDB(false)
+	defer closeDB()
+	var ib model.Inbound
+	if err := db.Where("port = ?", port).First(&ib).Error; err != nil {
+		p.t.Fatalf("%s: inbound on port %d: %v", p.name, port, err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(ib.Settings), &settings); err != nil {
+		p.t.Fatalf("%s: decode inbound settings: %v", p.name, err)
+	}
+	for _, entry := range settings["clients"].([]any) {
+		if client := entry.(map[string]any); client["email"] == email {
+			client["enable"] = false
+		}
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if err := db.Model(&ib).Update("settings", string(raw)).Error; err != nil {
+		p.t.Fatalf("%s: store inbound settings: %v", p.name, err)
+	}
+	for _, table := range []string{"clients", "client_traffics"} {
+		if result := db.Table(table).Where("email = ?", email).Update("enable", false); result.Error != nil || result.RowsAffected != 1 {
+			p.t.Fatalf("%s: switch %s off in %s: rows=%d error=%v", p.name, email, table, result.RowsAffected, result.Error)
+		}
+	}
+}
+
 func (p *panel) seedClientIpAttribution(email, ips string) string {
 	p.t.Helper()
 	if p.cmd != nil {
@@ -436,13 +509,14 @@ func eventually(t *testing.T, timeout time.Duration, what string, check func() (
 
 // inboundView is the subset of an inbound row the scenarios assert on.
 type inboundView struct {
-	Id       int             `json:"id"`
-	Remark   string          `json:"remark"`
-	Enable   bool            `json:"enable"`
-	Port     int             `json:"port"`
-	Tag      string          `json:"tag"`
-	NodeID   *int            `json:"nodeId"`
-	Settings json.RawMessage `json:"settings"`
+	Id               int             `json:"id"`
+	Remark           string          `json:"remark"`
+	Enable           bool            `json:"enable"`
+	Port             int             `json:"port"`
+	Tag              string          `json:"tag"`
+	NodeID           *int            `json:"nodeId"`
+	Settings         json.RawMessage `json:"settings"`
+	TrafficResetZone string          `json:"trafficResetZone"`
 }
 
 type clientEntry map[string]any

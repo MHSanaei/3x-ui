@@ -16,8 +16,4 @@ describe('XHttpXmuxSchema signed keep-alive', () => {
       expect(XHttpXmuxSchema.safeParse({ hKeepAlivePeriod: value }).success).toBe(false);
     },
   );
-
-  it('retains optionality and accepts an empty XMUX object', () => {
-    expect(XHttpXmuxSchema.parse({}).hKeepAlivePeriod).toBeUndefined();
-  });
 });

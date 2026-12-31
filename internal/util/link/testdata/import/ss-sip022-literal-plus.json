@@ -4,14 +4,10 @@
     "protocol": "shadowsocks",
     "tag": "ss2022-plus",
     "settings": {
-      "servers": [
-        {
-          "address": "example.com",
-          "port": 8388,
-          "password": "ab+cd/ef==",
-          "method": "2022-blake3-aes-256-gcm"
-        }
-      ]
+      "address": "example.com",
+      "port": 8388,
+      "password": "ab+cd/ef==",
+      "method": "2022-blake3-aes-256-gcm"
     },
     "streamSettings": {
       "network": "tcp",

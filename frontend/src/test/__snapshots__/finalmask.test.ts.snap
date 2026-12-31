@@ -302,6 +302,43 @@ exports[`FinalMaskStreamSettingsSchema fixtures > parses tcp-mask byte-stably 1`
 }
 `;
 
+exports[`FinalMaskStreamSettingsSchema fixtures > parses turn-and-proxy-protocol byte-stably 1`] = `
+{
+  "tcp": [
+    {
+      "settings": {
+        "version": 2,
+      },
+      "type": "proxy-protocol",
+    },
+  ],
+  "udp": [
+    {
+      "settings": {
+        "password": "obfs-password",
+      },
+      "type": "salamander",
+    },
+    {
+      "settings": {
+        "idle": 300,
+        "lifetime": 600,
+        "noChannelBind": true,
+        "servers": [
+          {
+            "password": "pass",
+            "server": "turn.example.com:3478",
+            "username": "user",
+          },
+        ],
+        "timeout": 5000,
+      },
+      "type": "turn",
+    },
+  ],
+}
+`;
+
 exports[`FinalMaskStreamSettingsSchema fixtures > parses udp-hop byte-stably 1`] = `
 {
   "tcp": [],

@@ -5,6 +5,7 @@ package xray
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -61,8 +63,20 @@ func procShowsExit(pid int) bool {
 	return len(fields) > 20 && string(fields[20]) == "0"
 }
 
-// VerifyConnectedTCPPeer proves that the peer side of localAddr->remoteAddr belongs to pid.
+// VerifyConnectedTCPPeer verifies an exact tuple when no live dial is available.
 func VerifyConnectedTCPPeer(pid int, localAddr, remoteAddr *net.TCPAddr) error {
+	return (&connectedPeerVerifier{}).verify(context.Background(), pid, localAddr, remoteAddr)
+}
+
+type connectedPeerVerifier struct {
+	conn        *net.TCPConn
+	checkedSNAT bool
+	translated  netip.AddrPort
+	namespace   os.FileInfo
+	snatErr     error
+}
+
+func (v *connectedPeerVerifier) verify(ctx context.Context, pid int, localAddr, remoteAddr *net.TCPAddr) error {
 	clientIP, clientPort, ok := tcpAddrToIPPort(localAddr)
 	if !ok {
 		return fmt.Errorf("%w: invalid local TCP address", ErrXrayEndpointOwnership)
@@ -71,32 +85,94 @@ func VerifyConnectedTCPPeer(pid int, localAddr, remoteAddr *net.TCPAddr) error {
 	if !ok {
 		return fmt.Errorf("%w: invalid remote TCP address", ErrXrayEndpointOwnership)
 	}
-	inodes, err := processSocketInodes(pid)
+	client := netip.AddrPortFrom(clientIP, clientPort)
+	server := netip.AddrPortFrom(serverIP, serverPort)
+	found, candidate, err := scanEstablishedPeer("/proc/net", pid, server, client)
 	if err != nil {
 		return err
 	}
-	if len(inodes) == 0 {
-		return fmt.Errorf("%w: pid %d owns no sockets", ErrXrayEndpointOwnership, pid)
+	if found {
+		return ctx.Err()
+	}
+
+	if candidate && v.conn != nil && v.snatErr == nil && clientIP.Is4() && clientIP.IsLoopback() && serverIP.Is4() && serverIP.IsLoopback() {
+		found, v.snatErr = v.verifyTranslated(ctx, pid, client, server)
+		if found {
+			return ctx.Err()
+		}
+	}
+
+	directErr := fmt.Errorf("%w: established API connection did not match a socket of the expected process", ErrXrayEndpointOwnership)
+	// Translation may be unavailable while a regular connection is still waiting
+	// for accept(). Allow exact proof to settle within the original dial budget.
+	return errors.Join(directErr, v.snatErr)
+}
+
+// Keep the proc namespace check and creation of the namespace-bound lookup socket on one thread.
+func (v *connectedPeerVerifier) verifyTranslated(ctx context.Context, pid int, client, server netip.AddrPort) (bool, error) {
+	if v.checkedSNAT && !v.translated.IsValid() {
+		return false, nil
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	child := filepath.Join("/proc", strconv.Itoa(pid))
+	ns, err := os.Stat("/proc/thread-self/ns/net")
+	if err != nil {
+		return false, fmt.Errorf("%w: cannot inspect panel network namespace", ErrSocketOwnershipUnavailable)
+	}
+	sameChildNamespace := func() bool {
+		childNS, err := os.Stat(filepath.Join(child, "ns/net"))
+		return err == nil && os.SameFile(ns, childNS)
+	}
+	if !sameChildNamespace() || (v.namespace != nil && !os.SameFile(ns, v.namespace)) {
+		return false, fmt.Errorf("%w: loopback source translation requires a shared network namespace", ErrSocketOwnershipUnavailable)
+	}
+	if !v.checkedSNAT {
+		v.checkedSNAT = true
+		v.translated, err = lookupLoopbackSNAT(ctx, v.conn, client, server)
+		if errors.Is(err, errNoLoopbackSNAT) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("%w: loopback source translation lookup: %w", ErrSocketOwnershipUnavailable, err)
+		}
+		v.namespace = ns
+	}
+	found, _, err := scanEstablishedPeer(filepath.Join(child, "net"), pid, server, v.translated)
+	if err != nil {
+		return false, err
+	}
+	if !sameChildNamespace() {
+		return false, fmt.Errorf("%w: child network namespace changed during socket verification", ErrSocketOwnershipUnavailable)
+	}
+	return found, nil
+}
+
+func scanEstablishedPeer(procNet string, pid int, server, peer netip.AddrPort) (found, candidate bool, err error) {
+	inodes, err := processSocketInodes(pid)
+	if err != nil || len(inodes) == 0 {
+		return false, false, err
 	}
 	for _, spec := range []struct {
 		path string
 		ipv6 bool
 	}{
-		{"/proc/net/tcp", false},
-		{"/proc/net/tcp6", true},
+		{"tcp", false},
+		{"tcp6", true},
 	} {
-		found, err := matchEstablishedTCPInode(spec.path, spec.ipv6, inodes, serverIP, serverPort, clientIP, clientPort)
+		match, occupied, err := matchEstablishedTCPInode(filepath.Join(procNet, spec.path), spec.ipv6, inodes, server, peer)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) && spec.ipv6 {
 				continue
 			}
-			return fmt.Errorf("%w: %w", ErrSocketOwnershipUnavailable, err)
+			return false, false, fmt.Errorf("%w: %w", ErrSocketOwnershipUnavailable, err)
 		}
-		if found {
-			return nil
+		if match {
+			return true, true, nil
 		}
+		candidate = candidate || occupied
 	}
-	return fmt.Errorf("%w: pid %d does not own %s:%d<-%s:%d", ErrXrayEndpointOwnership, pid, serverIP, serverPort, clientIP, clientPort)
+	return false, candidate, nil
 }
 
 // ProcessListeningSockets returns all listening TCP, UDP, and Unix sockets owned by pid.
@@ -135,16 +211,17 @@ func ProcessListeningSockets(pid int) ([]OwnedSocket, error) {
 	return out, nil
 }
 
-func matchEstablishedTCPInode(path string, ipv6 bool, inodes map[uint64]struct{}, serverIP netip.Addr, serverPort uint16, clientIP netip.Addr, clientPort uint16) (bool, error) {
+func matchEstablishedTCPInode(path string, ipv6 bool, inodes map[uint64]struct{}, server, peer netip.AddrPort) (bool, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	if !sc.Scan() {
-		return false, sc.Err()
+		return false, false, sc.Err()
 	}
+	candidate := false
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) < 10 || fields[3] != "01" {
@@ -158,16 +235,19 @@ func matchEstablishedTCPInode(path string, ipv6 bool, inodes map[uint64]struct{}
 			continue
 		}
 		lip, lport, ok := parseProcHexAddr(fields[1], ipv6)
-		if !ok || lport != serverPort || lip.Unmap() != serverIP {
+		if !ok || netip.AddrPortFrom(lip.Unmap(), lport) != server {
 			continue
 		}
 		rip, rport, ok := parseProcHexAddr(fields[2], ipv6)
-		if !ok || rport != clientPort || rip.Unmap() != clientIP {
+		if !ok {
 			continue
 		}
-		return true, nil
+		candidate = true
+		if netip.AddrPortFrom(rip.Unmap(), rport) == peer {
+			return true, true, nil
+		}
 	}
-	return false, sc.Err()
+	return false, candidate, sc.Err()
 }
 
 func parseProcNetInet(path, network string, ipv6, tcp bool, inodes map[uint64]struct{}) ([]OwnedSocket, error) {

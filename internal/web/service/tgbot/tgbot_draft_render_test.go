@@ -29,7 +29,8 @@ func TestClientDraftMessageRendersHTML(t *testing.T) {
 	draft.totalGB, draft.limitIP, draft.expiryTime = 0, 0, 0
 	draft.receiverInboundIDs = nil
 
-	out := (&Tgbot{}).BuildClientDraftMessage(draft)
+	tb := &Tgbot{}
+	out := tb.buildClientDraftMessage(draft, tb.resolveDraftFlow(draft.receiverInboundIDs))
 
 	if !strings.Contains(out, "<b>New client draft</b>") {
 		t.Errorf("draft title is not HTML markup: %q", out)

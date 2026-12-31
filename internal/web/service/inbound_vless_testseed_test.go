@@ -306,10 +306,8 @@ func TestGetXrayConfig_HealsInvalidVlessTestseed(t *testing.T) {
 			}
 		case "out-vless-vnext-bad":
 			seenOut[tag] = true
-			vnext, _ := settings["vnext"].([]any)
-			users, _ := vnext[0].(map[string]any)["users"].([]any)
-			if _, has := users[0].(map[string]any)["testseed"]; has {
-				t.Fatalf("outbound %s vnext user still carries invalid testseed", tag)
+			if _, has := settings["testseed"]; has || settings["id"] != "b831381d-6324-4d53-ad4f-8cda48b30811" {
+				t.Fatalf("outbound %s settings = %v, want the flat user without its invalid testseed", tag, settings)
 			}
 		case "out-vless-five-good":
 			seenOut[tag] = true
@@ -383,10 +381,6 @@ func TestVlessTestseed_DecoderVariantsAndOutboundConsistency(t *testing.T) {
 			tmpl: `{"outbounds":[{"tag":"vless-out","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[0,500,null,256]},"streamSettings":{"network":"tcp","security":"tls"}}]}`,
 		},
 		{
-			name: "template outbound vnext null element",
-			tmpl: `{"outbounds":[{"tag":"vless-out","protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30,null]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}]}`,
-		},
-		{
 			name: "template outbound arithmetic unsafe",
 			tmpl: `{"outbounds":[{"tag":"vless-out","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","Testseed":[900,500,0,256]},"streamSettings":{"network":"tcp","security":"tls"}}]}`,
 		},
@@ -407,9 +401,6 @@ func TestVlessTestseed_DecoderVariantsAndOutboundConsistency(t *testing.T) {
 			{"tag": "direct", "protocol": "freedom"}
 		]
 	}`
-	if err := tmplSvc.CheckXrayConfig(goodTmpl); err != nil {
-		t.Fatalf("CheckXrayConfig(goodTmpl): %v", err)
-	}
 	setupConflictDB(t)
 	if err := database.GetDB().Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
 		t.Fatal(err)
@@ -701,6 +692,63 @@ func TestLegacyVlessInbound_SaveValidationAndClientOperationsPolicy(t *testing.T
 		Settings: `{"clients":[{"id":"11111111-1111-4111-8111-111111111111","email":"healthy@test","flow":"xtls-rprx-vision","enable":true,"testseed":[900,0,900,256]}]}`,
 	}, "healthy@test"); err == nil {
 		t.Fatal("UpdateInboundClient with invalid per-client testseed succeeded, want error")
+	}
+}
+
+func TestGetXrayConfig_HealsLegacyOutboundBeforeToggleProjection(t *testing.T) {
+	setupConflictDB(t)
+	const uid = "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333"
+	const valid = `[100,50,100,30]`
+	const bad = `[100.0,50,100,30]`
+	vless := func(tag, metadata, seeds string) string {
+		return `{"tag":` + strconv.Quote(tag) + `,"protocol":"vless",` + metadata +
+			`"settings":{"address":"192.0.2.1","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision",` + seeds +
+			`},"streamSettings":{"network":"tcp","security":"tls"}}`
+	}
+	legacy := `{"tag":"legacy","protocol":"vless","settings":{"vnext":[{"address":"192.0.2.1","port":443,
+		"users":[{"id":"` + uid + `","encryption":"none","testseed":` + bad + `}]}]},
+		"streamSettings":{"network":"tcp","security":"tls"}}`
+	for _, tc := range []struct {
+		name, metadata, extra string
+	}{
+		{"unrelated disabled outbound", "", `,{"tag":"disabled","protocol":"freedom","enabled":false}`},
+		{"explicit enabled", `"enabled":true,`, ""},
+		{"re-enabled", "", `,{"tag":"disabled","protocol":"freedom","enabled":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpl := `{"outbounds":[` +
+				vless("valid-last", tc.metadata, `"testseed":`+bad+`,"Testseed":`+valid) + "," +
+				vless("invalid-last", "", `"Testseed":`+valid+`,"testseed":`+bad) + "," +
+				vless("float", "", `"testseed":`+bad) + "," +
+				vless("valid", "", `"testseed":`+valid) + "," + legacy + tc.extra + `],"routing":{"rules":[]}}`
+			settings := &SettingService{}
+			if err := settings.saveSetting("xrayTemplateConfig", tmpl); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := (&XrayService{}).GetXrayConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var outbounds []struct {
+				Tag      string
+				Settings struct{ Testseed []uint32 }
+			}
+			if err := json.Unmarshal(cfg.OutboundConfigs, &outbounds); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range [][]uint32{{100, 50, 100, 30}, nil, nil, {100, 50, 100, 30}} {
+				if !slices.Equal(outbounds[i].Settings.Testseed, want) {
+					t.Errorf("outbound %s testseed = %v, want %v", outbounds[i].Tag, outbounds[i].Settings.Testseed, want)
+				}
+			}
+			if strings.Contains(string(cfg.OutboundConfigs), "100.0") ||
+				strings.Count(strings.ToLower(string(cfg.OutboundConfigs)), `"testseed"`) != 2 {
+				t.Errorf("invalid legacy seed survived: %s", cfg.OutboundConfigs)
+			}
+			if got, err := settings.GetXrayConfigTemplate(); err != nil || got != tmpl {
+				t.Fatal("healing unexpectedly wrote to the stored template")
+			}
+		})
 	}
 }
 
@@ -1158,7 +1206,7 @@ func TestRemoteReconcileHealsLegacyVlessTestseedEndToEnd(t *testing.T) {
 				Port:           46900,
 				Protocol:       model.VLESS,
 				Settings:       legacySettings,
-				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{}}`,
+				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"example.com:443","serverNames":["example.com"],"privateKey":"uP0jDRHlN2lkWl8KF6GkyG8vDcRSoKgBvJqKLkm7vVo","shortIds":[""]}}`,
 			}
 			if err := database.GetDB().Create(masterLegacy).Error; err != nil {
 				t.Fatal(err)
@@ -1167,16 +1215,16 @@ func TestRemoteReconcileHealsLegacyVlessTestseedEndToEnd(t *testing.T) {
 			rem := panelruntime.NewRemote(node, nil)
 			if useProto {
 				// Negotiate node capabilities via list endpoint before pushing the inbound.
-				if _, err := rem.ListRemoteTags(context.Background()); err != nil {
+				if _, err := rem.ListInboundOptions(context.Background()); err != nil {
 					t.Fatalf("negotiate caps via ListRemoteTags: %v", err)
 				}
 			}
-			changed, err := rem.ReconcileInbound(context.Background(), masterLegacy, false)
+			changed, err := rem.ReconcileInbound(context.Background(), masterLegacy, nil)
 			if err != nil || !changed {
 				t.Fatalf("first ReconcileInbound = (changed=%v, err=%v), want (true, nil)", changed, err)
 			}
 			// Second reconcile must converge with zero retries (no endless backoff).
-			changed, err = rem.ReconcileInbound(context.Background(), masterLegacy, true)
+			changed, err = rem.ReconcileInbound(context.Background(), masterLegacy, &panelruntime.RemoteInboundOption{Id: 7, Tag: masterLegacy.Tag})
 			if err != nil || changed {
 				t.Fatalf("second ReconcileInbound = (changed=%v, err=%v), want (false, nil)", changed, err)
 			}

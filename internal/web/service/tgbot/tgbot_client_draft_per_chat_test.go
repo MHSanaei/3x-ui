@@ -76,6 +76,8 @@ func lastDraftCard(t *testing.T, texts []string) string {
 // was filled in by another chat's steps.
 func TestAddClientDraftIsPerChat(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	seedRealityInbound(t, "seed-1", "one", 4460)
+	seedRealityInbound(t, "seed-2", "two", 4461)
 
 	const (
 		chatA = int64(7101)

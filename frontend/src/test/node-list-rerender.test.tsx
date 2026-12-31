@@ -15,9 +15,9 @@ vi.mock('@/lib/panel-version', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/panel-version')>();
   return {
     ...actual,
-    isPanelUpdateAvailable: (...args: Parameters<typeof actual.isPanelUpdateAvailable>) => {
+    isNodePanelUpdateAvailable: (...args: Parameters<typeof actual.isNodePanelUpdateAvailable>) => {
       updateChecks.count++;
-      return actual.isPanelUpdateAvailable(...args);
+      return actual.isNodePanelUpdateAvailable(...args);
     },
   };
 });
@@ -39,12 +39,12 @@ describe('NodeList re-render', () => {
       transitive: false,
       enable: true,
       status: 'online',
-      panelVersion: '3.0.0',
+      panelVersion: '3.10.0',
     }));
     const noop = () => {};
     const props = {
       nodes,
-      latestVersion: '3.0.1',
+      latestVersions: { stable: '3.14.0' },
       selectedIds: [] as number[],
       onSelectionChange: noop,
       onAdd: noop,

@@ -52,7 +52,7 @@ func ruleSignatures(t *testing.T, doc map[string]any) []string {
 	return signatures
 }
 
-func assertBakedRouting(t *testing.T, doc map[string]any, wantRules []string, proxyTag string) {
+func assertBakedRouting(t *testing.T, doc map[string]any, wantStrategy string, wantRules []string, proxyTag string) {
 	t.Helper()
 	dns, _ := doc["dns"].(map[string]any)
 	if dns == nil {
@@ -82,8 +82,8 @@ func assertBakedRouting(t *testing.T, doc map[string]any, wantRules []string, pr
 	}
 
 	routing, _ := doc["routing"].(map[string]any)
-	if routing["domainStrategy"] != "IPIfNonMatch" {
-		t.Fatalf("domainStrategy = %v", routing["domainStrategy"])
+	if routing["domainStrategy"] != wantStrategy {
+		t.Fatalf("domainStrategy = %v, want %s", routing["domainStrategy"], wantStrategy)
 	}
 	want := make([]string, 0, len(wantRules))
 	for _, rule := range wantRules {
@@ -108,8 +108,9 @@ func TestSubJson_BakedRoutingInEveryDocument(t *testing.T) {
 	if len(docs) != 1 {
 		t.Fatalf("docs = %d, want 1:\n%s", len(docs), out)
 	}
-	want := []string{"domain->block", "domain->PROXY", "domain->direct", "ip->direct", "network->PROXY"}
-	assertBakedRouting(t, docs[0], want, "proxy")
+	// No catch-all: IPIfNonMatch resolves a domain only when nothing matched, and the proxy is the default.
+	want := []string{"domain->block", "domain->PROXY", "domain->direct", "ip->direct"}
+	assertBakedRouting(t, docs[0], "IPIfNonMatch", want, "proxy")
 }
 
 func TestSubJson_BakedRoutingReplacesLegacyRules(t *testing.T) {
@@ -148,14 +149,14 @@ func TestSubJson_BakedRoutingWithBalancer(t *testing.T) {
 	}
 
 	// Manual doc keeps the plain proxy tag.
-	assertBakedRouting(t, findDocByRemarks(docs, "tcpin-tcpin@e"), []string{
-		"domain->block", "domain->PROXY", "domain->direct", "ip->direct", "network->PROXY",
+	assertBakedRouting(t, findDocByRemarks(docs, "tcpin-tcpin@e"), "IPIfNonMatch", []string{
+		"domain->block", "domain->PROXY", "domain->direct", "ip->direct",
 	}, "proxy")
 
-	// Balancer doc routes proxy groups into the balancer.
+	// Balancer doc routes proxy groups into the balancer, which only a catch-all keeps selected.
 	balancerDoc := findDocByRemarks(docs, "auto")
 	want := []string{"domain->block", "domain->balancer:balancer", "domain->direct", "ip->direct", "network->balancer:balancer"}
-	assertBakedRouting(t, balancerDoc, want, "balancer:balancer")
+	assertBakedRouting(t, balancerDoc, "AsIs", want, "balancer:balancer")
 }
 
 func TestSubJson_BakedRoutingInvalidFallsBackToDefault(t *testing.T) {

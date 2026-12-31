@@ -1,5 +1,5 @@
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
-import type { BalancerObject } from '@/schemas/routing';
+import { normalizeStrategyType, type BalancerObject } from '@/schemas/routing';
 
 export const DEFAULT_OBSERVATORY = Object.freeze({
   subjectSelector: [] as string[],
@@ -27,7 +27,7 @@ export function collectSelectors(list: BalancerObject[]): string[] {
 }
 
 export function balancerRequiresBurstObservatory(b: BalancerObject): boolean {
-  const type = b.strategy?.type || 'random';
+  const type = normalizeStrategyType(b.strategy?.type ?? '');
   return (
     type === 'leastLoad' ||
     ((type === 'random' || type === 'roundRobin') && (b.fallbackTag ?? '').length > 0)
@@ -62,7 +62,9 @@ export function settingsRequireBurstObservatory(t: XraySettingsValue | null): bo
 export function syncObservatories(t: XraySettingsValue) {
   const balancers = (t.routing?.balancers || []) as BalancerObject[];
 
-  const leastPings = balancers.filter((b) => b.strategy?.type === 'leastPing');
+  const leastPings = balancers.filter(
+    (b) => normalizeStrategyType(b.strategy?.type) === 'leastPing',
+  );
   const required = balancers.filter(balancerRequiresBurstObservatory);
   if (required.length > 0) {
     delete t.observatory;

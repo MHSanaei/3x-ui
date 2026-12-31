@@ -49,10 +49,16 @@ func goingDownNodes(t *testing.T, n int) {
 
 func collectNodeEvents(t *testing.T) func() []eventbus.Event {
 	t.Helper()
+	const flushMarker = eventbus.EventType("test.flush")
 	bus := eventbus.New(eventbus.DefaultBufferSize)
 	var mu sync.Mutex
 	var got []eventbus.Event
+	flushed := make(chan struct{}, 1)
 	bus.Subscribe("test", func(e eventbus.Event) {
+		if e.Type == flushMarker {
+			flushed <- struct{}{}
+			return
+		}
 		mu.Lock()
 		got = append(got, e)
 		mu.Unlock()
@@ -64,7 +70,14 @@ func collectNodeEvents(t *testing.T) func() []eventbus.Event {
 		bus.Stop()
 	})
 	return func() []eventbus.Event {
-		time.Sleep(300 * time.Millisecond)
+		t.Helper()
+		// The bus delivers in publication order, so the marker arrives after every earlier event.
+		bus.Publish(eventbus.Event{Type: flushMarker})
+		select {
+		case <-flushed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the event bus never delivered the flush marker")
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]eventbus.Event(nil), got...)
@@ -105,7 +118,8 @@ func TestHeartbeatKeepsSingleNodeDownEvent(t *testing.T) {
 	if len(got) != 1 || got[0].Source != "node-00" {
 		t.Fatalf("events = %+v, want the node's own node.down", got)
 	}
-	if _, ok := got[0].Data.(*eventbus.NodeHealthData); !ok {
-		t.Fatalf("single node.down lost its health data: %#v", got[0].Data)
+	data, ok := got[0].Data.(*eventbus.NodeHealthData)
+	if !ok || !strings.Contains(data.DownReason(), "connection refused") {
+		t.Fatalf("single node.down does not say why: %#v", got[0].Data)
 	}
 }

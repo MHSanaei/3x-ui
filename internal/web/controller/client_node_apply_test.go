@@ -106,7 +106,7 @@ func TestClientUpdateReportsTimedOutOnlineNodeAndKeepsLocalSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, inbound := range inbounds {
-		if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Update("node_id", nodes[i].Id).Error; err != nil {
+		if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Updates(map[string]any{"node_id": nodes[i].Id, "origin_node_guid": "reported"}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

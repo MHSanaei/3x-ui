@@ -126,6 +126,22 @@ describe('Mixed proxy copy actions', () => {
     expect(screen.queryByText('••••:••••')).toBeNull();
   });
 
+  it('offers only the HTTPS link of an inbound behind TLS', async () => {
+    const link = { account: 1, socks5: '', socks5h: '', telegram: '', plain: '' };
+    serve({
+      accounts: [alice],
+      endpoints: [
+        { address: 'tls.test:443', links: [{ ...link, http: 'https://alice:p@tls.test:443' }] },
+      ],
+    });
+    const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+    renderLinks();
+    fireEvent.click(await screen.findByRole('button', { name: 'HTTPS' }));
+    expect(copy).toHaveBeenCalledWith('https://alice:p@tls.test:443');
+    for (const label of ['SOCKS5', 'HTTP', 'Telegram', 'more', 'SOCKS5H'])
+      expect(screen.queryByText(label)).toBeNull();
+  });
+
   it('lists the accounts but nothing to copy when Hosts close raw sharing', async () => {
     serve({ accounts: [alice], endpoints: [] });
     renderLinks();

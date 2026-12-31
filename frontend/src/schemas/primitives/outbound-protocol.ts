@@ -41,3 +41,14 @@ export const OutboundDomainStrategies = Object.freeze([
 ] as const);
 
 export type OutboundDomainStrategy = (typeof OutboundDomainStrategies)[number];
+
+// The core's own second names for two outbounds; the panel stores the first ones.
+const OUTBOUND_PROTOCOL_ALIASES: Readonly<Record<string, string>> = {
+  direct: OutboundProtocols.Freedom,
+  block: OutboundProtocols.Blackhole,
+};
+
+export function canonicalOutboundProtocol(protocol: string): string {
+  const id = protocol.toLowerCase();
+  return Object.hasOwn(OUTBOUND_PROTOCOL_ALIASES, id) ? OUTBOUND_PROTOCOL_ALIASES[id] : id;
+}

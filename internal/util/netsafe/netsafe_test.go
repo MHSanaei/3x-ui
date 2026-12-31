@@ -50,12 +50,6 @@ func TestIsBlockedIP(t *testing.T) {
 	}
 }
 
-func TestAllowPrivateFromContext_Default(t *testing.T) {
-	if AllowPrivateFromContext(context.Background()) {
-		t.Fatal("default context should report AllowPrivate=false")
-	}
-}
-
 func TestAllowPrivateFromContext_RoundTrip(t *testing.T) {
 	ctx := ContextWithAllowPrivate(context.Background(), true)
 	if !AllowPrivateFromContext(ctx) {

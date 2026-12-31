@@ -5,6 +5,7 @@ import { useFormContext, useWatch } from 'react-hook-form';
 
 import { HeaderMapEditor } from '@/components/form';
 import { FormField } from '@/components/form/rhf';
+import { typedListTransform } from '@/lib/xray/csv';
 
 export default function RawForm() {
   const { t } = useTranslation();
@@ -61,16 +62,7 @@ export default function RawForm() {
           <FormField
             label={t('pages.inbounds.form.requestPath')}
             name={['streamSettings', 'tcpSettings', 'header', 'request', 'path']}
-            transform={{
-              input: (v) => (Array.isArray(v) ? v.join(',') : v),
-              output: (raw) => {
-                const parts = String(raw ?? '')
-                  .split(',')
-                  .map((s) => s.trim())
-                  .filter(Boolean);
-                return parts.length > 0 ? parts : ['/'];
-              },
-            }}
+            transform={typedListTransform}
           >
             <Input placeholder="/" />
           </FormField>

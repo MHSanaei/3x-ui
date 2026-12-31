@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -82,6 +83,21 @@ type snapshotClientVersion struct {
 	Elsewhere        bool
 }
 
+// Raise PostgreSQL's transaction-local JIT threshold before the membership probe
+// while honoring administrator JIT overrides and leaving SQLite untouched.
+func raisePostgresSnapshotJITThreshold(db *gorm.DB) error {
+	if db == nil || db.Name() != database.DialectPostgres {
+		return nil
+	}
+	return db.Exec(`SELECT CASE
+		WHEN current_setting('jit') = 'on'
+			AND current_setting('jit_above_cost')::double precision >= 0
+			AND current_setting('jit_above_cost')::double precision < 1000000
+		THEN set_config('jit_above_cost', '1000000', true)
+		ELSE current_setting('jit_above_cost')
+	END`).Error
+}
+
 func masterSnapshotClientVersions(db *gorm.DB, nodeID int) ([]snapshotClientVersion, error) {
 	var clients []snapshotClientVersion
 	elsewhereExpr := `EXISTS (
@@ -128,10 +144,13 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 		ID                 int
 		SnapshotRevision   string
 		Up, Down           int64
+		NodeCounterUp      int64
+		NodeCounterDown    int64
+		NodeCounterEpoch   int64
 		MembershipRevision string
 	}
 	if err := db.Table("inbounds ib").
-		Select("ib.id, ib.snapshot_revision, ib.up, ib.down, COALESCE(m.revision, '') AS membership_revision").
+		Select("ib.id, ib.snapshot_revision, ib.up, ib.down, ib.node_counter_up, ib.node_counter_down, ib.node_counter_epoch, COALESCE(m.revision, '') AS membership_revision").
 		Joins("LEFT JOIN inbound_membership_revisions m ON m.inbound_id = ib.id").
 		Where("ib.node_id = ?", nodeID).Order("ib.id").Scan(&inboundRows).Error; err != nil {
 		return "", nil, false, err
@@ -140,11 +159,17 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 	var membershipTokens []string
 	valid := true
 	for _, row := range inboundRows {
-		versions = append(versions, snapshotInboundVersion{ID: row.ID, SnapshotRevision: row.SnapshotRevision, Up: row.Up, Down: row.Down})
+		versions = append(versions, snapshotInboundVersion{
+			ID: row.ID, SnapshotRevision: row.SnapshotRevision, Up: row.Up, Down: row.Down,
+			NodeCounterUp: row.NodeCounterUp, NodeCounterDown: row.NodeCounterDown, NodeCounterEpoch: row.NodeCounterEpoch,
+		})
 		membershipTokens = append(membershipTokens, row.MembershipRevision)
 		if token, err := hex.DecodeString(row.MembershipRevision); err != nil || len(token) != 16 {
 			valid = false
 		}
+	}
+	if err := raisePostgresSnapshotJITThreshold(db); err != nil {
+		return "", nil, false, err
 	}
 	clients, err := masterSnapshotClientVersions(db, nodeID)
 	if err != nil {
@@ -169,12 +194,11 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 	}
 	structural := append([]snapshotInboundVersion(nil), versions...)
 	for i := range structural {
-		structural[i].Up = 0
-		structural[i].Down = 0
+		structural[i] = snapshotInboundVersion{ID: structural[i].ID, SnapshotRevision: structural[i].SnapshotRevision}
 	}
 	aliases := append([]string(nil), snap.ManagedAliases...)
 	slices.Sort(aliases)
-	for _, v := range []any{snap.StructuralRevision, node.Guid, node.InboundSyncMode, node.InboundTags, selfKey, ids, aliases, structural, mode, memberships, clients} {
+	for _, v := range []any{snap.StructuralRevision, node.Guid, node.InboundSyncMode, node.InboundTags, selfKey, ids, aliases, snap.HeldBackOrigin, structural, mode, memberships, clients} {
 		if err := enc.Encode(v); err != nil {
 			return "", nil, false, err
 		}
@@ -233,9 +257,9 @@ func snapshotMembershipMatches(db *gorm.DB, nodeID int, snap *runtime.TrafficSna
 }
 
 func (s *InboundService) RetainNodeSnapshotCaches(nodes []*model.Node) error {
-	active := make(map[int]bool, len(nodes))
+	active, managed := make(map[int]bool, len(nodes)), make(map[int]bool, len(nodes))
 	for _, node := range nodes {
-		active[node.Id] = node.Enable && node.Status == "online"
+		active[node.Id], managed[node.Id] = node.Enable && node.Status == "online", node.Enable
 	}
 	return submitTrafficWrite(func() error {
 		nodeSnapshotMergeMu.Lock()
@@ -245,6 +269,7 @@ func (s *InboundService) RetainNodeSnapshotCaches(nodes []*model.Node) error {
 				delete(s.snapshotMerges, id)
 			}
 		}
+		maps.DeleteFunc(sharedClientVersions.nodes, func(id int, _ *nodeClientVersions) bool { return !managed[id] })
 		return nil
 	})
 }

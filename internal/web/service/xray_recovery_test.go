@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -100,6 +101,7 @@ func TestXrayRecoveryRetriesAfterTrafficLockTimeout(t *testing.T) {
 	}
 	for _, outcome := range []string{"read failures then recover", "client revoked", "database restore", "manual stop"} {
 		t.Run(outcome, func(t *testing.T) {
+			shortenTimeout(t, &xrayRecoveryLockWait, 500*time.Millisecond)
 			inbound, first := prepareXrayRecoveryTest(t)
 			db := database.GetDB()
 			var writer *gorm.DB
@@ -251,6 +253,7 @@ func TestRecoveryReportsMismatchAlongsideTuicFailure(t *testing.T) {
 	}
 
 	t.Run("tuic failure keeps both causes", func(t *testing.T) {
+		shortenTimeout(t, &tuicRelayReadinessTimeout, 500*time.Millisecond)
 		svc := setup(t, true)
 		recovered, event, recoveryErr := recoverPrior(t, svc)
 		if recovered == nil || recoveryErr == nil {

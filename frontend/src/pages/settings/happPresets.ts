@@ -7,6 +7,34 @@ export function toBase64Utf8(str: string): string {
   );
 }
 
+export const HAPP_PRESETS = [
+  'iran-bypass',
+  'china-direct',
+  'russia-bypass',
+  'global',
+  'lan-bypass',
+  'off',
+] as const;
+
+export type HappPreset = (typeof HAPP_PRESETS)[number];
+
+export interface HappPresetChoice {
+  preset: HappPreset | null;
+  includeAdblock: boolean;
+}
+
+// Compares whole links: an edited or outdated profile can keep a preset's name.
+export function findAppliedHappPreset(routingRules: string): HappPresetChoice {
+  for (const preset of HAPP_PRESETS) {
+    for (const includeAdblock of [false, true]) {
+      if (buildHappPresetDeeplink(preset, includeAdblock) === routingRules) {
+        return { preset, includeAdblock };
+      }
+    }
+  }
+  return { preset: null, includeAdblock: false };
+}
+
 // Build standard Happ routing deeplink or special state for curated presets.
 export function buildHappPresetDeeplink(preset: string, includeAdblock = false): string {
   // Ad blocking is opt-in for each generated profile, independent of the base routing rules.

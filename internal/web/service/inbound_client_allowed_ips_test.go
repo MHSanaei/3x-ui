@@ -12,7 +12,7 @@ import (
 // The #7343 split-tunnel list: many prefixes, IPv4 and IPv6, comma separated.
 const splitTunnelAllowedIPs = "0.0.0.0/5, 8.0.0.0/7, 11.0.0.0/8, 172.0.0.0/12, 192.169.0.0/16, ::/0"
 
-const wgClientAllowedIPsSecret = "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0="
+const wgClientAllowedIPsSecret = "GOqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ="
 
 func wireguardSettingsWithClientAllowedIPs(value string) string {
 	return `{"clients":[],"secretKey":"` + wgClientAllowedIPsSecret + `","clientAllowedIPs":` + strconv.Quote(value) + `}`

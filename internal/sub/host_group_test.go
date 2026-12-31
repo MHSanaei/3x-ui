@@ -75,17 +75,6 @@ func jsonEndpointSet(t *testing.T, body string) []string {
 					out = append(out, fmt.Sprintf("%s:%d", address, int(port)))
 				}
 			}
-			for _, key := range []string{"vnext", "servers"} {
-				list, _ := settings[key].([]any)
-				for _, peerRaw := range list {
-					peer, _ := peerRaw.(map[string]any)
-					address, _ := peer["address"].(string)
-					port, _ := peer["port"].(float64)
-					if address != "" && port > 0 {
-						out = append(out, fmt.Sprintf("%s:%d", address, int(port)))
-					}
-				}
-			}
 		}
 	}
 	slices.Sort(out)

@@ -1,12 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { AllSettingSchema } from '@/schemas/setting';
-import { AllSetting } from '@/models/setting';
 
 describe('subShowIdentityOnAllLinks', () => {
-  it('defaults to false on AllSetting', () => {
-    expect(new AllSetting().subShowIdentityOnAllLinks).toBe(false);
-  });
-
   it('accepts boolean values in the settings schema', () => {
     for (const v of [true, false]) {
       const r = AllSettingSchema.safeParse({ subShowIdentityOnAllLinks: v });

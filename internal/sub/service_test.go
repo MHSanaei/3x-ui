@@ -939,39 +939,6 @@ func TestApplyExternalProxyTLSToStream_SetsPinnedPeerCert(t *testing.T) {
 	}
 }
 
-func TestApplyExternalProxyHysteriaParams_PinIsHexNormalized(t *testing.T) {
-	// base64 SHA-256 pin must come out as bare lowercase hex for Hysteria's
-	// pinSHA256, which other (pcs) protocols leave untouched.
-	params := map[string]string{"security": "tls", "sni": "server.example.com"}
-	ep := map[string]any{
-		"dest":                 "edge.example.com",
-		"pinnedPeerCertSha256": []any{"yEfdI5XQl4wHgLggHEsomosoFZfUfCdfLXfT+W2N6cQ="},
-	}
-
-	applyExternalProxyHysteriaParams(ep, params)
-
-	if params["pinSHA256"] != "c847dd2395d0978c0780b8201c4b289a8b281597d47c275f2d77d3f96d8de9c4" {
-		t.Fatalf("pinSHA256 = %q, want hex-normalized pin", params["pinSHA256"])
-	}
-	if _, ok := params["pcs"]; ok {
-		t.Fatalf("pcs must not be set for Hysteria, got %v", params)
-	}
-	if params["sni"] != "server.example.com" {
-		t.Fatalf("sni = %q, want inbound sni preserved (no override for Hysteria)", params["sni"])
-	}
-}
-
-func TestApplyExternalProxyHysteriaParams_NoPinLeavesMainPin(t *testing.T) {
-	params := map[string]string{"security": "tls", "pinSHA256": "deadbeef"}
-	ep := map[string]any{"dest": "edge.example.com"}
-
-	applyExternalProxyHysteriaParams(ep, params)
-
-	if params["pinSHA256"] != "deadbeef" {
-		t.Fatalf("pinSHA256 = %q, want main pin preserved when proxy has none", params["pinSHA256"])
-	}
-}
-
 func TestApplyExternalProxyTLSParams_DoesNotApplyForNone(t *testing.T) {
 	params := map[string]string{
 		"security": "none",
@@ -1286,6 +1253,24 @@ func TestMarshalFinalMask_PutsUDPHopLast(t *testing.T) {
 	}
 }
 
+// xray-core 26.12.22 (#7532) relays a client's UDP through "turn", which dials its own socket: the
+// core refuses it anywhere but last, and a hop range beside it has no socket left to rotate.
+func TestMarshalFinalMask_PutsTurnLastAndAlone(t *testing.T) {
+	turn := map[string]any{"type": "turn", "settings": map[string]any{"servers": []any{
+		map[string]any{"server": "turn.test:3478", "username": "u", "password": "p"},
+	}}}
+	fm := map[string]any{"udp": []any{
+		turn,
+		map[string]any{"type": "salamander", "settings": map[string]any{"password": "s3cr3t"}},
+		udpHopMask("20000-30000"),
+	}}
+	out, ok := marshalFinalMask(fm)
+	want := `{"udp":[{"settings":{"password":"s3cr3t"},"type":"salamander"},{"settings":{"servers":[{"password":"p","server":"turn.test:3478","username":"u"}]},"type":"turn"}]}`
+	if !ok || out != want {
+		t.Fatalf("marshalFinalMask = %s, want %s", out, want)
+	}
+}
+
 func TestHasFinalMaskContent(t *testing.T) {
 	if hasFinalMaskContent(nil) {
 		t.Fatal("nil should not count as content")
@@ -1298,7 +1283,7 @@ func TestHasFinalMaskContent(t *testing.T) {
 	}
 }
 
-func TestHysteriaPinHex(t *testing.T) {
+func TestCertPinHex(t *testing.T) {
 	const hexPin = "c847dd2395d0978c0780b8201c4b289a8b281597d47c275f2d77d3f96d8de9c4"
 
 	cases := []struct {
@@ -1325,8 +1310,8 @@ func TestHysteriaPinHex(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := hysteriaPinHex(tc.in); got != tc.want {
-				t.Fatalf("hysteriaPinHex(%q) = %q, want %q", tc.in, got, tc.want)
+			if got := certPinHex(tc.in); got != tc.want {
+				t.Fatalf("certPinHex(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}

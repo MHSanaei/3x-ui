@@ -4,7 +4,7 @@
     "protocol": "masque",
     "tag": "warp",
     "settings": {
-      "address": "cPriv+key",
+      "address": "engage.example.com",
       "port": 443,
       "remoteDNS": [
         "1.1.1.1",
@@ -16,7 +16,7 @@
       "security": "tls",
       "masqueSettings": {
         "warp": {
-          "privateKey": "",
+          "privateKey": "cPriv+key/abc=",
           "publicKey": "sPub+key=",
           "address": [
             "172.16.0.9/32",

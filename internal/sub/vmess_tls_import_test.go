@@ -41,13 +41,13 @@ func TestVmessTLSVerifyFieldsSurviveExportImport(t *testing.T) {
 		t.Fatalf("no tlsSettings: %s", raw)
 	}
 
-	// The core reads these joined strings in its config, as applySecurity writes them.
+	// The core reads these joined strings in its config, and a pin only as hex.
 	for field, want := range map[string]string{
 		"serverName":           "vmess.example.com",
 		"fingerprint":          "chrome",
 		"echConfigList":        "AEX+DQBB",
 		"verifyPeerCertByName": "vcn.example.com",
-		"pinnedPeerCertSha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		"pinnedPeerCertSha256": "0000000000000000000000000000000000000000000000000000000000000000",
 	} {
 		if tlsSettings[field] != want {
 			t.Errorf("tlsSettings[%q] = %v, want %q", field, tlsSettings[field], want)

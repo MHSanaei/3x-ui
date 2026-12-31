@@ -1,4 +1,4 @@
-import { afterEach, vi } from 'vitest';
+import { afterAll, afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
@@ -84,23 +84,16 @@ if (!i18next.isInitialized) {
 afterEach(async () => {
   cleanup();
   document.body.innerHTML = '';
-  /*
-   * React 19 defers passive-effect flushes onto a macrotask (setImmediate),
-   * whose callback reads `window.event`. If one is still queued when vitest
-   * tears down the jsdom environment, it fires after `window` is gone and
-   * throws "window is not defined". Drain a few macrotask ticks here so any
-   * pending callback runs while `window` still exists. Several ticks are used
-   * because a microtask resolving mid-drain (rc-trigger/AntD) can queue a new
-   * one behind the first.
-   */
+  // React 19 flushes passive effects on a macrotask that reads `window.event`; rc-trigger/AntD
+  // can queue another behind it, so drain a few ticks before the next test or the teardown.
   for (let i = 0; i < 3; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
-  /*
-   * AntD Form debounces clearing its error list by 10ms (useDebounce via
-   * rc-util useDelayState), and that timer survives unmount. Wait past it so
-   * it fires while `window` still exists.
-   */
+});
+
+// AntD Form's 10ms error-list debounce survives unmount and throws once vitest removes `window`.
+// Outlive it once per file: the timer is harmless while a later test still owns the window.
+afterAll(async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
 });
 

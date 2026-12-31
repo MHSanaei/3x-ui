@@ -43,8 +43,8 @@ icon: Network
 
 | 字段               | 默认值      | 含义                                                            |
 | ------------------ | ----------- | ---------------------------------------------------------------- |
-| `mtu`              | `1350`      | 最大传输单元，单位字节（576–1460）。                            |
-| `tti`              | `20`        | 传输时间间隔，单位毫秒（10–100）。越低 = 响应越快，开销越大。   |
+| `mtu`              | `1350`      | 最大传输单元，单位字节（21–8192；使用 FinalMask UDP 掩码时不要超过 4000）。 |
+| `tti`              | `20`        | 传输时间间隔，单位毫秒（10–1000）。越低 = 响应越快，开销越大。   |
 | `uplinkCapacity`   | `5`         | 上行带宽预算，单位 **MB/s**。                                   |
 | `downlinkCapacity` | `20`        | 下行带宽预算，单位 **MB/s**。                                   |
 | `cwndMultiplier`   | `1`         | 拥塞窗口乘数；在优质链路上调高可以更激进地发送。               |
@@ -125,7 +125,7 @@ XDRIVE 把数据流作为文件存放在双方都能访问的文件夹中：服�
 双方必须使用**相同**的服务、文件夹和密钥，因此 JSON 订阅会把它们下发给每个客户端；XDRIVE 入站不生成分享链接或 Clash 条目。
 
 自 Xray 26.10.17 起，XDRIVE 只在 **VLESS 加密**内承载 **VLESS**，且不支持 flow：入站需要设置 `decryption`，
-出站需要 `encryption` 并启用 Mux。面板只为 VLESS 提供 XDRIVE，拒绝保存没有 `decryption` 的入站，并把升级前保存的此类入站排除在运行配置之外。
+出站需要 `encryption`。面板只为 VLESS 提供 XDRIVE，拒绝保存没有 `decryption` 的入站，并把升级前保存的此类入站排除在运行配置之外。
 
 | 字段           | 默认值         | 含义 |
 | -------------- | -------------- | ---- |
@@ -146,20 +146,50 @@ XDRIVE 没有自己的 TLS/REALITY 层——其流量就是存储 API 自身的 
 传输（如 mKCP），也能在 TLS 之上再加一层外壳。掩码按方向分别配置：
 
 - **TCP 掩码** — `fragment`、`sudoku`、`header-custom`、`xmc`（把流量伪装成
-  Minecraft 协议；密码必填，主机名和玩家用户名可选），以及仅限入站的 `filter`。
+  Minecraft 登录，见下文）、`proxy-protocol`，以及仅限入站的 `filter`。
 - **UDP 掩码** — `salamander`、`mkcp-legacy`、`header-custom`、`xdns`、`xicmp`、
-  `noise`、`sudoku`、`realm`，以及仅限客户端的 `udphop` 和仅限入站的 `filter`。（`mkcp-legacy` 重现旧版
+  `noise`、`sudoku`、`realm`，以及仅限客户端的 `udphop`、`turn` 和仅限入站的 `filter`。（`mkcp-legacy` 重现旧版
   mKCP 的头部混淆；`udphop` 按时间间隔或按连接轮换远端端口——也可轮换远端 IP——以规避
   端口封锁。）
-- **QUIC 参数** — 拥塞控制（`reno`、`bbr`、`brutal`、`force-brutal`）、Brutal 上/下行
+- **QUIC 参数** — 拥塞控制（`reno`、`bbr`、`brutal`、`force-brutal`，或 Auto：Hysteria
+  协商速率，其余使用 BBR）、Brutal 上/下行
   速率以及接收窗口调优。在入站上，**UDP Hop** 设置向客户端公布的端口范围（分享链接的
   `mport` 和 JSON 订阅中的 `udphop` 掩码）；服务器本身仍只监听自己的端口。自 Xray
   26.9.9 起客户端只通过 `udphop` 掩码跳端口，因此面板会把客户端旧的
-  `quicParams.udpHop` 转换为该掩码。
+  `quicParams.udpHop` 转换为该掩码。`brutal` 仅用于 Hysteria：Xray 26.12.22 在 XHTTP 上
+  会拒绝它，面板会把那里已保存的值改为 `bbr`。Brutal 速率以设置它的一端为准：入站的
+  **Brutal Up** 是服务器的发送速率，也就是客户端的下行，因此客户端拿到的是互换后的两个速率。
 
 `filter`（Xray 26.10.21）按源 IP 丢弃入站连接：`allowedSourceIPs` 只放行所列来源，
 `blockedSourceIPs` 丢弃所列来源，命中封锁列表优先。两者都接受 CIDR 或 `geoip:` 条目。
 分享链接和 JSON 订阅会去掉它，因为它只作用于监听端。
+
+`xmc` 需要密码和至少一个已签名的玩家档案，两端必须相同。自 Xray 26.12.22 起，可以用
+**Yggdrasil** API 取代这两项：玩家通过该 API 登录，入站还可以用允许列表限制玩家，该列表
+不会写入链接。同一版本还新增了自定义启动填充计划、自定义通道名和固定的 Minecraft 协议
+版本。线上格式也随之改变，因此旧版客户端无法连接此版本上的 `xmc` 入站，反之亦然。
+
+`xdns` 域名可以设置自己的 `alphabet`（Xray 26.12.22）：32 个互不相同的字母或数字，用于在
+查询的名称中承载数据。两端必须一致。
+
+`turn`（Xray 26.12.22）让出站的 UDP 经由 TURN 中继转发。在 `servers` 中填写一个或多个
+服务器，每个都要有用户名和密码；按顺序尝试。它自己打开套接字，因此面板会把它保持在列表
+末尾，并去掉同列的 `udphop`。**Freedom** 出站也支持它：在出站表单中打开 FinalMask 部分。
+
+`proxy-protocol`（Xray 26.12.22）在出站上写入 PROXY protocol 头（`version` 为 1 或 2），
+在入站上则要求必须带有该头。请把它放在 TCP 列表末尾，这样头部才会最先发出。入站自身的
+掩码等待的是前方负载均衡器发来的头部，所以分享链接和 JSON 订阅会去掉它；如果需要客户端
+自己发送头部，请在主机（host）上设置该掩码。
+
+并非每种网络都能承载所有掩码，因此表单只提供已验证可用的那些：
+
+- **REALITY** 只接受 TCP 掩码 `filter`、`proxy-protocol` 和 `sudoku`。其余掩码在 REALITY 下可能使
+  Xray 崩溃，面板会拒绝它们。
+- **Hysteria** 和 **MASQUE** 接受除 `xdns` 和 `xicmp` 以外的所有 UDP 掩码。`hysteria2://` 链接和
+  Clash 只能表示 `salamander`；其余掩码由客户端通过 JSON 订阅获得。
+- **XHTTP** 和 **MASQUE** 在 HTTP/3 上，两端都使用 UDP 掩码和 QUIC 参数。
+- **XDRIVE** 的 UDP 掩码只接受 `noise`，且仅在 HTTP/3 上有效。
+- **Shadowsocks** 的原生 UDP 会经过 UDP 掩码，但 `noise`、`realm`、`xdns` 和 `xicmp` 除外。
 
 FinalMask 取代了旧版 Xray 构建中暴露的、按每种传输各自实现的 `header`/`seed` 混淆。
 
@@ -170,7 +200,7 @@ FinalMask 取代了旧版 Xray 构建中暴露的、按每种传输各自实现�
 | 字段                  | 默认值  | 含义                                                            |
 | --------------------- | ------- | ---------------------------------------------------------------- |
 | `tcpFastOpen`         | `false` | 启用 TCP Fast Open。                                            |
-| `tcpcongestion`       | `bbr`   | 拥塞控制：`bbr`、`cubic` 或 `reno`。                           |
+| `tcpcongestion`       | `bbr`   | 内核提供的任意算法，如 `bbr`、`cubic` 或 `reno`；留空则使用系统默认。 |
 | `tproxy`              | `off`   | 透明代理模式：`off`、`redirect` 或 `tproxy`。                  |
 | `domainStrategy`      | `AsIs`  | 地址如何解析（`UseIP`、`ForceIPv4`……）。                      |
 | `dialerProxy`         | _(无)_  | 将此出站的拨号链式经过另一个出站标签。                         |

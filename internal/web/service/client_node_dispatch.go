@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -36,13 +37,14 @@ type nodeConfigGroup struct {
 }
 
 type nodeConfigTurn struct {
-	nodeID    int
-	inboundID int
-	queue     *nodeConfigQueue
-	group     *nodeConfigGroup
-	position  *list.Element
-	ready     chan struct{}
-	work      nodeConfigWork
+	nodeID     int
+	inboundID  int
+	queue      *nodeConfigQueue
+	group      *nodeConfigGroup
+	position   *list.Element
+	ready      chan struct{}
+	work       nodeConfigWork
+	generation uint64
 }
 
 type nodeConfigWork uint8
@@ -87,7 +89,7 @@ func reserveNodeConfigTurn(nodeID, inboundID int, work nodeConfigWork) *nodeConf
 		group.inbounds[inboundID] = lane
 	}
 	turn := &nodeConfigTurn{
-		nodeID: nodeID, inboundID: inboundID, queue: q, group: group, ready: make(chan struct{}), work: work,
+		nodeID: nodeID, inboundID: inboundID, queue: q, group: group, ready: make(chan struct{}), work: work, generation: database.ConnectionGeneration(),
 	}
 	turn.position = lane.PushBack(turn)
 	if work == nodeFullReconcile {
@@ -172,12 +174,13 @@ func (q *nodeConfigQueue) releaseLive() {
 }
 
 type inboundClientMutation struct {
-	lock *inboundMutationLock
-	turn *nodeConfigTurn
+	lock  *inboundMutationLock
+	turn  *nodeConfigTurn
+	dbGen uint64
 }
 
 func beginInboundClientMutation(inboundID int) *inboundClientMutation {
-	return &inboundClientMutation{lock: lockInbound(inboundID)}
+	return &inboundClientMutation{lock: lockInbound(inboundID), dbGen: database.ConnectionGeneration()}
 }
 
 func (m *inboundClientMutation) unlock() {
@@ -200,6 +203,9 @@ func (m *inboundClientMutation) commit(inbound *model.Inbound, work nodeConfigWo
 
 func (m *inboundClientMutation) commitThen(inbound *model.Inbound, work nodeConfigWork, write func(*gorm.DB) error, afterCommit func()) error {
 	guardedWrite := func(tx *gorm.DB) error {
+		if inbound.NodeID != nil && m.dbGen != database.ConnectionGeneration() {
+			return ErrDatabaseRestoring
+		}
 		var stored model.Inbound
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Select("id", "node_id").Take(&stored, inbound.Id).Error; err != nil {
@@ -239,8 +245,9 @@ func (m *inboundClientMutation) commitThen(inbound *model.Inbound, work nodeConf
 }
 
 type nodeClientBatch struct {
-	result runtime.ClientApplyResult
-	err    error
+	result     runtime.ClientApplyResult
+	err        error
+	generation uint64
 }
 
 func (b *nodeClientBatch) acknowledge(result runtime.ClientApplyResult, err error) bool {
@@ -281,7 +288,11 @@ func (m *inboundClientMutation) push(s *ClientService, rt runtime.Runtime, inbou
 		}
 	}()
 	started := time.Now()
-	var batch nodeClientBatch
+	if err := checkNodeDeliveryPeer(ctx, database.GetDB(), rt, nodeID, m.dbGen); err != nil {
+		s.recordClientNodePush(nodeID, false, runtime.ClientApplyResult{}, err)
+		return
+	}
+	batch := nodeClientBatch{generation: m.dbGen}
 	complete = apply(ctx, &batch)
 	s.recordClientNodePush(nodeID, complete || batch.err != nil || batch.result.DownstreamPending, batch.result, batch.err)
 	if batch.err != nil {

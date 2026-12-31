@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -29,6 +31,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	webruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -62,7 +66,9 @@ type xrayLifecycle struct {
 	ownershipUnverified bool
 	startupCancel       context.CancelFunc
 	startupCanceled     bool
-	stopSeq             uint64
+	// A recovery launch restores a config from before a removal, so the removal cancels it.
+	startupRestoresPrior bool
+	stopSeq              uint64
 }
 
 // heldBackCauses keeps independent held-back reasons apart: each slot is
@@ -346,16 +352,18 @@ func (s *xrayLifecycle) recordFailedLaunch(process *xray.Process, err error) {
 	s.mu.Unlock()
 }
 
-func (s *xrayLifecycle) beginStartupContext(parent context.Context) (context.Context, func()) {
+func (s *xrayLifecycle) beginStartupContext(parent context.Context, restoresPrior bool) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	s.mu.Lock()
 	s.startupCancel = cancel
 	s.startupCanceled = false
+	s.startupRestoresPrior = restoresPrior
 	s.mu.Unlock()
 	return ctx, func() {
 		s.mu.Lock()
 		s.startupCancel = nil
 		s.startupCanceled = false
+		s.startupRestoresPrior = false
 		s.mu.Unlock()
 		cancel()
 	}
@@ -363,6 +371,22 @@ func (s *xrayLifecycle) beginStartupContext(parent context.Context) (context.Con
 
 func (s *xrayLifecycle) cancelStartup() {
 	s.mu.Lock()
+	s.startupCanceled = true
+	cancel := s.startupCancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// cancelStartupForRemoval leaves a normal launch running: it takes the removal over its own
+// API before it is published. Starting over on every removal never finished under a stream.
+func (s *xrayLifecycle) cancelStartupForRemoval() {
+	s.mu.Lock()
+	if !s.startupRestoresPrior {
+		s.mu.Unlock()
+		return
+	}
 	s.startupCanceled = true
 	cancel := s.startupCancel
 	s.mu.Unlock()
@@ -529,6 +553,18 @@ func currentXrayProcess() *xray.Process {
 	return process
 }
 
+// idleOnlineState holds online clients while no core of this panel has started: nodes and sidecars report
+// theirs without one.
+var idleOnlineState = xray.NewProcess(nil)
+
+// onlineState is the process whose online clients count now.
+func onlineState() *xray.Process {
+	if process := currentXrayProcess(); process != nil {
+		return process
+	}
+	return idleOnlineState
+}
+
 var errXrayAuthorityChanged = errors.New("Xray authorization changed during startup")
 
 // ErrXrayNotRunning reports an operation that requires a running core when xray is stopped.
@@ -619,13 +655,12 @@ func (s *XrayService) GetXrayResult() string {
 	return result
 }
 
-// GetXrayVersion returns the version of the running Xray process.
+// GetXrayVersion returns the version of the running core, or of the installed one while none runs.
 func (s *XrayService) GetXrayVersion() string {
-	process := currentXrayProcess()
-	if process == nil {
-		return "Unknown"
+	if process := currentXrayProcess(); process != nil && process.IsRunning() {
+		return process.GetXrayVersion()
 	}
-	return process.GetXrayVersion()
+	return installedCore.currentVersion()
 }
 
 // RemoveIndex removes an element at the specified index from a slice.
@@ -656,6 +691,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	if ctx := db.Statement.Context; ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	forgetOutboundReach()
 	templateConfig, err := getStringSetting(db, "xrayTemplateConfig")
 	if err != nil {
 		return nil, err
@@ -669,14 +705,27 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	xrayConfig.LogConfig = resolveXrayLogPaths(xrayConfig.LogConfig)
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
-	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
+	balancerTags := balancerTargetTags(xrayConfig.RouterConfig)
+	xrayConfig.RouterConfig = stripDisabledRules(normalizeRoutingTargets(xrayConfig.RouterConfig))
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = sanitizeVlessOutboundTestseeds(xrayConfig.OutboundConfigs)
+	disabledOutbounds := dropDisabledOutbounds(xrayConfig)
+	xrayConfig.OutboundConfigs = upgradeLegacyOutbounds(xrayConfig.OutboundConfigs)
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
-		liftXhttpSessionIDKeys, upgradeStreamLegacyXdns, upgradeStreamLegacyUDPHop, normalizeStreamUDPHop)
+		liftXhttpSessionIDKeys, upgradeStreamLegacyXdns, upgradeStreamLegacyUDPHop, normalizeStreamSocketMask)
 	xrayConfig.OutboundConfigs = dropXDriveOutboundsRefusedByCore(xrayConfig.OutboundConfigs)
 	sanitizeVlessInboundTestseeds(xrayConfig.InboundConfigs)
+	for i := range xrayConfig.InboundConfigs {
+		stream := &xrayConfig.InboundConfigs[i].StreamSettings
+		*stream = json_util.RawMessage(canonicalizeStream(string(*stream), streamcompat.ReplaceRefusedValues))
+		if protocol := strings.ToLower(xrayConfig.InboundConfigs[i].Protocol); protocol == "socks" || protocol == string(model.Mixed) {
+			if healed, ok := xray.DropUnusableSocksIP(xrayConfig.InboundConfigs[i].Settings); ok {
+				logger.Warningf("Inbound %q: dropping \"ip\", it is not an IP address and Xray-core crashes on it", xrayConfig.InboundConfigs[i].Tag)
+				xrayConfig.InboundConfigs[i].Settings = healed
+			}
+		}
+	}
 	// Bridge amneziawg outbounds before anything else reads OutboundConfigs;
 	// the core has no amneziawg proxy and would reject the raw entry.
 	if err := transformAmneziaWGOutbounds(xrayConfig); err != nil {
@@ -711,6 +760,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		if err := validateShadowsocksReality(inbound); err != nil {
 			logger.Warningf("Xray config: skipping inbound %d: %v", inbound.Id, err)
 			continue
+		}
+		if inbound.Protocol == model.Mixed && mixedServesAnyone(inbound.Settings) {
+			logger.Warningf("Inbound %q: password authentication without an account, Xray-core serves HTTP proxy requests to anyone; add an account", inbound.Tag)
 		}
 		if inbound.Protocol == model.VLESS {
 			// Heal raw VLESS testseed before fallback/map decoding can alter tokens or key order.
@@ -751,6 +803,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			enableMap[clientTraffic.Email] = clientTraffic.Enable
 		}
 
+		ssMethod, _ := settings["method"].(string)
 		finalClients := make([]any, 0, len(dbClients))
 		var wgPeers []any
 		excludedBefore := excludedClients
@@ -763,12 +816,13 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			if !c.Enable {
 				continue
 			}
-			flow := c.Flow
-			if flow == "xtls-rprx-vision-udp443" {
-				flow = "xtls-rprx-vision"
+			if err := clientCoreError(inbound.Protocol, ssMethod, c.ID, c.Password); err != nil {
+				warnClientLeftOut(inbound.Tag, c.Email, err)
+				continue
 			}
-			if !flowAllowed {
-				flow = ""
+			flow := ""
+			if flowAllowed {
+				flow = knownFlow(inbound.Tag, c.Email, c.Flow)
 			}
 			entry := map[string]any{"email": c.Email}
 			switch inbound.Protocol {
@@ -779,7 +833,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 				if flow != "" {
 					entry["flow"] = flow
 				}
-				if c.Reverse != nil {
+				if clientReverseTag(c.Reverse) != "" {
 					entry["reverse"] = c.Reverse
 				}
 			case model.VMESS:
@@ -832,16 +886,18 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}
 
 		var mutated bool
-		if inbound.Protocol == model.WireGuard {
+		// Peers without a client list are the core's own, as a hot add hands them over.
+		_, managed := settings["clients"]
+		ownPeers, _ := settings["peers"].([]any)
+		if inbound.Protocol == model.WireGuard && (managed || len(wgPeers) > 0 || len(ownPeers) == 0) {
 			delete(settings, "clients")
 			if wgPeers == nil {
 				wgPeers = []any{}
 			}
 			settings["peers"] = wgPeers
 			mutated = true
-		} else {
-			_, hadClients := settings["clients"]
-			mutated = hadClients || len(finalClients) > 0
+		} else if inbound.Protocol != model.WireGuard {
+			mutated = managed || len(finalClients) > 0
 			if mutated {
 				settings["clients"] = finalClients
 			}
@@ -891,32 +947,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 
 			delete(stream, "externalProxy")
 
-			// finalmask.tcp + REALITY panics Xray-core on the first connection
-			// (XTLS/Xray-core#6453). AddInbound/UpdateInbound reject this
-			// combination at save time, but a row saved before that guard
-			// existed (upgrade, node sync, restored backup, direct DB edit)
-			// would still crash Xray on the next restart without this — drop
-			// it here too, the same way liftXhttpSessionIDKeys and
-			// HealShadowsocksClientMethods heal other legacy data in place.
-			if len(finalMaskRealityTcpMasks(stream)) > 0 {
-				logger.Warningf("Inbound %q: dropping finalmask, incompatible with REALITY security (crashes Xray-core, see XTLS/Xray-core#6453)", inbound.Tag)
-				delete(stream, "finalmask")
+			for _, repair := range repairStreamForCore(stream) {
+				logger.Warningf("Inbound %q: %s", inbound.Tag, repair)
 			}
-
-			dropEmptyRandPackets(stream["finalmask"])
-
-			if dropped := stripIncompleteXmcMasks(stream); dropped > 0 {
-				logger.Warningf("Inbound %q: dropping %d XMC finalmask mask(s) without complete Minecraft profiles — reconfigure them to restore the obfuscation (see XTLS/Xray-core#6487)", inbound.Tag, dropped)
-			}
-
-			// A row that skipped the save path can still carry an xdns shape older than 26.10.10.
-			maskcompat.UpgradeLegacyXdns(stream["finalmask"])
-
-			// xray-core v26.6.22 (#6258) renamed the XHTTP session keys and
-			// kept no fallback. Lift legacy sessionPlacement/sessionKey onto the
-			// new names here so inbounds stored before the rename keep working
-			// without the admin re-saving them.
-			liftXhttpSessionIDKeys(stream)
 
 			newStream, err := json.MarshalIndent(stream, "", "  ")
 			if err != nil {
@@ -952,6 +985,15 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			return nil, err
 		}
 	}
+	unavailable, err := suppressUnavailableTargets(xrayConfig, disabledOutbounds, generatedReverseTags(xrayConfig.InboundConfigs))
+	if err != nil {
+		return nil, err
+	}
+	// An exported snapshot still shows such a config; only the core must not be given it.
+	if disabledOutbounds != nil && !redactOpenVPN && !hasOutbound(xrayConfig.OutboundConfigs) {
+		return nil, errNoOutboundLeft
+	}
+	xrayConfig.LostTargets = unavailable.lostPins(balancerTags)
 	if redactOpenVPN {
 		managed, err := panelOpenVPN.TransformRedacted(json.RawMessage(xrayConfig.OutboundConfigs))
 		if err != nil {
@@ -992,7 +1034,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		if inbound.Protocol != model.MTProto || !inbound.Enable || inbound.NodeID != nil {
 			continue
 		}
-		injectMtprotoEgress(xrayConfig, inbound)
+		if !xrayConfig.LostTargets[mtprotoEgressTag(inbound)] {
+			injectMtprotoEgress(xrayConfig, inbound)
+		}
 	}
 
 	// Every AmneziaWG inbound is embedded (internal/amneziawgnet: amneziawg-go
@@ -1027,7 +1071,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			return nil, err
 		}
 		logger.Warning("read panelOutbound setting failed:", err)
-	} else if egressTag != "" {
+	} else if egressTag != "" && !xrayConfig.LostTargets[egressTag] {
 		injectPanelEgress(xrayConfig, egressTag)
 	}
 
@@ -1038,7 +1082,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}
 		logger.Warning("read nodes for egress injection failed:", err)
 	} else {
-		injectNodeEgresses(xrayConfig, nodes)
+		injectNodeEgresses(xrayConfig, slices.DeleteFunc(nodes, func(n *model.Node) bool {
+			return xrayConfig.LostTargets[n.OutboundTag]
+		}))
 	}
 
 	xrayConfig.RouterConfig = dropRefusedScript(xrayConfig.RouterConfig, "routing", routingScriptRefused)
@@ -1127,15 +1173,11 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 }
 
 func outboundTagExists(outbounds json_util.RawMessage, tag string) bool {
-	var parsed []struct {
-		Tag string `json:"tag"`
-	}
-	if tag == "" || json.Unmarshal(outbounds, &parsed) != nil {
-		return false
-	}
-	for _, outbound := range parsed {
-		if outbound.Tag == tag {
-			return true
+	if tag != "" {
+		for _, outbound := range readOutboundTargets(outbounds) {
+			if outbound.Tag == tag {
+				return true
+			}
 		}
 	}
 	return false
@@ -1258,6 +1300,18 @@ func routingTagIsBalancer(routing map[string]any, tag string) bool {
 // inbound exposes for its mtg sidecar to dial Telegram through. mtg makes plain
 // TCP connections, so UDP is left off (matching the panel egress bridge).
 const mtprotoEgressSocksSettings = `{"auth":"noauth","udp":false}`
+
+// mtprotoEgressTag is the target an inbound's Telegram traffic is pinned to, or "" without one.
+func mtprotoEgressTag(inbound *model.Inbound) string {
+	var settings struct {
+		RouteThroughXray bool   `json:"routeThroughXray"`
+		OutboundTag      string `json:"outboundTag"`
+	}
+	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil || !settings.RouteThroughXray {
+		return ""
+	}
+	return settings.OutboundTag
+}
 
 // injectMtprotoEgress wires one routed mtproto inbound into the generated
 // config after any selected outbound resolves in the final target set. Invalid
@@ -1432,17 +1486,16 @@ func injectTuicRelay(cfg *xray.Config, instances []tuic.Instance) error {
 			}
 			policyReady = true
 		}
-		slices.Sort(emails)
-		emails = slices.Compact(emails)
-		settings, err := tuic.SocksInboundSettings(emails, tuic.SocksPassword(), userLevel)
+		emails = distinctRelayEmails(inst.Id, emails)
+		settings, err := tuic.RelayInboundSettings(emails, userLevel)
 		if err != nil {
 			return fmt.Errorf("tuic relay: inbound %d: %w", inst.Id, err)
 		}
 		existingTags[inst.Tag] = struct{}{}
 		cfg.InboundConfigs = append(cfg.InboundConfigs, xray.InboundConfig{
 			Listen:        json_util.RawMessage(`"127.0.0.1"`),
-			Port:          tuic.SOCKSPortForInbound(inst.Id),
-			Protocol:      "socks",
+			Port:          tuic.RelayPortForInbound(inst.Id),
+			Protocol:      "trojan",
 			TuicRelay:     true,
 			TuicInboundID: inst.Id,
 			Settings:      json_util.RawMessage(settings),
@@ -1451,6 +1504,22 @@ func injectTuicRelay(cfg *xray.Config, instances []tuic.Instance) error {
 		})
 	}
 	return nil
+}
+
+// distinctRelayEmails keeps one of the emails that differ only in case: Xray's user index ignores
+// case, and a second one would stop the whole core from starting.
+func distinctRelayEmails(inboundID int, emails []string) []string {
+	slices.Sort(emails)
+	seen := make(map[string]struct{}, len(emails))
+	return slices.DeleteFunc(slices.Compact(emails), func(email string) bool {
+		key := strings.ToLower(email)
+		if _, taken := seen[key]; taken {
+			logger.Warningf("tuic: inbound %d: a client is excluded: its email differs from another one only in case", inboundID)
+			return true
+		}
+		seen[key] = struct{}{}
+		return false
+	})
 }
 
 // Relay authentication carries routing identity; native TUIC owns client accounting and source IPs.
@@ -1486,7 +1555,8 @@ func tuicRelayPolicyLevel(cfg *xray.Config) (uint32, error) {
 	for _, key := range []string{"statsUserUplink", "statsUserDownlink", "statsUserOnline"} {
 		relayPolicy[key] = json.RawMessage("false")
 	}
-	level := ^uint32(0)
+	// Xray reads a Trojan user's level as a byte.
+	level := uint32(math.MaxUint8)
 	for {
 		if _, exists := levels[level]; !exists {
 			break
@@ -1680,7 +1750,7 @@ func mergeSubscriptionOutbounds(cfg *xray.Config, prepend, appendList []any) {
 	if len(prepend) == 0 && len(appendList) == 0 {
 		return
 	}
-	var templateOutbounds []any
+	var templateOutbounds []json.RawMessage
 	if len(cfg.OutboundConfigs) > 0 {
 		if err := json.Unmarshal(cfg.OutboundConfigs, &templateOutbounds); err != nil {
 			// Corrupt template outbounds — do not touch the field at all.
@@ -1692,10 +1762,9 @@ func mergeSubscriptionOutbounds(cfg *xray.Config, prepend, appendList []any) {
 	// Template outbounds take tag priority (must not be altered by injected subscriptions).
 	usedTags := make(map[string]bool)
 	for _, item := range templateOutbounds {
-		if ob, ok := item.(map[string]any); ok {
-			if tag, _ := ob["tag"].(string); tag != "" {
-				usedTags[tag] = true
-			}
+		var outbound outboundTarget
+		if json.Unmarshal(item, &outbound) == nil && outbound.Tag != "" {
+			usedTags[outbound.Tag] = true
 		}
 	}
 
@@ -1704,7 +1773,9 @@ func mergeSubscriptionOutbounds(cfg *xray.Config, prepend, appendList []any) {
 
 	var merged []any
 	merged = append(merged, prependClean...)
-	merged = append(merged, templateOutbounds...)
+	for _, item := range templateOutbounds {
+		merged = append(merged, item)
+	}
 	merged = append(merged, appendClean...)
 	combined, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
@@ -1730,15 +1801,16 @@ func ensureAPIServices(api json_util.RawMessage) json_util.RawMessage {
 		return api
 	}
 	services, _ := parsed["services"].([]any)
+	// The core reads the names in any case and exits when one service is registered twice.
 	have := make(map[string]bool, len(services))
 	for _, svc := range services {
 		if name, ok := svc.(string); ok {
-			have[name] = true
+			have[strings.ToLower(name)] = true
 		}
 	}
 	added := false
 	for _, name := range []string{"HandlerService", "StatsService", "RoutingService"} {
-		if !have[name] {
+		if !have[strings.ToLower(name)] {
 			services = append(services, name)
 			added = true
 		}
@@ -1992,6 +2064,23 @@ func retireServiceReadAPI(process *xray.Process) {
 	}
 }
 
+func (s *XrayService) lockTraffic(ctx context.Context) error {
+	if ctx.Done() == nil {
+		s.trafficMu.Lock()
+		return nil
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !s.trafficMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
 // GetXrayTraffic fetches the current traffic statistics from the running Xray process.
 func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
 	traffic, clientTraffic, _, err := s.GetXrayTrafficWithProcess()
@@ -2006,7 +2095,14 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 
 // GetXrayTrafficWithCoverage fetches traffic with producing process and local presence family coverage.
 func (s *XrayService) GetXrayTrafficWithCoverage() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
-	s.trafficMu.Lock()
+	return s.GetXrayTrafficWithCoverageContext(context.Background())
+}
+
+// GetXrayTrafficWithCoverageContext is GetXrayTrafficWithCoverage with its wait and its queries bounded by ctx.
+func (s *XrayService) GetXrayTrafficWithCoverageContext(ctx context.Context) ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
+	if err := s.lockTraffic(ctx); err != nil {
+		return nil, nil, nil, xray.TrafficCoverage{}, err
+	}
 	defer s.trafficMu.Unlock()
 
 	process := currentXrayProcess()
@@ -2030,7 +2126,7 @@ func (s *XrayService) GetXrayTrafficWithCoverage() ([]*xray.Traffic, []*xray.Cli
 		}
 	}
 
-	traffic, clientTraffic, coverage, err := s.trafficAPI.GetTrafficWithCoverage()
+	traffic, clientTraffic, coverage, err := s.trafficAPI.GetTrafficWithCoverageContext(ctx)
 	if err != nil {
 		s.trafficAPI.CloseConn()
 		logger.Debug("Failed to fetch Xray traffic:", err)
@@ -2312,10 +2408,14 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 	pending := xrayState.pendingRecovery()
 	hadPendingRecovery := pending != nil
 	var builtOpenVPN *openvpn.Plan
+	var launchOpenVPN []*openvpn.Plan
 	stoppedCore := false
 	defer func() {
 		if builtOpenVPN != nil {
 			panelOpenVPN.Release(builtOpenVPN)
+		}
+		for _, plan := range launchOpenVPN {
+			panelOpenVPN.Release(plan)
 		}
 		if (stoppedCore || hadPendingRecovery) && xrayState.pendingRecovery() == nil && !xrayState.hasUnreapedChild() {
 			if p := currentXrayProcess(); p == nil || !p.IsRunning() {
@@ -2406,6 +2506,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 	// candidate cools down; a down core keeps its cooldown so crash recovery runs.
 	liveCutoff := wasRunning && requiresCutoff
 	candidateStartFailed := false
+	var trackedUnscheduled []string
 	if !isForce && !unconfirmed && !liveCutoff && !authLost &&
 		xrayState.deferCandidate(xrayConfig, generation, wasRunning && !requiresCutoff, xrayNow()) {
 		return ErrXrayCandidateDeferred
@@ -2420,7 +2521,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			errors.Is(retErr, errXrayAuthorityChanged) || errors.Is(retErr, context.Canceled):
 			// Do not quarantine a failed stop cleanup, a degraded TUIC relay, or a superseded startup.
 		case retErr != nil:
-			xrayState.rejectCandidate(xrayConfig, generation, event.Event == "restored", candidateStartFailed, xrayNow())
+			xrayState.rejectCandidateWithUnscheduled(xrayConfig, generation, event.Event == "restored", candidateStartFailed, trackedUnscheduled, xrayNow())
 		case event.Event == "started" || event.Event == "restarted" || event.Event == "hot_applied" || configUnchanged:
 			xrayState.clearCandidateRejection()
 			xrayState.clearRevocationUpTo(buildRevocationGen)
@@ -2467,13 +2568,20 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		return err
 	}
 	preflight := func() error {
-		if xray.PreflightConfig(xrayConfig) == nil {
-			return nil
+		// The core's own test only says no: its output can quote credentials. Name a bad rule here.
+		if err := xray.ValidateRouting(xrayConfig.RouterConfig); err != nil {
+			reason := "config refused: " + err.Error()
+			xrayState.setMismatchCause(reason)
+			event.Event, event.Reason = "config_rejected", "invalid_routing_rule"
+			return errors.New(reason)
 		}
-		const reason = "config refused: Xray rejected the candidate during its config test"
-		xrayState.setMismatchCause(reason)
-		event.Event, event.Reason = "config_rejected", "core_config_test"
-		return errors.New(reason)
+		if err := xray.PreflightConfig(xrayConfig); err != nil {
+			reason := preflightRefusal(err, xrayConfig, trackedUnscheduled)
+			xrayState.setMismatchCause(reason)
+			event.Event, event.Reason = "config_rejected", "core_config_test"
+			return errors.New(reason)
+		}
+		return nil
 	}
 	// A pending restart stays armed for the next tick: the config built here
 	// can predate the write behind it, so restarting an unchanged core gains nothing.
@@ -2482,6 +2590,10 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			return ErrXrayNotRunning
 		}
 		logger.Debug("It does not need to restart Xray")
+		// Deleting an outbound that was already disabled changes only this, not the core's own config.
+		if !maps.Equal(priorConfig.LostTargets, xrayConfig.LostTargets) {
+			process.SetConfig(xrayConfig)
+		}
 		panelOpenVPN.Apply(xrayConfig.OpenVPN)
 		// Matching snapshots refute a stale-config report either way; the
 		// repair below then confirms or re-registers the TUIC cause.
@@ -2491,13 +2603,20 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 
 	// A database the panel downloads on first use is fetched outside this lock, and
 	// the candidate waits for it: without the file the core would only fail to load it.
-	if err := s.awaitGeofiles(xrayConfig); err != nil {
-		xrayState.setMismatchCause(err.Error())
+	var geoErr error
+	if unconfirmed || liveCutoff || authLost {
+		// Skip optional legacy version probing only when a running core needs immediate cutoff.
+		geoErr = s.awaitGeofiles(xrayConfig)
+	} else {
+		trackedUnscheduled, geoErr = s.awaitGeofilesForInstalledBinary(xrayConfig)
+	}
+	if geoErr != nil {
+		xrayState.setMismatchCause(geoErr.Error())
 		if previous != nil && previous.IsRunning() {
 			event.NewPID = oldPID
 		}
 		event.Event, event.Reason = "config_rejected", "geofile_missing"
-		return refuse(err)
+		return refuse(geoErr)
 	}
 
 	// Recheck node-local certificate files before either mutating the running
@@ -2519,6 +2638,9 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		// A config the core cannot bind never replaces one that works: its failed
 		// start exits the core, and the watchdog would then loop on it forever.
 		conflicts := bindConflicts(xrayConfig, process.GetConfig())
+		if len(conflicts) == 0 {
+			conflicts = v6OnlyPairConflicts(xrayConfig, process.GetConfig())
+		}
 		if len(conflicts) == 0 {
 			conflicts = unbindableSockets(xrayConfig, process.GetConfig())
 		}
@@ -2609,6 +2731,8 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		// Nothing is running to protect and the core is the authority on what it
 		// can bind: start it and let its own error name the port it lost.
 		logger.Warning("xray config may not start:", conflicts[0].String())
+	} else if conflicts := v6OnlyPairConflicts(xrayConfig, nil); len(conflicts) > 0 {
+		logger.Warning("xray config may not start:", conflicts[0].String())
 	}
 
 	if !wasRunning {
@@ -2636,7 +2760,26 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		checkDrop:     true,
 		checkRevoke:   true,
 	}
-	stopFailed, unverifiedReason, err := s.startAndVerifyCandidate(process, false, nil, nil, auth)
+	serving := &launchedState{
+		config: xrayConfig, applySeq: applySeq, configEpoch: buildEpoch,
+		dropGen: startDropGen, revocationGen: buildRevocationGen,
+	}
+	takeRemovals := func(ctx context.Context, core *xray.Process) (hotApplyFailure, error) {
+		var failure hotApplyFailure
+		next, err := s.applyChangesToLaunchedCore(ctx, core, &failure)
+		if err != nil {
+			return failure, err
+		}
+		launchOpenVPN = append(launchOpenVPN, next.config.OpenVPN)
+		next.grantedRemovedClient = next.grantedRemovedClient || serving.grantedRemovedClient
+		serving, applySeq = next, next.applySeq
+		return failure, nil
+	}
+	stopFailed, unverifiedReason, err := s.startAndVerifyCandidate(process, false, nil, nil, auth,
+		func(ctx context.Context, core *xray.Process) error {
+			_, err := takeRemovals(ctx, core)
+			return err
+		})
 	event.NewPID, _ = process.LifecycleState()
 	if err != nil {
 		if stopFailed {
@@ -2673,17 +2816,35 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		}
 		return err
 	}
-	if curEpoch, _ := xrayState.currentBuildState(); curEpoch != buildEpoch {
+	// A removal that landed while earlier ones were applied found no published core either.
+	if sessionDropRequestedGen.Load() > serving.dropGen || xrayState.currentRevocationGen() > serving.revocationGen {
+		if failure, err := takeRemovals(context.Background(), process); err != nil {
+			logger.Info("xray launch: a removal made during startup is left to the next reconcile:", err)
+			if failure.uncertain {
+				xrayState.markHotStateUnconfirmed()
+			}
+		}
+	}
+	if curEpoch, _ := xrayState.currentBuildState(); curEpoch != serving.configEpoch {
 		s.SetToNeedReconcile()
 	}
-	markSessionDropCovered(preDropGen)
-	xrayState.clearRevocationUpTo(buildRevocationGen)
+	coveredDropGen := preDropGen
+	if serving.config != xrayConfig && !serving.grantedRemovedClient {
+		// This core is newer than every request up to its config and never granted what they removed.
+		coveredDropGen = serving.dropGen
+	}
+	markSessionDropCovered(coveredDropGen)
+	if serving.grantedRemovedClient && restartAfterClientRemoval() {
+		// The removed client could connect before the removal; only a replacement ends that session.
+		markSessionDropPending()
+	}
+	xrayState.clearRevocationUpTo(serving.revocationGen)
 	if applySeq > 0 {
 		xrayLastCompletedSeq.Store(applySeq)
 	}
 
-	panelOpenVPN.Apply(xrayConfig.OpenVPN)
-	if err := publishTuicRelayReadiness(xrayConfig); err != nil {
+	panelOpenVPN.Apply(serving.config.OpenVPN)
+	if err := publishTuicRelayReadiness(serving.config); err != nil {
 		// Retain the verified core so reconcile repairs the degraded TUIC relay without restarting Xray.
 		event.Event, event.Reason = "apply_failed", "tuic_relay_unready"
 		xrayState.setTuicCause("Xray started, but a TUIC relay is not ready")
@@ -2747,18 +2908,19 @@ func (s *XrayService) reapUnreapedChildrenLocked() (reaped, reapedUnconfirmed bo
 	return false, reapedUnconfirmed, stopErr
 }
 
-// startAndVerifyCandidate tracks candidate as launching before OS start, verifies readiness and
-// authority, and either promotes atomically or stops and reaps before returning.
+// startAndVerifyCandidate launches candidate, verifies readiness and authority, then promotes it
+// atomically or reaps it. applyRemovals takes a removal made during the startup out of it first.
 func (s *XrayService) startAndVerifyCandidate(
 	candidate *xray.Process,
 	strictOwnership bool,
 	fence func(func() error) error,
 	postVerify func(context.Context) error,
 	auth xrayLaunchAuthority,
+	applyRemovals func(context.Context, *xray.Process) error,
 ) (stopFailed bool, unverifiedReason string, err error) {
 	dbCtx, cancelDB := databaseWorkContext(xrayStartupReadinessTimeout + 10*time.Second)
 	defer cancelDB()
-	verifyCtx, finishVerify := xrayState.beginStartupContext(dbCtx)
+	verifyCtx, finishVerify := xrayState.beginStartupContext(dbCtx, auth.recovery)
 	defer finishVerify()
 
 	wrappedFence := func(launch func() error) error {
@@ -2797,6 +2959,14 @@ func (s *XrayService) startAndVerifyCandidate(
 			heldBackReason = unverifiedReason
 		}
 		err = xrayState.tryPromoteLaunching(verifyCtx, candidate, auth, ownershipUnverified, heldBackReason)
+		if errors.Is(err, errXrayAuthorityChanged) && applyRemovals != nil {
+			if applyErr := applyRemovals(verifyCtx, candidate); applyErr != nil {
+				logger.Info("xray launch: a removal made during startup needs a new launch:", applyErr)
+			} else {
+				auth.checkDrop, auth.checkRevoke = false, false
+				err = xrayState.tryPromoteLaunching(verifyCtx, candidate, auth, ownershipUnverified, heldBackReason)
+			}
+		}
 		if err == nil {
 			return false, unverifiedReason, nil
 		}
@@ -2844,9 +3014,32 @@ func retainsPriorXrayConfig(desired, prior *xray.Config) bool {
 	return true
 }
 
+// outgoingTrafficTimeout bounds how long a core that stopped answering can delay its own stop.
+const outgoingTrafficTimeout = 2 * time.Second
+
+var outgoingTrafficCollector func(context.Context) error
+
+// SetOutgoingTrafficCollector registers what reads a serving core's last counters before it stops.
+// It runs under the lifecycle lock, so it must not take that lock or write to the database.
+func SetOutgoingTrafficCollector(collect func(context.Context) error) {
+	outgoingTrafficCollector = collect
+}
+
+func collectOutgoingTraffic(process *xray.Process) {
+	if outgoingTrafficCollector == nil || process == nil || process != currentXrayProcess() || !process.IsRunning() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), outgoingTrafficTimeout)
+	defer cancel()
+	if err := outgoingTrafficCollector(ctx); err != nil {
+		logger.Warning("read the final Xray traffic before stopping the core failed, usage since the last poll is lost:", err)
+	}
+}
+
 // stopAndCheckCoreExit confirms that cmd.Wait has reaped the core before
 // callers replace it or acknowledge that its sessions have been closed.
 func (s *XrayService) stopAndCheckCoreExit(process *xray.Process) (bool, error) {
+	collectOutgoingTraffic(process)
 	stop := s.stopCore
 	if stop == nil {
 		stop = (*xray.Process).Stop
@@ -2956,8 +3149,8 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		persistHotConfig(process)
 		return hotApplied, nil
 	}
-	// The core's RemoveUser drops the credential only, so a disabled or deleted
-	// client needs the restart this setting asks for.
+	// Before xray-core 26.12.22 (#7545) RemoveUser drops the credential only, so a
+	// disabled or deleted client needs the restart this setting asks for.
 	if s.restartToDropClients(diff) {
 		return hotClientsRemoved, nil
 	}
@@ -3020,6 +3213,9 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		}
 		return hotFailed, nil
 	}
+	if ordinary.ChangesEgress() {
+		webruntime.ReconnectBridgedNodes()
+	}
 	balancerOverrides.reapply(process, &hotAPI, effective)
 	process.SetConfig(effective)
 	panelOpenVPN.Apply(effective.OpenVPN)
@@ -3055,7 +3251,7 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 	var applyRouting func(*xray.XrayAPI) error
 	if diff.RoutingConfig != nil {
 		var err error
-		applyRouting, err = xray.PrepareApplyRoutingConfig(diff.RoutingConfig)
+		applyRouting, err = xray.PrepareApplyRoutingConfig(withOpenBridges(process, diff.RoutingConfig))
 		if err != nil {
 			return hotApplyFailure{step: "prepare_routing", err: err}
 		}
@@ -3286,13 +3482,17 @@ func (s *XrayService) SetToNeedRestart() {
 
 // SetToNeedRestartFrom preserves the first trigger across coalesced requests.
 func (s *XrayService) SetToNeedRestartFrom(origin XrayOrigin) {
+	forgetOutboundReach()
 	if pendingXrayRestart.CompareAndSwap(nil, new(origin)) {
 		logger.Debug("xray_lifecycle_request origin=pending_restart trigger=" + string(origin))
 	}
 }
 
 // SetToNeedReconcile schedules config reconciliation without forcing an unchanged core to restart.
-func (s *XrayService) SetToNeedReconcile() { isNeedXrayReconcile.Store(true) }
+func (s *XrayService) SetToNeedReconcile() {
+	forgetOutboundReach()
+	isNeedXrayReconcile.Store(true)
+}
 
 // ReconcileNow applies a change at once instead of at the 30 s tick. A core that is
 // down only stays flagged: starting it is the tick's job.
@@ -3401,6 +3601,13 @@ func liftXhttpSessionIDKeys(stream map[string]any) bool {
 	return changed
 }
 
+// upgradeLegacyOutbounds heals a template that skipped the seeder and the save path (a restored
+// backup, a direct DB edit): one outbound in a removed shape stops the whole core.
+func upgradeLegacyOutbounds(raw json_util.RawMessage) json_util.RawMessage {
+	upgraded, _ := outboundcompat.UpgradeList(raw, outboundcompat.Upgrade)
+	return upgraded
+}
+
 // healOutboundStreams applies every heal to each outbound's streamSettings, returning the
 // original bytes when none changed anything so the hot-reload diff sees no edit.
 func healOutboundStreams(raw json_util.RawMessage, heals ...func(stream map[string]any) bool) json_util.RawMessage {
@@ -3467,7 +3674,7 @@ func sanitizeVlessOutboundTestseeds(raw json_util.RawMessage) json_util.RawMessa
 }
 
 // dropXDriveOutboundsRefusedByCore keeps out an XDRIVE outbound stored before xray-core 26.10.17
-// required VLESS encryption and mux on it (#7182), which would stop the whole core at startup.
+// required VLESS encryption on it (#7182), which would stop the whole core at startup.
 func dropXDriveOutboundsRefusedByCore(raw json_util.RawMessage) json_util.RawMessage {
 	var outbounds []json.RawMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &outbounds) != nil {
@@ -3559,8 +3766,8 @@ func upgradeStreamLegacyUDPHop(stream map[string]any) bool {
 	return maskcompat.UpgradeLegacyUDPHop(stream["finalmask"])
 }
 
-func normalizeStreamUDPHop(stream map[string]any) bool {
-	return maskcompat.NormalizeUDPHop(stream["finalmask"])
+func normalizeStreamSocketMask(stream map[string]any) bool {
+	return maskcompat.NormalizeSocketMask(stream["finalmask"])
 }
 
 // forceUserspaceWireGuardTun moves every WireGuard outbound to the gVisor TUN (#6796) and

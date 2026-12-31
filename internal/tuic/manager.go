@@ -122,11 +122,10 @@ func (m *Manager) ensureLocked(inst Instance) error {
 }
 
 func (m *Manager) startLocked(inst Instance) (*Server, error) {
-	relay := &SocksRelay{
-		Gate:      ManagedRelayGate(SOCKSPortForInbound(inst.Id)),
+	relay := &Relay{
+		Gate:      ManagedRelayGate(RelayPortForInbound(inst.Id)),
 		InboundID: inst.Id,
-		Addr:      fmt.Sprintf("127.0.0.1:%d", SOCKSPortForInbound(inst.Id)),
-		Password:  SocksPassword(),
+		Addr:      fmt.Sprintf("127.0.0.1:%d", RelayPortForInbound(inst.Id)),
 	}
 	server, err := NewServer(inst, relay)
 	if err != nil {

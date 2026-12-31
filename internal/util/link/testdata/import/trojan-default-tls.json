@@ -4,13 +4,9 @@
     "protocol": "trojan",
     "tag": "trojan",
     "settings": {
-      "servers": [
-        {
-          "address": "example.com",
-          "port": 443,
-          "password": "p@ss/word#?"
-        }
-      ]
+      "address": "example.com",
+      "port": 443,
+      "password": "p@ss/word#?"
     },
     "streamSettings": {
       "network": "tcp",

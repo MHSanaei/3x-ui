@@ -19,10 +19,9 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-const (
-	xrayRecoveryLockWait = 3 * time.Second
-	xrayRecoveryReadWait = 3 * time.Second
-)
+const xrayRecoveryReadWait = 3 * time.Second
+
+var xrayRecoveryLockWait = 3 * time.Second
 
 var (
 	errXrayRecoveryStale         = errors.New("Xray recovery skipped because the desired configuration could have changed")
@@ -91,7 +90,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 		return nil, nil
 	}
 	if err := xray.PreflightConfig(prior); err != nil {
-		return nil, errors.New("Xray refused the recovery config")
+		return nil, fmt.Errorf("Xray refused the recovery config: %w", err)
 	}
 
 	startStopSeq := xrayState.currentStopSeq()
@@ -214,7 +213,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			return errXrayRecoveryNotNeeded
 		}
 		return nil
-	}, postVerify, auth)
+	}, postVerify, auth, nil)
 	if errors.Is(err, errXrayRecoveryNotNeeded) {
 		return nil, nil
 	}

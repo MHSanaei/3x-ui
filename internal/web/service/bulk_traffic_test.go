@@ -248,7 +248,7 @@ var trafficResets = []struct {
 		return err
 	}},
 	{"ResetAllClientTraffics", func(ib *model.Inbound, _ string) error {
-		_, err := (&ClientService{}).ResetAllClientTraffics(&InboundService{}, ib.Id)
+		_, err := (&ClientService{}).ResetAllClientTrafficsFor(&InboundService{}, ib.Id, ResetByHand)
 		return err
 	}},
 	{"ResetAllTraffics", func(*model.Inbound, string) error {
@@ -259,8 +259,8 @@ var trafficResets = []struct {
 		_, err := (&InboundService{}).ResetClientTraffic(ib.Id, email)
 		return err
 	}},
-	{"ResetClientTrafficByEmail", func(_ *model.Inbound, email string) error {
-		return (&InboundService{}).ResetClientTrafficByEmail(email)
+	{"resetUnhostedClientTraffic", func(_ *model.Inbound, email string) error {
+		return (&InboundService{}).resetUnhostedClientTraffic(email)
 	}},
 }
 

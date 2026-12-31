@@ -1,13 +1,26 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+func TestExternalSubscriptionHwidCanCancelWhileWaitingForCreation(t *testing.T) {
+	externalSubHwidPermit <- struct{}{}
+	defer func() { <-externalSubHwidPermit }()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if hwid, err := ExternalSubscriptionHwidContext(ctx); hwid != "" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("HWID lookup = (%q, %v), want deadline while waiting", hwid, err)
+	}
+}
 
 // #6574: an outbound subscription fetch must send the id client external links
 // already send (#6559), or an HWID-limited provider counts the panel twice.

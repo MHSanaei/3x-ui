@@ -61,8 +61,8 @@ icon: ArrowDownToLine
 | **WireGuard**          | Современный туннель.                                                      |
 | **AmneziaWG**          | Форк WireGuard с обфускацией, встроенный в процесс панели. См. [AmneziaWG](/docs/config/amneziawg). |
 | **Hysteria2**          | Выбирается как `hysteria`; панель создаёт ссылки `hysteria2://`.          |
-| **HTTP**               | HTTP-прокси.                                                              |
-| **Mixed (SOCKS/HTTP)** | Совмещённый слушатель SOCKS + HTTP.                                       |
+| **HTTP**               | HTTP-прокси. Чтобы он работал как HTTPS-прокси, выберите TLS в разделе **Безопасность**. |
+| **Mixed (SOCKS/HTTP)** | Совмещённый слушатель SOCKS + HTTP. С TLS клиенты используют его как HTTPS-прокси. |
 | **Dokodemo-door / Tunnel** | Перенаправление портов / перенаправление трафика.                    |
 | **MTProto**            | Прокси Telegram MTProto, обслуживаемый встроенным процессом `mtg` (не Xray). |
 | **TUIC**               | Протокол проксирования на базе QUIC (v5), обслуживаемый встроенным сервером на Go. См. [TUIC](/docs/config/tuic). |

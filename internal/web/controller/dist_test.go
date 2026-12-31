@@ -99,7 +99,7 @@ func TestServeDistPageEscapesInlineScriptAndAssetAttributes(t *testing.T) {
 			engine.Use(sessions.Sessions("3x-ui", cookie.NewStore([]byte("dist-escape-test-secret"))))
 			engine.GET("/", func(c *gin.Context) {
 				c.Set("base_path", hostileBase)
-				serveDistPage(c, http.StatusOK, page)
+				serveDistPage(c, page)
 			})
 
 			w := httptest.NewRecorder()

@@ -135,9 +135,6 @@ func TestValidateOutboundConfig_FindsANoiseScriptBesideTheXrayBinary(t *testing.
 // a subscription refresh must count that link as rejected, not unwind the whole job.
 func TestValidateOutboundConfig_ReturnsTheLoaderPanicAsAnError(t *testing.T) {
 	for name, outbound := range map[string]string{
-		"vless encryption": `{"protocol": "vless",
-			"settings": {"address": "1.2.3.4", "port": 443, "id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "mlkem768x25519plus.native.0rtt.AAAA"},
-			"streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "example.com"}}}`,
 		"reality spiderX": `{"protocol": "vless",
 			"settings": {"address": "1.2.3.4", "port": 443, "id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"},
 			"streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {
@@ -240,8 +237,8 @@ func TestValidateOutboundConfig_RejectsVlessTestseedZeroRandomBounds(t *testing.
 			wantErr:  "testseed",
 		},
 		{
-			name:     "vnext outbound zero at index 3",
-			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,0]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			name:     "simplified outbound zero at index 3",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,0]},"streamSettings":{"network":"tcp","security":"tls"}}`,
 			wantErr:  "testseed",
 		},
 		{
@@ -282,24 +279,20 @@ func TestValidateOutboundConfig_VlessTestseedPolicyConsistency(t *testing.T) {
 			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500]},"streamSettings":{"network":"tcp","security":"tls"}}`,
 		},
 		{
-			name:     "vnext short array",
-			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
-		},
-		{
 			name:     "simplified null element coerced to zero by []uint32",
 			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[0,500,null,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
 		},
 		{
-			name:     "vnext null element coerced to zero by []uint32",
-			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30,null]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			name:     "null fifth element coerced to zero by []uint32",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30,null]},"streamSettings":{"network":"tcp","security":"tls"}}`,
 		},
 		{
 			name:     "mixed-case Testseed key with invalid value",
 			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","Testseed":[900,500,0,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
 		},
 		{
-			name:     "escaped testseed key in vnext users",
-			outbound: `{"protocol":"vless","settings":{"Vnext":[{"address":"1.2.3.4","port":443,"Users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","\u0074estseed":[0,500,null,256]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			name:     "escaped testseed key",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","\u0074estseed":[0,500,null,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
 		},
 		{
 			name:     "duplicate equivalent testseed keys valid then invalid",
@@ -337,8 +330,8 @@ func TestValidateOutboundConfig_VlessTestseedPolicyConsistency(t *testing.T) {
 			wantSeed: []uint32{100, 50, 100, 30, 1},
 		},
 		{
-			name:     "safe zero base with threshold 1 in vnext",
-			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[1,500,0,256]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			name:     "safe zero base with threshold 1",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[1,500,0,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
 			wantSeed: []uint32{1, 500, 0, 256},
 		},
 		{

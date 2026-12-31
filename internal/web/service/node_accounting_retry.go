@@ -20,7 +20,8 @@ type nodeAccountingReplay struct {
 	master, lifecycle string
 	dirty             bool
 	dirtyAt           int64
-	owedResets        map[string]struct{}
+	owedResets        map[string]model.NodePendingReset
+	renewedEmails     []string
 }
 
 type nodeAccountingConflict struct{ cause error }

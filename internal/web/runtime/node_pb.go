@@ -86,6 +86,7 @@ func inboundToProto(ib *model.Inbound, includeStats bool) *nodepb.Inbound {
 		ExpiryTime:           ib.ExpiryTime,
 		TrafficReset:         ib.TrafficReset,
 		TrafficResetDay:      int32(ib.TrafficResetDay),
+		TrafficResetZone:     ib.TrafficResetZone,
 		LastTrafficResetTime: ib.LastTrafficResetTime,
 		Listen:               ib.Listen,
 		Port:                 int32(ib.Port),
@@ -139,6 +140,7 @@ func inboundFromProto(pb *nodepb.Inbound, includeStats bool) *model.Inbound {
 		ExpiryTime:           pb.ExpiryTime,
 		TrafficReset:         pb.TrafficReset,
 		TrafficResetDay:      int(pb.TrafficResetDay),
+		TrafficResetZone:     pb.TrafficResetZone,
 		LastTrafficResetTime: pb.LastTrafficResetTime,
 		Listen:               pb.Listen,
 		Port:                 int(pb.Port),
@@ -198,7 +200,7 @@ func InboundListFromProto(pb *nodepb.InboundList) []*model.Inbound {
 func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.InboundConfigPushRequest {
 	tag := ib.Tag
 	if remoteNodeID > 0 {
-		tag = stripNodeInboundTagPrefix(remoteNodeID, tag)
+		tag = strings.TrimPrefix(tag, model.NodeTagPrefix(remoteNodeID))
 	}
 	shareAddrStrategy := strings.TrimSpace(ib.ShareAddrStrategy)
 	switch shareAddrStrategy {
@@ -224,6 +226,7 @@ func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.Inbou
 		ShareAddrStrategy:     shareAddrStrategy,
 		ShareAddr:             ib.ShareAddr,
 		DisableFlow:           ib.DisableFlow,
+		TrafficResetZone:      ib.TrafficResetZone,
 		PreserveClientTraffic: &preserve,
 	}
 	if ib.TrafficReset != "" {
@@ -257,6 +260,15 @@ func InboundConfigPushFromProto(pb *nodepb.InboundConfigPushRequest, dst *model.
 	dst.ShareAddrStrategy = pb.ShareAddrStrategy
 	dst.ShareAddr = pb.ShareAddr
 	dst.DisableFlow = pb.DisableFlow
+	dst.RosterScoped = pb.RosterScoped
+	dst.RemovedClients = pb.RemovedClients
+	dst.RemovedStamps, dst.RemovedAgo = pb.RemovedStamps, pb.RemovedAgo
+	dst.NamesChanges = pb.NamesChanges
+	dst.ChangedFields = pb.ChangedFields
+	dst.ChangedClients = pb.ChangedClients
+	dst.JoinedClients = pb.JoinedClients
+	dst.SwitchEmails, dst.SwitchStamps = pb.SwitchEmails, pb.SwitchStamps
+	dst.TrafficResetZone = pb.TrafficResetZone
 	if pb.TrafficReset != nil {
 		dst.TrafficReset = *pb.TrafficReset
 	}
@@ -279,6 +291,8 @@ func RemoteInboundOptionsToProto(options []RemoteInboundOption) *nodepb.RemoteIn
 			Listen:   o.Listen,
 			Protocol: string(o.Protocol),
 			Port:     int32(o.Port),
+
+			OriginNodeGuid: o.OriginNodeGuid,
 		}
 	}
 	return &nodepb.RemoteInboundOptionList{Items: items}
@@ -300,6 +314,8 @@ func RemoteInboundOptionsFromProto(pb *nodepb.RemoteInboundOptionList) []RemoteI
 			Listen:   o.Listen,
 			Protocol: model.Protocol(o.Protocol),
 			Port:     int(o.Port),
+
+			OriginNodeGuid: o.OriginNodeGuid,
 		}
 	}
 	return out
@@ -382,6 +398,8 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 		OnlineTree:        StringListMapToProto(s.OnlineTree),
 		ActiveInboundTree: StringListMapToProto(s.ActiveInboundTree),
 		LastOnlineMap:     LastOnlineMapToProto(s.LastOnlineMap),
+		ConfigSequence:    s.ConfigSequence,
+		ConfigRun:         s.ConfigRun,
 	}
 	if s.Structure != nil {
 		st := &nodepb.NodeSnapshotStructure{}
@@ -424,9 +442,10 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 		out.InboundTraffic = make([]*nodepb.NodeInboundTraffic, len(s.InboundTraffic))
 		for i, row := range s.InboundTraffic {
 			backing[i] = nodepb.NodeInboundTraffic{
-				Id:   int64(row.ID),
-				Up:   row.Up,
-				Down: row.Down,
+				Id:           int64(row.ID),
+				Up:           row.Up,
+				Down:         row.Down,
+				CounterEpoch: row.CounterEpoch,
 			}
 			out.InboundTraffic[i] = &backing[i]
 		}
@@ -450,7 +469,10 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 				ResetWeekday: int32(c.ResetWeekday),
 				ResetMax:     int32(c.ResetMax),
 				ResetCount:   int32(c.ResetCount),
+				CounterEpoch: c.CounterEpoch,
 				LastOnline:   c.LastOnline,
+				SwitchedAt:   c.SwitchedAt,
+				SwitchedOff:  c.SwitchedOff,
 			}
 			out.Clients[i] = &backing[i]
 		}
@@ -470,6 +492,7 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 	out.OnlineTree = StringListMapFromProto(pb.OnlineTree)
 	out.ActiveInboundTree = StringListMapFromProto(pb.ActiveInboundTree)
 	out.LastOnlineMap = LastOnlineMapFromProto(pb.LastOnlineMap)
+	out.ConfigSequence, out.ConfigRun = pb.ConfigSequence, pb.ConfigRun
 	if pb.Structure != nil {
 		st := &NodeSnapshotStructure{}
 		if pb.Structure.InboundsPresent || len(pb.Structure.Inbounds) > 0 {
@@ -507,9 +530,10 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 		for i, row := range pb.InboundTraffic {
 			if row != nil {
 				out.InboundTraffic[i] = NodeInboundTraffic{
-					ID:   int(row.Id),
-					Up:   row.Up,
-					Down: row.Down,
+					ID:           int(row.Id),
+					Up:           row.Up,
+					Down:         row.Down,
+					CounterEpoch: row.CounterEpoch,
 				}
 			}
 		}
@@ -532,7 +556,10 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 					ResetWeekday: int(c.ResetWeekday),
 					ResetMax:     int(c.ResetMax),
 					ResetCount:   int(c.ResetCount),
+					CounterEpoch: c.CounterEpoch,
 					LastOnline:   c.LastOnline,
+					SwitchedAt:   c.SwitchedAt,
+					SwitchedOff:  c.SwitchedOff,
 				}
 			}
 		}
@@ -1245,6 +1272,11 @@ func NodeSummaryListToProto(list []model.NodeSummary) *nodepb.NodeSummaryList {
 			XrayError:     n.XrayError,
 			BasePath:      n.BasePath,
 			Telemetry:     NodeTelemetryToProto(n.Telemetry),
+			Instance:      n.Instance,
+			Key:           n.Key,
+		}
+		for _, server := range n.Below {
+			item.Below = append(item.Below, &nodepb.ServerRef{Guid: server.Guid, Instance: server.Instance})
 		}
 		if n.Enabled != nil {
 			v := *n.Enabled
@@ -1280,6 +1312,11 @@ func NodeSummaryListFromProto(pb *nodepb.NodeSummaryList) []model.NodeSummary {
 			XrayError:     n.XrayError,
 			BasePath:      n.BasePath,
 			Telemetry:     NodeTelemetryFromProto(n.Telemetry),
+			Instance:      n.Instance,
+			Key:           n.Key,
+		}
+		for _, server := range n.Below {
+			item.Below = append(item.Below, model.ServerRef{Guid: server.GetGuid(), Instance: server.GetInstance()})
 		}
 		if n.Enabled != nil {
 			v := *n.Enabled
@@ -1337,6 +1374,9 @@ func HostGroupListToProto(groups []*entity.HostGroup) *nodepb.HostGroupList {
 			ShuffleHost:            g.ShuffleHost,
 			RandomCount:            int32(g.RandomCount),
 		}
+		for _, row := range g.Rows {
+			items[i].Rows = append(items[i].Rows, &nodepb.HostRowRef{Id: int64(row.Id), InboundId: int64(row.InboundId), Host: row.Host})
+		}
 	}
 	return &nodepb.HostGroupList{Items: items}
 }
@@ -1393,6 +1433,9 @@ func HostGroupListFromProto(pb *nodepb.HostGroupList) []*entity.HostGroup {
 			MihomoX25519:           g.MihomoX25519,
 			ShuffleHost:            g.ShuffleHost,
 			RandomCount:            int(g.RandomCount),
+		}
+		for _, row := range g.Rows {
+			out[i].Rows = append(out[i].Rows, entity.HostRowRef{Id: int(row.GetId()), InboundId: int(row.GetInboundId()), Host: row.GetHost()})
 		}
 	}
 	return out

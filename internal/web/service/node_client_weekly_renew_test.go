@@ -14,8 +14,8 @@ func TestNodeWeeklyRenew_AdoptsNewPeriod(t *testing.T) {
 	svc := &InboundService{}
 	first := time.Date(2030, time.January, 7, 0, 0, 0, 0, time.UTC).UnixMilli()
 	second := first + 7*86400000
-	client := model.Client{Email: "node-weekly", ID: "11111111-1111-1111-1111-111111111111", Enable: true, ResetWeekday: 1, ResetMax: 4, ExpiryTime: first}
-	stats := xray.ClientTraffic{Email: client.Email, Enable: true, ResetWeekday: 1, ResetMax: 4, ResetCount: 2, ExpiryTime: first}
+	client := model.Client{Email: "node-weekly", ID: "11111111-1111-1111-1111-111111111111", Enable: true, ResetWeekday: 1, ResetMax: 4, ExpiryTime: first, TotalGB: 600}
+	stats := xray.ClientTraffic{Email: client.Email, Enable: true, ResetWeekday: 1, ResetMax: 4, ResetCount: 2, ExpiryTime: first, Total: 600}
 	syncNodeWithSettings(t, svc, 1, "n1-weekly", clientsSettings(t, []model.Client{client}), stats)
 	seeded := readTraffic(t, db, client.Email)
 	if seeded.ResetMax != 4 || seeded.ResetCount != 2 || seeded.ResetWeekday != 1 {

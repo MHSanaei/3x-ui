@@ -12,11 +12,31 @@ import (
 )
 
 type nodeConfigPollState struct {
-	busy                     bool
-	cancel                   context.CancelFunc
-	node                     *model.Node
-	deleteCooldownUntil      time.Time
-	deleteCooldownGeneration int64
+	busy            bool
+	cancel          context.CancelFunc
+	node            *model.Node
+	retryAt         time.Time
+	retryGeneration int64
+	retryDelay      time.Duration
+	failure         string
+}
+
+const (
+	nodeConfigHoldRetryMin = 10 * time.Second
+	nodeConfigHoldRetryMax = time.Minute
+)
+
+// deferRetry spaces the passes over what a node keeps refusing. Caller holds dispatch.
+func (c *nodeConfigPollState) deferRetry(dirtyAt int64, now time.Time, err error) {
+	previous := c.retryDelay
+	if c.retryGeneration != dirtyAt {
+		previous = 0
+	}
+	c.retryAt, c.retryGeneration, c.retryDelay = service.NodeClientDeleteRetryAt(err), dirtyAt, 0
+	if c.retryAt.IsZero() && service.NodeConfigHeld(err) {
+		c.retryDelay = min(max(2*previous, nodeConfigHoldRetryMin), nodeConfigHoldRetryMax)
+		c.retryAt = now.Add(c.retryDelay)
+	}
 }
 
 func sameActiveNode(sample, current *model.Node) bool {
@@ -45,7 +65,7 @@ func (j *NodeTrafficSyncJob) dispatchConfig(mgr *runtime.Manager, nodes []*model
 			config = &nodeConfigPollState{}
 			j.configs[node.Id] = config
 		}
-		if config.busy || config.deleteCooldownGeneration == node.ConfigDirtyAt && now.Before(config.deleteCooldownUntil) && sameActiveNode(config.node, node) {
+		if config.busy || config.retryGeneration == node.ConfigDirtyAt && now.Before(config.retryAt) && sameActiveNode(config.node, node) {
 			continue
 		}
 		ctx, cancel := context.WithCancel(j.ctx)
@@ -74,41 +94,47 @@ func (j *NodeTrafficSyncJob) syncConfig(ctx context.Context, mgr *runtime.Manage
 	defer cancel()
 	cleared, dirtyAt, err := j.inboundService.ReconcileScheduledNode(ctx, mgr, node, fence)
 	j.dispatch.Lock()
-	config.deleteCooldownUntil = service.NodeClientDeleteRetryAt(err)
-	config.deleteCooldownGeneration = dirtyAt
+	config.deferRetry(dirtyAt, time.Now(), err)
+	repeated := err != nil && err.Error() == config.failure
+	if cleared {
+		config.failure = ""
+	} else if err != nil && !service.OnlyNodeReconcileCoolingDown(err) {
+		config.failure = err.Error()
+	}
 	j.dispatch.Unlock()
 	switch {
 	case cleared:
 		j.structural.set()
 		logger.Debugf("node configuration applied: node_id=%d generation=%d elapsed_ms=%d", node.Id, dirtyAt, time.Since(started).Milliseconds())
 	case err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, service.ErrNodeReconcileSuperseded) &&
-		!service.OnlyNodeReconcileCoolingDown(err):
+		!service.OnlyNodeReconcileCoolingDown(err) && !repeated:
 		logger.Warningf("node configuration reconcile: node_id=%d generation=%d elapsed_ms=%d: %v", node.Id, dirtyAt, time.Since(started).Milliseconds(), err)
 	}
 }
 
-const nodeReplicaRetireConcurrency = 2
+const nodeCleanupConcurrency = 2
 
-type nodeReplicaRetireState struct {
+type nodeCleanupState struct {
 	busy   bool
 	cancel context.CancelFunc
 	node   *model.Node
 }
 
-// dispatchReplicaRetirements runs bounded conditional cleanup on clean, observed
-// peers using its own concurrency cap so it never starves config reconciliation.
-func (j *NodeTrafficSyncJob) dispatchReplicaRetirements(mgr *runtime.Manager, nodes []*model.Node, now time.Time) {
-	if j.retirements == nil {
-		j.retirements = make(map[int]*nodeReplicaRetireState)
+// dispatchCleanNodeCleanup runs the work a clean, observed node still owes: queued
+// client deletions and replica retirements, capped apart from config reconciliation.
+func (j *NodeTrafficSyncJob) dispatchCleanNodeCleanup(mgr *runtime.Manager, nodes []*model.Node, now time.Time) {
+	if j.cleanups == nil {
+		j.cleanups = make(map[int]*nodeCleanupState)
 	}
-	for remaining := len(nodes); remaining > 0 && j.retireInFlight < nodeReplicaRetireConcurrency; remaining-- {
-		j.nextRetire %= len(nodes)
-		node := nodes[j.nextRetire]
-		j.nextRetire++
+	for remaining := len(nodes); remaining > 0 && j.cleanupInFlight < nodeCleanupConcurrency; remaining-- {
+		j.nextCleanup %= len(nodes)
+		node := nodes[j.nextCleanup]
+		j.nextCleanup++
 		if !node.Enable || node.Status != "online" || node.ConfigDirty {
 			continue
 		}
-		if !service.NodeHasDueReplicaRetirements(node.Id, now) {
+		deletes := service.NodeHasDueClientDeletes(node.Id, now)
+		if !deletes && !service.NodeHasDueReplicaRetirements(node.Id, now) {
 			continue
 		}
 		if cfg := j.configs[node.Id]; cfg != nil && cfg.busy {
@@ -117,39 +143,45 @@ func (j *NodeTrafficSyncJob) dispatchReplicaRetirements(mgr *runtime.Manager, no
 		if fence := j.fences[node.Id]; fence != nil && !fence.IsObservedClean() {
 			continue
 		}
-		state := j.retirements[node.Id]
+		state := j.cleanups[node.Id]
 		if state == nil {
-			state = &nodeReplicaRetireState{}
-			j.retirements[node.Id] = state
+			state = &nodeCleanupState{}
+			j.cleanups[node.Id] = state
 		}
 		if state.busy {
 			continue
 		}
 		ctx, cancel := context.WithCancel(j.ctx)
 		state.busy, state.cancel, state.node = true, cancel, node
-		j.retireInFlight++
-		j.startWorker("node-replica-retire:"+node.Name, func() {
+		j.cleanupInFlight++
+		j.startWorker("node-cleanup:"+node.Name, func() {
 			defer func() {
 				cancel()
 				j.dispatch.Lock()
 				state.busy, state.cancel = false, nil
-				j.retireInFlight--
+				j.cleanupInFlight--
 				j.dispatch.Unlock()
 			}()
 			if end, allowed := service.BeginDatabaseWork(); allowed {
 				defer end()
-				j.syncReplicaRetirements(ctx, mgr, node)
+				j.cleanNode(ctx, mgr, node, deletes)
 			}
 		})
 	}
 }
 
-func (j *NodeTrafficSyncJob) syncReplicaRetirements(ctx context.Context, mgr *runtime.Manager, node *model.Node) {
+func (j *NodeTrafficSyncJob) cleanNode(ctx context.Context, mgr *runtime.Manager, node *model.Node, deletes bool) {
 	ctx, cancel := context.WithTimeout(ctx, nodeReconcileTimeout)
 	defer cancel()
 	rt, err := service.ScheduledRemote(ctx, mgr, node)
 	if err != nil {
 		return
+	}
+	if deletes {
+		if err := j.inboundService.DeliverScheduledNodeClientDeletes(ctx, rt, node.Id); err != nil &&
+			!errors.Is(err, context.Canceled) && !service.OnlyNodeClientDeleteCoolingDown(err) {
+			logger.Warningf("node client delete delivery: node_id=%d: %v", node.Id, err)
+		}
 	}
 	if err := j.inboundService.DeliverNodeReplicaRetirements(ctx, rt, node); err != nil && !errors.Is(err, context.Canceled) {
 		logger.Debugf("node replica retirement worker: node_id=%d: %v", node.Id, err)

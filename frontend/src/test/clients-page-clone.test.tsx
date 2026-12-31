@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import '@/pages/clients/ClientFormModal';
+import '@/pages/clients/ClientInfoModal';
+import '@/pages/clients/ClientQrModal';
 import ClientsPage from '@/pages/clients/ClientsPage';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
@@ -22,6 +24,10 @@ function hydrated(row: (typeof rows)[number], totalGB = exactQuota) {
     inboundIds: [4],
     externalLinks: [{ id: 1, kind: 'subscription', value: 'https://example.test/customer-token' }],
   });
+}
+
+function withComment(comment: string) {
+  return new Msg(true, '', { client: { ...rows[0]!, comment }, inboundIds: [4] });
 }
 
 function deferHydration() {
@@ -65,7 +71,7 @@ function renderPage(readClient: (email: string) => Promise<Msg>) {
   return post;
 }
 
-async function rowAction(index: number, name: 'Clone' | 'Edit') {
+async function rowAction(index: number, name: 'Clone' | 'Edit' | 'Client Information' | 'QR Code') {
   const row = await screen.findByRole('row', { name: new RegExp(rows[index]!.email) });
   return within(row).getByRole('button', { name });
 }
@@ -270,5 +276,185 @@ describe('Clients page clone actions', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Edit Client')).toBeTruthy();
     expect(quota(dialog)).toBe('2');
+  });
+});
+
+const dialogTitles = () =>
+  screen
+    .queryAllByRole('dialog')
+    .map((dialog) => dialog.querySelector('.ant-modal-title')?.textContent ?? '');
+
+describe('Clients page dialog order', () => {
+  it.each(['Edit', 'Clone'] as const)('drops a pending Info once %s opens', async (form) => {
+    const info = deferHydration();
+    renderPage((email) =>
+      email === rows[0]!.email ? info.promise : Promise.resolve(hydrated(rows[1]!)),
+    );
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    fireEvent.click(await rowAction(1, form));
+    await screen.findByRole('dialog');
+    const formTitle = form === 'Edit' ? 'Edit Client' : 'Add Client';
+    expect(dialogTitles()).toEqual([formTitle]);
+
+    await act(async () => info.resolve(hydrated(rows[0]!)));
+    expect(dialogTitles()).toEqual([formTitle]);
+  });
+
+  it.each([
+    ['Edit', 'Client Information'],
+    ['Clone', 'QR Code'],
+  ] as const)('drops a pending %s once %s opens', async (form, view) => {
+    const pendingForm = deferHydration();
+    renderPage((email) =>
+      email === rows[0]!.email ? pendingForm.promise : Promise.resolve(hydrated(rows[1]!)),
+    );
+    fireEvent.click(await rowAction(0, form));
+    fireEvent.click(await rowAction(1, view));
+    await screen.findByRole('dialog');
+    expect(dialogTitles()).toEqual([`${view} — ${rows[1]!.email}`]);
+
+    await act(async () => pendingForm.resolve(hydrated(rows[0]!)));
+    expect(dialogTitles()).toEqual([`${view} — ${rows[1]!.email}`]);
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+  });
+
+  it('drops a pending Info after its newer form is cancelled', async () => {
+    const info = deferHydration();
+    renderPage((email) =>
+      email === rows[0]!.email ? info.promise : Promise.resolve(hydrated(rows[1]!)),
+    );
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    fireEvent.click(await rowAction(1, 'Clone'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await act(async () => info.resolve(hydrated(rows[0]!)));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('shares one read between Info and QR of a client but never with its strict Edit read', async () => {
+    const display = deferHydration();
+    const readClient = vi
+      .fn<(email: string) => Promise<Msg>>()
+      .mockReturnValueOnce(display.promise)
+      .mockResolvedValueOnce(new Msg(true, '', { client: rows[0]!, inboundIds: [4, 'invalid'] }));
+    renderPage(readClient);
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    fireEvent.click(await rowAction(0, 'QR Code'));
+    expect(readClient).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(await rowAction(0, 'Edit'));
+    expect(await screen.findByText('Something went wrong')).toBeTruthy();
+    expect(readClient).toHaveBeenCalledTimes(2);
+    await act(async () => display.resolve(hydrated(rows[0]!)));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('drops a pending Info once the filter drawer opens', async () => {
+    const info = deferHydration();
+    renderPage(() => info.promise);
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    await screen.findByText('Filter clients');
+
+    await act(async () => info.resolve(hydrated(rows[0]!)));
+    expect(screen.queryByText(`Client Information — ${rows[0]!.email}`)).toBeNull();
+    expect(document.querySelector('.ant-drawer-open')).not.toBeNull();
+  });
+
+  it.each(['an Edit save', 'an enable change'] as const)(
+    'reads Info again after %s instead of joining the read from before it',
+    async (mutation) => {
+      const before = deferHydration();
+      const after = deferHydration();
+      const readClient = vi
+        .fn<(email: string) => Promise<Msg>>()
+        .mockReturnValueOnce(before.promise)
+        .mockResolvedValueOnce(hydrated(rows[0]!))
+        .mockReturnValueOnce(after.promise);
+      const post = renderPage(readClient);
+      const saved = () => post.mock.calls.some(([url]) => url.startsWith(API + '/update/'));
+      fireEvent.click(await rowAction(0, 'Client Information'));
+      if (mutation === 'an Edit save') {
+        fireEvent.click(await rowAction(0, 'Edit'));
+        const form = await screen.findByRole('dialog');
+        fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(saved()).toBe(true));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      } else {
+        const row = await screen.findByRole('row', { name: new RegExp(rows[0]!.email) });
+        const toggle = within(row).getByRole('switch');
+        fireEvent.click(toggle);
+        await waitFor(() => expect(saved()).toBe(true));
+        await waitFor(() => expect(toggle.className).not.toMatch(/ant-switch-loading/));
+      }
+
+      fireEvent.click(await rowAction(0, 'Client Information'));
+      expect(readClient).toHaveBeenCalledTimes(3);
+      await act(async () => before.resolve(withComment('read before the change')));
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      // The older read settling must not drop the newer one, so this click joins it.
+      fireEvent.click(await rowAction(0, 'Client Information'));
+      expect(readClient).toHaveBeenCalledTimes(3);
+      await act(async () => after.resolve(withComment('read after the change')));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('read after the change')).toBeTruthy();
+      expect(within(dialog).queryByText('read before the change')).toBeNull();
+    },
+  );
+
+  it('reads Info again after an explicit Refresh instead of joining the read from before it', async () => {
+    const before = deferHydration();
+    const after = deferHydration();
+    const readClient = vi
+      .fn<(email: string) => Promise<Msg>>()
+      .mockReturnValueOnce(before.promise)
+      .mockReturnValueOnce(after.promise);
+    renderPage(readClient);
+    fireEvent.click(await rowAction(0, 'Client Information'));
+
+    // Refresh is offered once the list fails to load, here for a new search.
+    const get = vi.mocked(HttpUtil.get);
+    const load = get.getMockImplementation()!;
+    get.mockImplementation(async (url, ...rest) =>
+      url.startsWith(API + '/list/paged?') ? new Msg(false, 'list failed') : load(url, ...rest),
+    );
+    fireEvent.change(screen.getByRole('textbox', { name: /search/i }), {
+      target: { value: 'a' },
+    });
+    const refresh = await screen.findByRole('button', { name: 'Refresh' });
+    get.mockImplementation(load);
+    fireEvent.click(refresh);
+
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    expect(readClient).toHaveBeenCalledTimes(2);
+    await act(async () => before.resolve(withComment('read before the refresh')));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // The older read settling must not drop the newer one, so this click joins it.
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    expect(readClient).toHaveBeenCalledTimes(2);
+    await act(async () => after.resolve(withComment('read after the refresh')));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('read after the refresh')).toBeTruthy();
+    expect(within(dialog).queryByText('read before the refresh')).toBeNull();
+  });
+
+  it('lets the enable switch read the client itself while an Info read is pending', async () => {
+    const display = deferHydration();
+    const readClient = vi
+      .fn<(email: string) => Promise<Msg>>()
+      .mockReturnValueOnce(display.promise)
+      .mockResolvedValue(hydrated(rows[0]!));
+    const post = renderPage(readClient);
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    const row = await screen.findByRole('row', { name: new RegExp(rows[0]!.email) });
+    fireEvent.click(within(row).getByRole('switch'));
+    await waitFor(() => expect(readClient).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(post.mock.calls.some(([url]) => url.startsWith(API + '/update/'))).toBe(true),
+    );
   });
 });

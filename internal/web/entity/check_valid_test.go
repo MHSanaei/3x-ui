@@ -113,6 +113,12 @@ func TestCheckValidNormalizesPanelAndSubDomains(t *testing.T) {
 		{"empty", "", "", ""},
 		{"capitals, spaces and root dot", " Panel.Example.COM. ", "panel.example.com", ""},
 		{"IPv6 address", "2001:DB8::1", "2001:db8::1", ""},
+		{"expanded IPv6 address", "2001:0DB8:0:0:0:0:0:1", "2001:db8::1", ""},
+		{"IPv4-mapped IPv6 address", "::FFFF:C000:0201", "::ffff:192.0.2.1", ""},
+		{"IPv4-mapped expanded spelling", "0:0:0:0:0:ffff:192.0.2.1", "::ffff:192.0.2.1", ""},
+		{"IPv4 address", "192.0.2.10", "192.0.2.10", ""},
+		{"zoned IPv6 address", "fe80::1%eth0", "", "must be a bare host name without scheme, port or path: fe80::1%eth0"},
+		{"malformed IPv6 address", "2001:db8::zz", "", "must be a bare host name without scheme, port or path: 2001:db8::zz"},
 		{"scheme", "https://panel.example.com", "", "must be a bare host name without scheme, port or path: https://panel.example.com"},
 		{"port", "panel.example.com:8443", "", "must be a bare host name without scheme, port or path: panel.example.com:8443"},
 		{"path", "panel.example.com/x", "", "must be a bare host name without scheme, port or path: panel.example.com/x"},
@@ -259,5 +265,19 @@ func TestCheckValidSubscriptionPathsRoutable(t *testing.T) {
 		if err := s.CheckValid(); err != nil {
 			t.Errorf("%s: unexpected error %v", tc.name, err)
 		}
+	}
+}
+
+func TestCheckValidSubJsonDomainStrategy(t *testing.T) {
+	for _, v := range []string{"", "AsIs", "IPIfNonMatch", "IPOnDemand"} {
+		s := &AllSetting{WebPort: 2053, SubPort: 2096, SubJsonDomainStrategy: v}
+		if err := s.CheckValid(); err != nil {
+			t.Errorf("CheckValid with subJsonDomainStrategy=%q: unexpected error %v", v, err)
+		}
+	}
+
+	s := &AllSetting{WebPort: 2053, SubPort: 2096, SubJsonDomainStrategy: "UseIP"}
+	if err := s.CheckValid(); err == nil || !strings.Contains(err.Error(), "domain strategy") {
+		t.Errorf("CheckValid with subJsonDomainStrategy=UseIP: got %v, want a domain strategy error", err)
 	}
 }

@@ -170,9 +170,6 @@ func refreshOutboundTags(t *testing.T, subID int) (tags []string, byAddress map[
 		tag, _ := m["tag"].(string)
 		settings := m["settings"].(map[string]any)
 		address, _ := settings["address"].(string)
-		if servers, ok := settings["servers"].([]any); ok {
-			address, _ = servers[0].(map[string]any)["address"].(string)
-		}
 		tags = append(tags, tag)
 		byAddress[address] = tag
 	}

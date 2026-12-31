@@ -54,6 +54,7 @@ type nodePollState struct {
 	lastAccounting              time.Time
 	snapshotSampling            snapshotdiag.Sampling
 	adoptionProbeFailures       uint64
+	hostGroupFailures           uint64
 }
 
 type nodeClientSample struct {
@@ -68,23 +69,23 @@ type NodeTrafficSyncJob struct {
 	settingService service.SettingService
 	xrayService    service.XrayService
 
-	ctx                        context.Context
-	cancel                     context.CancelFunc
-	dispatch                   sync.Mutex
-	closed                     bool
-	workers                    sync.WaitGroup
-	polls                      map[int]*nodePollState
-	inFlight, nextNode         int
-	configs                    map[int]*nodeConfigPollState
-	configInFlight, nextConfig int
-	retirements                map[int]*nodeReplicaRetireState
-	retireInFlight, nextRetire int
-	routing                    map[int]*nodeRoutingState
-	routingInFlight            int
-	nextRouting                int
-	fences                     map[int]*service.NodeConfigFence
-	maintaining, publishing    bool
-	hadNodes                   bool
+	ctx                          context.Context
+	cancel                       context.CancelFunc
+	dispatch                     sync.Mutex
+	closed                       bool
+	workers                      sync.WaitGroup
+	polls                        map[int]*nodePollState
+	inFlight, nextNode           int
+	configs                      map[int]*nodeConfigPollState
+	configInFlight, nextConfig   int
+	cleanups                     map[int]*nodeCleanupState
+	cleanupInFlight, nextCleanup int
+	routing                      map[int]*nodeRoutingState
+	routingInFlight              int
+	nextRouting                  int
+	fences                       map[int]*service.NodeConfigFence
+	maintaining, publishing      bool
+	hadNodes                     bool
 
 	structural       atomicBool
 	noGuidIpEndpoint sync.Map
@@ -118,7 +119,7 @@ func NewNodeTrafficSyncJob() *NodeTrafficSyncJob {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &NodeTrafficSyncJob{
 		ctx: ctx, cancel: cancel, polls: make(map[int]*nodePollState),
-		configs: make(map[int]*nodeConfigPollState), retirements: make(map[int]*nodeReplicaRetireState),
+		configs: make(map[int]*nodeConfigPollState), cleanups: make(map[int]*nodeCleanupState),
 		fences: make(map[int]*service.NodeConfigFence), routing: make(map[int]*nodeRoutingState),
 	}
 }
@@ -176,13 +177,13 @@ func (j *NodeTrafficSyncJob) Run() {
 			delete(j.configs, id)
 		}
 	}
-	for id, retire := range j.retirements {
+	for id, cleanup := range j.cleanups {
 		node := present[id]
-		if retire.busy && !sameActiveNode(retire.node, node) {
-			retire.cancel()
+		if cleanup.busy && !sameActiveNode(cleanup.node, node) {
+			cleanup.cancel()
 		}
-		if !retire.busy && node == nil {
-			delete(j.retirements, id)
+		if !cleanup.busy && node == nil {
+			delete(j.cleanups, id)
 		}
 	}
 	for id, routing := range j.routing {
@@ -195,7 +196,7 @@ func (j *NodeTrafficSyncJob) Run() {
 		}
 	}
 	for id := range j.fences {
-		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.retirements[id] == nil {
+		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.cleanups[id] == nil {
 			delete(j.fences, id)
 		}
 	}
@@ -231,7 +232,7 @@ func (j *NodeTrafficSyncJob) Run() {
 
 	now := time.Now()
 	j.dispatchConfig(mgr, nodes, now)
-	j.dispatchReplicaRetirements(mgr, nodes, now)
+	j.dispatchCleanNodeCleanup(mgr, nodes, now)
 	j.dispatchRouting(mgr, nodes, now)
 	for remaining := len(nodes); remaining > 0 && j.inFlight < nodeTrafficSyncConcurrency; remaining-- {
 		j.nextNode %= len(nodes)
@@ -318,12 +319,12 @@ func (j *NodeTrafficSyncJob) maintainTraffic(nodes []*model.Node) {
 	if len(nodes) == 0 {
 		return
 	}
-	_, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
+	needRestart, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
 	if err != nil {
 		logger.Warning("node traffic sync: depletion check failed:", err)
 	}
+	j.xrayService.ApplyTrafficMaintenance(needRestart, clientsDisabled)
 	if clientsDisabled {
-		j.xrayService.ApplyPendingDepletionRestart()
 		j.structural.set()
 	}
 }
@@ -721,9 +722,27 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	prepareStarted = fetchedAt
 	diagnostic.Stage = "prepare_scope"
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
+	// Before the merge: a restored node costs this sample its authority over the panel's config.
+	if err := j.nodeService.NoteConfigMark(pollCtx, n, snap.ConfigMark); err != nil {
+		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
+		fail("merge")
+		return
+	}
+	// A narrower scope would read a renamed inbound as deleted, so the poll stops here instead.
+	if err := service.ScopeNodeSnapshot(pollCtx, n, snap); err != nil {
+		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
+		if errors.Is(err, service.ErrAmbiguousNodeRename) {
+			outcome = "ambiguous_rename"
+			if state.snapshotSampling.Failures() == 0 {
+				logger.Warningf("node traffic sync: %s is not synced: %v", n.Name, err)
+			}
+		}
+		fail("merge")
+		return
+	}
 	syncCanAdopt := syncCanAdoptInbounds(n, snap.ManagedAliases)
-	service.FilterNodeSnapshot(n, snap)
 	if authority.MayAdopt() {
+		snap.HostGroupsUnknown = true
 		pending, checkErr := j.inboundService.SnapshotHasUnadoptedInbounds(n.Id, snap)
 		if checkErr != nil {
 			probeOutcome, probeSQL := snapshotDatabaseOutcome(pollCtx, checkErr)
@@ -739,10 +758,11 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 				hostCtx, hostCancel := context.WithTimeout(pollCtx, nodeTrafficSyncRequestTimeout)
 				groups, hgErr := rt.FetchHostGroups(hostCtx)
 				hostCancel()
-				if hgErr != nil {
-					logger.Debugf("node snapshot preparation: node_id=%d trace=%s phase=host_groups result=%s", n.Id, diagnostic.ID, runtime.SnapshotFetchFailure(hgErr))
-				} else {
-					snap.HostGroups = groups
+				if hgErr == nil || runtime.NodeEndpointUnsupported(hgErr) {
+					snap.HostGroups, snap.HostGroupsUnknown = groups, false
+					state.hostGroupFailures = 0
+				} else if state.hostGroupFailures++; snapshotdiag.Milestone(state.hostGroupFailures) {
+					logger.Warningf("node %s: its new inbounds are not taken over yet, as their host settings cannot be read (%d times): %v", n.Name, state.hostGroupFailures, hgErr)
 				}
 			}
 		}

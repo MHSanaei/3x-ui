@@ -15,6 +15,8 @@ export interface NodeUpdateResult {
   error?: string;
 }
 
+export type NodeUpdateChannelChoice = 'preserve' | 'stable' | 'dev';
+
 export interface RemoteInboundOption {
   tag: string;
   remark?: string;
@@ -38,7 +40,10 @@ export function useNodeMutations() {
 
   const updateMut = useMutation({
     mutationFn: ({ id, payload }: { id: number; payload: Partial<NodeRecord> }) =>
-      HttpUtil.post(`/panel/api/nodes/update/${id}`, payload),
+      // A url-encoded body leaves empty lists out, and no selection is not the same as an unknown one.
+      HttpUtil.post(`/panel/api/nodes/update/${id}`, payload, {
+        headers: { 'Content-Type': 'application/json' },
+      }),
     onSuccess: (msg) => {
       if (msg?.success) invalidate();
     },
@@ -70,10 +75,10 @@ export function useNodeMutations() {
   });
 
   const updatePanelsMut = useMutation({
-    mutationFn: ({ ids, dev }: { ids: number[]; dev: boolean }) =>
+    mutationFn: ({ ids, channel }: { ids: number[]; channel: NodeUpdateChannelChoice }) =>
       HttpUtil.post<NodeUpdateResult[]>(
         '/panel/api/nodes/updatePanel',
-        { ids, dev },
+        { ids, channel },
         {
           headers: { 'Content-Type': 'application/json' },
         },
@@ -106,8 +111,10 @@ export function useNodeMutations() {
     setEnable: (id: number, enable: boolean) => setEnableMut.mutateAsync({ id, enable }),
     probe: (id: number) => probeMut.mutateAsync(id),
     restart: (id: number, target: 'xray' | 'panel') => restartMut.mutateAsync({ id, target }),
-    updatePanels: (ids: number[], dev: boolean): Promise<Msg<NodeUpdateResult[]>> =>
-      updatePanelsMut.mutateAsync({ ids, dev }),
+    updatePanels: (
+      ids: number[],
+      channel: NodeUpdateChannelChoice = 'preserve',
+    ): Promise<Msg<NodeUpdateResult[]>> => updatePanelsMut.mutateAsync({ ids, channel }),
     testConnection: async (payload: Partial<NodeRecord>): Promise<Msg<ProbeResult>> => {
       const raw = await HttpUtil.post('/panel/api/nodes/test', payload);
       return parseMsg(raw, ProbeResultSchema, 'nodes/test');

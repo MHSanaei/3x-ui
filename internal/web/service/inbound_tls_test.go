@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -222,7 +223,7 @@ func TestUpdateInboundRejectsConcurrentActivationAfterRead(t *testing.T) {
 	svc := &InboundService{}
 	ib := model.Inbound{
 		Tag: "activating", Port: 44322, Protocol: model.VLESS,
-		Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`,
 	}
 	if err := db.Create(&ib).Error; err != nil {
 		t.Fatal(err)
@@ -299,16 +300,17 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 	mgr := useTestRuntimeManager(t)
 	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
 	push := &InboundService{FromNodeSync: true}
-	if _, _, err := push.AddInbound(&model.Inbound{Tag: "web", Enable: true, Port: 44400, Protocol: model.VLESS, Settings: `{"clients":[]}`}); err != nil {
-		t.Fatalf("seed a local inbound: %v", err)
-	}
 	vless := func(settings, stream string) *model.Inbound {
 		return &model.Inbound{Enable: true, Port: 44401, Protocol: model.VLESS, Settings: settings, StreamSettings: stream}
 	}
+	// With TLS in place nothing but the push guard is left to refuse it.
+	certificate, key := writeTestCertificate(t)
+	hysteriaTLS := `"network":"hysteria","security":"tls","tlsSettings":{"certificates":[{"certificateFile":` +
+		strconv.Quote(certificate) + `,"keyFile":` + strconv.Quote(key) + `}]}`
 	for name, ib := range map[string]*model.Inbound{
 		"file masquerade behind a repeated key": {
 			Enable: true, Port: 44401, Protocol: model.Hysteria, Settings: `{"clients":[]}`,
-			StreamSettings: `{"network":"hysteria","HysteriaSettings":{"masquerade":{"Type":"FILE","dir":"/"}},"hysteriaSettings":{"masquerade":{"type":"404"}}}`,
+			StreamSettings: `{` + hysteriaTLS + `,"HysteriaSettings":{"masquerade":{"Type":"FILE","dir":"/"}},"hysteriaSettings":{"masquerade":{"type":"404"}}}`,
 		},
 		"masterKeyLog":               vless(`{"clients":[]}`, `{"network":"tcp","security":"tls","tlsSettings":{"masterKeyLog":"/root/.ssh/authorized_keys"}}`),
 		"tun inbound":                {Enable: true, Port: 44401, Protocol: model.Protocol("tun"), Settings: `{}`},
@@ -320,13 +322,9 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 			t.Errorf("%s: pushed inbound accepted", name)
 		}
 	}
-	for name, ib := range map[string]*model.Inbound{
-		"fallback to another inbound here": vless(`{"clients":[],"fallbacks":[{"dest":44400}]}`, `{"network":"tcp"}`),
-		"public REALITY target":            {Enable: true, Port: 44402, Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"www.example.com:443"}}`},
-	} {
-		if _, _, err := push.AddInbound(ib); err != nil && strings.Contains(err.Error(), "pushed") {
-			t.Errorf("%s: refused: %v", name, err)
-		}
+	public := vless(`{"clients":[]}`, `{"network":"tcp","security":"reality","realitySettings":{"target":"www.example.com:443"}}`)
+	if _, _, err := push.AddInbound(public); err != nil && strings.Contains(err.Error(), "pushed") {
+		t.Errorf("public REALITY target: refused: %v", err)
 	}
 	s3 := xdriveInbound(44404, `{"service":"s3","remoteFolder":"x","secrets":["AKID","SECRET"],"s3":{"endpoint":"http://127.0.0.1:2053","region":"r","bucket":"b"}}`)
 	if _, _, err := push.AddInbound(s3); err == nil || !strings.Contains(err.Error(), "may not set xdrive service") {
@@ -343,7 +341,12 @@ func TestUpdateInboundKeepsAHostReachTheNodeAlreadyStores(t *testing.T) {
 	setupConflictDB(t)
 	mgr := useTestRuntimeManager(t)
 	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
-	stream := `{"network":"hysteria","hysteriaSettings":{"masquerade":{"type":"proxy","url":"https://news.example.com"}}}`
+	certificate, key := writeTestCertificate(t)
+	masquerade := func(url string) string {
+		return `{"network":"hysteria","security":"tls","tlsSettings":{"certificates":[{"certificateFile":` + strconv.Quote(certificate) +
+			`,"keyFile":` + strconv.Quote(key) + `}]},"hysteriaSettings":{"masquerade":{"type":"proxy","url":` + strconv.Quote(url) + `}}}`
+	}
+	stream := masquerade("https://news.example.com")
 	stored, _, err := (&InboundService{}).AddInbound(&model.Inbound{Tag: "hy", Enable: true, Port: 44410, Protocol: model.Hysteria, Settings: `{"clients":[]}`, StreamSettings: stream})
 	if err != nil {
 		t.Fatalf("admin add: %v", err)
@@ -354,9 +357,48 @@ func TestUpdateInboundKeepsAHostReachTheNodeAlreadyStores(t *testing.T) {
 		t.Fatalf("pushing back the stored row: %v", err)
 	}
 	changed := *stored
-	changed.StreamSettings = `{"network":"hysteria","hysteriaSettings":{"masquerade":{"type":"proxy","url":"http://127.0.0.1:2053"}}}`
+	changed.StreamSettings = masquerade("http://127.0.0.1:2053")
 	if _, _, err := push.UpdateInbound(&changed); err == nil {
 		t.Fatal("a push moved the masquerade proxy to the panel's own port")
+	}
+}
+
+// In a chain the inbound runs on a server further down, and its fallbacks lead to its neighbours there.
+func TestPushedFallbackLeadsToTheServerOfTheInbound(t *testing.T) {
+	setupConflictDB(t)
+	mgr := useTestRuntimeManager(t)
+	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
+	db := database.GetDB()
+	below := &model.Node{Name: "below", Address: "192.0.2.1", Port: 2053, Enable: true, Status: "online", Guid: "below-guid"}
+	if err := db.Create(below).Error; err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetRuntimeOverride(below.Id, &fakeNodeRuntime{})
+	row := func(tag string, port int, nodeID *int, origin string) *model.Inbound {
+		ib := &model.Inbound{
+			UserId: 1, Tag: tag, Enable: true, Port: port, Protocol: model.VLESS, NodeID: nodeID, OriginNodeGuid: origin,
+			Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+		}
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		return ib
+	}
+	host := row("host", 44420, &below.Id, "below-guid")
+	row("site", 44421, &below.Id, "below-guid")
+	row("further-down", 44422, &below.Id, "third-guid")
+	row("here", 44423, nil, "")
+	if err := db.Model(row("off", 44424, &below.Id, "below-guid")).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	for port, accepted := range map[int]bool{44421: true, 44422: false, 44423: false, 44424: false} {
+		pushed := *host
+		pushed.NodeID = nil
+		pushed.Settings = fmt.Sprintf(`{"clients":[],"decryption":"none","fallbacks":[{"dest":"127.0.0.1:%d"}]}`, port)
+		_, _, err := (&InboundService{FromNodeSync: true}).UpdateInbound(&pushed)
+		if refused := err != nil && strings.Contains(err.Error(), "may not set fallback dest"); refused == accepted || accepted && err != nil {
+			t.Errorf("a fallback to port %d: %v, want accepted=%t", port, err, accepted)
+		}
 	}
 }
 
@@ -465,7 +507,7 @@ func TestEnabledTLSInboundRejectsMissingHostFilesBeforeStorage(t *testing.T) {
 			svc := &InboundService{FromNodeSync: push}
 			inbound := &model.Inbound{
 				Enable: true, Port: 44315, Protocol: model.VLESS,
-				Settings:       `{"clients":[]}`,
+				Settings:       `{"clients":[],"decryption":"none"}`,
 				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"nonexistent-private-marker.pem","keyFile":"nonexistent-key.pem"}]}}`,
 			}
 			_, restart, err := svc.AddInbound(inbound)

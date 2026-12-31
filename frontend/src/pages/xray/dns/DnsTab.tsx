@@ -299,7 +299,7 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
                   description={t('pages.xray.dns.tagDesc')}
                   control={
                     <Input
-                      value={dns?.tag ?? 'dns_inbound'}
+                      value={dns?.tag ?? ''}
                       onChange={(e) => setDnsField('tag', e.target.value)}
                     />
                   }

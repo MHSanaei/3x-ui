@@ -43,6 +43,11 @@ func hasForbiddenClientChar(s string) bool {
 	return false
 }
 
+// SubIDValid reports whether subID can be one subscription URL path segment.
+func SubIDValid(subID string) bool {
+	return subID != "" && subID != "." && subID != ".." && !hasForbiddenClientChar(subID)
+}
+
 func validateClientEmail(email string) error {
 	if email == "." || email == ".." {
 		return common.NewError("client email must not be '.' or '..'")
@@ -147,6 +152,9 @@ type ClientResetCycle struct {
 	Total           int64
 	Up              int64
 	Down            int64
+	// Zone is that of the client's inbounds which another panel manages, and InboundResetAt the last reset of any.
+	Zone           string
+	InboundResetAt int64
 }
 
 // Depleted reports a client the quota switched off. A reset restores that one;
@@ -155,9 +163,11 @@ func (c ClientResetCycle) Depleted() bool {
 	return c.Total > 0 && clampedTrafficAdd(c.Up, c.Down) >= c.Total
 }
 
+const clientResetCycleColumns = "c.email, c.traffic_reset_day, c.enable, COALESCE(ct.total, 0) AS total, COALESCE(ct.up, 0) AS up, COALESCE(ct.down, 0) AS down"
+
 func clientResetCycles(tx *gorm.DB) *gorm.DB {
 	return tx.Table("clients c").
-		Select("c.email, c.traffic_reset_day, c.enable, COALESCE(ct.total, 0) AS total, COALESCE(ct.up, 0) AS up, COALESCE(ct.down, 0) AS down").
+		Select(clientResetCycleColumns).
 		Joins("LEFT JOIN client_traffics ct ON ct.email = c.email")
 }
 
@@ -165,13 +175,36 @@ func clientResetCycles(tx *gorm.DB) *gorm.DB {
 // period, independent of the cycle configured on the inbounds they belong to.
 func (s *ClientService) GetClientsByTrafficReset(period string) ([]ClientResetCycle, error) {
 	var cycles []ClientResetCycle
+	inbounds := func(column string) *gorm.DB {
+		return database.GetDB().Table("client_inbounds ci").Select(column).Joins("JOIN inbounds i ON i.id = ci.inbound_id").Where("ci.client_id = c.id")
+	}
 	err := clientResetCycles(database.GetDB()).
+		Select(clientResetCycleColumns+", COALESCE((?), '') AS zone, COALESCE((?), 0) AS inbound_reset_at",
+			inbounds("i.traffic_reset_zone").Where("i.traffic_reset_zone <> ''").Order("i.id").Limit(1),
+			inbounds("MAX(i.last_traffic_reset_time)")).
 		Where("c.traffic_reset = ?", period).
 		Scan(&cycles).Error
 	if err != nil {
 		return nil, err
 	}
-	return cycles, nil
+	return cycles, overlayCycleUsage(database.GetDB(), cycles)
+}
+
+// overlayCycleUsage raises the counters to the usage a client was cut off on, which another panel or one
+// node may have counted: by the stored ones it would look switched off by hand.
+func overlayCycleUsage(tx *gorm.DB, cycles []ClientResetCycle) error {
+	rows := make([]xray.ClientTraffic, len(cycles))
+	for i, c := range cycles {
+		rows[i] = xray.ClientTraffic{Email: c.Email, Up: c.Up, Down: c.Down, Total: c.Total}
+	}
+	overlayGlobalTrafficValues(tx, rows)
+	if err := overlayNodeUsage(tx, rows); err != nil {
+		return err
+	}
+	for i := range cycles {
+		cycles[i].Up, cycles[i].Down = rows[i].Up, rows[i].Down
+	}
+	return nil
 }
 
 // quotaDisabledEmails lists the disabled clients whose usage reached their quota,
@@ -182,25 +215,19 @@ func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 	if err := clientResetCycles(tx).Where("c.enable = ?", false).Scan(&cycles).Error; err != nil {
 		return nil, err
 	}
-	// Cross-panel usage depletes too: a client cut off on pushed usage was the quota's doing.
-	rows := make([]xray.ClientTraffic, len(cycles))
-	for i, c := range cycles {
-		rows[i] = xray.ClientTraffic{Email: c.Email, Up: c.Up, Down: c.Down, Total: c.Total}
-	}
-	overlayGlobalTrafficValues(tx, rows)
-	for i := range cycles {
-		cycles[i].Up, cycles[i].Down = rows[i].Up, rows[i].Down
-	}
-	var in map[string]bool
 	if within != nil {
-		in = make(map[string]bool, len(within))
+		in := make(map[string]bool, len(within))
 		for _, e := range within {
 			in[e] = true
 		}
+		cycles = slices.DeleteFunc(cycles, func(c ClientResetCycle) bool { return !in[c.Email] })
+	}
+	if err := overlayCycleUsage(tx, cycles); err != nil {
+		return nil, err
 	}
 	var emails []string
 	for _, c := range cycles {
-		if c.Depleted() && (in == nil || in[c.Email]) {
+		if c.Depleted() {
 			emails = append(emails, c.Email)
 		}
 	}
@@ -209,10 +236,40 @@ func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 
 var errFallbackSlowPath = errors.New("fallback to per-inbound path")
 
+// perInboundWhenReserved lets a bulk action go on without the inbound that is being moved.
+func perInboundWhenReserved(err error) error {
+	if errors.Is(err, inboundmove.ErrReserved) {
+		return errFallbackSlowPath
+	}
+	return err
+}
+
 // Create applies the client to every requested inbound: one failing inbound no
 // longer aborts the others, so the error can name several and needRestart holds.
 func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
 	return s.CreateWithContext(context.Background(), inboundSvc, payload)
+}
+
+// reuseExistingClientCreatedAt keeps a known positive timestamp on re-add
+// for omitted (0) or newer positive inputs; negative values stay untouched.
+func reuseExistingClientCreatedAt(existingCreatedAt, incomingCreatedAt int64) int64 {
+	if existingCreatedAt > 0 && (incomingCreatedAt == 0 || existingCreatedAt < incomingCreatedAt) {
+		return existingCreatedAt
+	}
+	return incomingCreatedAt
+}
+
+// resolveCreateClientCreatedAt applies existing-row reuse to the caller's raw
+// requested timestamp and defaults omitted (0) inputs to the per-request now.
+func resolveCreateClientCreatedAt(existingCreatedAt, requestedCreatedAt, now int64, reuse bool) int64 {
+	ts := requestedCreatedAt
+	if reuse {
+		ts = reuseExistingClientCreatedAt(existingCreatedAt, requestedCreatedAt)
+	}
+	if ts == 0 {
+		return now
+	}
+	return ts
 }
 
 // CreateWithContext applies the request context to delivery after the local commits.
@@ -226,7 +283,9 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	if strings.TrimSpace(client.Email) == "" {
 		return false, common.NewError("client email is required")
 	}
-	if !s.FromNodeSync {
+	if s.FromNodeSync {
+		client = client.ForOtherPanel()
+	} else {
 		if err := validateClientsNames([]model.Client{client}); err != nil {
 			return false, err
 		}
@@ -254,14 +313,26 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		client.SubID = uuid.NewString()
 	}
 	// Enable: omit defaults true via ClientCreatePayload.UnmarshalJSON; explicit false kept.
+	requestedCreatedAt := client.CreatedAt
 	now := time.Now().UnixMilli()
-	if client.CreatedAt == 0 {
-		client.CreatedAt = now
-	}
 	client.UpdatedAt = now
+	if s.FromNodeSync {
+		// A client that is off here does not come back on because a panel adds it to another inbound.
+		off, err := clientsOffHere(database.GetDB(), []model.Client{client})
+		if err != nil {
+			return false, err
+		}
+		if len(off) > 0 {
+			kept, _, err := clientsKeptOff(database.GetDB(), strings.TrimSpace(s.MasterGuid), s.SwitchesKnown, off)
+			if err != nil {
+				return false, err
+			}
+			client.Enable = len(kept) == 0
+		}
+	}
 
 	if allLocalNonTunnelInbounds(payload.InboundIds) {
-		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, nil); handled {
+		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, requestedCreatedAt, nil); handled {
 			return needRestart, err
 		}
 	}
@@ -292,6 +363,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 			client.Secret = existing.Secret
 		}
 	}
+	client.CreatedAt = resolveCreateClientCreatedAt(existing.CreatedAt, requestedCreatedAt, now, emailTaken && !s.FromNodeSync)
 
 	if client.SubID != "" {
 		var subTaken int64
@@ -337,7 +409,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		prepared[ibId] = clientForInbound
 	}
 	pushes := make([]queuedClientCreate, len(adds))
-	needRestart, saveErr := s.createMixedInboundBatches(inboundSvc, client, adds, prepared, pushes, now)
+	needRestart, saveErr := s.createMixedInboundBatches(inboundSvc, client, adds, prepared, pushes, now, requestedCreatedAt)
 	// Finish create metadata before remote delivery can overlap a later rename.
 	if saveErr == nil && client.ClientHostRuleIds != nil {
 		saveErr = database.GetDB().Model(&model.ClientRecord{}).
@@ -367,7 +439,7 @@ type createNodeBatch struct {
 	pushes    map[int]*queuedClientCreate
 }
 
-func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, client model.Client, adds []*model.Inbound, prepared map[int]model.Client, pushes []queuedClientCreate, now int64) (bool, error) {
+func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, client model.Client, adds []*model.Inbound, prepared map[int]model.Client, pushes []queuedClientCreate, now, requestedCreatedAt int64) (bool, error) {
 	const batchTargets = 12
 	groups := make(map[int][]int)
 	eligible := make(map[int]bool)
@@ -389,7 +461,7 @@ func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, cl
 			}
 		}
 		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
-			return s.addInboundClient(inboundSvc, add, true, &pushes[i], nil)
+			return s.addInboundClientWithCreated(inboundSvc, add, true, &pushes[i], nil, []int64{requestedCreatedAt}, now)
 		}})
 	}
 	for _, nodeID := range slices.Sorted(maps.Keys(groups)) {
@@ -409,7 +481,7 @@ func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, cl
 				var errs []error
 				remaining := ids
 				for {
-					restart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, remaining, 0, now, &batch)
+					restart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, remaining, 0, now, requestedCreatedAt, &batch)
 					if !handled {
 						break
 					}
@@ -432,7 +504,7 @@ func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, cl
 					if !slices.Contains(remaining, adds[i].Id) {
 						continue
 					}
-					nr, err := s.addInboundClient(inboundSvc, adds[i], true, &pushes[i], nil)
+					nr, err := s.addInboundClientWithCreated(inboundSvc, adds[i], true, &pushes[i], nil, []int64{requestedCreatedAt}, now)
 					restart = restart || nr
 					if err != nil {
 						errs = append(errs, fmt.Errorf("inbound %d: %w", adds[i].Id, err))
@@ -485,7 +557,7 @@ func allLocalNonTunnelInbounds(ids []int) bool {
 	return found == len(ids)
 }
 
-func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, client model.Client, uniqueIDs []int, limitHwid int, now int64, batch *createNodeBatch) (bool, bool, error) {
+func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, client model.Client, uniqueIDs []int, limitHwid int, now, requestedCreatedAt int64, batch *createNodeBatch) (bool, bool, error) {
 	defer InvalidateSubData()
 	locks, unlock := lockInboundsSortedWithLocks(uniqueIDs)
 	defer unlock()
@@ -528,6 +600,7 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				client.Secret = existing.Secret
 			}
 		}
+		client.CreatedAt = resolveCreateClientCreatedAt(existing.CreatedAt, requestedCreatedAt, now, emailTaken && !s.FromNodeSync)
 
 		if client.SubID != "" {
 			var subTaken int64
@@ -542,6 +615,9 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 		}
 
 		inboundsByID, idxByID, err := loadInboundsForClientWrite(tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id"), uniqueIDs)
+		if batch != nil {
+			err = perInboundWhenReserved(err)
+		}
 		if err != nil {
 			return err
 		}
@@ -560,14 +636,6 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				return errFallbackSlowPath
 			}
 		}
-		for _, ids := range chunkInts(uniqueIDs, sqlInChunk) {
-			if err := inboundmove.CheckInboundFences(tx.Statement.Context, tx, ids); err != nil {
-				if batch != nil && errors.Is(err, inboundmove.ErrReserved) {
-					return errFallbackSlowPath
-				}
-				return err
-			}
-		}
 
 		var prunedOrphans map[int]bool
 		idxByID, nextOrphanOffsets, prunedOrphans, err = compactAddOrphansBatched(tx, idxByID, locks, uniqueIDs)
@@ -584,9 +652,14 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 			if batch != nil {
 				clientForInbound = batch.prepared[ibId]
 				clientForInbound.Email = client.Email
+				if !s.FromNodeSync {
+					clientForInbound.CreatedAt = client.CreatedAt
+				}
 				// A concurrent create or edit can establish credentials after preparation.
 				clientForInbound.ID = cmp.Or(existing.UUID, clientForInbound.ID)
-				clientForInbound.Password = cmp.Or(existing.Password, clientForInbound.Password)
+				if !s.FromNodeSync && validShadowsocksClientKey(shadowsocksMethodOf(ib), existing.Password) {
+					clientForInbound.Password = existing.Password
+				}
 				clientForInbound.Auth = cmp.Or(existing.Auth, clientForInbound.Auth)
 				clientForInbound.Secret = cmp.Or(existing.Secret, clientForInbound.Secret)
 			}
@@ -606,7 +679,7 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				continue
 			}
 			finalClient := clientWithInboundFlowIdx(clientForInbound, ib, idx)
-			if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+			if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
 				continue
 			}
@@ -845,7 +918,7 @@ func (s *ClientService) queueBatchedNodeCreates(inboundSvc *InboundService, batc
 			continue
 		}
 		client := plan.client
-		client.AllowedIPsByInbound = nil
+		client = client.ForOtherPanel()
 		raw, err := json.Marshal(client)
 		if err != nil {
 			s.recordClientNodePush(*batch.nodeID, true, runtime.ClientApplyResult{}, err)
@@ -1172,6 +1245,14 @@ func shadowsocksMethodFromSettings(settings string) string {
 	return method
 }
 
+// shadowsocksMethodOf is empty for an inbound of another protocol, which takes any password.
+func shadowsocksMethodOf(ib *model.Inbound) string {
+	if ib.Protocol != model.Shadowsocks {
+		return ""
+	}
+	return shadowsocksMethodFromSettings(ib.Settings)
+}
+
 func randomShadowsocksClientKey(method string) string {
 	if n := shadowsocksKeyBytes(method); n > 0 {
 		return random.Base64Bytes(n)
@@ -1295,6 +1376,9 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 // keepInboundFlows: the caller sent no flow, so every inbound keeps its own and an
 // unlinked record keeps its stored one.
 func (s *ClientService) update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, keepInboundFlows bool, inboundFilter []int) (bool, error) {
+	if s.FromNodeSync {
+		updated = updated.ForOtherPanel()
+	}
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
@@ -1410,8 +1494,31 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 
 	// A client the quota loop switched off comes back on when this update
 	// restores a usable window, as BulkAdjust already does on a renewal (#5619).
+	noteSwitch := clientSwitchNote(noteClientSwitch)
 	if !updated.Enable && s.renewalReenables(existing.Email, updated.TotalGB, updated.ExpiryTime) {
 		updated.Enable = true
+		noteSwitch = stampClientSwitch
+	}
+	if updated.Enable == existing.Enable {
+		noteSwitch = nil
+	}
+
+	if s.FromNodeSync && updated.Enable != existing.Enable {
+		noteSwitch = nil
+		if updated.Enable {
+			judged := updated
+			judged.Email = existing.Email
+			kept, undone, err := clientsKeptOff(database.GetDB(), strings.TrimSpace(s.MasterGuid), s.SwitchesKnown, []model.Client{judged})
+			if err != nil {
+				return false, err
+			}
+			updated.Enable = len(kept) == 0
+			if len(undone) > 0 {
+				noteSwitch = noteClientSwitch
+			}
+		} else {
+			defer notePushedSwitchOffs(strings.TrimSpace(s.MasterGuid), []string{updated.Email})
+		}
 	}
 
 	if updated.Email != existing.Email {
@@ -1450,9 +1557,19 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if tcErr != nil {
 		return false, tcErr
 	}
+	if updated.ForwardedPorts != nil && updated.ForwardedPortsSpec() == existing.ForwardedPorts {
+		amneziaCount, err := inboundCountOf(inboundIds, model.AmneziaWG)
+		if err != nil {
+			return false, err
+		}
+		// Each of several inbounds has its own forwards, which only a changed spec replaces.
+		if amneziaCount > 1 {
+			updated.ForwardedPorts = nil
+		}
+	}
 
 	if tunnelCount == 0 && len(inboundIds) > 0 && existing.Email != "" && updated.Email == existing.Email {
-		if nr, handled, bErr := s.updateBatchedNonTunnel(inboundSvc, id, existing, updated, limitHwid, keepInboundFlows, inboundFlows, inboundIds, attachedIds); handled {
+		if nr, handled, bErr := s.updateBatchedNonTunnel(inboundSvc, id, existing, updated, limitHwid, keepInboundFlows, inboundFlows, inboundIds, attachedIds, noteSwitch); handled {
 			return nr, bErr
 		}
 	}
@@ -1466,6 +1583,10 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
+	ownPasswords, err := loadInboundPasswords(database.GetDB(), id)
+	if err != nil {
+		return false, err
+	}
 	// Built before any inbound is written, as in Create: fillProtocolDefaults
 	// mints the shared credentials on the first inbound, later ones reuse them.
 	applies := make([]inboundApply, 0, len(inboundIds))
@@ -1497,6 +1618,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			continue
 		}
 		clientForInbound := updated
+		s.keepInboundPassword(&clientForInbound, existing.Password, ownPasswords[ibId], shadowsocksMethodOf(inbound))
 		if err := s.fillProtocolDefaultsAgainstExisting(&clientForInbound, inbound, existingClientsByInbound[ibId], existing.Email); err != nil {
 			return false, err
 		}
@@ -1677,10 +1799,17 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
+	// The usage row has what this edit wrote, or a cut-off by the limits since then, which has to stand.
 	if err := database.GetDB().Model(&model.ClientRecord{}).
 		Where("id = ?", id).
-		UpdateColumn("enable", updated.Enable).Error; err != nil {
+		UpdateColumn("enable", gorm.Expr("COALESCE((SELECT ct.enable FROM client_traffics ct WHERE ct.email = clients.email), ?)", updated.Enable)).
+		Error; err != nil {
 		return needRestart, err
+	}
+	if noteSwitch != nil {
+		if err := noteSwitch(database.GetDB(), []string{updated.Email}, updated.Enable); err != nil {
+			return needRestart, err
+		}
 	}
 
 	if err := s.setClientLimitHwidByEmail(updated.Email, limitHwid); err != nil {
@@ -1731,6 +1860,7 @@ func (s *ClientService) updateBatchedNonTunnel(
 	inboundFlows map[int]string,
 	inboundIds []int,
 	attachedIds []int,
+	noteSwitch clientSwitchNote,
 ) (bool, bool, error) {
 	if !allLocalNonTunnelInbounds(inboundIds) {
 		return false, false, nil
@@ -1780,6 +1910,9 @@ func (s *ClientService) updateBatchedNonTunnel(
 			}
 
 			clientForInbound := updated
+			if ib.Protocol.HasClientPassword() {
+				s.keepInboundPassword(&clientForInbound, existing.Password, oldClient.Password, shadowsocksMethodOf(ib))
+			}
 			if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, idx); err != nil {
 				return err
 			}
@@ -1793,6 +1926,16 @@ func (s *ClientService) updateBatchedNonTunnel(
 			}
 			if err := validateClientRequiredCredentials(ib.Protocol, clientForInbound); err != nil {
 				return err
+			}
+			if clientForInbound.ID != oldClient.ID {
+				if err := checkNewClientID(ib.Protocol, clientForInbound); err != nil {
+					return err
+				}
+			}
+			if clientForInbound.Flow != oldClient.Flow && !s.FromNodeSync {
+				if err := checkNewClientFlow(ib.Protocol, clientForInbound); err != nil {
+					return err
+				}
 			}
 
 			preservedCreated, hasPreservedCreated := oldClientMap["created_at"]
@@ -1938,6 +2081,11 @@ func (s *ClientService) updateBatchedNonTunnel(
 		if err := tx.Model(&model.ClientRecord{}).Where("id = ?", id).Updates(recCols).Error; err != nil {
 			return err
 		}
+		if noteSwitch != nil {
+			if err := noteSwitch(tx, []string{updated.Email}, updated.Enable); err != nil {
+				return err
+			}
+		}
 		if limitHwid > 0 || existing.LimitHwid != limitHwid {
 			if err := s.setClientLimitHwidByEmailTx(tx, updated.Email, limitHwid); err != nil {
 				return err
@@ -2052,7 +2200,7 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 	if identity != "" && (existing.Email != email || existing.ClientDeleteVersion() != identity) {
 		return false, errClientDeleteIncarnationChanged
 	}
-	target := clientDeleteTarget{id: id, identity: identity}
+	target := clientDeleteTarget{id: id, identity: identity, rows: &nodeDeleteIdentities{}}
 	tombstoneClientEmail(existing.Email)
 
 	inboundIds, err := s.GetInboundIdsForRecord(id)
@@ -2209,12 +2357,16 @@ func (s *ClientService) hasTunnelAttachment(_ *InboundService, inboundIds []int)
 // tunnelInboundCount reports how many of inboundIds are WireGuard/AmneziaWG,
 // i.e. how many independent peers one shared field set would be written to.
 func tunnelInboundCount(inboundIds []int) (int64, error) {
+	return inboundCountOf(inboundIds, model.WireGuard, model.AmneziaWG)
+}
+
+func inboundCountOf(inboundIds []int, protocols ...model.Protocol) (int64, error) {
 	if len(inboundIds) == 0 {
 		return 0, nil
 	}
 	var n int64
 	err := database.GetDB().Model(&model.Inbound{}).
-		Where("id IN ? AND protocol IN ?", inboundIds, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+		Where("id IN ? AND protocol IN ?", inboundIds, protocols).
 		Count(&n).Error
 	return n, err
 }
@@ -2447,7 +2599,7 @@ func (s *ClientService) attachBatchedNonTunnel(inboundSvc *InboundService, clien
 				return fmt.Errorf("inbound %d: %w", ibId, err)
 			}
 			finalClient := clientWithInboundFlowIdx(clientForInbound, ib, idx)
-			if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+			if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
 				continue
 			}

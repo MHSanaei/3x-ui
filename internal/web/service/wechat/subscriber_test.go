@@ -45,7 +45,7 @@ func TestSubscriberFiltersEventsAndUsesIndependentWechatThresholds(t *testing.T)
 func TestSubscriberFailedSendDoesNotConsumeSuccessfulSendCooldown(t *testing.T) {
 	settings := setupSettings(t, map[string]string{
 		"wechatEnable": "true", "wechatMode": "webhook", "wechatWebhookURL": "https://receiver.example/notify",
-		"wechatEnabledEvents": "node.down", "wechatLang": "en-US",
+		"wechatEnabledEvents": "xray.crash", "wechatLang": "en-US",
 	})
 	var calls int
 	svc := NewService(settings)
@@ -58,7 +58,7 @@ func TestSubscriberFailedSendDoesNotConsumeSuccessfulSendCooldown(t *testing.T) 
 	subscriber := NewSubscriber(settings, svc)
 	clock := time.Unix(1000, 0)
 	subscriber.now = func() time.Time { return clock }
-	event := eventbus.Event{Type: eventbus.EventNodeDown, Source: "node-a"}
+	event := eventbus.Event{Type: eventbus.EventXrayCrash, Source: "xray"}
 	subscriber.HandleEvent(event)
 	subscriber.HandleEvent(event)
 	subscriber.HandleEvent(event)
@@ -177,5 +177,79 @@ func TestSubscriberListsHeavyClientsOneToALine(t *testing.T) {
 	want := []string{listed, listed + "\n…and 3 more"}
 	if len(texts) != 2 || texts[0] != want[0] || texts[1] != want[1] {
 		t.Fatalf("texts = %q\nwant    %q", texts, want)
+	}
+}
+
+func TestSubscriber_SubLeakDetected(t *testing.T) {
+	settings := setupSettings(t, map[string]string{
+		"wechatEnable": "true", "wechatMode": "webhook", "wechatWebhookURL": "https://receiver.example/notify",
+		"wechatEnabledEvents": "sub.leak.detected", "wechatLang": "en-US",
+	})
+	var texts []string
+	svc := NewService(settings)
+	svc.httpClient = localReceiver(t, func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload Envelope
+		if err := json.Unmarshal(body, &payload); err != nil || payload.Event != "sub.leak.detected" {
+			t.Errorf("invalid event request: %s (%v)", body, err)
+		}
+		texts = append(texts, payload.Text)
+	})
+
+	NewSubscriber(settings, svc).HandleEvent(eventbus.Event{
+		Type:   eventbus.EventSubLeakDetected,
+		Source: "sub-fp",
+		Data: &eventbus.SubLeakData{
+			LimitIPs:    3,
+			WindowHours: 12,
+			Subscriptions: []eventbus.SubLeak{
+				{
+					Label:                 "sub-fp",
+					Emails:                []string{"alice\nx", "bob", strings.Repeat("z", 300)},
+					MoreEmails:            1,
+					MoreEmailsApprox:      true,
+					DistinctIPs:           4,
+					DistinctIPsLowerBound: true,
+					SampleIPs:             []string{"198.51.100.1"},
+				},
+				{Label: "other-fp", Emails: []string{"carol"}, DistinctIPs: 5, SampleIPs: []string{"203.0.113.9"}},
+			},
+		},
+	})
+	if len(texts) != 1 {
+		t.Fatalf("a check with two subscriptions sent %d messages, want 1: %q", len(texts), texts)
+	}
+	for _, want := range []string{
+		"Suspected subscription sharing: 4+ distinct addresses (limit 3) within 12 hours",
+		"Suspected subscription sharing: 5 distinct addresses (limit 3) within 12 hours",
+		"🔖 sub-fp 👤 alice x, bob, zzz",
+		"(+1 approx)",
+		"🔖 other-fp 👤 carol",
+		"🌐 198.51.100.1",
+	} {
+		if !strings.Contains(texts[0], want) {
+			t.Errorf("wechat alert lacks %q:\n%s", want, texts[0])
+		}
+	}
+	if strings.Contains(texts[0], strings.Repeat("z", 129)) {
+		t.Errorf("wechat alert did not cap a long label:\n%s", texts[0])
+	}
+}
+
+// The bus paces these; dropped here as well, the outage that lasts would never be told.
+func TestASecondOutageIsNotDroppedAsARepeat(t *testing.T) {
+	settings := setupSettings(t, map[string]string{
+		"wechatEnable": "true", "wechatMode": "webhook", "wechatWebhookURL": "https://receiver.example/notify",
+		"wechatEnabledEvents": "node.down,node.up", "wechatLang": "en-US",
+	})
+	var calls int
+	svc := NewService(settings)
+	svc.httpClient = localReceiver(t, func(http.ResponseWriter, *http.Request) { calls++ })
+	subscriber := NewSubscriber(settings, svc)
+	for _, kind := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp, eventbus.EventNodeDown} {
+		subscriber.HandleEvent(eventbus.Event{Type: kind, Source: "node-a"})
+	}
+	if calls != 3 {
+		t.Fatalf("%d messages for down, up and down, want 3", calls)
 	}
 }

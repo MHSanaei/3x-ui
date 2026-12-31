@@ -100,6 +100,7 @@ func postgresMaintenanceConfig(dsn string) (*pgx.ConnConfig, error) {
 		return nil, fmt.Errorf("configure PostgreSQL maintenance connection: %w", err)
 	}
 	cfg.RuntimeParams["application_name"] = "3x-ui-maintenance"
+	cfg.RuntimeParams["search_path"] = "pg_catalog, pg_temp"
 	return cfg, nil
 }
 
@@ -187,7 +188,9 @@ func (l *MaintenanceLease) SetExclusive(ctx context.Context, exclusive bool) err
 	if errors.Is(err, ErrMaintenanceUnavailable) {
 		l.available.Store(false)
 	}
-	if exclusive {
+	// A busy single probe is an answer, not a failed acquisition: its caller reports what it does next.
+	busyProbe := ctx.Value(noMaintenanceRetry{}) != nil && errors.Is(err, ErrMaintenanceBusy)
+	if exclusive && !busyProbe {
 		log.Printf("database maintenance: pid=%d lock_wait_ms=%d acquired=%t", os.Getpid(), time.Since(started).Milliseconds(), err == nil)
 	}
 	return err

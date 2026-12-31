@@ -4,10 +4,18 @@ package global
 import (
 	"context"
 	"sync"
+	"time"
 	_ "unsafe"
 
+	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 )
+
+// PanelInstance identifies this process: a cloned server shares its panelGuid, never this.
+var PanelInstance = uuid.NewString()
+
+// PanelStarted is when this process began: another panel still names the one before it for a moment.
+var PanelStarted = time.Now()
 
 var (
 	serverMu  sync.RWMutex

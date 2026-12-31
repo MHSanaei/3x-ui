@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -51,7 +52,7 @@ func (p *LinkProvider) LinksForClient(host string, inbound *model.Inbound, email
 	return p.linksForClientWithService(svc, inbound, email)
 }
 
-func (p *LinkProvider) LinksForClientInbounds(host string, inbounds []*model.Inbound, rec *model.ClientRecord, flowByInbound map[int]string) []string {
+func (p *LinkProvider) LinksForClientInbounds(host string, inbounds []*model.Inbound, rec *model.ClientRecord, memberships map[int]model.ClientInbound) []string {
 	if len(inbounds) == 0 || rec == nil {
 		return nil
 	}
@@ -61,7 +62,8 @@ func (p *LinkProvider) LinksForClientInbounds(host string, inbounds []*model.Inb
 	for _, inbound := range inbounds {
 		if inbound.Protocol != model.WireGuard && inbound.Protocol != model.AmneziaWG && inbound.Protocol != model.TUIC {
 			c := *baseClient
-			c.Flow = flowByInbound[inbound.Id]
+			c.Flow = memberships[inbound.Id].FlowOverride
+			c.Password = cmp.Or(memberships[inbound.Id].Password, c.Password)
 			svc.primeLinkClients(inbound.Id, []model.Client{c}, true)
 		}
 	}

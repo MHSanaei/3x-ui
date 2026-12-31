@@ -88,8 +88,8 @@ _openapi:
         only when every outboundTag or balancerTag exists here and the installed
         Xray accepts them; otherwise success is false and msg is the reason.
         Repeating the same rules changes nothing. Requires an admin or
-        node-admin token.
-      url: '#internal-node-protocol-make-this-panel-hold-exactly-the-given-routing-rules-for-one-master-an-empty-list-removes-them-the-rules-are-stored-only-when-every-outboundtag-or-balancertag-exists-here-and-the-installed-xray-accepts-them-otherwise-success-is-false-and-msg-is-the-reason-repeating-the-same-rules-changes-nothing-requires-an-admin-or-node-admin-token'
+        node-admin token; over mTLS only node-admin counts.
+      url: '#internal-node-protocol-make-this-panel-hold-exactly-the-given-routing-rules-for-one-master-an-empty-list-removes-them-the-rules-are-stored-only-when-every-outboundtag-or-balancertag-exists-here-and-the-installed-xray-accepts-them-otherwise-success-is-false-and-msg-is-the-reason-repeating-the-same-rules-changes-nothing-requires-an-admin-or-node-admin-token-over-mtls-only-node-admin-counts'
     - depth: 2
       title: Remove the routing rules one master sent to this panel. A master that
         still selects this panel sends them again within a few minutes.
@@ -215,8 +215,8 @@ _openapi:
           only when every outboundTag or balancerTag exists here and the
           installed Xray accepts them; otherwise success is false and msg is the
           reason. Repeating the same rules changes nothing. Requires an admin or
-          node-admin token.
-        id: internal-node-protocol-make-this-panel-hold-exactly-the-given-routing-rules-for-one-master-an-empty-list-removes-them-the-rules-are-stored-only-when-every-outboundtag-or-balancertag-exists-here-and-the-installed-xray-accepts-them-otherwise-success-is-false-and-msg-is-the-reason-repeating-the-same-rules-changes-nothing-requires-an-admin-or-node-admin-token
+          node-admin token; over mTLS only node-admin counts.
+        id: internal-node-protocol-make-this-panel-hold-exactly-the-given-routing-rules-for-one-master-an-empty-list-removes-them-the-rules-are-stored-only-when-every-outboundtag-or-balancertag-exists-here-and-the-installed-xray-accepts-them-otherwise-success-is-false-and-msg-is-the-reason-repeating-the-same-rules-changes-nothing-requires-an-admin-or-node-admin-token-over-mtls-only-node-admin-counts
       - content: Remove the routing rules one master sent to this panel. A master that
           still selects this panel sends them again within a few minutes.
         id: remove-the-routing-rules-one-master-sent-to-this-panel-a-master-that-still-selects-this-panel-sends-them-again-within-a-few-minutes

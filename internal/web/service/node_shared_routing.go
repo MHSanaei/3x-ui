@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const sharedRoutingSettingKey = "nodeRoutingRules"
@@ -22,6 +23,10 @@ const (
 	RoutingErrorUnsupported = "unsupported"
 	RoutingErrorForbidden   = "forbidden"
 )
+
+// routingHashUnconfirmed stands in for the hash until a node first answers a push: it may
+// hold the rules already, so they still have to be taken back.
+const routingHashUnconfirmed = "unconfirmed"
 
 // SharedRouting is the rule list this panel keeps on the nodes it selects. Hash names
 // the enabled rules and is what a node's routingHash is compared with.
@@ -72,8 +77,16 @@ func (s *NodeService) SaveSharedRouting(rules json.RawMessage, nodeIDs []int) (*
 	if _, err := ActiveSharedRoutingRules(rules); err != nil {
 		return nil, err
 	}
+	// Checked here and not on read: a rule stored before this check must stay loadable to be fixed.
+	routing, err := json.Marshal(map[string]any{"rules": rules})
+	if err != nil {
+		return nil, err
+	}
+	if err := xray.ValidateRouting(routing); err != nil {
+		return nil, err
+	}
 	selected := slices.Compact(slices.Sorted(slices.Values(nodeIDs)))
-	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
 		var known int64
 		if err := tx.Model(&model.Node{}).Where("id IN ?", selected).Count(&known).Error; err != nil {
 			return err
@@ -115,6 +128,11 @@ func (s *NodeService) DeliverSharedRouting(ctx context.Context, remote sharedRou
 		}
 		return s.recordNodeRouting(ctx, node, node.RoutingHash, RoutingErrorUnsupported)
 	}
+	if node.RoutingHash == "" && len(rules) > 0 {
+		if err := s.recordNodeRouting(ctx, node, routingHashUnconfirmed, node.RoutingError); err != nil {
+			return err
+		}
+	}
 	hash, err := remote.PushRoutingRules(ctx, masterGuid, rules)
 	var refused *runtime.RoutingRefusedError
 	switch {
@@ -151,10 +169,11 @@ func (s *NodeService) recordNodeRouting(ctx context.Context, sampled *model.Node
 		Updates(map[string]any{"routing_hash": hash, "routing_error": reason}).Error
 }
 
-// sharedRoutingHolder returns the node when it still holds this panel's rules.
+// sharedRoutingHolder returns the node when it may still hold this panel's rules. A
+// disabled one counts: it is only left alone here, its own core keeps running them.
 func (s *NodeService) sharedRoutingHolder(id int) *model.Node {
 	node, err := s.GetById(id)
-	if err != nil || node == nil || node.RoutingHash == "" || !node.Enable {
+	if err != nil || node == nil || node.RoutingHash == "" {
 		return nil
 	}
 	return node

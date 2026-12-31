@@ -82,16 +82,16 @@ func TestNodeReplicaRetirementWaitsForCleanObservedNodeAndDoesNotStarveConfig(t 
 	job := NewNodeTrafficSyncJob()
 	defer job.Close()
 
-	// Dirty node: dispatchReplicaRetirements must not fire while config_dirty is true.
+	// Dirty node: dispatchCleanNodeCleanup must not fire while config_dirty is true.
 	job.dispatch.Lock()
-	job.dispatchReplicaRetirements(mgr, []*model.Node{node}, time.Now())
+	job.dispatchCleanNodeCleanup(mgr, []*model.Node{node}, time.Now())
 	job.dispatch.Unlock()
 	job.workers.Wait()
 	if retireCalls.Load() != 0 {
 		t.Fatalf("replica retirement dispatched on dirty node")
 	}
 
-	// Clean node: dispatchReplicaRetirements executes bounded worker and clears queue.
+	// Clean node: dispatchCleanNodeCleanup executes bounded worker and clears queue.
 	if err := db.Model(node).Update("config_dirty", false).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestNodeReplicaRetirementWaitsForCleanObservedNodeAndDoesNotStarveConfig(t 
 		t.Fatal(err)
 	}
 	job.dispatch.Lock()
-	job.dispatchReplicaRetirements(mgr, []*model.Node{node}, time.Now())
+	job.dispatchCleanNodeCleanup(mgr, []*model.Node{node}, time.Now())
 	job.dispatch.Unlock()
 	job.workers.Wait()
 

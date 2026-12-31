@@ -21,7 +21,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -50,6 +49,9 @@ func fakeNodePanel(t *testing.T, tagToID map[string]int) (*httptest.Server, func
 	})
 	mux.HandleFunc("/panel/api/inbounds/update/", func(w http.ResponseWriter, _ *http.Request) {
 		writeOK(w, nil)
+	})
+	mux.HandleFunc("/panel/api/inbounds/add", func(w http.ResponseWriter, _ *http.Request) {
+		writeOK(w, map[string]int{"id": 900})
 	})
 	mux.HandleFunc("/panel/api/inbounds/del/", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/panel/api/inbounds/del/"))
@@ -103,52 +105,56 @@ func reconcileTestNode(t *testing.T, ts *httptest.Server, name, mode string, tag
 	return n
 }
 
-// In "selected" sync mode the panel never imports the unselected inbounds, so
-// reconcile must not treat their absence from the local DB as a deletion: only
-// a *selected* tag missing locally may be swept from the node.
-func TestReconcileNode_SelectedModeLeavesUnselectedRemoteInbounds(t *testing.T) {
-	setupConflictDB(t)
-
-	ts, deletedIDs := fakeNodePanel(t, map[string]int{
-		"keep":          1,
-		"selected-gone": 2,
-		"unmanaged":     3,
-	})
-	node := reconcileTestNode(t, ts, "sel-node", "selected", []string{"keep", "selected-gone"})
-	seedInboundConflictNode(t, "keep", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
-
-	svc := InboundService{}
-	if err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node); err != nil {
-		t.Fatalf("ReconcileNode: %v", err)
-	}
-
-	got := deletedIDs()
-	if len(got) != 1 || got[0] != 2 {
-		t.Fatalf("deleted remote ids = %v, want [2] (unmanaged inbound 3 must survive)", got)
+// owePanelDelete records an inbound of the node as deleted here and not yet dropped there.
+func owePanelDelete(t *testing.T, nodeID, remoteID int, tag string) {
+	t.Helper()
+	linkNodeInbound(t, model.NodeInboundLink{InboundId: 1_000_000 + remoteID, NodeId: nodeID, RemoteId: remoteID, Tag: tag})
+	deleted := &model.Inbound{Id: 1_000_000 + remoteID, NodeID: &nodeID, Tag: tag}
+	db := database.GetDB()
+	if err := errors.Join(recordNodeInboundDeleteTx(db, deleted), database.ForgetNodeInboundTx(db, deleted.Id)); err != nil {
+		t.Fatalf("record deletion of %s: %v", tag, err)
 	}
 }
 
-// "all" mode keeps the original anti-entropy contract: every remote inbound
-// missing from the local DB is deleted on the node.
-func TestReconcileNode_AllModeDeletesUndesiredRemoteInbounds(t *testing.T) {
-	setupConflictDB(t)
-
-	ts, deletedIDs := fakeNodePanel(t, map[string]int{
-		"keep":   1,
-		"gone-a": 2,
-		"gone-b": 3,
-	})
-	node := reconcileTestNode(t, ts, "all-node", "all", nil)
-	seedInboundConflictNode(t, "keep", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
-
-	svc := InboundService{}
-	if err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node); err != nil {
-		t.Fatalf("ReconcileNode: %v", err)
+func linkNodeInbound(t *testing.T, link model.NodeInboundLink) {
+	t.Helper()
+	if err := database.GetDB().Create(&link).Error; err != nil {
+		t.Fatal(err)
 	}
+}
 
-	got := deletedIDs()
-	if len(got) != 2 || got[0] != 2 || got[1] != 3 {
-		t.Fatalf("deleted remote ids = %v, want [2 3]", got)
+// An inbound the node admin made while a push was owed is missing from the master for the same
+// reason a deleted one is; only what this panel deleted may be removed from the node.
+func TestReconcileNode_DeletesOnlyInboundsThisPanelDeleted(t *testing.T) {
+	for _, mode := range []string{"all", "selected"} {
+		t.Run(mode, func(t *testing.T) {
+			setupConflictDB(t)
+			ts, deletedIDs := fakeNodePanel(t, map[string]int{"keep": 1, "gone": 2, "node-made": 3})
+			node := reconcileTestNode(t, ts, "sweep-"+mode, mode, []string{"keep", "gone", "node-made"})
+			if err := database.GetDB().Model(node).Update("status", "offline").Error; err != nil {
+				t.Fatal(err)
+			}
+			seedInboundConflictNode(t, "keep", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+			seedInboundConflictNode(t, "gone", "", 444, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+			var gone model.Inbound
+			if err := database.GetDB().Where("tag = ?", "gone").Take(&gone).Error; err != nil {
+				t.Fatal(err)
+			}
+			linkNodeInbound(t, model.NodeInboundLink{InboundId: gone.Id, NodeId: node.Id, RemoteId: 2, Tag: "gone"})
+			svc := InboundService{}
+			if _, err := svc.DelInbound(gone.Id); err != nil {
+				t.Fatalf("DelInbound: %v", err)
+			}
+
+			for range 2 {
+				if err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node); err != nil {
+					t.Fatalf("ReconcileNode: %v", err)
+				}
+			}
+			if got := deletedIDs(); !slices.Equal(got, []int{2}) {
+				t.Fatalf("deleted remote ids = %v, want [2] once: the node's own inbound 3 must survive", got)
+			}
+		})
 	}
 }
 
@@ -236,6 +242,7 @@ func TestReconcileNode_ContinuesPastFailedInbound(t *testing.T) {
 	node := reconcileTestNode(t, ts, "half-broken-node", "all", nil)
 	seedInboundConflictNode(t, "legacy", "", 1080, model.Protocol("socks"), ``, `{"auth":"noauth"}`, &node.Id)
 	seedInboundConflictNode(t, "healthy", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+	owePanelDelete(t, node.Id, tagToID["gone"], "gone")
 
 	var legacy model.Inbound
 	if err := database.GetDB().Where("tag = ?", "legacy").Take(&legacy).Error; err != nil {
@@ -273,9 +280,11 @@ func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *tes
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/panel/api/inbounds/catalog", func(w http.ResponseWriter, _ *http.Request) {
-		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
-	})
+	for _, read := range []string{"catalog", "list"} {
+		mux.HandleFunc("/panel/api/inbounds/"+read, func(w http.ResponseWriter, _ *http.Request) {
+			writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
+		})
+	}
 	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		mutations++
@@ -323,9 +332,11 @@ func TestReconcileNode_PushesMasterEditToAdoptedAlias(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/panel/api/inbounds/catalog", func(w http.ResponseWriter, _ *http.Request) {
-		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
-	})
+	for _, read := range []string{"catalog", "list"} {
+		mux.HandleFunc("/panel/api/inbounds/"+read, func(w http.ResponseWriter, _ *http.Request) {
+			writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
+		})
+	}
 	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad form", http.StatusBadRequest)
@@ -401,6 +412,7 @@ func TestReconcileNodeUsesOneCatalogForUpdatesCreatesAndDeletes(t *testing.T) {
 	for i, tag := range []string{"existing", "missing-a", "missing-b"} {
 		seedInboundConflictNode(t, tag, "", 12000+i, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
 	}
+	owePanelDelete(t, node.Id, 6, "removed")
 	svc := InboundService{}
 	if err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node); err != nil {
 		t.Fatal(err)
@@ -445,6 +457,7 @@ func TestReconcileNode_IncompatiblePortOccupantRemainsLoud(t *testing.T) {
 		writeOK(w, []map[string]any{{"id": 42, "tag": "port-owner", "listen": "", "port": 9443, "protocol": "trojan"}})
 	})
 	mux.HandleFunc("/panel/api/inbounds/add", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("the inbound was sent to a port the node uses for its own one")
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "port already occupied", "obj": nil})
 	})
 	ts := httptest.NewServer(mux)
@@ -452,14 +465,17 @@ func TestReconcileNode_IncompatiblePortOccupantRemainsLoud(t *testing.T) {
 
 	node := reconcileTestNode(t, ts, "drift-node", "all", nil)
 	node.Guid = "origin-guid"
+	if err := database.GetDB().Model(node).Update("guid", node.Guid).Error; err != nil {
+		t.Fatal(err)
+	}
 	seedInboundConflictNode(t, "desired-name", "", 9443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
 	if err := database.GetDB().Model(&model.Inbound{}).Where("tag = ?", "desired-name").Update("origin_node_guid", node.Guid).Error; err != nil {
 		t.Fatalf("set origin guid: %v", err)
 	}
 
 	err := (&InboundService{}).ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node)
-	if !errors.Is(err, wirecodec.InboundPortConflict) || !strings.Contains(err.Error(), "port already occupied") {
-		t.Fatalf("ReconcileNode error = %v, want loud incompatible-port error", err)
+	if err == nil || !strings.Contains(err.Error(), `the node already holds "port-owner"`) {
+		t.Fatalf("ReconcileNode error = %v, want one naming the inbound on that port", err)
 	}
 }
 
@@ -476,7 +492,7 @@ func TestEnsureInboundTagAllowed(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 
-	if err := svc.EnsureInboundTagAllowed(selected.Id, "b"); err != nil {
+	if err := svc.EnsureInboundTagAllowedTx(database.GetDB(), selected.Id, "b"); err != nil {
 		t.Fatalf("EnsureInboundTagAllowed add: %v", err)
 	}
 	var got model.Node
@@ -487,7 +503,7 @@ func TestEnsureInboundTagAllowed(t *testing.T) {
 		t.Fatalf("InboundTags = %#v, want [a b]", got.InboundTags)
 	}
 
-	if err := svc.EnsureInboundTagAllowed(selected.Id, "a"); err != nil {
+	if err := svc.EnsureInboundTagAllowedTx(database.GetDB(), selected.Id, "a"); err != nil {
 		t.Fatalf("EnsureInboundTagAllowed existing: %v", err)
 	}
 	if err := db.First(&got, selected.Id).Error; err != nil {
@@ -504,7 +520,7 @@ func TestEnsureInboundTagAllowed(t *testing.T) {
 	if err := db.Create(all).Error; err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if err := svc.EnsureInboundTagAllowed(all.Id, "x"); err != nil {
+	if err := svc.EnsureInboundTagAllowedTx(database.GetDB(), all.Id, "x"); err != nil {
 		t.Fatalf("EnsureInboundTagAllowed all-mode: %v", err)
 	}
 	var gotAll model.Node
@@ -517,7 +533,7 @@ func TestEnsureInboundTagAllowed(t *testing.T) {
 }
 
 // A panel-created node inbound is stored as "n<id>-tag" and pushed to the node
-// with the prefix stripped, so the sweep's selected set must match both forms.
+// with the prefix stripped, so a recorded deletion must match both forms.
 func TestReconcileNode_SelectedModeSweepsPrefixedSelectedTag(t *testing.T) {
 	setupConflictDB(t)
 
@@ -530,6 +546,7 @@ func TestReconcileNode_SelectedModeSweepsPrefixedSelectedTag(t *testing.T) {
 	prefix := fmt.Sprintf("n%d-", node.Id)
 	node.InboundTags = []string{prefix + "keep", prefix + "selected-gone"}
 	seedInboundConflictNode(t, prefix+"keep", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+	owePanelDelete(t, node.Id, 2, prefix+"selected-gone")
 
 	svc := InboundService{}
 	if err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node); err != nil {
@@ -542,14 +559,15 @@ func TestReconcileNode_SelectedModeSweepsPrefixedSelectedTag(t *testing.T) {
 	}
 }
 
-// Saving the node form marks the node dirty in the same transaction that grows
-// its managed set, so reconcile would sweep a tag the panel has not imported yet.
+// A save that grows the managed set can meet a dirty node, so a reconcile before the next
+// import must not sweep a tag the panel has not imported yet.
 func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 	cases := []struct {
 		name        string
 		storedTags  []string
 		mode        string
 		tags        []string
+		deletedHere string
 		wantDeleted []int
 	}{
 		{
@@ -570,6 +588,7 @@ func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 			storedTags:  []string{"keep", "gone"},
 			mode:        "selected",
 			tags:        []string{"keep", "gone"},
+			deletedHere: "gone",
 			wantDeleted: []int{3},
 		},
 	}
@@ -579,6 +598,9 @@ func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 			ts, deletedIDs := fakeNodePanel(t, map[string]int{"keep": 1, "fresh": 2, "gone": 3})
 			node := reconcileTestNode(t, ts, "grow-node", "selected", tc.storedTags)
 			seedInboundConflictNode(t, "keep", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+			if tc.deletedHere != "" {
+				owePanelDelete(t, node.Id, 3, tc.deletedHere)
+			}
 
 			err := (&NodeService{}).UpdateFromRequest(node.Id, &NodeMutationRequest{
 				Name:                node.Name,
@@ -586,7 +608,7 @@ func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 				Address:             node.Address,
 				Port:                node.Port,
 				BasePath:            node.BasePath,
-				Enable:              true,
+				Enable:              new(true),
 				AllowPrivateAddress: true,
 				InboundSyncMode:     tc.mode,
 				InboundTags:         tc.tags,
@@ -605,6 +627,58 @@ func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 			}
 			if got := deletedIDs(); !slices.Equal(got, tc.wantDeleted) {
 				t.Fatalf("deleted remote ids = %v, want %v", got, tc.wantDeleted)
+			}
+		})
+	}
+}
+
+// Only a save that does nothing but select more inbounds is clean (#7841), and it never settles
+// work that was already owed to the node.
+func TestNodeSaveQueuesPushUnlessItOnlySelectsMore(t *testing.T) {
+	token := "rotated"
+	for _, tc := range []struct {
+		name      string
+		dirtyAt   int64
+		edit      func(*NodeMutationRequest)
+		wantDirty bool
+	}{
+		{"nothing else", 0, func(*NodeMutationRequest) {}, false},
+		{"node already owed a push", 7, func(*NodeMutationRequest) {}, true},
+		{"a tag removed", 0, func(r *NodeMutationRequest) { r.InboundTags = []string{"keep", "third"} }, true},
+		{"no new tag", 0, func(r *NodeMutationRequest) { r.InboundTags = []string{"keep", "fresh"} }, true},
+		{"mode", 0, func(r *NodeMutationRequest) { r.InboundSyncMode = "all" }, true},
+		{"port", 0, func(r *NodeMutationRequest) { r.Port, r.ApiToken = r.Port+1, new("tok") }, true},
+		{"token", 0, func(r *NodeMutationRequest) { r.ApiToken = &token }, true},
+		{"remark", 0, func(r *NodeMutationRequest) { r.Remark = "edited" }, true},
+		{"disabled", 0, func(r *NodeMutationRequest) { r.Enable = new(false) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			ts, _ := fakeNodePanel(t, nil)
+			node := reconcileTestNode(t, ts, "growing", "selected", []string{"keep", "fresh"})
+			if err := database.GetDB().Model(node).Updates(map[string]any{
+				"config_dirty": tc.dirtyAt != 0, "config_dirty_at": tc.dirtyAt,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			req := &NodeMutationRequest{
+				Name: node.Name, Scheme: node.Scheme, Address: node.Address, Port: node.Port, BasePath: node.BasePath,
+				TlsVerifyMode: node.TlsVerifyMode, Enable: new(true), AllowPrivateAddress: true,
+				InboundSyncMode: "selected", InboundTags: []string{"keep", "fresh", "third"},
+			}
+			tc.edit(req)
+			if err := (&NodeService{}).UpdateFromRequest(node.Id, req); err != nil {
+				t.Fatal(err)
+			}
+			saved := &model.Node{}
+			if err := database.GetDB().First(saved, node.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if saved.ConfigDirty != tc.wantDirty {
+				t.Fatalf("dirty = %t, want %t", saved.ConfigDirty, tc.wantDirty)
+			}
+			if tc.dirtyAt != 0 && saved.ConfigDirtyAt != tc.dirtyAt {
+				t.Fatalf("dirty generation moved from %d to %d", tc.dirtyAt, saved.ConfigDirtyAt)
 			}
 		})
 	}
@@ -642,6 +716,7 @@ func TestReconcileNodeResumesDeferredPushAndReservesDeleteTime(t *testing.T) {
 	for i, tag := range []string{"slow", "healthy"} {
 		seedInboundConflictNode(t, tag, "", 15000+i, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
 	}
+	owePanelDelete(t, node.Id, 42, "obsolete")
 	r := runtime.NewRemote(node, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
@@ -651,7 +726,7 @@ func TestReconcileNodeResumesDeferredPushAndReservesDeleteTime(t *testing.T) {
 		t.Fatalf("first reconcile = %v; pushes=%d deletes=%d", first, pushes.Load(), deletes.Load())
 	}
 	second := svc.ReconcileNode(t.Context(), r, node)
-	if !OnlyNodeReconcileCoolingDown(second) || pushes.Load() != 2 || deletes.Load() != 2 {
+	if !OnlyNodeReconcileCoolingDown(second) || pushes.Load() != 2 || deletes.Load() != 1 {
 		t.Fatalf("second reconcile = %v; pushes=%d deletes=%d", second, pushes.Load(), deletes.Load())
 	}
 }
@@ -662,7 +737,7 @@ func TestReconcileNodePreparationDeadlineProtectsUnadoptedAliases(t *testing.T) 
 	catalog := `{"success":true,"obj":[{"id":41,"tag":"deployed-first","port":18443,"protocol":"vless"},{"id":42,"tag":"deployed-next","port":18444,"protocol":"vless"},{"id":43,"tag":"obsolete"}]}`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
-		case "/panel/api/inbounds/catalog":
+		case "/panel/api/inbounds/catalog", "/panel/api/inbounds/list":
 			fmt.Fprint(w, catalog)
 		case "/panel/api/inbounds/del/43":
 			deletes.Add(1)
@@ -677,9 +752,13 @@ func TestReconcileNodePreparationDeadlineProtectsUnadoptedAliases(t *testing.T) 
 
 	node := reconcileTestNode(t, ts, "prep-budget-node", "all", nil)
 	node.Guid = "origin-guid"
+	if err := database.GetDB().Model(node).Update("guid", node.Guid).Error; err != nil {
+		t.Fatal(err)
+	}
 	for i, tag := range []string{"desired-first", "desired-next"} {
 		seedInboundConflictNode(t, tag, "", 18443+i, model.VLESS, `{"network":"tcp","security":"tls"}`, `{"clients":[],"decryption":"none"}`, &node.Id)
 	}
+	owePanelDelete(t, node.Id, 43, "obsolete")
 	db := database.GetDB()
 	if err := db.Model(&model.Inbound{}).Where("node_id = ?", node.Id).Update("origin_node_guid", node.Guid).Error; err != nil {
 		t.Fatal(err)

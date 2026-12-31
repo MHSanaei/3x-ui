@@ -25,6 +25,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -168,13 +169,20 @@ func desiredPortForwardKeys(inst amneziawg.Instance) map[portForwardKey]struct{}
 // the same peers and expansion as desiredPortForwardKeys, never a silent one.
 func ForwardedPortOwner(inst amneziawg.Instance, port int) (string, bool) {
 	for _, p := range forwardingPeers(inst) {
-		for _, candidate := range amneziawg.ExpandForwardedPorts(p.ForwardedPorts) {
-			if candidate == port {
-				return p.Email, true
-			}
+		if slices.Contains(amneziawg.ExpandForwardedPorts(p.ForwardedPorts), port) {
+			return p.Email, true
 		}
 	}
 	return "", false
+}
+
+// ForwardedPorts lists every port Reconcile opens a listener on for inst.
+func ForwardedPorts(inst amneziawg.Instance) []int {
+	var ports []int
+	for _, p := range forwardingPeers(inst) {
+		ports = append(ports, amneziawg.ExpandForwardedPorts(p.ForwardedPorts)...)
+	}
+	return ports
 }
 
 // Reconcile brings the supervisor's open listeners in line with what inst

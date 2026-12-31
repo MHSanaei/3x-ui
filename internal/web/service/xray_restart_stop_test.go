@@ -170,7 +170,7 @@ func TestFailedRestartStatusReportsHeldBackCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-		Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(),
+		Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(),
 		XrayState: string(status.Xray.State), XrayError: status.Xray.ErrorMsg,
 	})
 	if err != nil || !updated {
@@ -252,6 +252,20 @@ func TestStatusSaysWhyADownCoreRefusedItsConfig(t *testing.T) {
 				return func() { setStreamSettings(t, inbound, `{"network":"tcp"}`) }
 			},
 			wantMsg: "TLS certificate 1 certificateFile: file is missing on this host",
+		},
+		{
+			name: "a routing rule the core panics on",
+			refuse: func(t *testing.T, _ *model.Inbound) func() {
+				settings := &SettingService{}
+				valid, err := settings.GetXrayConfigTemplate()
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedXrayTemplate(t, `{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"rules":[
+					{"ruleTag":"ads","attrs":{":path":"*"},"outboundTag":"direct"}]}}`)
+				return func() { seedXrayTemplate(t, valid) }
+			},
+			wantMsg: `config refused: routing rule #1 (ads): attrs ":path"`,
 		},
 		{
 			name: "a template that does not parse",

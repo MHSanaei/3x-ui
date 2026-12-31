@@ -199,13 +199,6 @@ func TestAggregateTrafficByEmails_LastOnlineIsMax(t *testing.T) {
 
 // --- service.go:329 — projectThroughFallbackMaster returns false for nil ---
 
-func TestProjectThroughFallbackMaster_Nil(t *testing.T) {
-	s := &SubService{}
-	if s.projectThroughFallbackMaster(nil) {
-		t.Fatal("nil inbound must yield false (no projection, no DB hit)")
-	}
-}
-
 // --- service.go:555 — empty client flow must not emit a flow param even when allowed ---
 
 func TestGenVlessLink_NoFlowWhenClientFlowEmpty(t *testing.T) {

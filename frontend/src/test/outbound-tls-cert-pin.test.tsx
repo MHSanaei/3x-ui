@@ -30,13 +30,10 @@ function tlsOutbound(tlsSettings: Record<string, unknown>, address = '203.0.113.
     protocol: 'vless',
     tag: 'pinned-out',
     settings: {
-      vnext: [
-        {
-          address,
-          port: 8443,
-          users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
-        },
-      ],
+      address,
+      port: 8443,
+      id: 'c9f0c2d0-0000-4000-8000-000000000000',
+      encryption: 'none',
     },
     streamSettings: { network: 'tcp', security: 'tls', tlsSettings },
   };
@@ -421,7 +418,7 @@ describe('Outbound TLS pinned certificate fetch', () => {
   it('probes and saves pins for a valid non-default outbound port', async () => {
     const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', [FETCHED_HEX]));
     const outbound = tlsOutbound({ serverName: 'alt.example', pinnedPeerCertSha256: '' });
-    outbound.settings.vnext[0].port = 2096;
+    outbound.settings.port = 2096;
     const onConfirm = await openModal(outbound);
 
     const button = screen.getByRole('button', { name: FETCH_BUTTON }) as HTMLButtonElement;

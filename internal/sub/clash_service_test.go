@@ -169,6 +169,43 @@ func TestBuildProxy_VLESSRealityFieldsForClash(t *testing.T) {
 	}
 }
 
+// Mihomo knows browsers and not Xray's pinned builds: it refuses REALITY under a name it does
+// not know and drops the disguise from plain TLS.
+func TestClashNamesTheBrowserOfAPinnedFingerprint(t *testing.T) {
+	fingerprintOf := map[string]func(name string) any{
+		"tls": func(name string) any {
+			proxy := map[string]any{}
+			(&SubClashService{}).applySecurity(proxy, "tls", map[string]any{"tlsSettings": map[string]any{"fingerprint": name}})
+			return proxy["client-fingerprint"]
+		},
+		"reality": func(name string) any {
+			proxy := map[string]any{}
+			(&SubClashService{}).applySecurity(proxy, "reality", map[string]any{"realitySettings": map[string]any{"publicKey": "pbk", "fingerprint": name}})
+			return proxy["client-fingerprint"]
+		},
+		"hysteria": func(name string) any {
+			proxy := map[string]any{}
+			applyHysteriaTLS(proxy, nil, map[string]any{"fingerprint": name})
+			return proxy["client-fingerprint"]
+		},
+		"xhttp download": func(name string) any {
+			return xhttpClashDownload(map[string]any{"security": "tls", "tlsSettings": map[string]any{"fingerprint": name}})["client-fingerprint"]
+		},
+	}
+	for path, get := range fingerprintOf {
+		t.Run(path, func(t *testing.T) {
+			for name, want := range map[string]string{
+				"hellochrome_155": "chrome", "hellofirefox_148": "firefox", "hellosafari_26_3": "safari",
+				"randomized": "randomized",
+			} {
+				if got := get(name); got != want {
+					t.Errorf("client-fingerprint for %s = %v, want %s", name, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestClashRealityMLKEMAcrossSources(t *testing.T) {
 	svc := NewSubClashService(false, "", false, &SubService{})
 	for _, security := range []string{"reality", "tls", "none"} {
@@ -1670,6 +1707,37 @@ func TestBuildAmneziaWGProxyForClashEffectiveMTU(t *testing.T) {
 			t.Fatalf("mtu = %v, want 1380", proxy["mtu"])
 		}
 	})
+}
+
+// mihomo's default stack refuses an IPv6 address below MTU 1280, so such a node carries nothing at all.
+func TestClashWireguardInboundRaisesSmallMTUForIPv6(t *testing.T) {
+	priv, pub, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("keypair: %v", err)
+	}
+	settings := map[model.Protocol]string{
+		model.WireGuard: fmt.Sprintf(`{"secretKey":%q,"mtu":1200}`, priv),
+		model.AmneziaWG: fmt.Sprintf(`{"server":{"privateKey":%q,"publicKey":%q,"mtu":1200}}`, priv, pub),
+	}
+	for protocol, raw := range settings {
+		for _, tc := range []struct {
+			name      string
+			addresses []string
+			want      int
+		}{
+			{"with IPv6", []string{"10.0.0.2/32", "fd00::2/128"}, 1280},
+			{"IPv4 only", []string{"10.0.0.2/32"}, 1200},
+		} {
+			t.Run(string(protocol)+" "+tc.name, func(t *testing.T) {
+				svc := &SubClashService{SubService: &SubService{}}
+				inbound := &model.Inbound{Listen: "203.0.113.7", Port: 51820, Protocol: protocol, Settings: raw}
+				client := model.Client{Email: "user", PrivateKey: priv, AllowedIPs: tc.addresses}
+				if got := svc.buildProxy(svc.SubService, inbound, client, nil, nil)["mtu"]; got != tc.want {
+					t.Fatalf("mtu = %v, want %d", got, tc.want)
+				}
+			})
+		}
+	}
 }
 
 func TestBuildHysteriaProxyIncludesCertificateFingerprint(t *testing.T) {

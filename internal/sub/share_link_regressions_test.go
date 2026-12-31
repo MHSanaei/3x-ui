@@ -82,6 +82,16 @@ func TestShareLinkFinalMaskKeepsOnlyClientMasks(t *testing.T) {
 			`{"udp":[{"settings":{"password":"p"},"type":"salamander"}]}`,
 		},
 		{
+			"proxy-protocol is the balancer's to send",
+			`{"tcp":[{"type":"sudoku","settings":{"password":"p"}},{"type":"proxy-protocol","settings":{"version":2}}]}`,
+			`{"tcp":[{"settings":{"password":"p"},"type":"sudoku"}]}`,
+		},
+		{
+			"xmc keeps the account and hides the other players",
+			`{"tcp":[{"type":"xmc","settings":{"dataChannel":"acme:a","yggdrasil":{"api":"https://skin.test","username":"u","password":"p","allow":[{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Notch"}]}}}]}`,
+			`{"tcp":[{"settings":{"dataChannel":"acme:a","yggdrasil":{"api":"https://skin.test","username":"u","password":"p"}},"type":"xmc"}]}`,
+		},
+		{
 			"mixed-type last fragment entry",
 			`{"tcp":[{"type":"fragment","settings":{"packets":"tlshello","lengths":["5-10",25],"delays":["10-20",null]}}]}`,
 			`{"tcp":[{"settings":{"delays":["10-20",null],"lengths":["5-10",25],"packets":"tlshello"},"type":"fragment"}]}`,

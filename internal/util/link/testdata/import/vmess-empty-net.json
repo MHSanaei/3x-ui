@@ -4,18 +4,10 @@
     "protocol": "vmess",
     "tag": "empty-net",
     "settings": {
-      "vnext": [
-        {
-          "address": "example.com",
-          "port": 443,
-          "users": [
-            {
-              "id": "11111111-1111-1111-1111-111111111111",
-              "security": "auto"
-            }
-          ]
-        }
-      ]
+      "address": "example.com",
+      "port": 443,
+      "id": "11111111-1111-1111-1111-111111111111",
+      "security": "auto"
     },
     "streamSettings": {
       "network": "tcp",

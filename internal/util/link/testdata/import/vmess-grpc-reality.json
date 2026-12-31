@@ -4,18 +4,10 @@
     "protocol": "vmess",
     "tag": "vm-grpc",
     "settings": {
-      "vnext": [
-        {
-          "address": "example.com",
-          "port": 443,
-          "users": [
-            {
-              "id": "22222222-3333-4444-9555-666666666666",
-              "security": "auto"
-            }
-          ]
-        }
-      ]
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "security": "auto"
     },
     "streamSettings": {
       "network": "grpc",

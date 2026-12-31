@@ -27,6 +27,33 @@ func clientRecordExists(tx *gorm.DB, email string) bool {
 	return n > 0
 }
 
+func clientRecordEmails(tx *gorm.DB, emails []string) (map[string]struct{}, error) {
+	stored := make(map[string]struct{}, len(emails))
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var found []string
+		if err := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).Pluck("email", &found).Error; err != nil {
+			return nil, err
+		}
+		for _, email := range found {
+			stored[email] = struct{}{}
+		}
+	}
+	return stored, nil
+}
+
+// noteClientsLeftByNode names the node on clients whose last inbound vanished there: they stay on the
+// panel, are never reaped, and the node may take them back.
+func noteClientsLeftByNode(tx *gorm.DB, ids []int, nodeID int) error {
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		if err := tx.Model(&model.ClientRecord{}).
+			Where("id IN ? AND sync_orphaned_at = 0", batch).Where(noClientMembership).
+			UpdateColumn("sync_orphaned_by", nodeID).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func markDetachedSyncOrphans(tx *gorm.DB, ids []int, nodeID int, nowMs int64) (bool, error) {
 	marked := false
 	for _, batch := range chunkInts(ids, sqlInChunk) {
@@ -55,7 +82,7 @@ func clearSyncOrphanMarks(tx *gorm.DB, ids []int) error {
 }
 
 func clearAttachedSyncOrphanMarks(scope *gorm.DB) error {
-	return scope.Where("sync_orphaned_at > 0 AND EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)").
+	return scope.Where("(sync_orphaned_at > 0 OR sync_orphaned_by > 0) AND EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)").
 		Updates(map[string]any{"sync_orphaned_at": 0, "sync_orphaned_by": 0}).Error
 }
 

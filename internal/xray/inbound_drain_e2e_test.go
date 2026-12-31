@@ -72,7 +72,19 @@ func openE2EVLESSDrainSession(t *testing.T) (*e2eCore, net.Conn, int) {
 	return core, session, port
 }
 
-func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
+func echoE2EDrainByte(t *testing.T, session net.Conn, sent byte) {
+	t.Helper()
+	if _, err := session.Write([]byte{sent}); err != nil {
+		t.Fatal(err)
+	}
+	var reply [1]byte
+	if _, err := io.ReadFull(session, reply[:]); err != nil || reply[0] != sent {
+		t.Fatalf("VLESS echo of %q = %q, %v", sent, reply[0], err)
+	}
+}
+
+// Since 26.12.22 (#7545) the core closes an inbound's sessions when the inbound is removed.
+func TestXrayE2EInboundRemovalEndsSessionsAndDrains(t *testing.T) {
 	core, session, port := openE2EVLESSDrainSession(t)
 	tag := drainTestTag
 	endpoint := fmt.Sprintf("127.0.0.1:%d", port)
@@ -86,6 +98,7 @@ func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
 	if err := core.api.CheckTCPInboundSocketsClosed(t.Context(), pid, tag, port); !errors.Is(err, ErrInboundStillListening) {
 		t.Fatalf("check for a live handler = %v, want listening", err)
 	}
+	echoE2EDrainByte(t, session, 'b')
 	if err := core.api.DelInbound(tag); err != nil {
 		t.Fatal(err)
 	}
@@ -93,13 +106,10 @@ func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
 		_ = next.Close()
 		t.Fatal("removed inbound accepted a new session")
 	}
-	if _, err := session.Write([]byte{'b'}); err != nil {
-		t.Fatal(err)
+	if n, err := session.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("established session after removal read %d bytes, %v, want it closed by the core", n, err)
 	}
-	var reply [1]byte
-	if _, err := io.ReadFull(session, reply[:]); err != nil || reply[0] != 'b' {
-		t.Fatalf("VLESS echo after removal = %v, %v", reply[0], err)
-	}
+	// The client has not closed its half yet, so the core's socket is still in the table.
 	if err := core.api.CheckTCPInboundSocketsClosed(t.Context(), pid, tag, port); !errors.Is(err, ErrInboundActiveSessions) {
 		t.Fatalf("check after acknowledged removal = %v, want active session", err)
 	}
@@ -118,7 +128,7 @@ func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
 	}
 	_, final, err := core.api.GetCompleteTraffic(t.Context(), nil)
 	if err != nil || len(final) != 1 || final[0].Email != "drain-client" || final[0].Up != 1 || final[0].Down != 1 {
-		t.Fatalf("final client counters = %+v, %v, want the byte sent during drain in each direction", final, err)
+		t.Fatalf("final client counters = %+v, %v, want the byte sent between the last sample and the removal in each direction", final, err)
 	}
 	_, repeated, err := core.api.GetCompleteTraffic(t.Context(), nil)
 	if err != nil || len(repeated) != 1 || repeated[0].Up != 0 || repeated[0].Down != 0 {
@@ -133,15 +143,9 @@ func TestXrayE2EGracefulRestartCannotRecoverUnsampledTraffic(t *testing.T) {
 	if err != nil || len(lastSample) != 1 || lastSample[0].Up != 1 {
 		t.Fatalf("last accounting sample = %+v, %v", lastSample, err)
 	}
+	echoE2EDrainByte(t, session, 'b')
 	if err := core.api.DelInbound(drainTestTag); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := session.Write([]byte{'b'}); err != nil {
-		t.Fatal(err)
-	}
-	var reply [1]byte
-	if _, err := io.ReadFull(session, reply[:]); err != nil || reply[0] != 'b' {
-		t.Fatalf("established session did not transfer after the last sample: %v, %v", reply, err)
 	}
 	// Observe the second byte directly without advancing 3x-ui's accounting baseline.
 	const counter = "user>>>drain-client>>>traffic>>>uplink"

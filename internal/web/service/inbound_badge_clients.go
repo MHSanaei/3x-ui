@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -254,11 +253,11 @@ func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, 
 	if len(clients) == 0 || clients[0] != '[' {
 		return inboundBadgeRows{}, nil
 	}
-	byInbound, err := indexInboundDisplayTraffic(db, []int{ib.Id}, freshSince)
+	trafficIndex, err := buildInboundDisplayTrafficIndex(db, []int{ib.Id}, freshSince)
 	if err != nil {
 		return inboundBadgeRows{}, err
 	}
-	traffic := byInbound[ib.Id]
+	trafficLookup := trafficIndex.lookupFor(ib.Id)
 	onlineSet := make(map[string]struct{}, len(online))
 	for _, email := range online {
 		onlineSet[email] = struct{}{}
@@ -281,7 +280,10 @@ func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, 
 		if !valid {
 			continue
 		}
-		stats := traffic[strings.ToLower(member.Email)]
+		var stats inboundsummary.Traffic
+		if trafficLookup != nil && member.Email != "" {
+			stats = trafficLookup(inboundsummary.FoldEmail(member.Email))
+		}
 		category, expiring := inboundsummary.Classify(ib.Enable, member, stats, now, expires, quota)
 		_, isOnline := onlineSet[member.Email]
 		match := q.Category == inbounddetails.All || q.Category == inbounddetails.Category(category) ||

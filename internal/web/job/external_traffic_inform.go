@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -78,6 +79,7 @@ type externalTrafficInform struct {
 	nextSend time.Time
 	problem  string
 	lost     int
+	sending  sync.WaitGroup
 }
 
 // collect adds one accounting poll's deltas and hands out the batch once its interval has passed.
@@ -111,6 +113,30 @@ func (j *externalTrafficInform) collect(now time.Time, traffics []*xray.Traffic,
 	// the next poll lands just before nextSend and a 5s interval sends every 10s.
 	j.nextSend = now.Truncate(time.Second).Add(cfg.Interval)
 	return due, cfg.URI
+}
+
+// deliverAsync keeps a slow receiver off the accounting tick, where it would delay the next poll.
+func (j *externalTrafficInform) deliverAsync(batch *trafficInformBatch, uri string) {
+	j.sending.Add(1)
+	common.GoRecover("external-traffic-inform", func() {
+		defer j.sending.Done()
+		j.deliver(batch, uri)
+	})
+}
+
+// flush sends the batch still waiting for its interval and waits for every send, before the process exits.
+func (j *externalTrafficInform) flush() {
+	j.mu.Lock()
+	batch := j.pending
+	j.pending = nil
+	j.mu.Unlock()
+	if batch != nil {
+		cfg, err := j.settingService.GetExternalTrafficInformConfig()
+		if err == nil && cfg.Enabled && cfg.SkipReason == "" {
+			j.deliverAsync(batch, cfg.URI)
+		}
+	}
+	j.sending.Wait()
 }
 
 // deliver posts one batch once. A failure is reported and the batch is dropped, as it always was.

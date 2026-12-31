@@ -100,3 +100,51 @@ func TestSubBalancerController_UpdatePreservesEnabledWhenAbsent(t *testing.T) {
 		t.Fatalf("enabled=true -> %v, want true", bal["enabled"])
 	}
 }
+
+// The override travels as one JSON form key, like memberWeights: it must reach
+// the stored row, come back in the update response, and clear when absent.
+func TestSubBalancerController_ObservatoryRoundTrip(t *testing.T) {
+	router := setupSubBalancerRouter(t)
+	resp := subBalancerPost(t, router, "/panel/api/sub-balancers",
+		"remark=probe&strategy=leastPing&sortOrder=1&inboundIds=1&observatory=%7B%22destination%22%3A%22http%3A%2F%2Fown.example%2F204%22%2C%22interval%22%3A%222m%22%2C%22sampling%22%3A3%7D")
+	if !strings.Contains(resp.Body.String(), `"success":true`) {
+		t.Fatalf("create with observatory: %s", resp.Body.String())
+	}
+	bal := responseObj(t, resp.Body.String())["obj"].(map[string]any)
+	id := strconv.Itoa(int(bal["id"].(float64)))
+	want := map[string]any{"destination": "http://own.example/204", "interval": "2m", "sampling": float64(3)}
+	if observed, _ := bal["observatory"].(map[string]any); len(observed) == 0 {
+		t.Fatalf("create response observatory = %v, want %v", bal["observatory"], want)
+	} else {
+		for field, value := range want {
+			if observed[field] != value {
+				t.Fatalf("stored observatory.%s = %v, want %v", field, observed[field], value)
+			}
+		}
+	}
+
+	resp = subBalancerPost(t, router, "/panel/api/sub-balancers/"+id,
+		"remark=probe&strategy=leastPing&sortOrder=1&inboundIds=1")
+	if !strings.Contains(resp.Body.String(), `"success":true`) {
+		t.Fatalf("update without observatory: %s", resp.Body.String())
+	}
+	bal = responseObj(t, resp.Body.String())["obj"].(map[string]any)
+	if _, has := bal["observatory"]; has {
+		t.Fatalf("update without observatory = %v, want it cleared", bal["observatory"])
+	}
+
+	resp = subBalancerPost(t, router, "/panel/api/sub-balancers",
+		"remark=bad&strategy=leastPing&sortOrder=1&inboundIds=1&observatory=not-json")
+	if !strings.Contains(resp.Body.String(), "invalid observatory") {
+		t.Fatalf("malformed observatory should be rejected: %s", resp.Body.String())
+	}
+
+	// xray reads sampling into an int32: an out-of-range count is refused, the row is not written.
+	for _, sampling := range []string{"1001", "-1"} {
+		resp = subBalancerPost(t, router, "/panel/api/sub-balancers",
+			"remark=cap"+sampling+"&strategy=leastPing&sortOrder=1&inboundIds=1&observatory=%7B%22sampling%22%3A"+sampling+"%7D")
+		if !strings.Contains(resp.Body.String(), "between 1 and 1000") {
+			t.Fatalf("sampling %s should be rejected: %s", sampling, resp.Body.String())
+		}
+	}
+}

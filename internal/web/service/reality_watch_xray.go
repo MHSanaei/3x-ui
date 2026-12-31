@@ -70,10 +70,7 @@ func xrayRealityRealTest(ctx context.Context, target, sni string) error {
 		"inbounds": []any{map[string]any{"listen": "127.0.0.1", "port": socksPort, "protocol": "socks", "settings": map[string]any{"udp": false}}},
 		"outbounds": []any{map[string]any{
 			"protocol": "vless",
-			"settings": map[string]any{"vnext": []any{map[string]any{
-				"address": "127.0.0.1", "port": serverPort,
-				"users": []any{map[string]any{"id": id, "encryption": "none"}},
-			}}},
+			"settings": map[string]any{"address": "127.0.0.1", "port": serverPort, "id": id, "encryption": "none"},
 			"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
 				"serverName": sni, "fingerprint": "chrome", "publicKey": pubKey, "shortId": "a1",
 			}},

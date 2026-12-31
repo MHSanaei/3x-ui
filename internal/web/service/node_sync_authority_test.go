@@ -41,7 +41,7 @@ func TestScheduledSnapshotKeepsUsageWhenDirtyClearsDuringFetch(t *testing.T) {
 			}
 			seedNodeRow(t, db, node)
 			inbound := &model.Inbound{
-				UserId: 1, NodeID: &node.Id, Tag: "stable", Port: 18443,
+				UserId: 1, NodeID: &node.Id, OriginNodeGuid: node.Guid, Tag: "stable", Port: 18443,
 				Protocol: model.VLESS, Enable: true, Settings: settings,
 			}
 			record := &model.ClientRecord{Email: email, UUID: "11111111-1111-4111-8111-111111111111", Enable: true}
@@ -139,8 +139,8 @@ func scheduledSharedFixture(t *testing.T, path string) (*gorm.DB, *model.Node, [
 	seedNodeRow(t, db, node)
 	record := model.ClientRecord{Email: scheduledSharedEmail, UUID: scheduledSharedUUID, Enable: true}
 	inbounds := []*model.Inbound{
-		{NodeID: &node.Id, UserId: 1, Tag: "one", Port: 18443, Protocol: model.VLESS, Settings: scheduledSharedSettings, Enable: true},
-		{NodeID: &node.Id, UserId: 1, Tag: "two", Port: 18444, Protocol: model.VLESS, Settings: scheduledSharedSettings, Enable: true},
+		{NodeID: &node.Id, OriginNodeGuid: node.Guid, UserId: 1, Tag: "one", Port: 18443, Protocol: model.VLESS, Settings: scheduledSharedSettings, Enable: true},
+		{NodeID: &node.Id, OriginNodeGuid: node.Guid, UserId: 1, Tag: "two", Port: 18444, Protocol: model.VLESS, Settings: scheduledSharedSettings, Enable: true},
 	}
 	if err := db.Create(&record).Error; err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func scheduledSharedSnapshot(inbounds []*model.Inbound, revision string, first, 
 		inbound := *inbounds[i]
 		inbound.Id += 100
 		inbound.Up, inbound.Down = up, up
-		inbound.ClientStats = []xray.ClientTraffic{{Email: scheduledSharedEmail, Up: up, Down: up, LastOnline: up, Enable: true, Total: 500}}
+		inbound.ClientStats = []xray.ClientTraffic{{Email: scheduledSharedEmail, Up: up, Down: up, LastOnline: up, Enable: true, Total: 500, ResetCount: 1}}
 		snap.Inbounds = append(snap.Inbounds, &inbound)
 	}
 	return snap
@@ -207,13 +207,14 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			renewals := 1
 			assertCounters := func(usage, baseline int64, dipped bool) {
 				t.Helper()
 				got := readTraffic(t, db, scheduledSharedEmail)
 				assertUpDown(t, got, usage, usage, "scheduled accounting")
 				var row model.NodeClientTraffic
 				if err := db.Where("node_id = ? AND email = ?", node.Id, scheduledSharedEmail).Take(&row).Error; err != nil ||
-					row.Up != baseline || row.Down != baseline || row.DippedWhileFrozen != dipped {
+					row.Up != baseline || row.Down != baseline || row.DippedWhileFrozen != dipped || row.ResetCount != renewals {
 					t.Fatalf("baseline=%+v err=%v, want %d dipped=%t", row, err, baseline, dipped)
 				}
 			}
@@ -311,7 +312,7 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 			renewal := scheduledSharedSnapshot(inbounds, revision, 10, 10)
 			for _, inbound := range renewal.Inbounds {
 				stat := &inbound.ClientStats[0]
-				stat.Reset, stat.ResetCount, stat.ExpiryTime = 30, 1, lateAbs
+				stat.Reset, stat.ResetCount, stat.ExpiryTime = 30, 2, lateAbs
 			}
 			merge(renewal, nil)
 			if got := readTraffic(t, db, scheduledSharedEmail); got.ExpiryTime != earlyAbs {
@@ -320,9 +321,11 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 			setDirty(false)
 			merge(renewal, nil)
 			got := readTraffic(t, db, scheduledSharedEmail)
+			// One 30-day period fits between the deadlines, whatever number the node is at.
 			if got.ExpiryTime != lateAbs || got.ResetCount != 1 {
 				t.Fatalf("authoritative renewal did not take effect: %+v", got)
 			}
+			renewals = 2
 			assertCounters(10, 10, false)
 
 			// A capture preceding reset delivery cannot be merged afterward.
@@ -334,7 +337,7 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := queueNodeResets(db, []string{scheduledSharedEmail}); err != nil {
+			if _, err := queueNodeResets(db, []string{scheduledSharedEmail}, ResetByHand); err != nil {
 				t.Fatal(err)
 			}
 			if err := svc.DeliverNodeResets(t.Context(), node.Id, &resetRecordingRuntime{}); err != nil {
@@ -344,7 +347,8 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 				svc.BeginNodeOnlinePoll(node.Id), time.Now(), move, stamp, false, nil); !errors.Is(err, ErrStaleNodeAccountingSnapshot) {
 				t.Fatalf("sample predating reset delivery: %v", err)
 			}
-			assertCounters(10, 10, false)
+			// The node counts from zero since the delivery.
+			assertCounters(10, 0, false)
 
 			// A multi-device identity needs full reconciliation before its
 			// snapshot counters can be used again.
@@ -358,7 +362,7 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 					t.Errorf("published unverifiable multi-device identity: %+v", metrics)
 				}
 			})
-			assertCounters(10, 10, false)
+			assertCounters(10, 0, false)
 		})
 	}
 }

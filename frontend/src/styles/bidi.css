@@ -47,7 +47,7 @@ body:is(:lang(fa), :lang(ar)) {
     .ant-form-item-explain-error,
     .ant-form-item-extra,
     .ant-menu-title-content,
-    .ant-message-notice-content,
+    .ant-message-notice-title,
     .ant-modal-title,
     .ant-modal-confirm-title,
     .ant-modal-confirm-content,

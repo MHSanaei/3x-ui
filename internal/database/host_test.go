@@ -3,6 +3,7 @@ package database
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,5 +80,35 @@ func TestPruneOrphanedHosts(t *testing.T) {
 	}
 	if cnt != 0 {
 		t.Fatalf("orphan host not pruned, count=%d", cnt)
+	}
+}
+
+func TestPruneOrphanedFallbacks(t *testing.T) {
+	if err := InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+	host := &model.Inbound{Tag: "host", Port: 443, Protocol: model.VLESS}
+	if err := db.Create(host).Error; err != nil {
+		t.Fatal(err)
+	}
+	const gone = 99999
+	kept := []model.InboundFallback{{MasterId: host.Id, ChildId: gone, Dest: "8080"}, {MasterId: host.Id, ChildId: host.Id}}
+	if err := db.Create(&kept).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.InboundFallback{{MasterId: gone, Dest: "8080"}, {MasterId: host.Id, ChildId: gone}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneOrphanedFallbacks(); err != nil {
+		t.Fatal(err)
+	}
+	var left []model.InboundFallback
+	if err := db.Order("id").Find(&left).Error; err != nil {
+		t.Fatal(err)
+	}
+	kept[0].ChildId = 0
+	if !slices.Equal(left, kept) {
+		t.Fatalf("rules left = %+v, want %+v", left, kept)
 	}
 }

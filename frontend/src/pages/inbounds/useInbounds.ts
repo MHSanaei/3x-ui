@@ -7,7 +7,6 @@ import { fetchInboundDetail } from '@/api/inboundInfo';
 import { parseMsg } from '@/utils/zodValidate';
 import { DBInbound, coerceInboundJsonField } from '@/models/dbinbound';
 import type { ClientStats, DBInboundInit } from '@/models/dbinbound';
-import { Protocols } from '@/schemas/primitives';
 import { setDatepicker } from '@/hooks/useDatepicker';
 import { keys } from '@/api/queryKeys';
 import { SlimInboundListSchema, LastOnlineMapSchema } from '@/schemas/inbound';
@@ -15,6 +14,7 @@ import { OnlinesSchema, OnlineByNodeSchema, ActiveInboundsByNodeSchema } from '@
 import { DefaultsPayloadSchema, type DefaultsPayload } from '@/schemas/defaults';
 import type { InboundSummaryCounts } from '@/generated/types';
 
+import { isInboundMultiUser } from './list/helpers';
 import type { InboundSpeedEntry } from './list/types';
 import { summaryToInbound, useInboundSummary } from './summaryQuery';
 import { TRAFFIC_POLL_INTERVAL_S } from '@/lib/traffic/poll-interval';
@@ -72,19 +72,6 @@ interface CachedClientRollup {
 
 const EMPTY_ONLINE: string[] = [];
 const EMPTY_ROLLUPS: Record<number, ClientRollup> = {};
-
-const TRACKED_PROTOCOLS: readonly string[] = [
-  Protocols.VMESS,
-  Protocols.VLESS,
-  Protocols.TROJAN,
-  Protocols.SHADOWSOCKS,
-  Protocols.HYSTERIA,
-  Protocols.WIREGUARD,
-  Protocols.MTPROTO,
-  Protocols.AMNEZIAWG,
-  Protocols.TUIC,
-  Protocols.MASQUE,
-];
 
 async function fetchSlimInbounds(): Promise<unknown[]> {
   const msg = await HttpUtil.get('/panel/api/inbounds/list/slim', undefined, { silent: true });
@@ -190,9 +177,9 @@ async function fetchDefaultSettings(): Promise<DefaultsPayload> {
   return DefaultsPayloadSchema.parse(msg.obj);
 }
 
-export function useInbounds(summaryMode = false) {
+export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
   const queryClient = useQueryClient();
-  const summaryQuery = useInboundSummary(summaryMode);
+  const summaryQuery = useInboundSummary(summaryMode, onSummaryReset);
 
   const slimQuery = useQuery({
     queryKey: keys.inbounds.slim(),
@@ -409,7 +396,7 @@ export function useInbounds(summaryMode = false) {
 
   const rollupForInbound = useCallback(
     (dbInbound: DBInboundInstance, now = Date.now()) => {
-      if (!TRACKED_PROTOCOLS.includes(dbInbound.protocol)) return undefined;
+      if (!isInboundMultiUser(dbInbound)) return undefined;
       let rollup = rollupCache.rows.get(dbInbound);
       if (rollup === undefined || now >= rollup.refreshAt) {
         rollup = rollupCache.compute(dbInbound, now);
@@ -540,7 +527,7 @@ export function useInbounds(summaryMode = false) {
   const summaryCounts = useMemo(() => {
     const counts: Record<number, ClientRollup> = {};
     for (const row of summaryQuery.data ?? []) {
-      if (!TRACKED_PROTOCOLS.includes(row.protocol)) continue;
+      if (!isInboundMultiUser(row)) continue;
       counts[row.id] = {
         clients: row.counts.total,
         active: EMPTY_ONLINE,
@@ -710,7 +697,7 @@ export function useInbounds(summaryMode = false) {
 
   const applyClientStatsEvent = useCallback(
     (payload: unknown) => {
-      if (summaryMode || !payload || typeof payload !== 'object') return;
+      if (!payload || typeof payload !== 'object') return;
       const p = payload as {
         inbounds?: { id: number; up?: number; down?: number; total?: number; enable?: boolean }[];
         clients?: {
@@ -743,7 +730,7 @@ export function useInbounds(summaryMode = false) {
           enable?: boolean;
         }
       >();
-      if (Array.isArray(p.clients)) {
+      if (!summaryMode && Array.isArray(p.clients)) {
         for (const row of p.clients) {
           if (row && row.email) byEmail.set(row.email, row);
         }
@@ -789,7 +776,7 @@ export function useInbounds(summaryMode = false) {
           ((typeof upd.up === 'number' && upd.up !== ib.up) ||
             (typeof upd.down === 'number' && upd.down !== ib.down) ||
             (typeof upd.total === 'number' && upd.total !== ib.total) ||
-            (typeof upd.enable === 'boolean' && upd.enable !== ib.enable));
+            (!summaryMode && typeof upd.enable === 'boolean' && upd.enable !== ib.enable));
         if (!inboundMoved && !statsTouched) return ib;
         touched = true;
         const row = new DBInbound(ib as DBInboundInit) as DBInboundInstance;
@@ -797,7 +784,7 @@ export function useInbounds(summaryMode = false) {
           if (typeof upd.up === 'number') row.up = upd.up;
           if (typeof upd.down === 'number') row.down = upd.down;
           if (typeof upd.total === 'number') row.total = upd.total;
-          if (typeof upd.enable === 'boolean') row.enable = upd.enable;
+          if (!summaryMode && typeof upd.enable === 'boolean') row.enable = upd.enable;
         }
         if (statsTouched && nextStats) row.clientStats = nextStats;
         if (!statsTouched && ib.enable === row.enable) {

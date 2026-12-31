@@ -29,7 +29,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-// Verify >64 MiB snapshots split across JSON/gzip and Protobuf with exact V1 parity,
+// Verify snapshots over the response cap split across JSON/gzip and Protobuf with exact V1 parity,
 // zero-settings warm polls, and split persistence across structure edits (#7646).
 func TestServingOversizedSnapshotSplitsAndMergesExactParity(t *testing.T) {
 	for _, useProto := range []bool{false, true} {
@@ -45,13 +45,16 @@ func TestServingOversizedSnapshotSplitsAndMergesExactParity(t *testing.T) {
 
 func runServingOversizedSnapshotSplitParity(t *testing.T, useProto bool) {
 	const (
-		peerGuid      = "peer-oversize-guid"
-		numInbounds   = 12 // 10 enabled + 2 disabled, ~6 MiB settings each -> ~72 MiB > 64 MiB cap
+		peerGuid = "peer-oversize-guid"
+		// Production caps scaled by 1/1024: 72 MiB of settings took over a minute under -race.
+		responseCap   = 64 << 10
+		aggregateCap  = 128 << 10
+		numInbounds   = 12 // 10 enabled + 2 disabled, ~6 KiB settings each -> ~72 KiB > responseCap
 		sharedEmail   = "shared-7646@example.test"
 		staleEmail    = "stale-home-7646@example.test"
 		disabledEmail = "disabled-7646@example.test"
 	)
-	pad := strings.Repeat("x", 6<<20) // ~6 MiB per inbound settings preserves unknown fields verbatim
+	pad := strings.Repeat("x", 6<<10) // ~6 KiB per inbound settings preserves unknown fields verbatim
 
 	peerDB := openSnapshotTestReader(t, initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "peer.db")))
 	if err := peerDB.Create(&model.Setting{Key: "panelGuid", Value: peerGuid}).Error; err != nil {
@@ -159,8 +162,8 @@ func runServingOversizedSnapshotSplitParity(t *testing.T, useProto bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(expectedJSONEnv) <= 64<<20 || len(expectedPBEnv) <= 64<<20 {
-		t.Fatalf("fixture V1 sizes json=%d pb=%d must both exceed 64 MiB (%d)", len(expectedJSONEnv), len(expectedPBEnv), 64<<20)
+	if len(expectedJSONEnv) <= responseCap || len(expectedPBEnv) <= responseCap {
+		t.Fatalf("fixture V1 sizes json=%d pb=%d must both exceed the response cap (%d)", len(expectedJSONEnv), len(expectedPBEnv), responseCap)
 	}
 
 	var (
@@ -268,17 +271,18 @@ func runServingOversizedSnapshotSplitParity(t *testing.T, useProto bool) {
 		t.Fatal(err)
 	}
 	remote := runtime.NewRemote(node, nil)
+	runtime.SetRemoteSizeCapsForTest(remote, responseCap, aggregateCap)
 	if _, err := remote.ListInboundOptions(t.Context()); err != nil {
 		t.Fatalf("negotiate capabilities: %v", err)
 	}
 
-	// Poll 1: monolithic V1 hits 64 MiB+1 cap (size_limit) and switches to split mode.
+	// Poll 1: monolithic V1 hits the response cap + 1 byte (size_limit) and switches to split mode.
 	ctx1, diag1 := snapshotdiag.New(context.Background())
 	if _, err := remote.FetchTrafficSnapshot(ctx1); runtime.SnapshotFetchFailure(err) != "size_limit" {
 		t.Fatalf("Poll 1 err = %v (outcome=%q), want size_limit", err, runtime.SnapshotFetchFailure(err))
 	}
-	if diag1.Bytes != (64<<20)+1 {
-		t.Fatalf("Poll 1 decoded bytes = %d, want %d (64 MiB + 1)", diag1.Bytes, (64<<20)+1)
+	if diag1.Bytes != responseCap+1 {
+		t.Fatalf("Poll 1 decoded bytes = %d, want %d (response cap + 1)", diag1.Bytes, responseCap+1)
 	}
 
 	// Poll 2: negotiated split fetch completes and matches uncapped V1 structure byte-for-byte.

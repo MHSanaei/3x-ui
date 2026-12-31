@@ -70,7 +70,9 @@ describe('BasicsTab freedom strategy', () => {
 
   it('never leaves a taken "direct" tag on two outbounds', () => {
     const t = {
-      outbounds: [{ protocol: 'socks', tag: 'direct', settings: { servers: [] } }],
+      outbounds: [
+        { protocol: 'socks', tag: 'direct', settings: { address: '127.0.0.1', port: 1080 } },
+      ],
     } as unknown as XraySettingsValue;
 
     setDirectFreedomStrategy(t, 'UseIPv4');
@@ -79,7 +81,7 @@ describe('BasicsTab freedom strategy', () => {
     expect(directOutbound(t)).toEqual({
       protocol: 'socks',
       tag: 'direct',
-      settings: { servers: [] },
+      settings: { address: '127.0.0.1', port: 1080 },
     });
   });
 

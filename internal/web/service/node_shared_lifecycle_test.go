@@ -92,8 +92,8 @@ func TestNodeSharedLifecycle_RenewalOnNonOwnerResetsSharedPeriod(t *testing.T) {
 	createNodeInboundWithClient(t, db, 1, "n1-renew", 41001, email)
 	createNodeInboundWithClient(t, db, 2, "n2-renew", 41002, email)
 	svc := &InboundService{}
-	client := model.Client{Email: email, Enable: true, ExpiryTime: renewFirstExpiry, Reset: renewPeriodDays, TotalGB: 10000}
-	stats := xray.ClientTraffic{Email: email, Enable: true, ExpiryTime: renewFirstExpiry, Reset: renewPeriodDays, Total: 10000}
+	client := model.Client{Email: email, Enable: true, ExpiryTime: renewFirstExpiry, Reset: renewPeriodDays, TotalGB: 1000}
+	stats := xray.ClientTraffic{Email: email, Enable: true, ExpiryTime: renewFirstExpiry, Reset: renewPeriodDays, Total: 1000}
 	settings := clientsSettings(t, []model.Client{client})
 	syncNodeWithSettings(t, svc, 1, "n1-renew", settings, stats)
 	stats.Up, stats.Down = 900, 100

@@ -4,14 +4,10 @@
     "protocol": "shadowsocks",
     "tag": "ss legacy",
     "settings": {
-      "servers": [
-        {
-          "address": "example.com",
-          "port": 8389,
-          "password": "legacypass",
-          "method": "chacha20-ietf-poly1305"
-        }
-      ]
+      "address": "example.com",
+      "port": 8389,
+      "password": "legacypass",
+      "method": "chacha20-ietf-poly1305"
     },
     "streamSettings": {
       "network": "tcp",

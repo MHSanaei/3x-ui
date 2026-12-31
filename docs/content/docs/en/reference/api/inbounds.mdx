@@ -28,6 +28,11 @@ _openapi:
       title: Read the latest move of an inbound owned by the signed-in user.
       url: '#read-the-latest-move-of-an-inbound-owned-by-the-signed-in-user'
     - depth: 2
+      title: List the inbounds of this panel that a move of another panel has kept
+        from being changed for more than two minutes. inboundId is 0 while the
+        move has not sent the inbound yet.
+      url: '#list-the-inbounds-of-this-panel-that-a-move-of-another-panel-has-kept-from-being-changed-for-more-than-two-minutes-inboundid-is-0-while-the-move-has-not-sent-the-inbound-yet'
+    - depth: 2
       title: Queue a reserved move. The resulting inbound remains disabled.
       url: '#queue-a-reserved-move-the-resulting-inbound-remains-disabled'
     - depth: 2
@@ -37,6 +42,13 @@ _openapi:
       title: Check the bound participant evidence and resume a move when the uncertain
         step is verified.
       url: '#check-the-bound-participant-evidence-and-resume-a-move-when-the-uncertain-step-is-verified'
+    - depth: 2
+      title: Give up on a paused move without asking its nodes, for one that is gone.
+        The inbound stays on the host this panel has for it and a node that
+        comes back drops the copy it should not have. For a move of another
+        panel, listed by /move/held, it frees the inbound of this panel as it
+        is.
+      url: '#give-up-on-a-paused-move-without-asking-its-nodes-for-one-that-is-gone-the-inbound-stays-on-the-host-this-panel-has-for-it-and-a-node-that-comes-back-drops-the-copy-it-should-not-have-for-a-move-of-another-panel-listed-by-moveheld-it-frees-the-inbound-of-this-panel-as-it-is'
     - depth: 2
       title: Use the configured node-admin credential to enroll this panel as a move
         coordinator on the selected node.
@@ -228,6 +240,10 @@ _openapi:
         id: reserve-an-inbound-using-the-confirmed-preview-digest-destination-id-zero-selects-the-master
       - content: Read the latest move of an inbound owned by the signed-in user.
         id: read-the-latest-move-of-an-inbound-owned-by-the-signed-in-user
+      - content: List the inbounds of this panel that a move of another panel has kept
+          from being changed for more than two minutes. inboundId is 0 while the
+          move has not sent the inbound yet.
+        id: list-the-inbounds-of-this-panel-that-a-move-of-another-panel-has-kept-from-being-changed-for-more-than-two-minutes-inboundid-is-0-while-the-move-has-not-sent-the-inbound-yet
       - content: Queue a reserved move. The resulting inbound remains disabled.
         id: queue-a-reserved-move-the-resulting-inbound-remains-disabled
       - content: Cancel a reservation or safely abort before source quiescence.
@@ -235,6 +251,12 @@ _openapi:
       - content: Check the bound participant evidence and resume a move when the
           uncertain step is verified.
         id: check-the-bound-participant-evidence-and-resume-a-move-when-the-uncertain-step-is-verified
+      - content: Give up on a paused move without asking its nodes, for one that is
+          gone. The inbound stays on the host this panel has for it and a node
+          that comes back drops the copy it should not have. For a move of
+          another panel, listed by /move/held, it frees the inbound of this
+          panel as it is.
+        id: give-up-on-a-paused-move-without-asking-its-nodes-for-one-that-is-gone-the-inbound-stays-on-the-host-this-panel-has-for-it-and-a-node-that-comes-back-drops-the-copy-it-should-not-have-for-a-move-of-another-panel-listed-by-moveheld-it-frees-the-inbound-of-this-panel-as-it-is
       - content: Use the configured node-admin credential to enroll this panel as a move
           coordinator on the selected node.
         id: use-the-configured-node-admin-credential-to-enroll-this-panel-as-a-move-coordinator-on-the-selected-node
@@ -443,8 +465,9 @@ _openapi:
           numbered by its position in settings.accounts, or a single anonymous
           entry with account 0 for noauth. Credentials are percent-encoded on
           their own; plain is empty when the host or a credential contains a
-          colon. The response holds the passwords and is sent with
-          Cache-Control: no-store.'
+          colon. Behind TLS only http is set, as an https:// link, and an
+          endpoint behind REALITY has no links. The response holds the passwords
+          and is sent with Cache-Control: no-store.'
         heading: list-the-proxy-links-of-an-owned-mixed-inbound
       - content: Returns newline-delimited InboundInfoPage objects from one stored
           snapshot. Each contains at most 50 peers. Export consumers must check
@@ -456,6 +479,10 @@ _openapi:
           with success:false and obj.deleteFenceBlocked:true. The operation
           leaves client attachments and the running core intact.
         heading: reconcile-the-remark-of-an-independent-inbound-during-a-pending-node-delete
+      - content: An inbound of a node is made on the node here that has the same server
+          (originNodeGuid), whatever its id is on the exporting panel, or on
+          this panel when there is none.
+        heading: bulk-import-an-inbound-from-a-json-blob-eg-one-exported-via-the-ui-the-body-uses-form-encoding-with-a-single-data-field-vless-fallback-validation-is-identical-to-add
 ---
 
 {/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}
@@ -465,7 +492,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/clients","method":"get"},{"path":"/panel/api/inbounds/{id}/mixedLinks","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/checkTag","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/held","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/abandon","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/clients","method":"get"},{"path":"/panel/api/inbounds/{id}/mixedLinks","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/checkTag","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
     </>
   );
 }

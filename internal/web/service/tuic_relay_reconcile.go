@@ -175,17 +175,10 @@ func routingRulesChanged(old, desired []byte, tags map[string]bool, includeGloba
 		}
 		var matched []map[string]any
 		for _, rule := range router.Rules {
-			inbounds, _ := rule["inboundTag"].([]any)
-			if includeGlobal && len(inbounds) == 0 {
+			inbounds := readInboundTags(rule["inboundTag"])
+			if includeGlobal && len(inbounds) == 0 ||
+				slices.ContainsFunc(inbounds, func(tag string) bool { return tags[tag] }) {
 				matched = append(matched, rule)
-				continue
-			}
-			for _, inbound := range inbounds {
-				tag, _ := inbound.(string)
-				if tags[tag] {
-					matched = append(matched, rule)
-					break
-				}
 			}
 		}
 		return json.Marshal(matched)

@@ -69,6 +69,12 @@ func TestEnsureAPIServices(t *testing.T) {
 		t.Fatalf("complete api block must pass through untouched, got %s", got)
 	}
 
+	// the core reads the names in any case and exits when one service is registered twice
+	lower := json_util.RawMessage(`{"services":["handlerservice","STATSSERVICE","routingService"],"tag":"api"}`)
+	if got := ensureAPIServices(lower); string(got) != string(lower) {
+		t.Fatalf("api services spelled in another case were added again: %s", got)
+	}
+
 	// absent api block stays absent
 	if got := ensureAPIServices(nil); got != nil {
 		t.Fatalf("nil api block must stay nil, got %s", got)

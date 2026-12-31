@@ -2,7 +2,10 @@ package common
 
 import (
 	"errors"
+	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -47,4 +50,37 @@ func ParseRemoteRoutingURL(raw string) (string, bool, error) {
 	u.Scheme = "https"
 	u.Fragment = ""
 	return u.String(), true, nil
+}
+
+// NormalizeHostForCompare trims, lowercases and canonicalizes bare IP literals without unmapping IPv4-mapped IPv6.
+func NormalizeHostForCompare(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return host
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.Zone() != "" {
+		return host
+	}
+	return addr.String()
+}
+
+// FormatAuthority formats a URL host with a port when requested, bracketing IPv6 authority hosts.
+func FormatAuthority(host string, port int, includePort bool) string {
+	host = strings.TrimSpace(host)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		literal := host[1 : len(host)-1]
+		if addr, err := netip.ParseAddr(literal); err == nil && addr.Is6() && addr.Zone() == "" {
+			host = literal
+		}
+	}
+	addr, err := netip.ParseAddr(host)
+	isIPv6 := err == nil && addr.Is6() && addr.Zone() == ""
+	if includePort {
+		return net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	if isIPv6 {
+		return "[" + host + "]"
+	}
+	return host
 }

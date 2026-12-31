@@ -58,6 +58,20 @@ describe('link-label parseLinkParts', () => {
     });
   });
 
+  // Hysteria2's URI scheme lets the port be a hop list, which the URL parser refuses as a port.
+  it.each([
+    [
+      'hysteria2://letmein@example.com:123,5000-6000/?insecure=1&sni=real.example.com#hop-node',
+      'hop-node',
+      '123,5000-6000',
+    ],
+    ['hy2://letmein@[2001:db8::1]:5000-6000?sni=real.example.com#v6-hop', 'v6-hop', '5000-6000'],
+  ])('labels a hysteria2 link whose address carries hop ports: %s', (link, remark, port) => {
+    const parts = parseLinkParts(link);
+    expect(parts).toEqual({ protocol: 'Hysteria2', network: '', security: '', remark, port });
+    expect(parts && linkMetaText(parts)).toBe(`${remark}:${port}`);
+  });
+
   // AmneziaWG's vpn:// links are base64url of a plain .conf text, not a
   // structured URL (see inbound-link.ts's genAmneziaWGLink) -- there's no
   // query string or #hash available, so the remark/port have to be read back

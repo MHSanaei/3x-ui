@@ -91,6 +91,15 @@ describe('i18n keys', () => {
     ).toEqual([]);
   });
 
+  // The frontend fills {name}; {{name}} reaches the screen with its outer braces. An
+  // upper-case {{NAME}} is a subscription token the operator types, shown as it is.
+  it('no string asks the frontend for a double-braced placeholder', () => {
+    for (const file of readdirSync(translationDir).filter((name) => name.endsWith('.json'))) {
+      const text = readFileSync(join(translationDir, file), 'utf8');
+      expect(text.match(/\{\{[a-z]\w*\}\}/g) ?? [], file).toEqual([]);
+    }
+  });
+
   it('every locale carries exactly the en-US key set', () => {
     const enSet = new Set(enKeys);
     for (const file of readdirSync(translationDir)) {
@@ -102,6 +111,48 @@ describe('i18n keys', () => {
       const orphans = [...keys].filter((k) => !enSet.has(k));
       expect(missing, `${file} is missing keys:\n  ${missing.join('\n  ')}`).toEqual([]);
       expect(orphans, `${file} has keys absent from en-US:\n  ${orphans.join('\n  ')}`).toEqual([]);
+    }
+  });
+
+  it('translates the PostgreSQL maintenance controls in every non-English locale', () => {
+    const keyPaths = [
+      'pages.settings.postgresMaintenance.title',
+      'pages.settings.postgresMaintenance.descriptionText',
+      'pages.settings.postgresMaintenance.setupHint',
+      'pages.settings.postgresMaintenance.time',
+      'pages.settings.postgresMaintenance.timeDesc',
+      'pages.settings.postgresMaintenance.status.disabled',
+      'pages.settings.postgresMaintenance.status.ready',
+      'pages.settings.postgresMaintenance.status.not_configured',
+      'pages.settings.postgresMaintenance.status.unsupported',
+      'pages.settings.postgresMaintenance.status.running',
+      'pages.settings.postgresMaintenance.status.skipped',
+      'pages.settings.postgresMaintenance.status.last_run_successful',
+      'pages.settings.postgresMaintenance.status.recovery_required',
+      'pages.settings.postgresMaintenanceInvalidTime',
+    ];
+    const valueAt = (doc: Record<string, unknown>, key: string): unknown =>
+      key
+        .split('.')
+        .reduce<unknown>(
+          (node, part) => (node as Record<string, unknown> | undefined)?.[part],
+          doc,
+        );
+
+    for (const file of readdirSync(translationDir)) {
+      if (!file.endsWith('.json') || file === 'en-US.json') continue;
+      const doc = JSON.parse(readFileSync(join(translationDir, file), 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      for (const key of keyPaths) {
+        const value = valueAt(doc, key);
+        expect(typeof value, `${file}: ${key} must be a string`).toBe('string');
+        expect((value as string).trim(), `${file}: ${key} must be translated`).not.toBe('');
+        expect((value as string).trim(), `${file}: ${key} still matches en-US`).not.toBe(
+          (valueAt(enUS, key) as string).trim(),
+        );
+      }
     }
   });
 

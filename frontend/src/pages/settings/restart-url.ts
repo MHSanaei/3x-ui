@@ -4,16 +4,13 @@ function isIp(h: string): boolean {
   if (typeof h !== 'string') return false;
   const v4 = h.split('.');
   if (v4.length === 4 && v4.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) return true;
-  if (!h.includes(':') || h.includes(':::')) return false;
-  const parts = h.split('::');
-  if (parts.length > 2) return false;
-  const split = (s: string) => (s ? s.split(':').filter(Boolean) : []);
-  const head = split(parts[0]);
-  const tail = split(parts[1]);
-  const valid = (seg: string) => /^[0-9a-fA-F]{1,4}$/.test(seg);
-  if (![...head, ...tail].every(valid)) return false;
-  const groups = head.length + tail.length;
-  return parts.length === 2 ? groups < 8 : groups === 8;
+  if (!h.includes(':') || !/^[0-9a-fA-F:.]+$/.test(h)) return false;
+  try {
+    const { hostname } = new URL(`http://[${h}]/`);
+    return hostname.startsWith('[') && hostname.endsWith(']');
+  } catch {
+    return false;
+  }
 }
 
 interface RestartUrlSettings {

@@ -189,6 +189,7 @@ func TestGroupedCreateOrdersLaterClientMutations(t *testing.T) {
 }
 
 func TestGroupedCreateKeepsFifthNodeDurablyPendingWhenBudgetExpires(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	setupClientNodeOrderDB(t)
 	mgr := useTestRuntimeManager(t)
 	const nodes = inboundFanoutConcurrency + 1

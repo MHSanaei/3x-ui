@@ -15,7 +15,10 @@ export function ToolFrame({
   children: ReactNode;
 }) {
   return (
+    // The tools' own text is English in every locale.
     <section
+      lang="en"
+      dir="ltr"
       role="group"
       aria-label={title}
       className="not-prose my-6 overflow-hidden rounded-2xl border bg-fd-card text-fd-foreground"
