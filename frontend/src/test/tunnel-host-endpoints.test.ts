@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import { withHostEndpoints } from '@/lib/hosts/host-link';
 import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
-import { genAmneziaWGPeerConfigs, genWireguardPeerConfigs } from '@/lib/xray/inbound-link';
+import {
+  genAmneziaWGPeerConfigs,
+  genWireguardPeerConfigs,
+  genWireguardPeerLinks,
+} from '@/lib/xray/inbound-link';
 import { buildAmneziaWGClientConfig } from '@/pages/clients/amneziawgConfig';
 import { buildTuicClientConfig } from '@/pages/clients/tuicConfig';
 import { tunnelConfigEndpoints } from '@/pages/clients/tunnelEndpoints';
@@ -51,6 +55,41 @@ describe('inbounds page tunnel configs follow Hosts', () => {
     });
     expect(peers).toHaveLength(1);
     expect(endpointLines(peers[0])).toEqual(['edge.example.com:443', 'edge2.example.com:51820']);
+  });
+
+  it("puts each Host's own Final Mask into its WireGuard link", () => {
+    const inbound = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      settings: {
+        secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=',
+        peers: [],
+        clients: [{ email: 'alice', privateKey: 'k', allowedIPs: ['10.0.0.2/32'] }],
+      },
+    });
+    const finalMask = { udp: [{ type: 'salamander', settings: { password: 'host' } }] };
+    const hosts: HostRecord[] = [
+      {
+        groupId: 'masked',
+        inboundIds: [7],
+        hosts: ['edge.example.com:443', '198.51.100.7/32'],
+        finalMask: JSON.stringify(finalMask),
+      },
+      { groupId: 'plain', inboundIds: [7], hosts: ['plain.example.com:443'] },
+    ];
+    const [links] = genWireguardPeerLinks({
+      inbound: withHostEndpoints(inbound, 7, hosts, '', PANEL),
+      fallbackHostname: PANEL,
+    });
+    const fm = links.map((link) => {
+      const url = new URL(link);
+      return [url.hostname, JSON.parse(url.searchParams.get('fm') ?? 'null')];
+    });
+    expect(fm).toEqual([
+      ['edge.example.com', finalMask],
+      ['198.51.100.7', finalMask],
+      ['plain.example.com', null],
+    ]);
   });
 
   it('renders one AmneziaWG config per Host for each peer', () => {

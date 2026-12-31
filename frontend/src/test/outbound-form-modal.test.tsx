@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { QueryClientProvider } from '@tanstack/react-query';
 
@@ -490,6 +490,61 @@ describe('OutboundFormModal', () => {
     toggleSwitch('Sockopts');
 
     expect(fieldLabels()).toContain('Domain Strategy');
+    expect(fieldLabels()).toContain('Address+port strategy');
+  });
+
+  // Xray does not start with a freedom outbound that carries this key.
+  it('neither offers nor saves an address and port strategy for freedom', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        outbound={{
+          protocol: 'freedom',
+          tag: 'direct',
+          settings: {},
+          streamSettings: { sockopt: { mark: 7, addressPortStrategy: 'SrvPortOnly' } },
+        }}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    await waitFor(() => expect(fieldLabels()).toContain('Sockopts'));
+    expect(fieldLabels()).not.toContain('Address+port strategy');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.lastCall?.[0].streamSettings).toEqual({ sockopt: { mark: 7 } });
+  });
+
+  // The core reads a lone number as a range of one, and counts packets from 1.
+  it.each([
+    ['1', true],
+    ['1-3', true],
+    ['0', false],
+    ['0-3', false],
+    ['x', false],
+  ])('answers a freedom fragment of %s packets with %s', async (packets, accepted) => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        outbound={{
+          protocol: 'freedom',
+          tag: 'direct',
+          settings: { fragment: { packets, length: '100-200', interval: '10-20' } },
+        }}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Save Changes' }));
+
+    if (accepted) await waitFor(() => expect(save).toHaveBeenCalled());
+    else expect(await screen.findByText('Use "tlshello" or a packet range like 1-3')).toBeTruthy();
+    expect(save).toHaveBeenCalledTimes(accepted ? 1 : 0);
   });
 
   // The core migrates freedom's outbound-root targetStrategy into the very same
@@ -1509,6 +1564,21 @@ describe('OutboundFormModal finalmask variables', () => {
     expect(finalmask.udp).toEqual([{ type: 'noise', settings: { reset: '60-120', noise: [] } }]);
   });
 });
+
+it.each(['wireguard', 'amneziawg'])(
+  'removes the allowed IP row that was clicked in a %s peer',
+  async (protocol) => {
+    const allowedIPs = ['10.1.0.0/16', '10.2.0.0/16', '10.3.0.0/16'];
+    const peer = { publicKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=', allowedIPs };
+    renderModal({ tag: 'wg', protocol, settings: { address: ['10.2.0.2/32'], peers: [peer] } });
+    const rows = () => screen.getAllByLabelText<HTMLInputElement>('Allowed IPs');
+    fireEvent.change(rows()[1], { target: { value: '' } });
+    const row = rows()[1].closest<HTMLElement>('.ant-space-compact')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(rows().map((input) => input.value)).toEqual(['10.1.0.0/16', '10.3.0.0/16']);
+  },
+);
 
 describe('OutboundFormModal JSON tab', () => {
   const WIREGUARD_WITHOUT_TAG = {

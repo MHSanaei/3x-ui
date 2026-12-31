@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { type AwgObfuscation, generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
 import { buildClonePayload, pickClonePort } from '@/lib/xray/inbound-clone';
+import { rawInboundToFormValues } from '@/lib/xray/inbound-form-adapter';
 import { DBInbound } from '@/models/dbinbound';
 import { AmneziawgInboundSettingsSchema } from '@/schemas/protocols/inbound/amneziawg';
 import { HttpInboundSettingsSchema } from '@/schemas/protocols/inbound/http';
@@ -110,6 +111,25 @@ describe('buildClonePayload', () => {
       realitySettings: { dest: 'www.lovelive-anime.jp:443' },
     });
     expect(JSON.parse(payload.sniffing)).toEqual({ enabled: true });
+  });
+
+  // Without them a clone of a hidden inbound showed up in subscriptions once it was enabled.
+  it('keeps the subscription and traffic-reset options of its source', () => {
+    const options = {
+      subSortIndex: 7,
+      excludeFromSub: true,
+      disableFlow: true,
+      trafficReset: 'monthly',
+      trafficResetDay: 15,
+      preserveClientTraffic: true,
+    };
+    const source = Object.assign(sourceInbound(), options, { up: 5, down: 6, total: 7 });
+    expect(buildClonePayload(source, 23456, null)).toMatchObject({
+      ...options,
+      up: 0,
+      down: 0,
+      total: 0,
+    });
   });
 
   it('survives malformed settings JSON with an empty client list fallback', () => {
@@ -527,4 +547,18 @@ describe('pickClonePort', () => {
     expect(port).toBeGreaterThanOrEqual(10000);
     expect(port).toBeLessThanOrEqual(60000);
   });
+});
+
+// The list hands both the same nested object, so what the form added to it was stored by the clone.
+it('clones an inbound as it is stored after its edit form was open', () => {
+  const streamSettings = {
+    network: 'xhttp',
+    security: 'tls',
+    xhttpSettings: { path: '/a', xmux: { maxConnections: 3 } },
+    tlsSettings: { certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }] },
+  };
+  const stored = JSON.stringify(streamSettings);
+  const row = new DBInbound({ protocol: 'vless', port: 443, settings: {}, streamSettings });
+  rawInboundToFormValues(row);
+  expect(JSON.parse(buildClonePayload(row, 444, null).streamSettings)).toEqual(JSON.parse(stored));
 });

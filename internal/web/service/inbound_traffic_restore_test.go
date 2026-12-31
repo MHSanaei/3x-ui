@@ -34,7 +34,7 @@ func seedQuotaInbound(t *testing.T, tag string, port int, total, up int64, expir
 		Port:           port,
 		Protocol:       model.VLESS,
 		StreamSettings: `{"network":"tcp"}`,
-		Settings:       `{}`,
+		Settings:       `{"decryption":"none"}`,
 		Total:          total,
 		Up:             up,
 		ExpiryTime:     expiryTime,

@@ -2,6 +2,8 @@ import { useTranslation } from 'react-i18next';
 
 import type { OutboundDisableImpact } from '@/lib/xray/outbound-availability';
 
+import { defaultChangeLine } from './outbounds-tab-helpers';
+
 export default function OutboundDisableImpactList({ impact }: { impact: OutboundDisableImpact }) {
   const { t } = useTranslation();
   const lines = [
@@ -11,15 +13,7 @@ export default function OutboundDisableImpactList({ impact }: { impact: Outbound
       : []),
     ...impact.balancers.map((tag) => t('pages.xray.outbound.disableBalancer', { tag })),
     ...impact.outbounds.map((tag) => t('pages.xray.outbound.disableChained', { tag })),
-    ...(impact.nextDefault
-      ? [
-          impact.nextDefault.tag
-            ? t('pages.xray.outbound.disableDefault', { tag: impact.nextDefault.tag })
-            : t('pages.xray.outbound.disableDefaultUntagged', {
-                protocol: impact.nextDefault.protocol,
-              }),
-        ]
-      : []),
+    ...(impact.nextDefault ? [defaultChangeLine(impact.nextDefault, t)] : []),
   ];
   return (
     <div>

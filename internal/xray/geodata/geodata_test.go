@@ -125,6 +125,25 @@ func TestListFilesReportsKindAndCategories(t *testing.T) {
 	}
 }
 
+func TestListFilesReportsWhetherLetterCaseMatters(t *testing.T) {
+	dir := t.TempDir()
+	writeSiteDB(t, dir, "My_Rules.dat", site("corp", domain(xraygeodata.Domain_Domain, "corp.example")))
+	store := NewStore(dir)
+
+	files, err := store.ListFiles()
+	if err != nil {
+		t.Fatalf("ListFiles() error = %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("ListFiles() returned %d files, want 1", len(files))
+	}
+	// Both answers are right somewhere: Windows and macOS open the other spelling, Linux does not.
+	_, err = store.Lookup("my_rules.dat", "corp")
+	if opens := err == nil; files[0].CaseInsensitive != opens {
+		t.Errorf("CaseInsensitive = %v, but opening my_rules.dat gives %v", files[0].CaseInsensitive, err)
+	}
+}
+
 func TestKindDetectedFromContentsNotName(t *testing.T) {
 	dir := t.TempDir()
 	writeSiteDB(t, dir, "my_ip_rules.dat", site("corp", domain(xraygeodata.Domain_Domain, "intranet.corp.local")))

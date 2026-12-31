@@ -5,8 +5,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 )
 
 func stubNordAPI(t *testing.T, handler http.HandlerFunc) {
@@ -21,6 +24,7 @@ func stubNordAPI(t *testing.T, handler http.HandlerFunc) {
 }
 
 func TestNordCountriesOnlyRequestsNordLynxServerCountries(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	stubNordAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/v1/servers/countries" {
 			t.Errorf("country path = %q", req.URL.Path)
@@ -42,6 +46,7 @@ func TestNordCountriesOnlyRequestsNordLynxServerCountries(t *testing.T) {
 }
 
 func TestNordServersPreserveLowLoadServers(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	stubNordAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/v2/servers" {
 			t.Errorf("server path = %q", req.URL.Path)

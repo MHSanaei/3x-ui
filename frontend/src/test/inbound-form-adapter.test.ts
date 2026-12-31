@@ -265,6 +265,208 @@ describe('core transport names in a stored inbound', () => {
   });
 });
 
+// The core reads these rows as written. The form refused to save them, a remark edit included.
+describe('an inbound stored in spellings only the core knows', () => {
+  const save = (row: Partial<RawInboundRow>) => {
+    const values = rawInboundToFormValues({ ...vlessRow, ...row });
+    const wire = formValuesToWirePayload(InboundFormSchema.parse(values));
+    return [
+      values,
+      { settings: JSON.parse(wire.settings), stream: JSON.parse(wire.streamSettings) },
+    ];
+  };
+  const certificates = [{ certificateFile: '/c.pem', keyFile: '/k.pem' }];
+  const tls = (tlsSettings: Record<string, unknown>) => ({
+    network: 'tcp',
+    security: 'tls',
+    tlsSettings: { certificates, ...tlsSettings },
+  });
+  const sockopt = (value: Record<string, unknown>) => ({
+    network: 'tcp',
+    security: 'none',
+    sockopt: value,
+  });
+  const rawHttp = (type: string, request: Record<string, unknown>) => ({
+    network: 'tcp',
+    security: 'none',
+    tcpSettings: { header: { type, request } },
+  });
+
+  it.each([
+    ['blank security', { network: 'tcp', security: '' }, { security: 'none' }],
+    ['upper-case security', { ...tls({}), security: 'TLS' }, { security: 'tls' }],
+    ['alpn in one string', tls({ alpn: 'h2,http/1.1' }), tls({ alpn: ['h2', 'http/1.1'] })],
+    [
+      'certificate usage',
+      tls({ certificates: [{ ...certificates[0], usage: 'Encipherment' }] }),
+      tls({ certificates: [{ ...certificates[0], usage: 'encipherment' }] }),
+    ],
+    [
+      'fingerprint letter case',
+      tls({ settings: { fingerprint: 'Chrome' } }),
+      tls({ settings: { fingerprint: 'chrome' } }),
+    ],
+    [
+      'a fingerprint the form does not list',
+      tls({ settings: { fingerprint: 'hellochrome_120' } }),
+      tls({ settings: { fingerprint: 'hellochrome_120' } }),
+    ],
+    [
+      'a REALITY fingerprint',
+      {
+        network: 'tcp',
+        security: 'reality',
+        realitySettings: { target: 'a.test:443', settings: { fingerprint: 'HelloChrome_120' } },
+      },
+      { realitySettings: { settings: { fingerprint: 'hellochrome_120' } } },
+    ],
+    [
+      'a REALITY client without uTLS as the chrome the server stores',
+      {
+        network: 'tcp',
+        security: 'reality',
+        realitySettings: { target: 'a.test:443', settings: { fingerprint: 'HelloGolang' } },
+      },
+      { realitySettings: { settings: { fingerprint: 'chrome' } } },
+    ],
+    [
+      'an external proxy fingerprint',
+      {
+        network: 'tcp',
+        security: 'none',
+        externalProxy: [{ dest: 'cdn.test', fingerprint: 'hellochrome_120' }],
+      },
+      { externalProxy: [{ dest: 'cdn.test', fingerprint: 'hellochrome_120' }] },
+    ],
+    [
+      'xhttp mode',
+      { network: 'xhttp', security: 'none', xhttpSettings: { mode: '' } },
+      { xhttpSettings: { mode: 'auto' } },
+    ],
+    [
+      'sockopt letter case',
+      sockopt({ tproxy: 'TProxy', domainStrategy: 'useipv4', addressPortStrategy: 'srvportonly' }),
+      sockopt({ tproxy: 'tproxy', domainStrategy: 'UseIPv4', addressPortStrategy: 'SrvPortOnly' }),
+    ],
+    [
+      'blank sockopt values beside a set one',
+      sockopt({ mark: 7, tproxy: '', domainStrategy: '', addressPortStrategy: '' }),
+      sockopt({ mark: 7 }),
+    ],
+    [
+      'curves in one string',
+      tls({ curvePreferences: 'X25519,CurveP256' }),
+      tls({ curvePreferences: ['X25519', 'CurveP256'] }),
+    ],
+    [
+      'an HTTP header as the core documents it',
+      rawHttp('HTTP', {
+        path: '/a,/b',
+        headers: { Host: ['a.test', 'b.test'], Pragma: 'no-cache' },
+      }),
+      rawHttp('http', {
+        path: ['/a', '/b'],
+        headers: { Host: ['a.test', 'b.test'], Pragma: ['no-cache'] },
+      }),
+    ],
+    [
+      'an HTTP header without a path',
+      rawHttp('http', { path: [] }),
+      rawHttp('http', { path: ['/'] }),
+    ],
+    [
+      'a transport the core takes for raw because none is named',
+      { security: 'none', rawSettings: { acceptProxyProtocol: true } },
+      { network: 'tcp', tcpSettings: { acceptProxyProtocol: true } },
+    ],
+    [
+      'TLS without a named transport',
+      { ...tls({}), network: undefined },
+      { network: 'tcp', security: 'tls', tcpSettings: {} },
+    ],
+  ])('opens and saves %s', (_name, streamSettings, want) => {
+    const [form, wire] = save({ streamSettings });
+    expect(form).toMatchObject({ streamSettings: want });
+    expect(wire).toMatchObject({ stream: want });
+  });
+
+  it.each([
+    ['404', ''],
+    ['Proxy', 'proxy'],
+  ])('opens and saves the masquerade type %s as %j', (type, want) => {
+    const hysteria = (masquerade: string, udpIdleTimeout: number) => ({
+      network: 'hysteria',
+      security: 'tls',
+      tlsSettings: { certificates },
+      hysteriaSettings: { version: 2, udpIdleTimeout, masquerade: { type: masquerade } },
+    });
+    const [form, wire] = save({
+      protocol: 'hysteria',
+      settings: { version: 2, clients: [] },
+      streamSettings: hysteria(type, 0),
+    });
+    expect(form).toHaveProperty('streamSettings.hysteriaSettings.masquerade.type', want);
+    // The core reads 0 as its default of 60 seconds.
+    expect(wire).toMatchObject({ stream: hysteria(want, 60) });
+  });
+
+  it.each(['wireguard', 'masque'])('saves an MTU of 0 on %s as the default', (protocol) => {
+    const settings = { secretKey: 'k', mtu: 0, clients: [], address: ['10.14.0.1/24'] };
+    const [, wire] = save({ protocol, settings, streamSettings: { security: 'none' } });
+    expect(wire).not.toHaveProperty('settings.mtu');
+  });
+
+  it('saves QUIC choices in any letter case', () => {
+    const quic = (congestion: string, bbrProfile: string) => ({
+      finalmask: { quicParams: { congestion, bbrProfile } },
+    });
+    const [, wire] = save({ streamSettings: { network: 'kcp', ...quic('BBR', 'Aggressive') } });
+    expect(wire).toMatchObject({ stream: quic('bbr', 'aggressive') });
+  });
+
+  // The JSON tab writes into the open form, past the reading of the stored row.
+  it('keeps raw settings pasted without a transport name', () => {
+    const [form] = save({ streamSettings: { network: 'tcp' } });
+    const pasted = { ...form, streamSettings: { tcpSettings: { acceptProxyProtocol: true } } };
+    expect(InboundFormSchema.parse(pasted)).toMatchObject({
+      streamSettings: { network: 'tcp', tcpSettings: { acceptProxyProtocol: true } },
+    });
+  });
+
+  it('leaves a tunnel without a transport as it is', () => {
+    const [, wire] = save({
+      protocol: 'tunnel',
+      settings: {},
+      streamSettings: { sockopt: { tproxy: 'tproxy' } },
+    });
+    expect(wire).toHaveProperty('stream.sockopt.tproxy', 'tproxy');
+    expect(wire).not.toHaveProperty('stream.network');
+  });
+
+  // Absent means 1.2 to 1.3 to the core, which is also what the form writes.
+  it('saves blank TLS versions as the core reads them', () => {
+    const [, wire] = save({ streamSettings: tls({ minVersion: '', maxVersion: '' }) });
+    expect(wire).toMatchObject({ stream: tls({ minVersion: '1.2', maxVersion: '1.3' }) });
+  });
+
+  it.each([
+    [
+      'shadowsocks',
+      { method: 'AEAD_AES_256_GCM', network: 'UDP,tcp' },
+      { method: 'aes-256-gcm', network: 'tcp,udp' },
+    ],
+    ['tunnel', { network: ['tcp', 'udp'] }, { allowedNetwork: 'tcp,udp' }],
+    // Anything but "password" lets everyone in, "Password" too.
+    ['mixed', { auth: '' }, { auth: 'noauth' }],
+    ['mixed', { auth: 'Password' }, { auth: 'noauth' }],
+    ['vless', { clients: [], decryption: 'none', encryption: '' }, { encryption: 'none' }],
+  ])('opens and saves the settings of a %s inbound', (protocol, settings, want) => {
+    const [form, wire] = save({ protocol, settings, streamSettings: { network: 'tcp' } });
+    expect(form).toMatchObject({ settings: want });
+    expect(wire).toMatchObject({ settings: want });
+  });
+});
+
 describe('formValuesToWirePayload', () => {
   it('stringifies settings/streamSettings/sniffing with empty-array/default pruning', () => {
     const values = rawInboundToFormValues(vlessRow);
@@ -583,12 +785,12 @@ describe('XHTTP separate download', () => {
   };
 
   it.each([
-    ['stream-one', downloadSettings, 'Separate download is incompatible with stream-one.'],
-    ['auto', { ...downloadSettings, network: 'tcp' }, 'Select XHTTP for the download transport.'],
+    ['stream-one', downloadSettings, 'xhttpDownloadStreamOne'],
+    ['auto', { ...downloadSettings, network: 'tcp' }, 'xhttpDownloadNetwork'],
     [
       'auto',
       { ...downloadSettings, security: 'reality', realitySettings: { password: 'abc' } },
-      'Enter a 32-byte unpadded base64url REALITY public key.',
+      'realityPublicKeyInvalid',
     ],
   ] as const)('rejects invalid separate download settings before save', (mode, download, why) => {
     const form = rawInboundToFormValues({
@@ -600,7 +802,9 @@ describe('XHTTP separate download', () => {
       },
     });
     const result = InboundFormSchema.safeParse(form);
-    expect(result.error?.issues.map((issue) => issue.message)).toEqual([why]);
+    expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+      `pages.inbounds.form.${why}`,
+    ]);
   });
 
   it.each([true, false])('retains the entire download stream (wrapped=%s)', (wrapped) => {
@@ -756,9 +960,155 @@ describe('settings.users, the name upstream examples use', () => {
   });
 });
 
+describe('the older names of a Tunnel target', () => {
+  const old = { address: '10.0.0.1', port: 53, network: 'udp', rewriteAddress: '10.0.0.2' };
+  const renamed = { rewriteAddress: '10.0.0.1', rewritePort: 53, allowedNetwork: 'udp' };
+
+  it('shows them in the form and saves them, the old name winning as in the core', () => {
+    const form = rawInboundToFormValues({ port: 1080, protocol: 'tunnel', settings: old });
+    expect(form.settings).toEqual(renamed);
+    const pasted = InboundFormSchema.parse({ port: 1080, protocol: 'tunnel', settings: old });
+    expect(JSON.parse(formValuesToWirePayload(pasted).settings)).toMatchObject(renamed);
+  });
+
+  it('keeps the new names where an old one is unset', () => {
+    const settings = { address: null, port: 0, rewriteAddress: 'a.test', rewritePort: 54 };
+    expect(savedSettings('tunnel', settings)).toMatchObject({
+      rewriteAddress: 'a.test',
+      rewritePort: 54,
+    });
+  });
+});
+
+// No field shows these; an edit of anything else must not take them out of the config.
+describe('keys only the core reads', () => {
+  const fallbacks = [{ name: 'a', alpn: '', path: '', dest: '/run/a.sock', type: 'unix', xver: 0 }];
+
+  it.each([
+    ['vless', { decryption: 'none', flow: 'xtls-rprx-vision', fallbacks }],
+    ['trojan', { fallbacks }],
+    ['vmess', { default: { level: 2 } }],
+    ['shadowsocks', { method: 'aes-256-gcm', password: 'p', level: 2, email: 'a@b' }],
+    ['wireguard', { secretKey: 'k', address: ['10.0.0.1'] }],
+  ])('stay in the settings of a %s inbound', (protocol, settings) => {
+    expect(savedSettings(protocol, settings)).toMatchObject(settings);
+  });
+
+  it.each([
+    {
+      network: 'grpc',
+      security: 'tls',
+      grpcSettings: {
+        idle_timeout: 60,
+        health_check_timeout: 20,
+        permit_without_stream: true,
+        initial_windows_size: 65536,
+        user_agent: 'x',
+      },
+      tlsSettings: {
+        useSystemCA: true,
+        certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }],
+      },
+    },
+    {
+      network: 'tcp',
+      security: 'reality',
+      tcpSettings: {},
+      realitySettings: { target: '/run/web.sock', type: 'unix' },
+    },
+  ])('stay in a $network stream with $security', (streamSettings) => {
+    const row = { ...vlessRow, streamSettings: JSON.stringify(streamSettings) };
+    const form = rawInboundToFormValues(row);
+    const saved = formValuesToWirePayload(InboundFormSchema.parse(form)).streamSettings;
+    expect(JSON.parse(saved)).toMatchObject(streamSettings);
+  });
+});
+
+// The save writes every schema default into the row, so each has to be what the core does without it.
+describe('keys the stored row leaves out', () => {
+  it.each(['vless', 'hysteria', 'masque'])(
+    'leave the ALPN of a %s inbound to the core',
+    (protocol) => {
+      const tlsSettings = { certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }] };
+      const streamSettings = { network: 'tcp', security: 'tls', tcpSettings: {}, tlsSettings };
+      const row = { ...vlessRow, protocol, settings: {}, streamSettings };
+      const form = InboundFormSchema.parse(rawInboundToFormValues(row));
+      const saved = JSON.parse(formValuesToWirePayload(form).streamSettings);
+      expect(saved.tlsSettings.alpn).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['shadowsocks', { method: 'aes-256-gcm', password: 'p' }, { network: 'tcp' }],
+    ['tunnel', { rewriteAddress: 'a.test' }, { allowedNetwork: 'tcp' }],
+    ['mixed', { udp: true }, { auth: 'noauth' }],
+    ['tun', { mtu: 1400 }, { name: '' }],
+  ])('keep what the core does in a %s inbound', (protocol, settings, meaning) => {
+    expect(savedSettings(protocol, settings)).toMatchObject(meaning);
+  });
+
+  // The core turns this on by itself only when there are routes to protect.
+  it('do not bind the outbounds of a TUN without routes to an interface', () => {
+    expect(savedSettings('tun', {})).not.toHaveProperty('autoOutboundsInterface');
+  });
+
+  it('keep what the core does in an mKCP stream and its sockopt', () => {
+    const stream = { network: 'kcp', kcpSettings: { mtu: 1200 }, sockopt: { happyEyeballs: {} } };
+    const form = rawInboundToFormValues({ ...vlessRow, streamSettings: stream });
+    const saved = JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).streamSettings);
+    expect(saved.kcpSettings).toMatchObject({ mtu: 1200, tti: 50 });
+    expect(saved.sockopt.happyEyeballs).toEqual({ tryDelayMs: 0 });
+  });
+});
+
+describe('stored sniffing', () => {
+  const open = (sniffing: unknown) =>
+    rawInboundToFormValues({ ...vlessRow, sniffing: JSON.stringify(sniffing) });
+  const saved = (sniffing: unknown) =>
+    JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(open(sniffing))).sniffing);
+
+  it('overrides no destination when it is on without a list', () => {
+    expect(saved({ enabled: true })).toEqual({ enabled: true, destOverride: [] });
+  });
+
+  it('shows the destinations that switching it on stores', () => {
+    const form = open({ enabled: false });
+    expect(form.sniffing.destOverride).toEqual(['http', 'tls', 'quic', 'fakedns']);
+  });
+
+  it('reads the other spellings the core takes', () => {
+    const destOverride = ['HTTP', 'ssl', 'fakedns+others', 'fakedns'];
+    expect(saved({ enabled: true, destOverride }).destOverride).toEqual(['http', 'tls', 'fakedns']);
+    expect(saved({ enabled: true, destOverride: 'http,tls' }).destOverride).toEqual([
+      'http',
+      'tls',
+    ]);
+  });
+
+  it('keeps an enabled reverse sniffing of a client without a list as it is', () => {
+    const reverse = { tag: 'r', sniffing: { enabled: true } };
+    const clients = [{ id: '8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02', email: 'a@b', reverse }];
+    const settings = savedSettings('vless', { clients, decryption: 'none' });
+    expect(settings.clients[0].reverse.sniffing.destOverride).toEqual([]);
+  });
+});
+
 it.each(['http', 'mixed', 'tunnel'])('keeps the policy level of a %s inbound', (protocol) => {
   expect(savedSettings(protocol, { userLevel: 3 }).userLevel).toBe(3);
   expect(savedSettings(protocol, { userLevel: null })).not.toHaveProperty('userLevel');
+});
+
+it('leaves out the TUN rows that were added and never filled in, the core stops on them', () => {
+  const settings = {
+    gateway: [' 10.0.0.1/16 ', ''],
+    dns: [''],
+    autoSystemRoutingTable: ['0.0.0.0/0', ' '],
+  };
+  expect(savedSettings('tun', settings)).toMatchObject({
+    gateway: ['10.0.0.1/16'],
+    dns: [],
+    autoSystemRoutingTable: ['0.0.0.0/0'],
+  });
 });
 
 // The core needs four numbers or more and divides by the second and fourth only.

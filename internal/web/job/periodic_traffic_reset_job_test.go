@@ -23,7 +23,7 @@ func moment(t *testing.T, value string) time.Time {
 func scheduledInbound(t *testing.T, period, zone string, day int) *model.Inbound {
 	t.Helper()
 	ib := &model.Inbound{
-		UserId: 1, Enable: true, Port: 41201, Protocol: model.VLESS, Tag: "scheduled", Settings: `{"clients":[]}`,
+		UserId: 1, Enable: true, Port: 41201, Protocol: model.VLESS, Tag: "scheduled", Settings: `{"clients":[],"decryption":"none"}`,
 		TrafficReset: period, TrafficResetDay: day, TrafficResetZone: zone,
 	}
 	if err := database.GetDB().Create(ib).Error; err != nil {
@@ -124,7 +124,7 @@ func TestPeriodicTrafficResetReenablesQuotaDisabledInbound(t *testing.T) {
 			ib := model.Inbound{
 				UserId: 1, Enable: true, Port: 41201 + i, Protocol: model.VLESS, Tag: "inbound-quota",
 				TrafficReset: "daily", Total: tc.total, ExpiryTime: tc.expiryTime, Up: 600, Down: 500,
-				Settings: `{"clients":[]}`,
+				Settings: `{"clients":[],"decryption":"none"}`,
 			}
 			if err := db.Create(&ib).Error; err != nil {
 				t.Fatalf("create inbound: %v", err)

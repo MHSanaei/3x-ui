@@ -146,9 +146,10 @@ saved template. This is the recommended way to subscribe to a *pool* of servers.
 | `priority`       | `0`     | Merge order (lower first).                                     |
 
 Imported outbounds get **stable tags**: the same server keeps the same tag across
-refreshes, so exact-tag routing/balancer selectors stay pinned — while
-prefix/wildcard selectors (e.g. `hk-*`) automatically pick up new servers as the
-pool changes. Supported link schemes: `vmess`, `vless`, `trojan`, `ss`,
+refreshes, so exact-tag routing/balancer selectors stay pinned — while a prefix
+as a balancer selector (e.g. `hk-`) automatically picks up new servers as the
+pool changes. Xray compares a selector with the start of the tag literally, so
+`hk-*` matches nothing. Supported link schemes: `vmess`, `vless`, `trojan`, `ss`,
 `hysteria2` (`hy2`), `wireguard` (`wg`), and `vpn` (AmneziaWG, from a 3x-ui
 panel or an AmneziaVPN app key). The panel refreshes enabled
 subscriptions on a timer and reloads Xray when something changes.
@@ -200,7 +201,7 @@ Xray refuses one beside routing rules, and the panel always keeps its own `api` 
 ## Balancers
 
 A **balancer** groups outbounds by a **selector** (tag prefixes, including the
-wildcard pools from outbound subscriptions) and spreads or fails traffic over them
+pools from outbound subscriptions) and spreads or fails traffic over them
 with a **strategy**:
 
 | Strategy      | Picks…                                          | Needs a monitor          |

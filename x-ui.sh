@@ -3033,7 +3033,8 @@ run_librespeed() {
                     *) echo -e "${red}Unsupported architecture: $(uname -m)${nc}"; exit 1 ;;
                 esac
 
-                local tmp release_json version asset url sums_url expected actual
+                # tmp is not local: the EXIT trap of an older bash runs without the function's locals.
+                local release_json version asset url sums_url expected actual
                 local curl_opts=(--proto '=https' --tlsv1.2 -fsSL)
                 tmp=$(mktemp -d) || exit 1
                 trap 'rm -rf "$tmp"' EXIT

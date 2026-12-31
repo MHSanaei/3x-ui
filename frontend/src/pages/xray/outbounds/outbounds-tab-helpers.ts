@@ -3,12 +3,14 @@ import type { TFunction } from 'i18next';
 import { flatServerSettings } from '@/lib/xray/flat-server';
 import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { isUdpOutbound } from '@/hooks/useXraySetting';
+import { isOutboundDisabled, type OutboundName } from '@/lib/xray/outbound-availability';
 import type {
   OutboundTestMode,
   OutboundTestState,
   OutboundTrafficRow,
 } from '@/hooks/useXraySetting';
 
+import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
 import type { OutboundRow } from './outbounds-tab-types';
 
 /**
@@ -54,6 +56,26 @@ export function outboundAddresses(o: OutboundRow): string[] {
   }
 }
 
+type RawOutbound = Record<string, unknown>;
+
+/** The outbounds of a pasted list or config, or null when it is neither. */
+export function outboundsToImport(parsed: unknown): RawOutbound[] | null {
+  const holder = parsed as { outbounds?: unknown } | null;
+  const entries = Array.isArray(parsed) ? parsed : holder?.outbounds;
+  if (!Array.isArray(entries)) return null;
+  if (entries.some((o) => !o || typeof o !== 'object' || Array.isArray(o))) return null;
+  // The panel makes a balancer's loopback itself, so one from an exported list would be a second.
+  return (entries as RawOutbound[]).filter((o) => !isBalancerLoopbackTag(String(o.tag ?? '')));
+}
+
+/** A tag that two enabled outbounds share, which keeps the core from starting. */
+export function sharedOutboundTag(outbounds: readonly unknown[]): string {
+  const tags = outbounds
+    .filter((o) => !isOutboundDisabled(o))
+    .map((o) => String((o as RawOutbound | null)?.tag ?? ''));
+  return tags.find((tag, index) => tag !== '' && tags.indexOf(tag) !== index) ?? '';
+}
+
 export function isUntestable(o: OutboundRow): boolean {
   if (!o || o.lostVia !== undefined) return true;
   if (
@@ -73,8 +95,25 @@ export function showSecurity(security?: string): boolean {
   return security === 'tls' || security === 'reality';
 }
 
+const TRANSPORT_TAG_PROTOCOLS = [
+  Protocols.VMess,
+  Protocols.VLESS,
+  Protocols.Trojan,
+  Protocols.Shadowsocks,
+];
+
+export function showTransport(o: OutboundRow): boolean {
+  return TRANSPORT_TAG_PROTOCOLS.some((id) => isOutboundProtocol(o, id));
+}
+
 export function effectiveTestMode(o: unknown, mode: OutboundTestMode): OutboundTestMode {
   return mode === 'tcp' && isUdpOutbound(o) ? 'http' : mode;
+}
+
+export function defaultChangeLine({ tag, protocol }: OutboundName, t: TFunction): string {
+  return tag
+    ? t('pages.xray.outbound.disableDefault', { tag })
+    : t('pages.xray.outbound.disableDefaultUntagged', { protocol });
 }
 
 export function testModeLabel(mode: string, t: TFunction): string {

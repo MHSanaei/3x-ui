@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons';
 
 import { OutboundDomainStrategies } from '@/schemas/primitives';
-import { HappyEyeballsSchema } from '@/schemas/protocols/stream/sockopt';
+import { HappyEyeballsSchema, newHappyEyeballs } from '@/schemas/protocols/stream/sockopt';
 import { SettingListItem } from '@/components/ui';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
@@ -193,7 +193,7 @@ export default function BasicsTab({
                 checked={directHappyEyeballs != null}
                 disabled={directTagTaken}
                 onChange={(checked) => {
-                  setDirectHappyEyeballs(checked ? HappyEyeballsSchema.parse({}) : null);
+                  setDirectHappyEyeballs(checked ? newHappyEyeballs() : null);
                 }}
               />
             }

@@ -52,6 +52,26 @@ func (a *Address) String() string {
 	return net.JoinHostPort(a.Host, strconv.Itoa(int(a.Port)))
 }
 
+// ParseAddress reads the "host:port" form that String writes.
+func ParseAddress(hostport string) (*Address, error) {
+	host, rawPort, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.ParseUint(rawPort, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("%w: port %q", ErrInvalidAddr, rawPort)
+	}
+	address := &Address{Type: AddrTypeDomain, Host: host, Port: uint16(port)}
+	if ip := net.ParseIP(host); ip != nil {
+		address = &Address{Type: AddrTypeIPv6, IP: ip, Port: uint16(port)}
+		if ip.To4() != nil {
+			address.Type = AddrTypeIPv4
+		}
+	}
+	return address, nil
+}
+
 // ReadAddress decodes a TUIC v5 address from the reader.
 func ReadAddress(r io.Reader) (*Address, error) {
 	var typeBuf [1]byte

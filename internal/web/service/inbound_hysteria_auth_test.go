@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,6 +24,9 @@ func TestUpdateInbound_RejectsHysteriaClientWithoutAuth(t *testing.T) {
 	update := existing
 	update.Protocol = model.Hysteria
 	update.Settings = `{"clients":[]}`
+	certificate, key := writeTestCertificate(t)
+	update.StreamSettings = `{"network":"hysteria","security":"tls","tlsSettings":{"certificates":[{"certificateFile":` +
+		strconv.Quote(certificate) + `,"keyFile":` + strconv.Quote(key) + `}]},"hysteriaSettings":{}}`
 
 	svc := &InboundService{}
 	if _, _, err := svc.UpdateInbound(&update); err == nil || !strings.Contains(err.Error(), "empty client ID") {

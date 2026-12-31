@@ -138,6 +138,12 @@ export function buildClonePayload(dbInbound: DBInbound, port: number, nodeId: nu
     sniffing: sniffingString,
     shareAddrStrategy: dbInbound.shareAddrStrategy,
     shareAddr: dbInbound.shareAddr,
+    subSortIndex: dbInbound.subSortIndex,
+    excludeFromSub: dbInbound.excludeFromSub,
+    disableFlow: dbInbound.disableFlow,
+    trafficReset: dbInbound.trafficReset,
+    trafficResetDay: dbInbound.trafficResetDay,
+    preserveClientTraffic: dbInbound.preserveClientTraffic,
     ...(nodeId != null ? { nodeId } : {}),
   };
 }

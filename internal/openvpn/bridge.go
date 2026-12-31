@@ -88,7 +88,12 @@ func bridgeCopy(to, from net.Conn, reader io.Reader) {
 func (i *managedInstance) dial(destination xnet.Destination) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(i.ctx, 10*time.Second)
 	defer cancel()
-	return i.runtime.adapter.dialHost(ctx, destination.Network.SystemString(), destination.Address.String(), uint16(destination.Port))
+	host := destination.Address.String()
+	// xray-core prints IPv6 in brackets, which dialHost would take for a name to look up.
+	if destination.Address.Family().IsIP() {
+		host = destination.Address.IP().String()
+	}
+	return i.runtime.adapter.dialHost(ctx, destination.Network.SystemString(), host, uint16(destination.Port))
 }
 
 type bridgeUDPFlow struct {

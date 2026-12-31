@@ -11,7 +11,6 @@ import {
   Table,
   Tag,
   Typography,
-  message,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 
@@ -22,6 +21,7 @@ import type {
   DetachScopeSummary as FrozenSelection,
 } from '@/generated/types';
 import { HttpUtil, PromiseUtil, RandomUtil } from '@/utils';
+import { getMessage } from '@/utils/messageBus';
 import type { DBInbound } from '@/models/dbinbound';
 
 const PAGE_SIZE = 100;
@@ -52,7 +52,6 @@ function DetachClientPicker({
   onDetached,
 }: Pick<DetachClientsModalProps, 'onClose' | 'onDetached'> & { id: number; tag: string }) {
   const { t } = useTranslation();
-  const [messages, holder] = message.useMessage();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState<CandidatePage>();
@@ -149,7 +148,7 @@ function DetachClientPicker({
       );
       if (operation.signal.aborted) return;
       if (!response?.success || !response.obj?.scopeToken) {
-        messages.error(response?.msg || t('somethingWentWrong'));
+        getMessage().error(response?.msg || t('somethingWentWrong'));
         return;
       }
       reloadPage();
@@ -185,7 +184,7 @@ function DetachClientPicker({
         );
         if (operation.signal.aborted) return;
         if (!response?.success || !response.obj?.jobId) {
-          messages.error(response?.msg || t('somethingWentWrong'));
+          getMessage().error(response?.msg || t('somethingWentWrong'));
           return;
         }
         job = response.obj.jobId;
@@ -203,7 +202,7 @@ function DetachClientPicker({
         if (operation.signal.aborted) return;
         if (!response?.success || !response.obj) {
           if (++failures >= 3) {
-            messages.error(response?.msg || t('somethingWentWrong'));
+            getMessage().error(response?.msg || t('somethingWentWrong'));
             return;
           }
         } else {
@@ -214,7 +213,7 @@ function DetachClientPicker({
             setJobId(undefined);
             requestId.current = undefined;
             if (status.error && status.result?.detached) {
-              messages.warning(status.error);
+              getMessage().warning(status.error);
               onDetached?.();
               onClose();
               return;
@@ -222,14 +221,17 @@ function DetachClientPicker({
             if (status.result) {
               const { detached, skipped, errors, nodePending } = status.result;
               if (errors > 0)
-                messages.warning(
+                getMessage().warning(
                   t('pages.inbounds.detachClientsResultMixed', { detached, skipped, errors }),
                 );
-              else messages.success(t('pages.inbounds.detachClientsResult', { detached, skipped }));
-              if (nodePending) messages.warning(t('pages.inbounds.detachNodePending'));
+              else
+                getMessage().success(
+                  t('pages.inbounds.detachClientsResult', { detached, skipped }),
+                );
+              if (nodePending) getMessage().warning(t('pages.inbounds.detachNodePending'));
             }
             if (status.error || !status.result) {
-              messages.error(status.error || t('somethingWentWrong'));
+              getMessage().error(status.error || t('somethingWentWrong'));
               return;
             }
             onDetached?.();
@@ -239,7 +241,7 @@ function DetachClientPicker({
         }
         await PromiseUtil.sleep(750);
       }
-      if (!operation.signal.aborted) messages.error(t('somethingWentWrong'));
+      if (!operation.signal.aborted) getMessage().error(t('somethingWentWrong'));
     } finally {
       action.current = undefined;
       if (!operation.signal.aborted) setBusy(undefined);
@@ -283,7 +285,6 @@ function DetachClientPicker({
       title={t('pages.inbounds.detachClientsTitle', { remark: tag })}
       width={680}
     >
-      {holder}
       <Space orientation="vertical" size="small" style={{ width: '100%' }}>
         <Typography.Text strong>{t('pages.inbounds.detachClientsSelectLabel')}</Typography.Text>
         {rows && (

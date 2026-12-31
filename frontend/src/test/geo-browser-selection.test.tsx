@@ -135,6 +135,45 @@ describe('GeoBrowserModal selection', () => {
     ).toEqual(['geosite:cn', 'geosite:google']);
   });
 
+  it('preserves distinct regex matchers when adding a geodata category', async () => {
+    mockGeodata();
+    const user = userEvent.setup();
+    const onApply = vi.fn();
+    const value = String.raw`regexp:^\d+[.]example$, regexp:^\D+[.]example$`;
+    render(<GeoBrowserModal open kind="site" value={value} onApply={onApply} onClose={vi.fn()} />, {
+      wrapper,
+    });
+    await user.click(await checkboxFor('cn'));
+    await user.click(screen.getByRole('button', { name: /apply|применить/i }));
+    expect(onApply).toHaveBeenCalledWith(`${value}, geosite:cn`);
+  });
+
+  it.each([
+    [
+      'the same file on a disk that ignores case',
+      true,
+      'ext:my_rules.dat:cn, ext:my_rules.dat:google',
+      'ext:my_rules.dat:cn',
+    ],
+    [
+      'another file on a disk that does not',
+      false,
+      'ext:my_rules.dat:cn, ext:My_Rules.dat:cn, ext:My_Rules.dat:google',
+      'ext:my_rules.dat:cn, ext:My_Rules.dat:cn',
+    ],
+  ])('takes a respelled database name for %s', async (_name, caseInsensitive, value, applied) => {
+    mockGeodata([{ ...FILES[0], name: 'My_Rules.dat', caseInsensitive }]);
+    const user = userEvent.setup();
+    const onApply = vi.fn();
+    render(<GeoBrowserModal open kind="site" value={value} onApply={onApply} onClose={vi.fn()} />, {
+      wrapper,
+    });
+    await waitFor(async () => expect((await checkboxFor('google')).checked).toBe(true));
+    await user.click(await checkboxFor('google'));
+    await user.click(screen.getByRole('button', { name: /apply|применить/i }));
+    expect(onApply).toHaveBeenCalledWith(applied);
+  });
+
   it('drops a category from the field when its checkbox is cleared', async () => {
     mockGeodata();
     const user = userEvent.setup();

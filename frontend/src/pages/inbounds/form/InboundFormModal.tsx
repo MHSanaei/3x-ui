@@ -1,5 +1,5 @@
 import { NativeSelect } from '@/components/form/NativeSelect';
-import { useEffect, useRef, useState, useId } from 'react';
+import { useEffect, useMemo, useRef, useState, useId } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -34,7 +34,14 @@ import {
   withoutClients,
 } from '@/lib/xray/inbound-form-adapter';
 import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
-import { composeInboundTag, isAutoInboundTag, type InboundTagInput } from '@/lib/xray/inbound-tag';
+import { isShareHost } from '@/lib/xray/inbound-link';
+import {
+  composeInboundTag,
+  isAutoInboundTag,
+  isFormerAutoInboundTag,
+  tlsAlpn,
+  type InboundTagInput,
+} from '@/lib/xray/inbound-tag';
 import {
   canEnableReality,
   canEnableSniffing,
@@ -43,6 +50,7 @@ import {
   canEnableTlsFlow,
   isProxyInbound,
   isSS2022,
+  opensUdpPortTwice,
 } from '@/lib/xray/protocol-capabilities';
 import {
   InboundDbFieldsSchema,
@@ -58,6 +66,7 @@ import {
   createHysteriaTlsSettingsWithDefaultCert,
   createMasqueTlsSettingsWithDefaultCert,
 } from '@/lib/xray/inbound-tls-defaults';
+import { carrySecurity, streamForProtocol } from '@/lib/xray/inbound-stream-switch';
 import { MASQUE_DEFAULT_PATH } from '@/schemas/protocols/stream/masque';
 import { NODE_ELIGIBLE_PROTOCOLS } from '@/lib/xray/node-protocols';
 import {
@@ -67,7 +76,7 @@ import {
   vlessEncryptionRttMode,
   type VlessRttMode,
 } from '@/lib/xray/vless-encryption';
-import { SniffingSchema } from '@/schemas/primitives/sniffing';
+import { DEFAULT_SNIFFING } from '@/schemas/primitives/sniffing';
 import { TcpStreamSettingsSchema } from '@/schemas/protocols/stream/tcp';
 import { KcpStreamSettingsSchema } from '@/schemas/protocols/stream/kcp';
 import { WsStreamSettingsSchema } from '@/schemas/protocols/stream/ws';
@@ -108,7 +117,7 @@ import {
   XhttpForm,
 } from './transport';
 import { RealityForm, TlsForm } from './security';
-import { useSecurityActions } from './useSecurityActions';
+import { useSecurityActions, type DialogRequest } from './useSecurityActions';
 import { useInboundFallbacks } from './useInboundFallbacks';
 import FallbacksCard from './FallbacksCard';
 import SniffingTab from './SniffingTab';
@@ -118,8 +127,6 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 const PROTOCOL_OPTIONS = Object.values(Protocols).map((p) => ({ value: p, label: p }));
 const SHARE_ADDR_STRATEGIES = ['node', 'listen', 'custom'] as const;
-const SHARE_ADDR_HOSTNAME_RE =
-  /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
 
 function inboundPopupContainer(trigger?: HTMLElement): HTMLElement {
   return (
@@ -141,30 +148,6 @@ function loopInboundFocus(event: KeyboardEvent<HTMLDivElement>) {
     event.preventDefault();
     (event.shiftKey ? last : first).focus();
   }
-}
-
-function isValidShareAddrInput(value: string): boolean {
-  const v = value.trim();
-  if (v.length === 0) return true;
-  if (v.includes('://') || v.startsWith('//') || /[/?#@]/.test(v)) return false;
-  if (v.startsWith('[')) {
-    if (!v.endsWith(']')) return false;
-    try {
-      new URL(`http://${v}`);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  if (v.includes(':')) {
-    try {
-      new URL(`http://[${v}]`);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return SHARE_ADDR_HOSTNAME_RE.test(v);
 }
 
 interface RhfValidationIssue {
@@ -222,7 +205,7 @@ function buildAddModeValues(): InboundFormValues {
       security: 'none',
       tcpSettings: TcpStreamSettingsSchema.parse({ header: { type: 'none' } }),
     },
-    sniffing: SniffingSchema.parse({}),
+    sniffing: DEFAULT_SNIFFING,
     port: RandomUtil.randomInteger(10000, 60000),
     listen: '',
     tag: '',
@@ -243,7 +226,7 @@ function newStreamSlice(n: string): Record<string, unknown> {
     case 'tcp':
       return TcpStreamSettingsSchema.parse({ header: { type: 'none' } });
     case 'kcp':
-      return KcpStreamSettingsSchema.parse({});
+      return KcpStreamSettingsSchema.parse({ tti: 20 });
     case 'ws':
       return WsStreamSettingsSchema.parse({});
     case 'grpc':
@@ -283,6 +266,7 @@ export default function InboundFormModal({
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<RealityScanResult | null>(null);
   const [formSession, setFormSession] = useState(0);
+  const sessionRef = useRef(0);
   const [activeTab, setActiveTab] = useState('basic');
   const wNodeId = useWatch({ control, name: 'nodeId' }) ?? null;
   const {
@@ -300,7 +284,10 @@ export default function InboundFormModal({
     addAllFallbacks,
   } = useInboundFallbacks(dbInbound, dbInbounds, availableNodes, wNodeId);
 
-  const selectableNodes = (availableNodes || []).filter((n) => n.enable);
+  // A disabled node takes no new inbound, but it still hosts the one being edited.
+  const selectableNodes = (availableNodes || []).filter(
+    (n) => n.enable || n.id === dbInbound?.nodeId,
+  );
   const protocol = (useWatch({ control, name: 'protocol' }) ?? '') as string;
   const isNodeEligible = !!NODE_ELIGIBLE_PROTOCOLS[protocol];
   /*
@@ -350,6 +337,8 @@ export default function InboundFormModal({
   const wExpiry = (useWatch({ control, name: 'expiryTime' }) as number | undefined) ?? 0;
   const trafficReset = useWatch({ control, name: 'trafficReset' }) ?? 'never';
   const autoTagRef = useRef(true);
+  // A tag made by the former rule stays until an edit moves the inbound off this composed one.
+  const formerTagRef = useRef<{ tag: string; composed: string } | null>(null);
   const lastWrittenTagRef = useRef<string | null>('');
   const realityWatchDraft = useRef<RealityWatchEntry | null>(null);
   const editedInboundId = useRef<number | null>(null);
@@ -357,9 +346,35 @@ export default function InboundFormModal({
     port: typeof wPort === 'number' ? wPort : 0,
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
     protocol,
-    streamSettings: { network, tlsSettings: { alpn: wAlpn } },
+    streamSettings: { network, security, tlsSettings: { alpn: wAlpn } },
     settings: { network: wSsNetwork, allowedNetwork: wTunnelNetwork, udp: mixedUdpOn },
   });
+  const udpPortTaken = opensUdpPortTwice(
+    {
+      protocol,
+      settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
+      streamSettings: { network, security },
+    },
+    Array.isArray(wAlpn) ? wAlpn : [],
+  );
+  // The core runs a stored one with fewer connections, so the other fields stay editable.
+  const storedUdpPortTaken = useMemo(() => {
+    if (mode !== 'edit' || !dbInbound) return false;
+    const {
+      protocol: storedProtocol,
+      settings,
+      streamSettings,
+    } = rawInboundToFormValues(dbInbound);
+    const storedNetwork = (settings as { network?: unknown }).network;
+    return opensUdpPortTwice(
+      {
+        protocol: storedProtocol,
+        settings: { network: typeof storedNetwork === 'string' ? storedNetwork : undefined },
+        streamSettings,
+      },
+      tlsAlpn(streamSettings),
+    );
+  }, [mode, dbInbound]);
   const hasVlessDecryption =
     protocol === Protocols.VLESS && vlessDecryption !== '' && vlessDecryption !== 'none';
   const isFallbackHost =
@@ -367,6 +382,17 @@ export default function InboundFormModal({
     (protocol === Protocols.VLESS || protocol === Protocols.TROJAN) &&
     network === 'tcp' &&
     (security === 'tls' || security === 'reality');
+
+  const request: DialogRequest = async (send) => {
+    const session = sessionRef.current;
+    setSaving(true);
+    try {
+      const msg = await send();
+      return sessionRef.current === session ? msg : null;
+    } finally {
+      if (sessionRef.current === session) setSaving(false);
+    }
+  };
 
   const {
     genRealityKeypair,
@@ -388,6 +414,7 @@ export default function InboundFormModal({
   } = useSecurityActions({
     methods,
     setSaving,
+    request,
     messageApi,
     modal,
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
@@ -454,20 +481,15 @@ export default function InboundFormModal({
 
   const getNewVlessEnc = async (authId: string, rttMode: VlessRttMode) => {
     if (!authId) return;
-    setSaving(true);
-    try {
-      const msg = await HttpUtil.get('/panel/api/server/getNewVlessEnc');
-      if (!msg?.success) return;
-      const obj = msg.obj as {
-        auths?: { decryption: string; encryption: string; label?: string; id?: string }[];
-      };
-      const block = (obj.auths || []).find((a) => matchesVlessAuth(a, authId));
-      if (!block) return;
-      setV('settings.decryption', block.decryption);
-      setV('settings.encryption', setVlessEncryptionRttMode(block.encryption, rttMode));
-    } finally {
-      setSaving(false);
-    }
+    const msg = await request(() => HttpUtil.get('/panel/api/server/getNewVlessEnc'));
+    if (!msg?.success) return;
+    const obj = msg.obj as {
+      auths?: { decryption: string; encryption: string; label?: string; id?: string }[];
+    };
+    const block = (obj.auths || []).find((a) => matchesVlessAuth(a, authId));
+    if (!block) return;
+    setV('settings.decryption', block.decryption);
+    setV('settings.encryption', setVlessEncryptionRttMode(block.encryption, rttMode));
   };
 
   const handleChangeVlessRttMode = (mode: VlessRttMode) => {
@@ -498,7 +520,9 @@ export default function InboundFormModal({
         ? withoutClients(rawInboundToFormValues(dbInbound))
         : buildAddModeValues();
     methods.reset(initial);
-    setFormSession((n) => n + 1);
+    sessionRef.current += 1;
+    setFormSession(sessionRef.current);
+    setSaving(false);
     realityWatchDraft.current = null;
     editedInboundId.current = mode === 'edit' && dbInbound ? dbInbound.id : null;
     savedInboundId.current = null;
@@ -506,13 +530,19 @@ export default function InboundFormModal({
     setScanResult(null);
     setActiveTab('basic');
     const initialTag = (initial.tag ?? '') as string;
-    autoTagRef.current = isAutoInboundTag(initialTag, {
+    const initialTagInput: InboundTagInput = {
       port: initial.port ?? 0,
       nodeId: initial.nodeId ?? null,
       protocol: initial.protocol,
       streamSettings: (initial.streamSettings ?? {}) as Record<string, unknown>,
       settings: (initial.settings ?? {}) as Record<string, unknown>,
-    });
+    };
+    const auto = isAutoInboundTag(initialTag, initialTagInput);
+    const former = !auto && isFormerAutoInboundTag(initialTag, initialTagInput);
+    autoTagRef.current = auto || former;
+    formerTagRef.current = former
+      ? { tag: initialTag, composed: composeInboundTag(initialTagInput) }
+      : null;
     lastWrittenTagRef.current = initialTag;
     if (
       mode === 'edit' &&
@@ -534,19 +564,33 @@ export default function InboundFormModal({
     if (currentTag === lastWrittenTagRef.current) return;
     // The operator edited the tag, so a later return to the recorded value is an edit too.
     lastWrittenTagRef.current = null;
+    formerTagRef.current = null;
     autoTagRef.current = isAutoInboundTag(currentTag, currentTagInput());
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [open, wTag]);
 
   useEffect(() => {
     if (!open || !autoTagRef.current) return;
-    const next = composeInboundTag(currentTagInput());
+    const composed = composeInboundTag(currentTagInput());
+    const former = formerTagRef.current;
+    const next = former?.composed === composed ? former.tag : composed;
     if (next !== ((getV('tag') as string | undefined) ?? '')) {
       lastWrittenTagRef.current = next;
       setV('tag', next);
     }
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
-  }, [open, wPort, wNodeId, protocol, network, mixedUdpOn, wSsNetwork, wTunnelNetwork, alpnKey]);
+  }, [
+    open,
+    wPort,
+    wNodeId,
+    protocol,
+    network,
+    security,
+    mixedUdpOn,
+    wSsNetwork,
+    wTunnelNetwork,
+    alpnKey,
+  ]);
 
   /*
    * Keep the strategy value inside the visible option set: when `node` isn't
@@ -580,10 +624,13 @@ export default function InboundFormModal({
    */
   useEffect(() => {
     if (mode === 'edit') return;
+    let previous = getV('protocol') as string;
     /* eslint-disable-next-line react-hooks/incompatible-library */
     const sub = methods.watch((_value, { name, type }) => {
-      if (name !== 'protocol' || type !== 'change') return;
+      const from = previous;
       const next = getV('protocol') as string;
+      previous = next;
+      if (name !== 'protocol' || type !== 'change') return;
       const settings = createDefaultInboundSettings(next) ?? undefined;
       setV('settings', settings);
       if (!NODE_ELIGIBLE_PROTOCOLS[next]) {
@@ -620,10 +667,11 @@ export default function InboundFormModal({
       } else if (isProxyInbound(next)) {
         setV('streamSettings', { network: 'tcp', security: 'none', tcpSettings: {} });
       } else {
-        const current = getV('streamSettings') as { network?: string } | undefined;
-        if (current?.network === 'hysteria' || current?.network === 'masque' || !current?.network) {
-          setV('streamSettings', { network: 'tcp', security: 'none', tcpSettings: {} });
-        }
+        const current = getV('streamSettings') as Record<string, unknown> | undefined;
+        setV(
+          'streamSettings',
+          streamForProtocol(current, from, next, settings as { network?: string }),
+        );
       }
     });
     return () => sub.unsubscribe();
@@ -671,6 +719,14 @@ export default function InboundFormModal({
       messageApi.error(t('pages.inbounds.form.shadowsocksRealityTcpOnly'));
       return;
     }
+    if (udpPortTaken && !storedUdpPortTaken) {
+      setActiveTab('protocol');
+      messageApi.error(t('pages.inbounds.form.shadowsocksUdpPortTaken'));
+      return;
+    }
+    const session = sessionRef.current;
+    const isShown = () => sessionRef.current === session;
+    const watch = realityWatchDraft.current;
     setSaving(true);
     try {
       const existingId = mode === 'edit' ? dbInbound?.id : savedInboundId.current;
@@ -688,13 +744,12 @@ export default function InboundFormModal({
         const obj = msg.obj as { id?: number; Id?: number } | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;
         if (isFallbackHost && masterId) {
-          savedInboundId.current = masterId;
+          if (isShown()) savedInboundId.current = masterId;
           if (!(await saveFallbacks(masterId))) {
             messageApi.error(t('pages.inbounds.fallbacks.saveFailed'));
             return;
           }
         }
-        const watch = realityWatchDraft.current;
         if (
           isCurrentView?.() !== false &&
           mode === 'add' &&
@@ -708,10 +763,10 @@ export default function InboundFormModal({
           });
         }
         onSaved();
-        onClose();
+        if (isShown()) onClose();
       }
     } finally {
-      setSaving(false);
+      if (isShown()) setSaving(false);
     }
   };
 
@@ -806,7 +861,8 @@ export default function InboundFormModal({
               tooltip={t('pages.inbounds.form.shareAddrHelp')}
               rules={{
                 validate: (value) =>
-                  isValidShareAddrInput(String(value ?? '')) ||
+                  String(value ?? '').trim() === '' ||
+                  isShareHost(String(value)) ||
                   t('pages.inbounds.form.shareAddrHelp'),
               }}
             >
@@ -1032,23 +1088,18 @@ export default function InboundFormModal({
       'xdriveSettings',
     ];
     const current = (getV('streamSettings') as Record<string, unknown>) ?? {};
-    const cleaned: Record<string, unknown> = { ...current, network: next };
+    /* On XDRIVE the core would read the inbound's TLS as the storage API's client TLS. */
+    const cleaned = carrySecurity(
+      { ...current, network: next },
+      { protocol, network },
+      {
+        protocol,
+        settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
+        streamSettings: { network: next },
+      },
+    );
     for (const k of ALL) {
       if (k !== `${next}Settings`) delete cleaned[k];
-    }
-    const capability = {
-      protocol,
-      settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
-      streamSettings: { network: next },
-    };
-    /* On XDRIVE the core would read the inbound's TLS as the storage API's client TLS. */
-    const keepsSecurity =
-      (cleaned.security === 'tls' && canEnableTls(capability)) ||
-      (cleaned.security === 'reality' && canEnableReality(capability));
-    if (!keepsSecurity) {
-      cleaned.security = 'none';
-      delete cleaned.tlsSettings;
-      delete cleaned.realitySettings;
     }
     if (next !== 'xdrive') {
       delete cleaned.address;
@@ -1077,12 +1128,6 @@ export default function InboundFormModal({
         cleaned.finalmask = { ...fm, udp };
       }
     }
-    /* WebSocket needs HTTP/1.1 for its handshake; the TLS default
-     * ALPN ['h2','http/1.1'] makes the server negotiate h2 (see #6782). */
-    if (next === 'ws' && cleaned.security === 'tls') {
-      const tls = (cleaned.tlsSettings as Record<string, unknown> | undefined) ?? {};
-      cleaned.tlsSettings = { ...tls, alpn: ['http/1.1'] };
-    }
     setV('streamSettings', cleaned);
   };
 
@@ -1106,6 +1151,14 @@ export default function InboundFormModal({
             ]}
           />
         </Form.Item>
+      )}
+      {udpPortTaken && (
+        <Alert
+          className="mb-12"
+          type={storedUdpPortTaken ? 'warning' : 'error'}
+          showIcon
+          title={t('pages.inbounds.form.shadowsocksUdpPortTaken')}
+        />
       )}
 
       {/* Inbound Hysteria stream sub-form. The transport for hysteria
