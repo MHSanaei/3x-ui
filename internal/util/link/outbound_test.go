@@ -305,6 +305,16 @@ func TestParseLinkReadsEscapedCredentials(t *testing.T) {
 	}
 }
 
+func TestParseTrojanKeepsRawColonInPassword(t *testing.T) {
+	res, err := ParseLink("trojan://a:b:c@203.0.113.9:8443?security=none#n")
+	if err != nil {
+		t.Fatalf("parse trojan: %v", err)
+	}
+	if got := res.Outbound["settings"].(map[string]any)["password"]; got != "a:b:c" {
+		t.Fatalf("password = %v, want a:b:c", got)
+	}
+}
+
 func TestParseVmessRefusesRealityWithoutPublicKey(t *testing.T) {
 	body := `{"v":"2","ps":"n","add":"203.0.113.9","port":443,"id":"u","net":"grpc","tls":"reality","sid":"ab","sni":"r.test"}`
 	_, err := ParseLink("vmess://" + base64.StdEncoding.EncodeToString([]byte(body)))
@@ -562,6 +572,22 @@ func TestParseShadowsocks(t *testing.T) {
 			port:   8388,
 			method: "aes-128-gcm",
 			pass:   "pa+ss/word",
+		},
+		{
+			name:   "percent-encoded base64 userinfo",
+			link:   "ss://" + url.QueryEscape(modernUser) + "@1.2.3.4:8388#node",
+			host:   "1.2.3.4",
+			port:   8388,
+			method: "aes-256-gcm",
+			pass:   "secretpass",
+		},
+		{
+			name:   "percent-encoded legacy",
+			link:   "ss://" + url.QueryEscape(legacyBody) + "#node",
+			host:   "1.2.3.4",
+			port:   8388,
+			method: "aes-256-gcm",
+			pass:   "secretpass",
 		},
 		{
 			name:   "sip022 percent-encoded userinfo",

@@ -54,7 +54,6 @@ export default function InboundList({
   dbInbounds,
   clientCount,
   clientCountsPending,
-  lastOnlineMap: _lastOnlineMap,
   inboundSpeed,
   expireDiff,
   trafficDiff,
@@ -72,7 +71,7 @@ export default function InboundList({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [statsRecord, setStatsRecord] = useState<DBInboundRecord | null>(null);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
+  const [pickedRowKeys, setPickedRowKeys] = useState<number[]>([]);
   const [sortState, setSortState] = useState<InboundSortState | null>(readInboundSort);
   // Node filter (#4997): 'all' shows everything, 0 is the local-panel
   // sentinel (inbounds without a nodeId), otherwise a node id. Session-only.
@@ -121,6 +120,12 @@ export default function InboundList({
     });
   }, [dbInbounds, nodeFilter, searchKey, hostRemarksByInboundId]);
 
+  // A picked row can be filtered out or deleted elsewhere; bulk actions reach only what is shown.
+  const selectedRowKeys = useMemo(() => {
+    const visible = new Set(visibleInbounds.map((ib) => ib.id));
+    return pickedRowKeys.filter((id) => visible.has(id));
+  }, [pickedRowKeys, visibleInbounds]);
+
   const onSwitchEnable = useCallback(
     async (dbInbound: DBInboundRecord, next: boolean) => {
       const formData = new FormData();
@@ -144,7 +149,7 @@ export default function InboundList({
   );
 
   const toggleSelect = useCallback((id: number, checked: boolean) => {
-    setSelectedRowKeys((prev) => {
+    setPickedRowKeys((prev) => {
       const next = new Set(prev);
       if (checked) next.add(id);
       else next.delete(id);
@@ -154,7 +159,7 @@ export default function InboundList({
 
   const selectAll = useCallback(
     (checked: boolean) => {
-      setSelectedRowKeys(checked ? visibleInbounds.map((i) => i.id) : []);
+      setPickedRowKeys(checked ? visibleInbounds.map((i) => i.id) : []);
     },
     [visibleInbounds],
   );
@@ -166,7 +171,7 @@ export default function InboundList({
 
   const handleBulkDelete = useCallback(async () => {
     const ok = await onBulkDelete(selectedRowKeys);
-    if (ok) setSelectedRowKeys([]);
+    if (ok) setPickedRowKeys([]);
   }, [onBulkDelete, selectedRowKeys]);
 
   const resetSort = useCallback(() => {
@@ -285,7 +290,7 @@ export default function InboundList({
               <Tag
                 color="blue"
                 closable
-                onClose={() => setSelectedRowKeys([])}
+                onClose={() => setPickedRowKeys([])}
                 style={{ marginInlineEnd: 0 }}
               >
                 {t('pages.inbounds.selectedCount', { count: selectedRowKeys.length })}
@@ -394,7 +399,7 @@ export default function InboundList({
           rowKey={(r) => r.id}
           rowSelection={{
             selectedRowKeys,
-            onChange: (keys: Key[]) => setSelectedRowKeys(keys as number[]),
+            onChange: (keys: Key[]) => setPickedRowKeys(keys as number[]),
           }}
           onChange={(_pagination, _filters, sorter, extra) => {
             if (extra.action !== 'sort') return;

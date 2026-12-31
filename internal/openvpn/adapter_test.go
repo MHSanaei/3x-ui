@@ -13,6 +13,7 @@ import (
 
 	"github.com/hamedsanaei/openvpn-go/client"
 	"github.com/hamedsanaei/openvpn-go/tunnel"
+	xnet "github.com/xtls/xray-core/common/net"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -423,5 +424,22 @@ func TestPacketAdapterHonorsAuthenticatedIPv6Policy(t *testing.T) {
 	}
 	if err := adapter.WritePacket(t.Context(), buf[:n]); !errors.Is(err, tunnel.ErrInvalidPacket) {
 		t.Fatalf("inject blocked IPv6 packet: %v", err)
+	}
+}
+
+// xray-core prints an IPv6 address in brackets, which would send it to the tunnel's DNS as a name.
+func TestBridgeDialsIPv6DestinationDirectly(t *testing.T) {
+	runtime := &Runtime{}
+	generation := tunnelGeneration("192.0.2.1/24")
+	generation.Control.Tunnel.IPv6 = netip.MustParsePrefix("2001:db8::1/64")
+	installGeneration(t, &runtime.adapter, t.Context(), generation)
+	instance := &managedInstance{runtime: runtime, ctx: t.Context()}
+	conn, err := instance.dial(xnet.UDPDestination(xnet.ParseAddress("2001:db8::2"), 5353))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.RemoteAddr().String(); got != "[2001:db8::2]:5353" {
+		t.Fatalf("dialled %s, want [2001:db8::2]:5353", got)
 	}
 }

@@ -47,6 +47,7 @@ export interface HostEndpoint {
   sni?: string;
   alpn?: string[];
   allowInsecure?: boolean;
+  finalMask?: string;
 }
 
 // hostEndpointsFor mirrors the backend hostEndpoints + hostToExternalProxyMap:
@@ -88,6 +89,7 @@ export function hostEndpointsFor(
             if (!record.keepSniBlank && sni) endpoint.sni = sni;
             if (record.alpn && record.alpn.length > 0) endpoint.alpn = record.alpn;
             if (record.allowInsecure) endpoint.allowInsecure = true;
+            if (record.finalMask) endpoint.finalMask = record.finalMask;
             endpoints.push(endpoint);
           }
           continue;
@@ -98,6 +100,7 @@ export function hostEndpointsFor(
       if (!record.keepSniBlank && sni) endpoint.sni = sni;
       if (record.alpn && record.alpn.length > 0) endpoint.alpn = record.alpn;
       if (record.allowInsecure) endpoint.allowInsecure = true;
+      if (record.finalMask) endpoint.finalMask = record.finalMask;
       endpoints.push(endpoint);
     }
   }
@@ -138,12 +141,15 @@ export function withHostEndpoints(
   const defaultDest = resolveAddr(inbound, hostOverride, fallbackHostname);
   const endpoints = hostEndpointsFor(records, inboundId, inbound.port, defaultDest);
   if (endpoints.length === 0) return inbound;
-  const externalProxy: ExternalProxyEntry[] = endpoints.map(({ dest, port, remark }) => ({
-    forceTls: 'same',
-    dest,
-    port,
-    remark,
-  }));
+  const externalProxy: ExternalProxyEntry[] = endpoints.map(
+    ({ dest, port, remark, finalMask }) => ({
+      forceTls: 'same',
+      dest,
+      port,
+      remark,
+      ...(finalMask ? { finalMask } : {}),
+    }),
+  );
   return {
     ...inbound,
     streamSettings: { ...inbound.streamSettings, externalProxy },

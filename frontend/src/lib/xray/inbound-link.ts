@@ -10,6 +10,7 @@ import type {
 } from '@/schemas/protocols/inbound/wireguard';
 import type { FinalMaskStreamSettings } from '@/schemas/protocols/stream/finalmask';
 
+import { clientFinalMaskParam } from './client-finalmask';
 import { hasWgQuickHook, joinConfLines, peerAllowedIPsLine } from './conf-lines';
 import { vlessEncryptionAuthKind } from './vless-encryption';
 
@@ -26,77 +27,6 @@ export function formatUrlHost(address: string): string {
   return bare.includes(':') ? `[${bare}]` : bare;
 }
 
-// Recursively checks whether a finalmask payload has any non-empty
-// content. Empty arrays / empty objects / empty strings all return false;
-// any truthy primitive returns true. Used to decide whether the link
-// should carry an `fm` blob at all.
-function hasShareableFinalMaskValue(value: unknown): boolean {
-  if (value == null) return false;
-  if (Array.isArray(value)) return value.some(hasShareableFinalMaskValue);
-  if (typeof value === 'object') {
-    return Object.values(value as Record<string, unknown>).some(hasShareableFinalMaskValue);
-  }
-  if (typeof value === 'string') return value.length > 0;
-  return true;
-}
-
-function withLegacyFragmentRanges(finalmask: FinalMaskStreamSettings): FinalMaskStreamSettings {
-  // Stored rows reach here unparsed: dropEmptyFinalMask deletes an empty `tcp` on save.
-  if (!Array.isArray(finalmask.tcp)) return finalmask;
-  let changed = false;
-  const tcp = finalmask.tcp.map((mask) => {
-    if (mask.type !== 'fragment' || !mask.settings) return mask;
-
-    const settings = mask.settings;
-    const legacy: Record<string, unknown> = {};
-    if (settings.length === undefined && Array.isArray(settings.lengths)) {
-      const length = settings.lengths.at(-1);
-      if (typeof length === 'string' && length.trim().length > 0) legacy.length = length;
-    }
-    if (settings.delay === undefined && Array.isArray(settings.delays)) {
-      const delay = settings.delays.at(-1);
-      if (typeof delay === 'string' && delay.trim().length > 0) legacy.delay = delay;
-    }
-    if (Object.keys(legacy).length === 0) return mask;
-
-    changed = true;
-    return { ...mask, settings: { ...settings, ...legacy } };
-  });
-
-  return changed ? { ...finalmask, tcp } : finalmask;
-}
-
-// The "filter" mask (xray-core 26.10.21) screens the listener's source IPs, and a client core older
-// than it refuses the unknown type. Mirrors dropServerOnlyFinalMasks in internal/sub.
-function withoutServerOnlyMasks(finalmask: FinalMaskStreamSettings): FinalMaskStreamSettings {
-  const next: Record<string, unknown> = { ...finalmask };
-  let changed = false;
-  for (const layer of ['tcp', 'udp'] as const) {
-    const masks = finalmask[layer];
-    if (!Array.isArray(masks)) continue;
-    const kept = masks.filter((mask) => mask?.type !== 'filter');
-    if (kept.length === masks.length) continue;
-    changed = true;
-    if (kept.length > 0) next[layer] = kept;
-    else delete next[layer];
-  }
-  return changed ? (next as FinalMaskStreamSettings) : finalmask;
-}
-
-function serializeFinalMask(finalmask: FinalMaskStreamSettings | undefined): string {
-  if (!finalmask) return '';
-  const shareable = withLegacyFragmentRanges(withoutServerOnlyMasks(finalmask));
-  return hasShareableFinalMaskValue(shareable) ? JSON.stringify(shareable) : '';
-}
-
-function applyFinalMaskToParams(
-  finalmask: FinalMaskStreamSettings | undefined,
-  params: URLSearchParams,
-): void {
-  const payload = serializeFinalMask(finalmask);
-  if (payload.length > 0) params.set('fm', payload);
-}
-
 export interface GenWireguardLinkInput {
   settings: WireguardInboundSettings;
   address: string;
@@ -105,6 +35,7 @@ export interface GenWireguardLinkInput {
   peerIndex: number;
   serverPublicKey?: string;
   finalmask?: FinalMaskStreamSettings;
+  hostFinalMask?: string;
 }
 
 export function wireguardServerPublicKey(secretKey: unknown): string {
@@ -137,7 +68,8 @@ export function genWireguardLink(input: GenWireguardLinkInput): string {
   if (typeof peer.keepAlive === 'number' && peer.keepAlive > 0) {
     url.searchParams.set('keepalive', String(peer.keepAlive));
   }
-  applyFinalMaskToParams(input.finalmask, url.searchParams);
+  const fm = clientFinalMaskParam(input.finalmask, input.hostFinalMask);
+  if (fm) url.searchParams.set('fm', fm);
 
   url.hash = encodeURIComponent(remark);
   return url.toString();
@@ -452,6 +384,11 @@ function normalizeShareHost(host: string): string {
   return SHARE_HOSTNAME_RE.test(h) ? h : '';
 }
 
+/** Whether a share link can carry this host as its address. */
+export function isShareHost(host: string): boolean {
+  return normalizeShareHost(host) !== '';
+}
+
 function isShareableHost(host: string): boolean {
   const h = normalizeShareHost(host)
     .replace(/^\[|\]$/g, '')
@@ -541,9 +478,7 @@ export function preferPublicHost(browserHost: string, publicHost: string): strin
   return publicHost && isLoopbackHost(browserHost) ? publicHost : browserHost;
 }
 
-// Per-peer wireguard fanout. Each peer gets its own link (or .conf
-// block) with an index-suffixed remark, joined by \r\n. Matches the
-// legacy genWireguardLinks / genWireguardConfigs exactly.
+// One link or .conf per peer and advertised endpoint, numbered from peerOffset in the remark.
 export interface GenWireguardFanoutInput {
   inbound: Inbound;
   remark?: string;
@@ -570,10 +505,15 @@ function wgRenderPeers(settings: WireguardInboundSettings): WireguardInboundPeer
 function tunnelEndpoints(
   inbound: Inbound,
   addr: string,
-): Array<{ address: string; port: number; remark: string }> {
+): Array<{ address: string; port: number; remark: string; finalMask?: string }> {
   const externals = inbound.streamSettings?.externalProxy;
   if (Array.isArray(externals) && externals.length > 0) {
-    return externals.map((ep) => ({ address: ep.dest, port: ep.port, remark: ep.remark ?? '' }));
+    return externals.map((ep) => ({
+      address: ep.dest,
+      port: ep.port,
+      remark: ep.remark ?? '',
+      finalMask: ep.finalMask,
+    }));
   }
   return [{ address: addr, port: inbound.port, remark: '' }];
 }
@@ -608,6 +548,7 @@ function wireguardFanout(
         remark: tunnelPeerRemark(remark, e.remark, peerOffset + i, p),
         peerIndex: i,
         finalmask: inbound.streamSettings?.finalmask,
+        hostFinalMask: e.finalMask,
         serverPublicKey,
       }),
     ),

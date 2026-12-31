@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"reflect"
@@ -24,8 +25,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
+	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/netproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -82,6 +85,8 @@ const defaultOutboundSubscriptionUserAgent = "3x-ui-outbound-sub/1.0"
 
 var errOutboundSubscriptionBodyTooLarge = errors.New("outbound subscription response body exceeds size limit")
 
+var errOutboundSubscriptionHoldsNoLink = errors.New("the reply holds no share link")
+
 func readBoundedOutboundSubscriptionBody(r io.Reader) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, maxOutboundSubscriptionBytes+1))
 	if err != nil {
@@ -103,7 +108,7 @@ func NewOutboundSubscriptionService() *OutboundSubscriptionService {
 	return &OutboundSubscriptionService{}
 }
 
-// List returns all subscriptions (newest first).
+// List returns all subscriptions in the order their outbounds are merged.
 func (s *OutboundSubscriptionService) List() ([]*model.OutboundSubscription, error) {
 	db := database.GetDB()
 	var subs []*model.OutboundSubscription
@@ -205,9 +210,13 @@ func (s *OutboundSubscriptionService) Create(remark, rawURL, tagPrefix, userAgen
 		}
 	}
 	// New subscriptions go to the end of the priority order.
-	var count int64
-	if err := database.GetDB().Model(&model.OutboundSubscription{}).Count(&count).Error; err != nil {
+	var last []int
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Order("priority desc").Limit(1).Pluck("priority", &last).Error; err != nil {
 		return nil, err
+	}
+	priority := 0
+	if len(last) > 0 {
+		priority = last[0] + 1
 	}
 	sub := &model.OutboundSubscription{
 		Remark:         strings.TrimSpace(remark),
@@ -217,7 +226,7 @@ func (s *OutboundSubscriptionService) Create(remark, rawURL, tagPrefix, userAgen
 		AllowInsecure:  allowInsecure,
 		UserAgent:      strings.TrimSpace(userAgent),
 		Prepend:        prepend,
-		Priority:       int(count),
+		Priority:       priority,
 		TagPrefix:      prefix,
 		UpdateInterval: updateInterval,
 	}
@@ -284,6 +293,10 @@ func (s *OutboundSubscriptionService) Update(id int, remark, rawURL, tagPrefix, 
 		"prepend":         prepend,
 		"tag_prefix":      prefix,
 		"update_interval": updateInterval,
+	}
+	// The stored servers came from the old source; an unfetched row is due on the next run.
+	if updates["url"] != sub.Url || updates["user_agent"] != sub.UserAgent {
+		updates["last_updated"] = 0
 	}
 	if oldEffective != newEffective {
 		s.rewriteStoredPrefix(sub, oldEffective, newEffective, updates)
@@ -414,39 +427,61 @@ func (s *OutboundSubscriptionService) RefreshAllEnabled() (refreshed, changed in
 	return refreshed, changed, nil
 }
 
-// subscriptionFetchClient builds the HTTP client used to fetch a subscription.
-// A configured panel egress proxy dials the loopback SOCKS bridge (xray handles
-// the real egress), so its localhost dial must not be SSRF-blocked. A direct
-// fetch dials the target itself and re-resolves the hostname at dial time, so it
-// goes through the SSRF-guarded dialer, which resolves, checks and dials the same
-// IP atomically — closing the DNS-rebinding gap left by validating the hostname
-// separately from the dial.
+// subscriptionFetchClient builds the HTTP client used to fetch a subscription. Whoever connects also checks the
+// address, on the connection it makes: this panel, or Xray when the panel is pinned to an outbound.
 func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Duration, allowInsecure bool) *http.Client {
-	var client *http.Client
-	if bridge, err := s.settingService.PanelEgressProxyURL(); bridge != "" || err != nil {
-		client = s.settingService.NewProxiedHTTPClient(timeout)
-	} else {
-		client = &http.Client{
-			Timeout:   timeout,
-			Transport: &http.Transport{DialContext: netsafe.SSRFGuardedDialContext},
+	bridge, err := s.settingService.PanelEgressProxyURL()
+	if err != nil {
+		return &http.Client{Timeout: timeout, Transport: refusedTransport{err}}
+	}
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: &http.Transport{DialContext: netsafe.SSRFGuardedDialContext},
+	}
+	if bridge != "" {
+		if client, err = netproxy.NewHTTPClient(bridge, timeout); err != nil {
+			return &http.Client{Timeout: timeout, Transport: refusedTransport{err}}
 		}
 	}
-	if allowInsecure {
-		if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
-			cloned := tr.Clone()
-			if cloned.TLSClientConfig == nil {
-				cloned.TLSClientConfig = &tls.Config{}
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		if bridge != "" {
+			transport.DialContext = dialPublicEgress(transport.DialContext)
+		}
+		if allowInsecure {
+			if transport.TLSClientConfig == nil {
+				transport.TLSClientConfig = &tls.Config{}
 			}
-			cloned.TLSClientConfig.InsecureSkipVerify = true
-			client.Transport = cloned
+			transport.TLSClientConfig.InsecureSkipVerify = true
 		}
 	}
 	return client
 }
 
+type dialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// dialPublicEgress sends a request through the bridge that reaches public addresses only, unless the request
+// allows private ones: those take the panel's ordinary bridge.
+func dialPublicEgress(ordinary dialContextFunc) dialContextFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if netsafe.AllowPrivateFromContext(ctx) {
+			return ordinary(ctx, network, addr)
+		}
+		target, err := tuic.ParseAddress(addr)
+		if err != nil {
+			return nil, err
+		}
+		bridge := egressBridgeAddress(PanelEgressPublicInboundTag)
+		if bridge == "" {
+			return nil, ErrNodeEgressDown
+		}
+		return (&tuic.Relay{Addr: bridge}).DialTCP(ctx, PanelEgressPublicInboundTag, target)
+	}
+}
+
 // subscriptionFetch is what one download of a subscription produces, before it is stored.
 type subscriptionFetch struct {
 	url        string
+	links      int // readable links in the reply, refused ones included
 	outbounds  []any
 	identities string
 	lastError  string
@@ -460,6 +495,17 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	if err != nil {
 		s.recordError(sub, err)
 		return nil, false, err
+	}
+	// An empty body or a maintenance page answered with 200 must not remove working servers.
+	// It is an answer all the same: the provider is asked again when the interval has passed.
+	if fetched.links == 0 {
+		if err := storeFetch(sub, readURL, map[string]any{
+			"last_updated": time.Now().Unix(),
+			"last_error":   errOutboundSubscriptionHoldsNoLink.Error(),
+		}); err != nil {
+			return nil, false, err
+		}
+		return nil, false, errOutboundSubscriptionHoldsNoLink
 	}
 	obsJSON, err := json.Marshal(fetched.outbounds)
 	if err != nil {
@@ -482,8 +528,15 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	if changed || strings.TrimSpace(fetched.identities) != strings.TrimSpace(sub.LinkIdentities) {
 		updates["link_identities"] = fetched.identities
 	}
-	// Only the fetch's own columns, and only while the row still holds the snapshot
-	// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
+	if err := storeFetch(sub, readURL, updates); err != nil {
+		return nil, false, err
+	}
+	return fetched.outbounds, changed, nil
+}
+
+// storeFetch writes only the fetch's own columns, and only while the row still holds the snapshot
+// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
+func storeFetch(sub *model.OutboundSubscription, readURL string, updates map[string]any) error {
 	res := database.GetDB().Model(&model.OutboundSubscription{}).
 		Where("id = ? AND url = ?", sub.Id, readURL).
 		// COALESCE: legacy rows hold NULL until the first successful fetch stores them.
@@ -492,12 +545,12 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 		Where("COALESCE(allow_private,false) = ? AND COALESCE(allow_insecure,false) = ?", sub.AllowPrivate, sub.AllowInsecure).
 		Updates(updates)
 	if res.Error != nil {
-		return nil, false, res.Error
+		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, false, common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
+		return common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
 	}
-	return fetched.outbounds, changed, nil
+	return nil
 }
 
 // storedOutboundsUnchanged reports whether a fresh parse reproduces the stored column:
@@ -620,14 +673,6 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 		return nil, err
 	}
 
-	// Load previous identities -> tags for stability
-	prev := map[string]string{}
-	if strings.TrimSpace(sub.LinkIdentities) != "" {
-		_ = json.Unmarshal([]byte(sub.LinkIdentities), &prev)
-	}
-
-	// Also load previous outbounds so we can reuse tags even for identities we
-	// temporarily lost (defensive).
 	prevTagByIndex := map[int]string{}
 	if strings.TrimSpace(sub.LastFetchedOutbounds) != "" {
 		var prevObs []any
@@ -641,6 +686,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 			}
 		}
 	}
+	prev := storedIdentityTags(sub.LinkIdentities, prevTagByIndex)
 
 	// Drop refused and core-rejected links before tagging: prevTagByIndex indexes the
 	// persisted (filtered) list, so positions must be counted in that same list.
@@ -687,7 +733,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 		kept[i] = map[string]any(keptLinks[i])
 	}
 
-	fetched := &subscriptionFetch{url: cleanURL, outbounds: kept, identities: string(identJSON)}
+	fetched := &subscriptionFetch{url: cleanURL, links: len(parsed), outbounds: kept, identities: string(identJSON)}
 	if len(dropped) > 0 {
 		fetched.lastError = fmt.Sprintf("dropped %d outbound(s): %s", len(dropped), dropped[0])
 	}
@@ -741,14 +787,32 @@ func (s *OutboundSubscriptionService) recordError(sub *model.OutboundSubscriptio
 	_ = database.GetDB().Model(sub).Update("last_error", sub.LastError).Error
 }
 
-// assignStableTags assigns a tag to each parsed outbound, preferring stability:
-//  1. reuse the tag previously mapped to the link's identity (prev),
-//  2. else reuse the tag at the same position from the last fetch (prevTagByIndex),
-//  3. else allocate a fresh tag from the prefix + remark (link.SuggestTag).
-//
-// Tags are kept unique within the batch by appending "-N" on collision, and are
-// written back into parsed[i]["tag"]. The returned slice holds the assigned tags
-// in order. When tagPrefix is empty a "sub<subID>-" prefix is used for fresh tags.
+// storedIdentityTags reads the tag of each link identity, moving identities an older release stored
+// to their current form. Ones that then coincide are numbered in list order, as the parser does.
+func storedIdentityTags(raw string, tagByIndex map[int]string) map[string]string {
+	tags := map[string]string{}
+	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &tags) != nil {
+		return map[string]string{}
+	}
+	outdated := map[string]string{} // tag -> current identity
+	for stored, tag := range tags {
+		if current, ok := link.OutdatedIdentity(stored); ok {
+			outdated[tag] = current
+			delete(tags, stored)
+		}
+	}
+	seen := map[string]int{}
+	for _, i := range slices.Sorted(maps.Keys(tagByIndex)) {
+		if current, ok := outdated[tagByIndex[i]]; ok {
+			tags[link.RepeatedIdentity(current, seen[current])] = tagByIndex[i]
+			seen[current]++
+		}
+	}
+	return tags
+}
+
+// assignStableTags keeps a server's tag while its link identity holds, so rules naming the tag
+// keep working: the tag of the same identity, else of the same position, else a fresh one.
 func assignStableTags(parsed []link.Outbound, identities []string, prev map[string]string, prevTagByIndex map[int]string, subID int, tagPrefix string) []string {
 	return assignStableTagsWithExternal(parsed, identities, prev, prevTagByIndex, subID, tagPrefix, nil)
 }
@@ -1025,62 +1089,18 @@ func (s *OutboundSubscriptionService) Move(id int, up bool) error {
 	return nil
 }
 
-// AllActiveOutboundTags returns only the tags of active subscription outbounds.
-// Useful for populating balancer / routing selectors without shipping full objects.
-func (s *OutboundSubscriptionService) AllActiveOutboundTags() ([]string, error) {
-	obs, err := s.AllActiveOutbounds()
-	if err != nil {
-		return nil, err
-	}
-	tags := make([]string, 0, len(obs))
-	for _, o := range obs {
+// OutboundTags returns the tags of outbounds, for selectors that need no full objects.
+func OutboundTags(outbounds []any) []string {
+	tags := make([]string, 0, len(outbounds))
+	for _, o := range outbounds {
 		if m, ok := o.(map[string]any); ok {
 			if t, _ := m["tag"].(string); t != "" {
 				tags = append(tags, t)
 			}
 		}
 	}
-	return tags, nil
+	return tags
 }
-
-/*
-Tag stability strategy (important for balancers and routing rules)
-
-When a subscription is refreshed we try very hard to keep the *same* tag for the
-same logical outbound so that existing balancers and routing rules keep working.
-
-How we do it:
-- On every successful parse we compute a stable "identity" for each link
-  (the core of the URI with the remark fragment removed, or for vmess the inner
-  JSON without the "ps" field).
-- We persist a map identity -> tag in the LinkIdentities column.
-- On the next refresh, if we see the same identity again we reuse the previous tag,
-  even if the remark changed or minor parameters moved.
-- Only when we have never seen the identity before do we allocate a fresh tag
-  using the user-supplied TagPrefix + slug(remark) (or an index fallback).
-- Within one refresh we still deduplicate with -N suffixes.
-
-Consequences for balancers / routing:
-- If you use an *exact* tag in a balancer selector or a routing rule, that
-  specific server will continue to be used after refreshes (as long as the
-  provider still returns a link that produces the same identity).
-- If you use a *prefix/wildcard* selector (e.g. "hk-*", "sg-.*"), then any
-  *new* servers that the subscription later returns will automatically be
-  eligible for that balancer on the next Xray reload — this is the recommended
-  way to "subscribe to a pool".
-- When a server disappears from the subscription, its tag simply stops
-  existing in the final outbounds array. The balancer will have fewer
-  candidates. If you configured a `fallbackTag` on the balancer, Xray will use
-  it. Otherwise connections that would have used the missing member may fail
-  or be routed by the next rule.
-- If the provider rotates credentials/UUIDs/hosts for a server, the identity
-  changes → we treat it as a brand new outbound and give it a new tag. Any
-  balancer/rule that referenced the *old* tag will no longer see it. This is
-  an inherent limitation of subscription-based outbounds.
-
-We deliberately do *not* mutate the saved xrayTemplateConfig. Subscription
-outbounds are always injected at runtime in GetXrayConfig.
-*/
 
 // xrayOwnPorts lists the ports of Xray's gRPC API and metrics listeners, which ask
 // for no credentials: being reachable from loopback only is their whole protection.
@@ -1098,9 +1118,53 @@ func xrayPortsFromTemplate(tmpl string) []string {
 	return ports
 }
 
-// internalDialTarget says why a subscription outbound must not be loaded, or "". Keys
-// match at any depth (xhttp downloadSettings is a second server) and case-folded like the core.
+// internalDialTarget says why a subscription outbound must not be loaded, or "".
 func internalDialTarget(outbound any, allowPrivate bool, ownPorts []string) string {
+	if reason := internalKeyTarget(outbound, allowPrivate, ownPorts); reason != "" {
+		return reason
+	}
+	ob, _ := outbound.(map[string]any)
+	stream, err := json.Marshal(ob["streamSettings"])
+	if err != nil {
+		return "its stream settings cannot be read"
+	}
+	targets := xray.ReadStreamTargets(stream)
+	for _, server := range targets.Servers {
+		if reason := internalServer(server, allowPrivate, ownPorts); reason != "" {
+			return reason
+		}
+	}
+	if allowPrivate {
+		return ""
+	}
+	if targets.MapsRouterPort {
+		return "it opens a port on the local router and allowPrivate is off"
+	}
+	for _, network := range targets.Networks {
+		if netsafe.HoldsBlockedIP(network) {
+			return fmt.Sprintf("it connects to the private/internal network %s and allowPrivate is off", network)
+		}
+	}
+	return ""
+}
+
+// internalServer judges one server, with or without a port, that the core would connect to.
+func internalServer(server string, allowPrivate bool, ownPorts []string) string {
+	if _, port, err := net.SplitHostPort(strings.TrimSpace(server)); err == nil {
+		// A dialer reads "+80" and "080" as 80.
+		if number, err := strconv.Atoi(port); err == nil && slices.Contains(ownPorts, strconv.Itoa(number)) {
+			return "its port belongs to Xray's own API or metrics listener"
+		}
+	}
+	if !allowPrivate && namesInternalHost(server) {
+		return fmt.Sprintf("it connects to the private/internal address %.64q and allowPrivate is off", server)
+	}
+	return ""
+}
+
+// internalKeyTarget looks at the outbound's own servers. Keys match at any depth (xhttp
+// downloadSettings is a second server) and case-folded like the core.
+func internalKeyTarget(outbound any, allowPrivate bool, ownPorts []string) string {
 	switch v := outbound.(type) {
 	case map[string]any:
 		for key, child := range v {
@@ -1120,20 +1184,17 @@ func internalDialTarget(outbound any, allowPrivate bool, ownPorts []string) stri
 				if !isText {
 					break
 				}
-				if _, port, err := net.SplitHostPort(strings.TrimSpace(text)); err == nil && slices.Contains(ownPorts, port) {
-					return "its port belongs to Xray's own API or metrics listener"
-				}
-				if !allowPrivate && namesInternalHost(text) {
-					return fmt.Sprintf("it connects to the private/internal address %.64q and allowPrivate is off", text)
+				if reason := internalServer(text, allowPrivate, ownPorts); reason != "" {
+					return reason
 				}
 			}
-			if reason := internalDialTarget(child, allowPrivate, ownPorts); reason != "" {
+			if reason := internalKeyTarget(child, allowPrivate, ownPorts); reason != "" {
 				return reason
 			}
 		}
 	case []any:
 		for _, child := range v {
-			if reason := internalDialTarget(child, allowPrivate, ownPorts); reason != "" {
+			if reason := internalKeyTarget(child, allowPrivate, ownPorts); reason != "" {
 				return reason
 			}
 		}

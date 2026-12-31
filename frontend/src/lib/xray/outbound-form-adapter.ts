@@ -6,7 +6,8 @@ import { OutboundDomainStrategySchema } from '@/schemas/protocols/outbound';
 import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
 import { normalizeOpenVPNServerName } from '@/schemas/protocols/outbound/openvpn';
 import { flatServerSettings } from '@/lib/xray/flat-server';
-import { splitCsv } from '@/lib/xray/csv';
+import { asStringList, splitCsv } from '@/lib/xray/csv';
+import { sniffingFromWire } from '@/lib/xray/sniffing-wire';
 import { multiplexFromWire, multiplexScope, multiplexToWire } from '@/lib/xray/multiplex';
 import { settingsBeyondForm } from '@/lib/xray/outbound-passthrough';
 import { canEnableTlsFlow } from '@/lib/xray/protocol-capabilities';
@@ -19,7 +20,7 @@ import {
   OutboundProtocols,
 } from '@/schemas/primitives/outbound-protocol';
 import { deriveWireguardPublicKey } from '@/utils';
-import type { Sniffing, SniffingDest } from '@/schemas/primitives';
+import { DEFAULT_SNIFFING, type Sniffing } from '@/schemas/primitives';
 import type { OutboundDomainStrategy } from '@/schemas/protocols/outbound';
 
 import type {
@@ -67,12 +68,6 @@ function asNumber(value: unknown, fallback = 0): number {
   return fallback;
 }
 
-// xray-core's StringList: an array taken as it is, or one string split on every comma.
-function asStringList(value: unknown): string[] {
-  if (typeof value === 'string') return splitCsv(value);
-  return asArray(value).map((entry) => asString(entry));
-}
-
 // xray-core reads a port list or an "a-b" range from a string or from a bare number.
 function asRange(value: unknown, fallback = ''): string {
   return typeof value === 'number' ? String(value) : asString(value, fallback);
@@ -116,50 +111,6 @@ export function freedomDomainStrategyFromWire(outbound: {
   return targetStrategyFromWire(sockopt.domainStrategy);
 }
 
-const SNIFFING_DEST_VALUES: readonly SniffingDest[] = ['http', 'tls', 'quic', 'fakedns'];
-
-// Mirrors SniffingConfig.Build, which folds these spellings into the four protocols.
-const SNIFFING_DEST_ALIASES: Readonly<Record<string, SniffingDest>> = {
-  https: 'tls',
-  ssl: 'tls',
-  'fakedns+others': 'fakedns',
-};
-
-function sniffingDestFromWire(value: unknown): SniffingDest[] {
-  const dest = asStringList(value)
-    .map((entry) => SNIFFING_DEST_ALIASES[entry.toLowerCase()] ?? entry.toLowerCase())
-    .filter((entry): entry is SniffingDest =>
-      (SNIFFING_DEST_VALUES as readonly string[]).includes(entry),
-    );
-  return [...new Set(dest)];
-}
-
-const SNIFFING_DEFAULT: Sniffing = {
-  enabled: false,
-  destOverride: [...SNIFFING_DEST_VALUES],
-  metadataOnly: false,
-  routeOnly: false,
-  ipsExcluded: [],
-  domainsExcluded: [],
-};
-
-// Shared by VLESS reverse sniffing and the loopback outbound — both edit the
-// same xray SniffingConfig.
-function sniffingFromWire(raw: unknown): Sniffing {
-  const r = asObject(raw);
-  const enabled = asBool(r.enabled);
-  // Enabled without a list means "override nothing"; only a block that is off gets the preset.
-  const preset = !enabled && r.destOverride === undefined;
-  return {
-    enabled,
-    destOverride: preset ? [...SNIFFING_DEST_VALUES] : sniffingDestFromWire(r.destOverride),
-    metadataOnly: asBool(r.metadataOnly),
-    routeOnly: asBool(r.routeOnly),
-    ipsExcluded: asStringList(r.ipsExcluded),
-    domainsExcluded: asStringList(r.domainsExcluded),
-  };
-}
-
 function vmessFromWire(raw: Raw): VmessOutboundFormSettings {
   return {
     address: asString(raw.address),
@@ -182,7 +133,7 @@ function isVisionSeed(seed: unknown[]): seed is number[] {
 function vlessFromWire(raw: Raw): VlessOutboundFormSettings {
   const reverse = asObject(raw.reverse);
   const reverseTag = asString(reverse.tag);
-  const reverseSniffing = reverseTag ? sniffingFromWire(reverse.sniffing) : SNIFFING_DEFAULT;
+  const reverseSniffing = reverseTag ? sniffingFromWire(reverse.sniffing) : DEFAULT_SNIFFING;
   // The core reads the first four values and ignores any after them.
   const savedSeed = asArray(raw.testseed).slice(0, 4);
   const testseed = isVisionSeed(savedSeed) ? savedSeed : [900, 500, 900, 256];
@@ -458,8 +409,28 @@ function dnsRuleFromWire(raw: unknown): DnsRuleForm {
   };
 }
 
+// nonIPQuery and blockTypes as the rules the core builds from them. Beside `rules` it refuses them,
+// so those win. Mirrors legacyDNSOutboundRules in internal/database/db.go.
+function legacyDnsRules(raw: Raw): DnsRuleForm[] {
+  if (raw.nonIPQuery == null && raw.blockTypes == null) return [];
+  const mode = asString(raw.nonIPQuery).trim().toLowerCase();
+  const rule = (action: DnsRuleForm['action'], qType = '', rCode = 0): DnsRuleForm => ({
+    action,
+    qType,
+    domain: [],
+    rCode,
+  });
+  const refuse = (qType = '') => (mode === 'drop' ? rule('drop', qType) : rule('return', qType, 5));
+  const blocked = [raw.blockTypes ?? []].flat().join(',');
+  return [
+    ...(blocked ? [mode === 'skip' ? rule('drop', blocked) : refuse(blocked)] : []),
+    rule('hijack', '1,28'),
+    mode === 'skip' ? rule('direct') : refuse(),
+  ];
+}
+
 function dnsFromWire(raw: Raw): DnsOutboundFormSettings {
-  const rules = asArray(raw.rules).map(dnsRuleFromWire);
+  const rules = raw.rules == null ? legacyDnsRules(raw) : asArray(raw.rules).map(dnsRuleFromWire);
   return {
     rewriteNetwork: ((): DnsOutboundFormSettings['rewriteNetwork'] => {
       const s = asString(raw.rewriteNetwork ?? raw.network).toLowerCase();
@@ -588,6 +559,7 @@ export interface RawOutboundRow {
   settings?: unknown;
   streamSettings?: unknown;
   mux?: unknown;
+  piaHostname?: unknown;
 }
 
 function hydrateStreamForm(stream: Raw): OutboundStreamFormValues {
@@ -693,6 +665,7 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
   }
 
   const passthroughSettings = settingsBeyondForm(protocol, settings);
+  const piaHostname = asString(raw.piaHostname);
   const placed =
     protocol === 'wireguard'
       ? liftLegacyWireguardStrategy(settings, targetStrategy, streamSettings)
@@ -708,6 +681,7 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
     multiplex,
     streamSettings: placed.streamSettings,
     ...(passthroughSettings && { passthroughSettings }),
+    ...(piaHostname && { piaHostname }),
   };
 }
 
@@ -738,7 +712,7 @@ function vlessToWire(s: VlessOutboundFormSettings) {
   };
   if (s.reverseTag) {
     const sn = sniffingToWire(s.reverseSniffing);
-    const defaultSn = sniffingToWire(SNIFFING_DEFAULT);
+    const defaultSn = sniffingToWire(DEFAULT_SNIFFING);
     result.reverse = {
       tag: s.reverseTag,
       sniffing: JSON.stringify(sn) === JSON.stringify(defaultSn) ? {} : sn,
@@ -1023,6 +997,7 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     settings: { ...values.passthroughSettings, ...settings },
   };
   if (values.tag) result.tag = values.tag;
+  if (values.piaHostname) result.piaHostname = values.piaHostname;
   if (values.targetStrategy && values.protocol !== 'freedom') {
     result.targetStrategy = values.targetStrategy;
   }
@@ -1061,6 +1036,8 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     const strategy = values.settings.domainStrategy || values.targetStrategy;
     if (strategy && strategy !== 'AsIs') sockopt.domainStrategy = strategy;
     else delete sockopt.domainStrategy;
+    // Another protocol's choice outlives the switch to freedom, and the core refuses it there.
+    delete sockopt.addressPortStrategy;
     if (Object.keys(sockopt).length > 0) stream.sockopt = sockopt;
     else delete stream.sockopt;
     if (Object.keys(stream).length > 0) result.streamSettings = stream;

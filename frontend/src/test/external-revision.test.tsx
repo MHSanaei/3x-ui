@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { FormProvider, useForm } from 'react-hook-form';
 import { expect, it, vi } from 'vitest';
@@ -80,6 +80,13 @@ it('takes an outside change back to a value it emitted earlier', async () => {
 });
 
 it('leaves the XDRIVE template text and caret alone while it is typed', async () => {
+  const onSave = vi.fn();
+  const saved = async () => {
+    onSave.mockClear();
+    fireEvent.click(screen.getByText('Save'));
+    await settle();
+    return onSave.mock.calls.map(([values]) => values.streamSettings.xdriveSettings.template);
+  };
   function Harness() {
     const form = useForm({
       defaultValues: {
@@ -96,6 +103,7 @@ it('leaves the XDRIVE template text and caret alone while it is typed', async ()
         >
           Set outside
         </button>
+        <button onClick={form.handleSubmit((values) => onSave(values))}>Save</button>
       </FormProvider>
     );
   }
@@ -116,10 +124,25 @@ it('leaves the XDRIVE template text and caret alone while it is typed', async ()
   expect(view()).toBe(typed);
   expect(typed.state.doc.toString()).toBe('{"a":   2,\n\n"z": 1.0}');
   expect(typed.state.selection.main.head).toBe(3);
+  expect(await saved()).toEqual([{ a: 2, z: 1 }]);
 
   await type('{"a": ');
   expect(view().state.doc.toString()).toBe('{"a": ');
   expect(screen.getByText(/JSON object/)).toBeTruthy();
+  // The object read last used to be saved in place of the text on screen.
+  expect(await saved()).toEqual([]);
+  expect(view().state.doc.toString()).toBe('{"a": ');
+
+  // Another service has no template field to correct, so the unreadable text must not follow it.
+  const service = screen.getByLabelText<HTMLSelectElement>('Storage service');
+  const pick = async (label: string) => {
+    const option = within(service).getByRole<HTMLOptionElement>('option', { name: label });
+    fireEvent.change(service, { target: { value: option.value } });
+    await settle();
+  };
+  await pick('Local folder');
+  expect(await saved()).toEqual([undefined]);
+  await pick('Custom template');
 
   fireEvent.click(screen.getByText('Set outside'));
   await settle();

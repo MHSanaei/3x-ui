@@ -1,41 +1,54 @@
 import { z } from 'zod';
 
-export const SockoptDomainStrategySchema = z.enum([
+import { coreEnum } from '@/schemas/primitives/core-enum';
+
+export const SockoptDomainStrategySchema = coreEnum(
+  [
+    'AsIs',
+    'UseIP',
+    'UseIPv6v4',
+    'UseIPv6',
+    'UseIPv4v6',
+    'UseIPv4',
+    'ForceIP',
+    'ForceIPv6v4',
+    'ForceIPv6',
+    'ForceIPv4v6',
+    'ForceIPv4',
+  ],
   'AsIs',
-  'UseIP',
-  'UseIPv6v4',
-  'UseIPv6',
-  'UseIPv4v6',
-  'UseIPv4',
-  'ForceIP',
-  'ForceIPv6v4',
-  'ForceIPv6',
-  'ForceIPv4v6',
-  'ForceIPv4',
-]);
+);
 export type SockoptDomainStrategy = z.infer<typeof SockoptDomainStrategySchema>;
 
-export const TproxyModeSchema = z.enum(['off', 'redirect', 'tproxy']);
+export const TproxyModeSchema = coreEnum(['off', 'redirect', 'tproxy'], 'off');
 export type TproxyMode = z.infer<typeof TproxyModeSchema>;
 
-export const AddressPortStrategySchema = z.enum([
+export const AddressPortStrategySchema = coreEnum(
+  [
+    'none',
+    'SrvPortOnly',
+    'SrvAddressOnly',
+    'SrvPortAndAddress',
+    'TxtPortOnly',
+    'TxtAddressOnly',
+    'TxtPortAndAddress',
+  ],
   'none',
-  'SrvPortOnly',
-  'SrvAddressOnly',
-  'SrvPortAndAddress',
-  'TxtPortOnly',
-  'TxtAddressOnly',
-  'TxtPortAndAddress',
-]);
+);
 export type AddressPortStrategy = z.infer<typeof AddressPortStrategySchema>;
 
 export const HappyEyeballsSchema = z.object({
-  tryDelayMs: z.number().int().min(0).default(250),
+  tryDelayMs: z.number().int().min(0).default(0),
   prioritizeIPv6: z.boolean().default(false),
   interleave: z.number().int().min(0).default(1),
   maxConcurrentTry: z.number().int().min(0).default(4),
 });
 export type HappyEyeballs = z.infer<typeof HappyEyeballsSchema>;
+
+// The core leaves Happy Eyeballs off at a delay of 0, so switching it on has to bring one.
+export function newHappyEyeballs(): HappyEyeballs {
+  return HappyEyeballsSchema.parse({ tryDelayMs: 250 });
+}
 
 export const CustomSockoptSchema = z.object({
   system: z.enum(['linux', 'windows', 'darwin']).optional(),
@@ -69,8 +82,8 @@ const SockoptObjectSchema = z.object({
   // throttled long-haul links.
   tcpMaxSeg: z.number().int().min(0).default(0),
   dialerProxy: z.string().default(''),
-  // Signed as xray-core accepts: Linux/macOS, a positive idle or interval wins
-  // over a negative counterpart; Windows branches on idle. Keep both values.
+  // A negative value turns keep-alive off. The core refuses a TCP listener whose
+  // two values have opposite signs, and so does the server on save.
   tcpKeepAliveInterval: z.int32().default(0),
   tcpKeepAliveIdle: z.int32().default(0),
   tcpUserTimeout: z.number().int().min(0).default(0),

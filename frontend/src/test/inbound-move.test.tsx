@@ -139,8 +139,6 @@ it.each([false, true])(
             dbInbounds={[record]}
             clientCount={{}}
             clientCountsPending={false}
-            onlineClients={[]}
-            lastOnlineMap={{}}
             inboundSpeed={{}}
             expireDiff={0}
             trafficDiff={0}
@@ -506,8 +504,6 @@ it.each([
           dbInbounds={[record]}
           clientCount={{}}
           clientCountsPending={false}
-          onlineClients={[]}
-          lastOnlineMap={{}}
           inboundSpeed={{}}
           expireDiff={0}
           trafficDiff={0}

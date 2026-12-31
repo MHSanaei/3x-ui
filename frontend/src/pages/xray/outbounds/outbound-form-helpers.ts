@@ -5,6 +5,7 @@ import {
   canEnableOutboundStream,
   canEnableOutboundTls,
 } from '@/lib/xray/protocol-capabilities';
+import { udpMaskChoice, XDNS_KCP_MTU } from '@/lib/xray/udp-mask-choice';
 import type { OutboundFormValues } from '@/schemas/forms/outbound-form';
 import { XDriveStreamSettingsSchema } from '@/schemas/protocols/stream/xdrive';
 
@@ -96,35 +97,65 @@ export function masqueStreamSlice(): Record<string, unknown> {
   return { ...newStreamSlice('masque'), security: 'tls', tlsSettings };
 }
 
-// Network change cascade: swap the per-network sub-key (tcpSettings,
-// wsSettings, etc.) so the DU branch matches. Carry over the security mode
-// and its settings (tlsSettings/realitySettings, including SNI serverName)
-// when the new network still supports it; otherwise fall back to 'none'.
-// Dropping tlsSettings here silently wiped the spoofed SNI on save (#4791).
+type Mask = { type?: string };
+type QuicParams = { congestion?: unknown };
+
+// The core reads the name in any case.
+function runsCongestion(network: string, congestion: unknown): boolean {
+  const name = String(congestion ?? '').toLowerCase();
+  if (name === 'brutal') return network === 'hysteria';
+  return name !== 'force-brutal' || network !== 'xdrive';
+}
+
+// Socket options and masks belong to no transport. What breaks the new one stays behind: masks its
+// form does not offer, mkcp-legacy off the mKCP packets it wraps, a congestion control Xray refuses.
+function carriedOver(
+  stream: Record<string, unknown>,
+  protocol: string,
+  network: string,
+): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  if (stream.sockopt) kept.sockopt = stream.sockopt;
+  if (stream.finalmask) {
+    const masks = { ...(stream.finalmask as { udp?: Mask[]; quicParams?: QuicParams }) };
+    const offered: (string | undefined)[] = udpMaskChoice(protocol, network, 'client').types;
+    const works = ({ type }: Mask) =>
+      offered.includes(type) && (network === 'kcp' || type !== 'mkcp-legacy');
+    if (Array.isArray(masks.udp)) masks.udp = masks.udp.filter(works);
+    if (!runsCongestion(network, masks.quicParams?.congestion)) {
+      masks.quicParams = { ...masks.quicParams, congestion: undefined };
+    }
+    kept.finalmask = masks;
+  }
+  return kept;
+}
+
+// The security stays only where the form offers it; elsewhere it would go along unseen.
+function offeredSecurity(protocol: string, network: string, security: string): string {
+  const target = { protocol, streamSettings: { network, security } };
+  if (security === 'tls' && !canEnableOutboundTls(target)) return 'none';
+  if (security === 'reality' && !canEnableOutboundReality(target)) return 'none';
+  return security;
+}
+
+// Swaps the per-network settings and carries over what the new network can still use. Dropping
+// tlsSettings here silently wiped the spoofed SNI on save (#4791).
 export function applyNetworkChange(
   protocol: string,
   prevStream: Record<string, unknown> | undefined,
   next: string,
 ): Record<string, unknown> {
-  if (next === 'hysteria') return hysteriaStreamSlice();
-  if (next === 'masque') return masqueStreamSlice();
   const stream = prevStream ?? {};
-  const currentSecurity = (stream.security as string) ?? 'none';
-  const stillTls = canEnableOutboundTls({
-    protocol,
-    streamSettings: { network: next, security: currentSecurity },
-  });
-  const stillReality = canEnableOutboundReality({
-    protocol,
-    streamSettings: { network: next, security: currentSecurity },
-  });
-  const newSecurity =
-    currentSecurity === 'tls' && !stillTls
-      ? 'none'
-      : currentSecurity === 'reality' && !stillReality
-        ? 'none'
-        : currentSecurity;
-  const newStream: Record<string, unknown> = { ...newStreamSlice(next), security: newSecurity };
+  const newSecurity = offeredSecurity(protocol, next, (stream.security as string) ?? 'none');
+  const newStream: Record<string, unknown> = {
+    ...newStreamSlice(next),
+    ...carriedOver(stream, protocol, next),
+    security: newSecurity,
+  };
+  const { udp } = (newStream.finalmask ?? {}) as { udp?: Mask[] };
+  if (next === 'kcp' && udp?.some(({ type }) => type === 'xdns')) {
+    newStream.kcpSettings = { ...(newStream.kcpSettings as object), mtu: XDNS_KCP_MTU };
+  }
   if (newSecurity === 'tls' && stream.tlsSettings) {
     const tls = stream.tlsSettings as { alpn?: string[] };
     const seeded = newTlsAlpn(protocol, stream.network as string);
@@ -154,9 +185,13 @@ export function streamForProtocol(
   protocol: string,
   prevStream: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-  if (protocol === 'hysteria') return hysteriaStreamSlice();
-  if (protocol === 'masque') return masqueStreamSlice();
   const stream = prevStream ?? {};
+  if (protocol === 'hysteria') {
+    return { ...hysteriaStreamSlice(), ...carriedOver(stream, protocol, 'hysteria') };
+  }
+  if (protocol === 'masque') {
+    return { ...masqueStreamSlice(), ...carriedOver(stream, protocol, 'masque') };
+  }
   if (protocol === 'wireguard' || !canEnableOutboundStream({ protocol })) {
     const kept: Record<string, unknown> = {};
     if (stream.sockopt) kept.sockopt = stream.sockopt;
@@ -165,12 +200,18 @@ export function streamForProtocol(
   }
   const network = (stream.network as string) ?? '';
   if (network && !networkOptionsFor(protocol).some(({ value }) => value === network)) {
-    return { ...newStreamSlice('tcp'), security: 'none' };
+    return { ...newStreamSlice('tcp'), ...carriedOver(stream, protocol, 'tcp'), security: 'none' };
+  }
+  const next = { ...stream, ...carriedOver(stream, protocol, network || 'tcp') };
+  const security = (stream.security as string) ?? 'none';
+  if (offeredSecurity(protocol, network || 'tcp', security) !== security) {
+    const { tlsSettings: _tls, realitySettings: _reality, ...rest } = next;
+    return { ...rest, security: 'none' };
   }
   const tls = stream.tlsSettings as { alpn?: unknown } | undefined;
   const alpn = newTlsAlpn(protocol, network);
   if (tls && alpn.length > 0 && !(Array.isArray(tls.alpn) && tls.alpn.length > 0)) {
-    return { ...stream, tlsSettings: { ...tls, alpn } };
+    return { ...next, tlsSettings: { ...tls, alpn } };
   }
-  return stream;
+  return next;
 }

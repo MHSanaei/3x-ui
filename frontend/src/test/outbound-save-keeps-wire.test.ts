@@ -210,8 +210,30 @@ describe('outbound save: settings the form has no control for', () => {
     ],
     ['vless', vlessServer, { seed: 'x', Servers: [] }],
     ['freedom', { redirect: ':80' }, { noise: {}, ipsBlocked: [], domainStrategy: 'AsIs' }],
-    ['dns', { rewritePort: 53 }, { nonIPQuery: 'skip', blockTypes: [65] }],
   ])('%s does not write back what the core removed', (protocol, settings, retired) => {
     expect(savedSettings(protocol, { ...settings, ...retired })).toEqual(settings);
+  });
+});
+
+// The core still applies nonIPQuery and blockTypes, and refuses them beside `rules`.
+describe('outbound save: legacy DNS policy', () => {
+  const hijack = { action: 'hijack', qType: '1,28' };
+  it.each([
+    [
+      { nonIPQuery: 'skip', blockTypes: [65] },
+      [{ action: 'drop', qType: 65 }, hijack, { action: 'direct' }],
+    ],
+    [
+      { blockTypes: [0, 65] },
+      [{ action: 'return', qType: '0,65', rCode: 5 }, hijack, { action: 'return', rCode: 5 }],
+    ],
+    [{ nonIPQuery: 'drop' }, [hijack, { action: 'drop' }]],
+    [{ nonIPQuery: null, blockTypes: null }, undefined],
+    [{ nonIPQuery: 'skip', rules: [{ action: 'drop' }] }, [{ action: 'drop' }]],
+  ])('%j', (legacy, rules) => {
+    expect(savedSettings('dns', { rewritePort: 53, ...legacy })).toEqual({
+      rewritePort: 53,
+      ...(rules && { rules }),
+    });
   });
 });

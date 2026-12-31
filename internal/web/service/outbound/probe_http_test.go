@@ -154,6 +154,45 @@ func mustJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
+// The core opens a VLESS reverse tunnel at start, so a test of any outbound registered the
+// temporary instance as a second bridge at the portal and took part of its users.
+func TestBuildBatchTestConfigOpensNoReverseTunnel(t *testing.T) {
+	reverse := func(tag, protocol, key string) map[string]any {
+		return map[string]any{"tag": tag, "protocol": protocol, "settings": map[string]any{
+			"address": "portal.example.com", key: map[string]any{"tag": "from-portal"},
+		}}
+	}
+	items := []*httpBatchItem{
+		{tag: "other", outbound: map[string]any{"tag": "other", "protocol": "socks"}},
+		{tag: "tested-bridge", outbound: reverse("tested-bridge", "vless", "reverse")},
+	}
+	cfg := buildBatchTestConfig(items, []any{
+		reverse("bridge", "vless", "reverse"),
+		reverse("bridge-core-spelling", "VLESS", "Reverse"),
+	}, []int{61021, 61022})
+
+	var outbounds []struct {
+		Tag      string         `json:"tag"`
+		Settings map[string]any `json:"settings"`
+	}
+	if err := json.Unmarshal(cfg.OutboundConfigs, &outbounds); err != nil {
+		t.Fatalf("unmarshal outbounds: %v", err)
+	}
+	want := map[string]map[string]any{
+		"bridge":               {"address": "portal.example.com"},
+		"bridge-core-spelling": {"address": "portal.example.com"},
+		"other":                nil,
+		"tested-bridge":        {"address": "portal.example.com"},
+	}
+	got := map[string]map[string]any{}
+	for _, ob := range outbounds {
+		got[ob.Tag] = ob.Settings
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("temporary instance outbounds = %v, want %v", got, want)
+	}
+}
+
 func TestBuildBatchTestConfig(t *testing.T) {
 	items := []*httpBatchItem{
 		{tag: "wg-sub", outbound: map[string]any{"tag": "wg-sub", "protocol": "wireguard"}},

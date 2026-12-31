@@ -204,6 +204,23 @@ describe('CloneInboundModal', () => {
     expect(selectedTitles()).toEqual(['arm2']);
   });
 
+  // A dialog closed mid-way could be opened for another inbound and then shut by the old reply.
+  it('cannot be closed while the clones are being created', async () => {
+    const { onClose } = renderModal();
+    let finish = (_msg: unknown) => {};
+    postSpy.mockImplementation(() => new Promise((resolve) => (finish = resolve)) as never);
+    clickOk();
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(document.querySelector('.ant-modal-wrap')!);
+    fireEvent.keyDown(document.querySelector('.ant-modal-wrap')!, { key: 'Escape', keyCode: 27 });
+    expect(onClose).not.toHaveBeenCalled();
+
+    finish({ success: true, obj: {} });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
   it('reports a partial failure with the backend reason and still closes', async () => {
     const { onCloned, onClose } = renderModal();
     postSpy.mockImplementation(async (_url, data) => {

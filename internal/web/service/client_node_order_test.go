@@ -1153,7 +1153,8 @@ func TestInboundEnableQueuesBeforeNewerClientEdit(t *testing.T) {
 	peer := &blockedClientPushRuntime{calls: make(chan string, 2)}
 	runtime.GetManager().SetRuntimeOverride(nodeID, peer)
 	ib := nodeInbound(t, nodeID, 46021, nil)
-	if err := database.GetDB().Model(ib).Update("enable", false).Error; err != nil {
+	off := map[string]any{"enable": false, "settings": `{"clients":[],"decryption":"none"}`}
+	if err := database.GetDB().Model(ib).Updates(off).Error; err != nil {
 		t.Fatal(err)
 	}
 	hold := reserveNodeConfigTurn(nodeID, ib.Id, nodeClientDelta)
