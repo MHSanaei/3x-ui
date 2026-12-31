@@ -1107,7 +1107,9 @@ export default function ClientsPage() {
       cancelText: t('cancel'),
       onOk: async () => {
         const msg = await bulkDelete(emails);
+        const emptiedPage = emails.length >= clients.length && effectivePage > 1;
         setSelectedRowKeys([]);
+        if (emptiedPage) setCurrentPage(effectivePage - 1);
         const ok = msg?.obj?.deleted ?? 0;
         const skipped = msg?.obj?.skipped ?? [];
         const failed = skipped.length;

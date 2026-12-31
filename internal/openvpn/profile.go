@@ -54,6 +54,34 @@ type configuredOutbound struct {
 	Enabled *bool `json:"enabled"`
 }
 
+// dropFileOnlyDirectives blanks client cert/key lines that point at files an
+// inline password profile cannot carry; inline blocks are kept.
+func dropFileOnlyDirectives(text string) string {
+	lowered := strings.ToLower(text)
+	if !strings.Contains(lowered, "auth-user-pass") {
+		return text
+	}
+	if strings.Contains(lowered, "<cert>") || strings.Contains(lowered, "<key>") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+		switch strings.ToLower(fields[0]) {
+		case "cert", "key":
+			lines[i] = ""
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s Settings) normalizedProfile() string {
+	return dropFileOnlyDirectives(s.Profile)
+}
+
 func parseOutbound(raw json.RawMessage) (configuredOutbound, client.Config, error) {
 	var outbound configuredOutbound
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -162,14 +190,14 @@ func (s Settings) parseClientConfig() (client.Config, profile.Options, error) {
 	if len(s.Username) > 255 || len(s.Password) > 255 || strings.ContainsAny(s.Username+s.Password, "\x00\r\n") {
 		return client.Config{}, opts, validationError{"invalid_credentials", "OpenVPN credentials are invalid"}
 	}
-	config, _, err := profile.Parse(strings.NewReader(s.Profile), opts)
+	config, _, err := profile.Parse(strings.NewReader(s.normalizedProfile()), opts)
 	var diagnostic *profile.Diagnostic
 	if errors.As(err, &diagnostic) && diagnostic.Directive == "fragment" && diagnostic.Code == profile.CodeConflict {
 		// Keep SAN verification for ordinary prefix profiles. The library can
 		// authorize CN-prefix fallback when legacy UDP framing requires it.
 		retryOpts := opts
 		retryOpts.AllowCNPrefixFallback = true
-		retryConfig, _, retryErr := profile.Parse(strings.NewReader(s.Profile), retryOpts)
+		retryConfig, _, retryErr := profile.Parse(strings.NewReader(s.normalizedProfile()), retryOpts)
 		if retryErr != nil || slices.ContainsFunc(retryConfig.Endpoints, func(endpoint client.Endpoint) bool {
 			return endpoint.ExpressVPNFragmentSize != 0
 		}) {

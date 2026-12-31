@@ -1,15 +1,19 @@
 package job
 
 import (
+	"time"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // VirtualTrafficJob meters OpenVPN sessions and feeds them into normal client accounting.
 type VirtualTrafficJob struct {
-	inboundService service.InboundService
+	inboundService  service.InboundService
+	lastSpeedSample time.Time
 }
 
 func NewVirtualTrafficJob() *VirtualTrafficJob { return new(VirtualTrafficJob) }
@@ -45,6 +49,19 @@ func (j *VirtualTrafficJob) Run() {
 			logger.Warning("OpenVPN traffic accounting:", err)
 		}
 	}
+	now := time.Now()
+	if len(clients) > 0 && !j.lastSpeedSample.IsZero() {
+		intervalMs := now.Sub(j.lastSpeedSample).Milliseconds()
+		if intervalMs < 1 {
+			intervalMs = 1
+		}
+		websocket.BroadcastTraffic(map[string]any{
+			"clientTraffics":          clients,
+			"clientTrafficSource":     "openvpn",
+			"clientTrafficIntervalMs": intervalMs,
+		})
+	}
+	j.lastSpeedSample = now
 	emails, tags, err := virtualtunnel.OpenVPNOnline()
 	if err != nil {
 		logger.Warning("OpenVPN online collection:", err)

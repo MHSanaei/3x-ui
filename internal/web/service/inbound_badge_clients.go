@@ -45,10 +45,15 @@ func (s *InboundService) GetInboundBadgeClients(ctx context.Context, userID, inb
 		}
 		if available && q.Category == inbounddetails.Online {
 			if virtual {
-				available = false
+				online, tags, onlineErr := virtualtunnel.OpenVPNOnline()
+				if onlineErr != nil {
+					available = false
+				} else if slices.Contains(tags, ib.Tag) {
+					emails = online
+				}
 			}
 		}
-		if available && q.Category == inbounddetails.Online {
+		if available && q.Category == inbounddetails.Online && !virtual {
 			guid := ib.OriginNodeGuid
 			if guid == "" {
 				if ib.NodeID != nil {

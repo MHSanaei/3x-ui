@@ -141,7 +141,7 @@ function ClientEmailBadge({
   return (
     <Popover
       title={title}
-      trigger={paged ? 'click' : 'hover'}
+      trigger={paged ? ['hover', 'click'] : 'hover'}
       open={open}
       onOpenChange={changeOpen}
       fresh={paged}

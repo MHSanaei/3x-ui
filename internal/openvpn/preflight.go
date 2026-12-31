@@ -39,7 +39,7 @@ func Preflight(settings Settings) OpenVPNPreflightReport {
 	}
 	config, opts, err := settings.parseClientConfig()
 	if settings.validProfileInput() && (settings.ProfileMode == "" || settings.ProfileMode == expressVPNManual) && settings.validServerName() {
-		report, inspectErr := profile.InspectWithOptions(strings.NewReader(settings.Profile), opts)
+		report, inspectErr := profile.InspectWithOptions(strings.NewReader(settings.normalizedProfile()), opts)
 		result.Inspected = inspectErr == nil && !report.Incomplete
 		result.Truncated = len(report.Entries) > maxPreflightEntries
 		// Preserve warning and failure visibility when there are many valid lines.

@@ -95,7 +95,7 @@ export interface ClientSpeedEntry {
   down: number;
 }
 
-type ClientSpeedSource = 'xray' | 'tuic' | 'node';
+type ClientSpeedSource = 'xray' | 'tuic' | 'node' | 'openvpn';
 
 type ClientStatRow = ClientTraffic & { email?: string };
 
@@ -297,6 +297,7 @@ export function useClients(options: UseClientsOptions = {}) {
     xray: 0,
     tuic: 0,
     node: 0,
+    openvpn: 0,
   });
   const clientSpeed = useMemo(() => {
     const combined: Record<string, ClientSpeedEntry> = {};
@@ -783,7 +784,9 @@ export function useClients(options: UseClientsOptions = {}) {
         // React bail out of the update instead of re-rendering the table.
         const next: Record<string, ClientSpeedEntry> = {};
         const source: ClientSpeedSource =
-          p.clientTrafficSource === 'tuic' || p.clientTrafficSource === 'node'
+          p.clientTrafficSource === 'tuic' ||
+          p.clientTrafficSource === 'node' ||
+          p.clientTrafficSource === 'openvpn'
             ? p.clientTrafficSource
             : 'xray';
         const sampleIntervalMs =
