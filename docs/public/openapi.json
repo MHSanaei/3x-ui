@@ -3262,6 +3262,10 @@
             "example": "staff",
             "type": "string"
           },
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
           "inboundIds": {
             "example": [
               3,
@@ -3330,6 +3334,7 @@
           "email",
           "enable",
           "expiryTime",
+          "id",
           "inboundIds",
           "limitHwid",
           "limitIp",
@@ -3906,6 +3911,11 @@
       "GeoFile": {
         "description": "GeoFile describes one .dat database found in the asset directory.",
         "properties": {
+          "caseInsensitive": {
+            "description": "CaseInsensitive reports that the host opens the file whatever letter case its name is typed in.",
+            "example": false,
+            "type": "boolean"
+          },
           "categories": {
             "example": 1043,
             "type": "integer"
@@ -13962,7 +13972,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Filter, sort, and paginate clients on the server. Each item is a slim row (no uuid/password/auth/flow/security/reverse/tgId) so the clients page can ship 25-ish rows in a few KB instead of the full table. The response also includes a summary computed across the full DB row set so dashboard counters stay stable as the user paginates or filters: the *Count fields are exact, while the email arrays beside them stop at 200 entries so the payload does not grow with the panel. Page size capped at 200; fetch /get/:email to obtain the full per-client payload for an edit/info modal.",
+        "summary": "Filter, sort, and paginate clients on the server. Each item is a slim row (no uuid/password/auth/flow/security/reverse/tgId) so the clients page can ship 25-ish rows in a few KB instead of the full table. The response also includes a summary computed across the full DB row set so dashboard counters stay stable as the user paginates or filters: the *Count fields are exact, while the email arrays beside them stop at 200 entries so the payload does not grow with the panel. Page size capped at 200; fetch /get/:email to obtain the full per-client payload for an edit/info modal. As in /list, `id` is the row number of the client, not its UUID. The routes that write a client ignore a numeric `id`, so an edited row can be sent back to POST /panel/api/clients/update/:email.",
         "operationId": "get_panel_api_clients_list_paged",
         "parameters": [
           {
@@ -14174,6 +14184,7 @@
                         "enable": true,
                         "expiryTime": 1735689600000,
                         "group": "staff",
+                        "id": 1,
                         "inboundIds": [
                           3,
                           5
@@ -22687,7 +22698,7 @@
         "tags": [
           "Xray Settings"
         ],
-        "summary": "Return the Xray config template (JSON string), available inbound tags, client reverse tags, and the configured outbound test URL in one response.",
+        "summary": "Return the Xray config template, available inbound tags, client reverse tags, and the configured outbound test URL. `obj` is one JSON string that holds them all.",
         "operationId": "post_panel_api_xray",
         "responses": {
           "200": {
@@ -22708,12 +22719,7 @@
                 },
                 "example": {
                   "success": true,
-                  "obj": {
-                    "xraySetting": "{...raw xray config...}",
-                    "inboundTags": "[\"in-443-tcp\"]",
-                    "clientReverseTags": "[]",
-                    "outboundTestUrl": "https://www.google.com/generate_204"
-                  }
+                  "obj": "{\"xraySetting\":{\"outbounds\":[{\"tag\":\"direct\",\"protocol\":\"freedom\"}]},\"inboundTags\":[\"in-443-tcp\"],\"clientReverseTags\":[],\"outboundTestUrl\":\"https://www.google.com/generate_204\"}"
                 }
               }
             }
@@ -22876,7 +22882,7 @@
             "name": "action",
             "in": "path",
             "required": true,
-            "description": "data — return Warp stats. del — delete Warp data. config — return current config. reg — register (sends keys). regMasque — register a separate device enrolled for MASQUE and return its warp key pair, addresses and endpoint. changeIp — rotate the endpoint. license — set a Warp+ key. interval — set automatic rotation in hours.",
+            "description": "data — return Warp stats. del — delete Warp data. config — return current config. reg — register (sends keys). regMasque — register a separate device enrolled for MASQUE and return its warp key pair, addresses and endpoint. changeIp — rotate the endpoint. license — set a Warp+ key. interval — set automatic rotation in days.",
             "schema": {
               "type": "string"
             }
@@ -22903,7 +22909,7 @@
                   },
                   "interval": {
                     "type": "integer",
-                    "description": "Non-negative hours between automatic rotations. Required when action=interval; 0 disables rotation."
+                    "description": "Non-negative days between automatic rotations. Required when action=interval; 0 disables rotation."
                   }
                 }
               }
@@ -23388,7 +23394,7 @@
         "tags": [
           "Xray Settings"
         ],
-        "summary": "Test an outbound configuration. Sends the outbound JSON (required), optionally all outbounds (to resolve sockopt.dialerProxy dependencies), and a mode flag.",
+        "summary": "Test an outbound configuration. Sends the outbound JSON (required), optionally all outbounds (to resolve sockopt.dialerProxy dependencies), and a mode flag. Testing a WireGuard outbound, or one that dials or resolves names through it, opens a second tunnel with the same key, which can stall the running one for about 15 seconds.",
         "operationId": "post_panel_api_xray_testOutbound",
         "requestBody": {
           "required": true,
@@ -23445,7 +23451,7 @@
         "tags": [
           "Xray Settings"
         ],
-        "summary": "Test a batch of outbounds (max 50) through one shared temp xray instance. Returns an array of results in input order, each with the outbound tag, delay, HTTP status and a connect/TLS/TTFB timing breakdown.",
+        "summary": "Test a batch of outbounds (max 50) through one shared temp xray instance. Returns an array of results in input order, each with the outbound tag, delay, HTTP status and a connect/TLS/TTFB timing breakdown. Testing a WireGuard outbound, or one that dials or resolves names through it, opens a second tunnel with the same key, which can stall the running one for about 15 seconds.",
         "operationId": "post_panel_api_xray_testOutbounds",
         "requestBody": {
           "required": true,
@@ -23889,7 +23895,7 @@
         "tags": [
           "Xray Settings"
         ],
-        "summary": "List the geo databases (.dat files) in the Xray asset folder, with the layout detected from their contents, size, modification time and category count. A database that fails to parse is still listed, with the reason in \"error\".",
+        "summary": "List the geo databases (.dat files) in the Xray asset folder, with the layout detected from their contents, size, modification time and category count. A database that fails to parse is still listed, with the reason in \"error\". \"caseInsensitive\" is true when the server opens the file whatever letter case its name is typed in, as on Windows.",
         "operationId": "get_panel_api_xray_geodata_files",
         "responses": {
           "200": {
@@ -24117,7 +24123,7 @@
         "tags": [
           "Xray Settings"
         ],
-        "summary": "List all outbound subscriptions (remote URLs that supply additional outbounds), newest first.",
+        "summary": "List all outbound subscriptions (remote URLs that supply additional outbounds), in the order they are merged into the config.",
         "operationId": "get_panel_api_xray_outbound_subs",
         "responses": {
           "200": {
@@ -24184,7 +24190,7 @@
                   "allowPrivate": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Allow the URL to point at a private/internal/loopback address. Default false."
+                    "description": "Allow the URL, and the servers the subscription lists, to be at a private/internal/loopback address. Default false."
                   },
                   "allowInsecure": {
                     "type": "boolean",
@@ -24282,7 +24288,7 @@
                   "allowPrivate": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Allow the URL to point at a private/internal/loopback address. Default false."
+                    "description": "Allow the URL, and the servers the subscription lists, to be at a private/internal/loopback address. Default false."
                   },
                   "allowInsecure": {
                     "type": "boolean",

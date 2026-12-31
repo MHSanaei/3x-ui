@@ -7,7 +7,7 @@ import AttachExistingClientsModal from '@/pages/inbounds/clients/AttachExistingC
 import DetachClientsModal from '@/pages/inbounds/clients/DetachClientsModal';
 import { HttpUtil } from '@/utils';
 
-import { PageMessages, renderWithProviders } from './test-utils';
+import { renderWithProviders } from './test-utils';
 
 const inbound = new DBInbound({ id: 7, port: 443, protocol: 'vless', tag: 'edge', settings: '{}' });
 const client = {
@@ -20,19 +20,14 @@ const client = {
   comment: '',
 };
 
-// Owns the toasts and unmounts a closed dialog, as the inbounds page does.
+// Unmounts a closed dialog, as the inbounds page does.
 function Page({ kind }: { kind: 'attach' | 'detach' }) {
   const [open, setOpen] = useState(true);
   const close = () => setOpen(false);
-  return (
-    <>
-      <PageMessages />
-      {kind === 'attach' ? (
-        <AttachExistingClientsModal open={open} target={inbound} onClose={close} />
-      ) : (
-        <DetachClientsModal open={open} source={inbound} onClose={close} />
-      )}
-    </>
+  return kind === 'attach' ? (
+    <AttachExistingClientsModal open={open} target={inbound} onClose={close} />
+  ) : (
+    <DetachClientsModal open={open} source={inbound} onClose={close} />
   );
 }
 

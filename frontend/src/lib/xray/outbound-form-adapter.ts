@@ -409,8 +409,28 @@ function dnsRuleFromWire(raw: unknown): DnsRuleForm {
   };
 }
 
+// nonIPQuery and blockTypes as the rules the core builds from them. Beside `rules` it refuses them,
+// so those win. Mirrors legacyDNSOutboundRules in internal/database/db.go.
+function legacyDnsRules(raw: Raw): DnsRuleForm[] {
+  if (raw.nonIPQuery == null && raw.blockTypes == null) return [];
+  const mode = asString(raw.nonIPQuery).trim().toLowerCase();
+  const rule = (action: DnsRuleForm['action'], qType = '', rCode = 0): DnsRuleForm => ({
+    action,
+    qType,
+    domain: [],
+    rCode,
+  });
+  const refuse = (qType = '') => (mode === 'drop' ? rule('drop', qType) : rule('return', qType, 5));
+  const blocked = [raw.blockTypes ?? []].flat().join(',');
+  return [
+    ...(blocked ? [mode === 'skip' ? rule('drop', blocked) : refuse(blocked)] : []),
+    rule('hijack', '1,28'),
+    mode === 'skip' ? rule('direct') : refuse(),
+  ];
+}
+
 function dnsFromWire(raw: Raw): DnsOutboundFormSettings {
-  const rules = asArray(raw.rules).map(dnsRuleFromWire);
+  const rules = raw.rules == null ? legacyDnsRules(raw) : asArray(raw.rules).map(dnsRuleFromWire);
   return {
     rewriteNetwork: ((): DnsOutboundFormSettings['rewriteNetwork'] => {
       const s = asString(raw.rewriteNetwork ?? raw.network).toLowerCase();
@@ -539,6 +559,7 @@ export interface RawOutboundRow {
   settings?: unknown;
   streamSettings?: unknown;
   mux?: unknown;
+  piaHostname?: unknown;
 }
 
 function hydrateStreamForm(stream: Raw): OutboundStreamFormValues {
@@ -644,6 +665,7 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
   }
 
   const passthroughSettings = settingsBeyondForm(protocol, settings);
+  const piaHostname = asString(raw.piaHostname);
   const placed =
     protocol === 'wireguard'
       ? liftLegacyWireguardStrategy(settings, targetStrategy, streamSettings)
@@ -659,6 +681,7 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
     multiplex,
     streamSettings: placed.streamSettings,
     ...(passthroughSettings && { passthroughSettings }),
+    ...(piaHostname && { piaHostname }),
   };
 }
 
@@ -974,6 +997,7 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     settings: { ...values.passthroughSettings, ...settings },
   };
   if (values.tag) result.tag = values.tag;
+  if (values.piaHostname) result.piaHostname = values.piaHostname;
   if (values.targetStrategy && values.protocol !== 'freedom') {
     result.targetStrategy = values.targetStrategy;
   }
@@ -1012,6 +1036,8 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     const strategy = values.settings.domainStrategy || values.targetStrategy;
     if (strategy && strategy !== 'AsIs') sockopt.domainStrategy = strategy;
     else delete sockopt.domainStrategy;
+    // Another protocol's choice outlives the switch to freedom, and the core refuses it there.
+    delete sockopt.addressPortStrategy;
     if (Object.keys(sockopt).length > 0) stream.sockopt = sockopt;
     else delete stream.sockopt;
     if (Object.keys(stream).length > 0) result.streamSettings = stream;

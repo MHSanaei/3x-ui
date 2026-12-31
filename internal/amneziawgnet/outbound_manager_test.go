@@ -96,6 +96,34 @@ func TestOutboundManagerReconcileEmptyDesiredClosesEgress(t *testing.T) {
 	}
 }
 
+// amneziawg-go keeps the live value of a line an update leaves out, so a cleared port stayed bound.
+func TestOutboundManagerReleasesAClearedListenPort(t *testing.T) {
+	probe, err := net.ListenPacket("udp", ":0")
+	if err != nil {
+		t.Fatalf("reserve a port: %v", err)
+	}
+	pinned := probe.LocalAddr().(*net.UDPAddr).Port
+	_ = probe.Close()
+
+	m := &OutboundManager{iface: map[string]*managedOutbound{}}
+	defer m.Reconcile(nil)
+	d := newTestOutboundDesired(t, "pinned")
+	d.Instance.ListenPort = pinned
+	m.Reconcile([]OutboundDesired{d})
+	if conn, err := net.ListenPacket("udp", ":"+itoa(pinned)); err == nil {
+		_ = conn.Close()
+		t.Fatalf("the outbound did not bind its listenPort %d", pinned)
+	}
+
+	d.Instance.ListenPort = 0
+	m.Reconcile([]OutboundDesired{d})
+	conn, err := net.ListenPacket("udp", ":"+itoa(pinned))
+	if err != nil {
+		t.Fatalf("port %d is still bound after listenPort was removed: %v", pinned, err)
+	}
+	_ = conn.Close()
+}
+
 // TestEgressServerCloseDuringConcurrentAccepts ensures Close during
 // concurrent accepts shuts down cleanly without hanging wg.Wait().
 func TestEgressServerCloseDuringConcurrentAccepts(t *testing.T) {

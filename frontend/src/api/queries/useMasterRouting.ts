@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 
@@ -23,4 +24,10 @@ async function fetchMasterRouting(): Promise<MasterRules[]> {
 
 export function useMasterRouting() {
   return useQuery({ queryKey: keys.xray.masterRouting(), queryFn: fetchMasterRouting });
+}
+
+/** The rules of every master panel in one list. */
+export function useMasterRules(): RuleObject[] {
+  const { data } = useMasterRouting();
+  return useMemo(() => (data ?? []).flatMap((master) => master.rules), [data]);
 }

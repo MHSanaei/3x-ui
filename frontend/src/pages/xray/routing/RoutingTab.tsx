@@ -22,11 +22,12 @@ import RuleFormModal from './RuleFormModal';
 import type { RoutingRule } from './RuleFormModal';
 import RuleCardList from './RuleCardList';
 import { useRoutingColumns } from './useRoutingColumns';
-import { originalRuleIndex, toMatcherEntries, toRuleRow } from './helpers';
+import { originalRuleIndex, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
 import {
+  isGeneratedRule,
   lostRuleTarget,
   resolveOutboundAvailability,
   type ExternalOutbounds,
@@ -80,9 +81,7 @@ export default function RoutingTab({
           ...toRuleRow(rule, index),
           lostTarget: lostRuleTarget(rule, availability) || undefined,
         }))
-        .filter((r) => {
-          return !toMatcherEntries(rules[r.key]?.inboundTag).some(isBalancerLoopbackTag);
-        }),
+        .filter((r) => !isGeneratedRule(rules[r.key])),
     [rules, availability],
   );
 

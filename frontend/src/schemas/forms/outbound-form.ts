@@ -238,6 +238,8 @@ export const OutboundFormBaseSchema = z.object({
   streamSettings: OutboundStreamFormSchema.optional(),
   // Stored settings keys without a control here; the save writes them back as they came.
   passthroughSettings: z.record(z.string(), z.unknown()).optional(),
+  // The PIA server behind a WireGuard outbound, by which the PIA dialog renews its key.
+  piaHostname: z.string().optional(),
   multiplex: MultiplexFormSchema.default({
     enabled: false,
     maxInnerConns: 8,

@@ -490,6 +490,61 @@ describe('OutboundFormModal', () => {
     toggleSwitch('Sockopts');
 
     expect(fieldLabels()).toContain('Domain Strategy');
+    expect(fieldLabels()).toContain('Address+port strategy');
+  });
+
+  // Xray does not start with a freedom outbound that carries this key.
+  it('neither offers nor saves an address and port strategy for freedom', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        outbound={{
+          protocol: 'freedom',
+          tag: 'direct',
+          settings: {},
+          streamSettings: { sockopt: { mark: 7, addressPortStrategy: 'SrvPortOnly' } },
+        }}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    await waitFor(() => expect(fieldLabels()).toContain('Sockopts'));
+    expect(fieldLabels()).not.toContain('Address+port strategy');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.lastCall?.[0].streamSettings).toEqual({ sockopt: { mark: 7 } });
+  });
+
+  // The core reads a lone number as a range of one, and counts packets from 1.
+  it.each([
+    ['1', true],
+    ['1-3', true],
+    ['0', false],
+    ['0-3', false],
+    ['x', false],
+  ])('answers a freedom fragment of %s packets with %s', async (packets, accepted) => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        outbound={{
+          protocol: 'freedom',
+          tag: 'direct',
+          settings: { fragment: { packets, length: '100-200', interval: '10-20' } },
+        }}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Save Changes' }));
+
+    if (accepted) await waitFor(() => expect(save).toHaveBeenCalled());
+    else expect(await screen.findByText('Use "tlshello" or a packet range like 1-3')).toBeTruthy();
+    expect(save).toHaveBeenCalledTimes(accepted ? 1 : 0);
   });
 
   // The core migrates freedom's outbound-root targetStrategy into the very same

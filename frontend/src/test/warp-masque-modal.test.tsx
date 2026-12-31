@@ -2,6 +2,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 
 import WarpModal from '@/pages/xray/overrides/WarpModal';
+import { emptyImpact } from '@/pages/xray/reference-cleanup';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
@@ -66,6 +67,7 @@ describe('WarpModal WARP over MASQUE', () => {
         onClose={() => {}}
         onAddOutbound={onAddOutbound}
         onResetOutbound={() => {}}
+        planRemoveOutbound={emptyImpact}
         onRemoveOutbound={() => {}}
       />,
     );
@@ -86,6 +88,7 @@ describe('WarpModal WARP over MASQUE', () => {
         onClose={() => {}}
         onAddOutbound={onAddOutbound}
         onResetOutbound={onResetOutbound}
+        planRemoveOutbound={emptyImpact}
         onRemoveOutbound={() => {}}
       />,
     );

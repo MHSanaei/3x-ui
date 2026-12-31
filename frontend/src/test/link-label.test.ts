@@ -25,6 +25,32 @@ describe('link-label parseLinkParts', () => {
     expect(parts && linkMetaText(parts)).toBe('Germany-john@example.com:443');
   });
 
+  it.each([
+    [
+      { net: false, tls: 'tls' },
+      { network: '', security: 'TLS', port: '443' },
+    ],
+    [
+      { net: 'tcp', tls: 1 },
+      { network: 'TCP', security: '', port: '443' },
+    ],
+    [
+      { net: 'ws', tls: 'tls', port: {} },
+      { network: 'WS', security: 'TLS', port: '' },
+    ],
+  ])('leaves out only the VMess metadata of the wrong type: %j', (metadata, labels) => {
+    const payload = {
+      v: '2',
+      ps: 'imported',
+      add: 'example.test',
+      port: 443,
+      id: '00000000-0000-4000-8000-000000000001',
+      ...metadata,
+    };
+    const parts = parseLinkParts(`vmess://${btoa(JSON.stringify(payload))}`);
+    expect(parts).toEqual({ protocol: 'Vmess', remark: 'imported', ...labels });
+  });
+
   it('returns null for an unparseable scheme', () => {
     expect(parseLinkParts('not-a-link')).toBeNull();
   });

@@ -16,7 +16,7 @@ type NordService struct {
 	service.SettingService
 }
 
-var nordHTTPClient = &http.Client{Timeout: 15 * time.Second}
+const nordRequestTimeout = 15 * time.Second
 
 // nordAPIBase is a var so integration tests can use a local HTTP server.
 var nordAPIBase = "https://api.nordvpn.com"
@@ -29,7 +29,7 @@ func (s *NordService) GetCountries() (string, error) {
 	if reqErr != nil {
 		return "", reqErr
 	}
-	resp, err := nordHTTPClient.Do(req)
+	resp, err := s.NewProxiedHTTPClient(nordRequestTimeout).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -56,7 +56,7 @@ func (s *NordService) GetServers(countryId string) (string, error) {
 	if reqErr != nil {
 		return "", reqErr
 	}
-	resp, err := nordHTTPClient.Do(req)
+	resp, err := s.NewProxiedHTTPClient(nordRequestTimeout).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -95,7 +95,7 @@ func (s *NordService) GetCredentials(token string) (string, error) {
 	}
 	req.SetBasicAuth("token", token)
 
-	resp, err := nordHTTPClient.Do(req)
+	resp, err := s.NewProxiedHTTPClient(nordRequestTimeout).Do(req)
 	if err != nil {
 		return "", err
 	}

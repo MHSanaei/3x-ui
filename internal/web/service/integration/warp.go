@@ -308,6 +308,11 @@ func (s *WarpService) ChangeWarpIP() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Checked before a device is registered that the outbound could not take.
+	xraySvc := service.XraySettingService{}
+	if err := xraySvc.CheckWarpXraySetting(); err != nil {
+		return "", err
+	}
 
 	privKey, pubKey, err := wireguard.GenerateWireguardKeypair()
 	if err != nil {
@@ -344,7 +349,6 @@ func (s *WarpService) ChangeWarpIP() (string, error) {
 		}
 	}
 
-	xraySvc := service.XraySettingService{}
 	if err := xraySvc.UpdateWarpXraySetting(parsed.Data, parsed.Config); err != nil {
 		return "", err
 	}

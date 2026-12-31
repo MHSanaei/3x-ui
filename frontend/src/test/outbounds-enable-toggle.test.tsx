@@ -150,6 +150,36 @@ describe('outbound enable switch', () => {
     expect(within(chained).getByRole('button', { name: 'Check' })).toHaveProperty('disabled', true);
   });
 
+  // Two outbounds may share a tag while one is off; deleting the other one said nothing at all.
+  it('says what stops when only a switched-off outbound still has the tag', async () => {
+    mockPanel({
+      outbounds: [socks('a'), socks('b'), socks('b', { enabled: false })],
+      routing: { rules: [{ type: 'field', ruleTag: 'streaming', outboundTag: 'b' }] },
+    });
+    renderWithProviders(<Panel />);
+
+    const [running] = await screen.findAllByRole('switch', { name: 'Enabled b' });
+    const row = running.closest<HTMLElement>('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: /more/i }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('listitem').textContent).toBe('Rule streaming is skipped');
+  });
+
+  // Deleting "direct" from the stock template sends all unmatched traffic into the blackhole.
+  it('says before a deletion that the default outbound changes', async () => {
+    mockPanel({ outbounds: [socks('direct'), { tag: 'blocked', protocol: 'blackhole' }] });
+    renderWithProviders(<Panel />);
+
+    const row = await container('direct');
+    fireEvent.click(within(row).getByRole('button', { name: /more/i }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('listitem').textContent).toBe(
+      'The default outbound becomes blocked',
+    );
+  });
+
   it('asks before the default becomes an untagged outbound, and cancelling keeps the draft', async () => {
     mockPanel({ outbounds: [socks('a'), { protocol: 'freedom' }] });
     renderWithProviders(<Panel />);
@@ -199,6 +229,24 @@ describe('outbound enable switch', () => {
     });
     await waitFor(() => expect(probes).toHaveLength(1));
     expect(probes).toEqual([{ tested: ['a'], all: ['a'] }]);
+  });
+
+  it('sends along the subscription outbounds a tested one is chained through', async () => {
+    mockPanel(
+      { outbounds: [socks('a', through('b')), socks('b', through('sub-1'))] },
+      {
+        subscriptionOutbounds: [socks('sub-0'), socks('sub-1', through('sub-2')), socks('sub-2')],
+        subscriptionOutboundTags: ['sub-0', 'sub-1', 'sub-2'],
+      },
+    );
+    renderWithProviders(<Panel />);
+    const check = within(await container('a')).getByRole('button', { name: 'Check' });
+    await act(async () => {
+      fireEvent.click(check);
+    });
+    await waitFor(() =>
+      expect(probes).toEqual([{ tested: ['a'], all: ['a', 'b', 'sub-1', 'sub-2'] }]),
+    );
   });
 
   it('neither tests a subscription outbound chained through a disabled one nor offers to', async () => {

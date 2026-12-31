@@ -1700,7 +1700,7 @@
       "pageSize": "Pagination Size",
       "pageSizeDesc": "Define page size for inbounds table. (0 = disable)",
       "panelOutbound": "Panel Traffic Outbound",
-      "panelOutboundDesc": "Routes the panel's own requests — panel/Xray version checks and downloads, Telegram, and the normal geo-file update — through this Xray outbound to bypass server-side filtering of GitHub/Telegram. A loopback bridge inbound is added to the running config automatically and applied live. The Xray-native Geodata Auto-Update is not affected; it has its own download outbound. Leave empty for a direct connection.",
+      "panelOutboundDesc": "Routes the panel's own requests — panel/Xray version checks and downloads, Telegram, WARP/NordVPN/PIA account requests, and the normal geo-file update — through this Xray outbound to bypass server-side filtering of GitHub/Telegram. A loopback bridge inbound is added to the running config automatically and applied live. The Xray-native Geodata Auto-Update is not affected; it has its own download outbound. Leave empty for a direct connection.",
       "panelOutboundPh": "Direct connection",
       "remarkTemplate": "Remark Template",
       "remarkTemplateDesc": "When set, this replaces the remark model for every subscription link — write your own format with the variable tokens (use the button to insert them). Leave empty to use the model above.",
@@ -2635,6 +2635,7 @@
         "dialerProxyPlaceholder": "Select an outbound to chain through",
         "dialerProxyHint": "Dial this outbound through another outbound (by tag) to build a proxy chain. Leave empty to connect directly.",
         "dialerProxyMissing": "No outbound with this tag is available to chain through.",
+        "fragmentPacketsInvalid": "Use \"tlshello\" or a packet range like 1-3",
         "targetStrategyHint": "How the destination domain is resolved before connecting: AsIs (default) sends it unresolved, UseIP… resolves with fallback, ForceIP… requires successful resolution.",
         "addressRequired": "Address is required",
         "portRequired": "Port is required",
@@ -2710,6 +2711,9 @@
         "bulkDeleteTitle": "Delete {count} outbounds?",
         "bulkDeleteStale": "The outbound list changed. Review the selection and confirm again.",
         "testAll": "Test all",
+        "testAllSkipped": "Left out, because a test can interrupt a running WireGuard tunnel. Test these one at a time:",
+        "testWireguardTitle": "Test {tag}?",
+        "testWireguardContent": "The test opens a second WireGuard tunnel with the same key. Traffic in the running tunnel can stop for about 15 seconds.",
         "httpStatus": "HTTP status",
         "breakdownConnect": "Proxy connect",
         "breakdownTls": "TLS via outbound",
@@ -2748,7 +2752,7 @@
         "intervalHint": "Default 10 minutes. The background job checks frequently; each subscription only re-fetches when its own interval has passed.",
         "enabled": "Enabled",
         "allowPrivate": "Allow private address",
-        "allowPrivateHint": "Permit localhost / LAN / private IPs for this subscription's URL. Off by default for security — enable only for a trusted local source.",
+        "allowPrivateHint": "Permit localhost / LAN / private IPs for this subscription's URL and for the servers it lists. Off by default for security — enable only for a trusted local source.",
         "prepend": "Before manual outbounds",
         "prependHint": "Place this subscription's outbounds before your manual ones, so one can become the default.",
         "preview": "Preview",
@@ -2772,11 +2776,9 @@
         "toastLoadFailed": "Failed to load subscriptions",
         "toastUrlRequired": "Subscription URL is required",
         "toastAdded": "Subscription added",
-        "toastAddFailed": "Failed to add subscription",
         "toastRefreshed": "Refreshed",
         "toastRefreshFailed": "Refresh failed",
-        "toastDeleted": "Deleted",
-        "toastDeleteFailed": "Delete failed"
+        "toastDeleted": "Deleted"
       },
       "pia": {
         "menu": "PIA",
@@ -2833,7 +2835,9 @@
         "header": "Deleting this also updates your routing:",
         "ruleRemoved": "Rule {label} — removed (no destination left)",
         "ruleModified": "Rule {label} — kept (now uses {keeps})",
-        "balancerRemoved": "Balancer {tag} — removed (no targets left)"
+        "balancerRemoved": "Balancer {tag} — removed (no targets left)",
+        "fallbackCleared": "Balancer {tag} — kept (no fallback any more)",
+        "chainUnlinked": "Outbound {tag} — kept (now connects directly)"
       },
       "balancer": {
         "balancerStrategy": "Strategy",

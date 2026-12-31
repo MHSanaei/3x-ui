@@ -16,13 +16,17 @@ export function renderWithProviders(ui: ReactElement, options?: { queryClient?: 
   return render(
     <QueryClientProvider client={queryClient}>
       <AntdRootConfig>
-        <ThemeProvider>{ui}</ThemeProvider>
+        <ThemeProvider>
+          <PageMessages />
+          {ui}
+        </ThemeProvider>
       </AntdRootConfig>
     </QueryClientProvider>,
   );
 }
 
-// The toast holder every panel page mounts for getMessage(); a dialog's toasts show only beside it.
+// The toast holder every panel page mounts for getMessage(). Without it a toast falls back to antd's own
+// React root, which cleanup() does not unmount: it goes on rendering after jsdom has removed `window`.
 export function PageMessages() {
   const [messages, holder] = message.useMessage();
   useEffect(() => setMessageInstance(messages), [messages]);

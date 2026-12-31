@@ -169,15 +169,19 @@ func TestInjectPanelEgress(t *testing.T) {
 	cfg := egressTestConfig()
 	injectPanelEgress(cfg, "warp")
 
-	if len(cfg.InboundConfigs) != 2 {
-		t.Fatalf("expected the egress inbound to be appended, got %d inbounds", len(cfg.InboundConfigs))
+	if len(cfg.InboundConfigs) != 3 {
+		t.Fatalf("expected both egress inbounds to be appended, got %d inbounds", len(cfg.InboundConfigs))
 	}
-	ib := cfg.InboundConfigs[1]
+	ib, public := cfg.InboundConfigs[1], cfg.InboundConfigs[2]
 	if ib.Tag != PanelEgressInboundTag || ib.Protocol != "socks" || ib.Port != panelEgressBasePort {
 		t.Fatalf("unexpected egress inbound: %+v", ib)
 	}
 	if string(ib.Listen) != `"127.0.0.1"` {
 		t.Fatalf("egress inbound must listen on loopback, got %s", ib.Listen)
+	}
+	if public.Tag != PanelEgressPublicInboundTag || public.Protocol != "trojan" || public.Port != panelEgressBasePort+1 ||
+		string(public.Listen) != `"127.0.0.1"` {
+		t.Fatalf("unexpected public egress inbound: %+v", public)
 	}
 
 	var routing egressRouting
@@ -192,7 +196,7 @@ func TestInjectPanelEgress(t *testing.T) {
 	}
 	first := routing.Rules[0]
 	if first.Type != "field" || first.OutboundTag != "warp" ||
-		len(first.InboundTag) != 1 || first.InboundTag[0] != PanelEgressInboundTag {
+		!slices.Equal(first.InboundTag, []string{PanelEgressInboundTag, PanelEgressPublicInboundTag}) {
 		t.Fatalf("egress rule must be prepended, got %+v", first)
 	}
 }
@@ -224,8 +228,8 @@ func TestInjectPanelEgress_BalancerTag(t *testing.T) {
 	if first.BalancerTag != "lb" || first.OutboundTag != "" {
 		t.Fatalf("a balancer tag must target balancerTag, not outboundTag, got %+v", first)
 	}
-	if len(first.InboundTag) != 1 || first.InboundTag[0] != PanelEgressInboundTag {
-		t.Fatalf("egress rule must bind the egress inbound, got %+v", first)
+	if !slices.Equal(first.InboundTag, []string{PanelEgressInboundTag, PanelEgressPublicInboundTag}) {
+		t.Fatalf("egress rule must bind the egress inbounds, got %+v", first)
 	}
 
 	// A non-balancer tag alongside balancers keeps the plain outbound path.
@@ -250,24 +254,28 @@ func TestInjectPanelEgress_PortCollision(t *testing.T) {
 	cfg := egressTestConfig()
 	cfg.InboundConfigs = append(cfg.InboundConfigs,
 		xray.InboundConfig{Port: panelEgressBasePort, Protocol: "vless", Tag: "in-1"},
-		xray.InboundConfig{Port: panelEgressBasePort + 1, Protocol: "vless", Tag: "in-2"},
+		xray.InboundConfig{Port: panelEgressBasePort + 2, Protocol: "vless", Tag: "in-2"},
 	)
 	injectPanelEgress(cfg, "direct")
-	got := cfg.InboundConfigs[len(cfg.InboundConfigs)-1]
-	if got.Tag != PanelEgressInboundTag || got.Port != panelEgressBasePort+2 {
-		t.Fatalf("egress inbound must skip taken ports, got %+v", got)
+	for tag, want := range map[string]int{PanelEgressInboundTag: panelEgressBasePort + 1, PanelEgressPublicInboundTag: panelEgressBasePort + 3} {
+		index := slices.IndexFunc(cfg.InboundConfigs, func(in xray.InboundConfig) bool { return in.Tag == tag })
+		if index < 0 || cfg.InboundConfigs[index].Port != want {
+			t.Fatalf("%s must skip taken ports and get %d, got %+v", tag, want, cfg.InboundConfigs)
+		}
 	}
 }
 
 func TestInjectPanelEgress_TagCollisionSkips(t *testing.T) {
-	cfg := egressTestConfig()
-	cfg.InboundConfigs = append(cfg.InboundConfigs,
-		xray.InboundConfig{Port: 1234, Protocol: "socks", Tag: PanelEgressInboundTag},
-	)
-	before := string(cfg.RouterConfig)
-	injectPanelEgress(cfg, "direct")
-	if len(cfg.InboundConfigs) != 2 || string(cfg.RouterConfig) != before {
-		t.Fatal("a user inbound owning the egress tag must make injection a no-op")
+	for _, tag := range []string{PanelEgressInboundTag, PanelEgressPublicInboundTag} {
+		cfg := egressTestConfig()
+		cfg.InboundConfigs = append(cfg.InboundConfigs,
+			xray.InboundConfig{Port: 1234, Protocol: "socks", Tag: tag},
+		)
+		before := string(cfg.RouterConfig)
+		injectPanelEgress(cfg, "direct")
+		if len(cfg.InboundConfigs) != 2 || string(cfg.RouterConfig) != before {
+			t.Fatalf("a user inbound owning the tag %s must make injection a no-op", tag)
+		}
 	}
 }
 
@@ -283,8 +291,8 @@ func TestInjectPanelEgress_NoRoutingSection(t *testing.T) {
 	if len(routing.Rules) != 1 || routing.Rules[0].OutboundTag != "direct" {
 		t.Fatalf("a routing section must be created with the egress rule, got %+v", routing)
 	}
-	if len(cfg.InboundConfigs) != 2 {
-		t.Fatal("egress inbound must still be appended")
+	if len(cfg.InboundConfigs) != 3 {
+		t.Fatal("egress inbounds must still be appended")
 	}
 }
 
