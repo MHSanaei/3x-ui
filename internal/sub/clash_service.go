@@ -97,6 +97,14 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 			}
 			continue
 		}
+		clients, refused := subReq.splitByNodeLimit(inbound, clients)
+		if len(refused) > 0 {
+			hasEnabledClient = countHiddenClients(refused, seenEmails) || hasEnabledClient
+			hasBoundClosed = true
+		}
+		if len(clients) == 0 {
+			continue
+		}
 		subReq.projectThroughFallbackMaster(inbound)
 		if err := subReq.requestErr(); err != nil {
 			return "", "", err

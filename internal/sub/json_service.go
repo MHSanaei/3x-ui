@@ -237,6 +237,14 @@ func (s *SubJsonService) getJSONForRequest(ctx context.Context, subId, host, adv
 			}
 			hiddenMember = true
 		}
+		clients, refused := subReq.splitByNodeLimit(inbound, clients)
+		if len(refused) > 0 {
+			hasEnabledClient = countHiddenClients(refused, seenEmails) || hasEnabledClient
+			hasBoundClosed = hasBoundClosed || !hiddenMember
+		}
+		if len(clients) == 0 {
+			continue
+		}
 		renderConfigs := func(inbound *model.Inbound, client model.Client) []json_util.RawMessage {
 			if hiddenMember {
 				return s.hiddenMemberConfig(subReq, inbound, client, host)

@@ -13,13 +13,32 @@ import (
 	"gorm.io/gorm"
 )
 
+func usedUpNodeLimits(tx *gorm.DB) *gorm.DB {
+	return tx.Table("client_node_limits l").Joins("JOIN clients c ON c.id = l.client_id").
+		Where("l.total > 0 AND l.up + l.down >= l.total")
+}
+
+// NodesOverLimitForSubID lists, by email, the nodes that refuse a client of the subscription for its limit there.
+func NodesOverLimitForSubID(tx *gorm.DB, subID string) (map[string][]int, error) {
+	var rows []struct {
+		Email  string
+		NodeID int
+	}
+	if err := usedUpNodeLimits(tx).Select("c.email, l.node_id").Where("c.sub_id = ?", subID).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	nodes := make(map[string][]int, len(rows))
+	for _, row := range rows {
+		nodes[row.Email] = append(nodes[row.Email], row.NodeID)
+	}
+	return nodes, nil
+}
+
 // clientsOverNodeLimit names the clients that used up what they may use on the node. They stay on here and are
 // off only there: a node drops a client that a push leaves out, and this panel would then drop it too.
 func clientsOverNodeLimit(tx *gorm.DB, nodeID int) (map[string]struct{}, error) {
 	var emails []string
-	if err := tx.Table("client_node_limits l").Joins("JOIN clients c ON c.id = l.client_id").
-		Where("l.node_id = ? AND l.total > 0 AND l.up + l.down >= l.total", nodeID).
-		Pluck("c.email", &emails).Error; err != nil {
+	if err := usedUpNodeLimits(tx).Where("l.node_id = ?", nodeID).Pluck("c.email", &emails).Error; err != nil {
 		return nil, err
 	}
 	over := make(map[string]struct{}, len(emails))

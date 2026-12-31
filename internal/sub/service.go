@@ -121,8 +121,10 @@ type SubService struct {
 	fetchObservation *subscriptionFetchObservation
 	// linkFilter narrows the configs a sub page lists (nil lists all);
 	// omittedOwners keeps the emails of the configs that page leaves out.
-	linkFilter     *subLinkFilter
-	omittedOwners  []string
+	linkFilter    *subLinkFilter
+	omittedOwners []string
+	// nodesOverLimit are, by email, the nodes that refuse a client for its limit there (#7379).
+	nodesOverLimit map[string][]int
 	advertisedHost string
 	// ctx is non-nil only on request-local copies that carry a cancellable deadline.
 	ctx context.Context
@@ -569,6 +571,22 @@ func countHiddenClients(clients []model.Client, seenEmails map[string]struct{}) 
 	return anyEnabled
 }
 
+// splitByNodeLimit sets apart the clients that the node of inbound refuses until their limit there begins anew.
+// Like those of an excluded inbound they lose only its links: their usage and other servers stay.
+func (s *SubService) splitByNodeLimit(inbound *model.Inbound, clients []model.Client) (served, refused []model.Client) {
+	if inbound.NodeID == nil || len(s.nodesOverLimit) == 0 {
+		return clients, nil
+	}
+	for _, client := range clients {
+		if slices.Contains(s.nodesOverLimit[client.Email], *inbound.NodeID) {
+			refused = append(refused, client)
+		} else {
+			served = append(served, client)
+		}
+	}
+	return served, refused
+}
+
 // subLinkFilter optionally restricts which inbounds and external links are emitted
 // on a subscription page while keeping omitted clients in usage, summary, and online state.
 type subLinkFilter struct {
@@ -775,6 +793,13 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 		}
 		if !s.linkFilter.allowsInbound(inbound) {
 			s.omitInboundClients(clients, seenEmails, &hasEnabledClient, &result)
+			continue
+		}
+		clients, refused := s.splitByNodeLimit(inbound, clients)
+		if len(refused) > 0 {
+			s.omitInboundClients(refused, seenEmails, &hasEnabledClient, &result)
+		}
+		if len(clients) == 0 {
 			continue
 		}
 		s.projectThroughFallbackMaster(inbound)
@@ -1073,6 +1098,9 @@ func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) 
 		return nil, err
 	}
 	if err := s.loadSubscriptionHosts(inbounds); err != nil {
+		return nil, err
+	}
+	if s.nodesOverLimit, err = service.NodesOverLimitForSubID(s.db(), subId); err != nil {
 		return nil, err
 	}
 	return inbounds, nil
