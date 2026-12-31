@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 // TestCanonicalizeStreamNetworkKey covers xray-core v26.7.11's "method" alias
@@ -81,8 +83,23 @@ func TestCanonicalizeStreamNetworkKey_TransportNames(t *testing.T) {
 			`{"network":"xhttp","xhttpSettings":{"path":"/a"},"splithttpSettings":{"path":"/b"}}`,
 			`{"network":"xhttp","xhttpSettings":{"path":"/a"}}`,
 		},
-		"mkcp":      {`{"network":"mkcp","kcpSettings":{"mtu":1350}}`, `{"network":"kcp","kcpSettings":{"mtu":1350}}`},
-		"websocket": {`{"network":"WebSocket","wsSettings":{"path":"/w"}}`, `{"network":"ws","wsSettings":{"path":"/w"}}`},
+		"mkcp":                        {`{"network":"mkcp","kcpSettings":{"mtu":1350}}`, `{"network":"kcp","kcpSettings":{"mtu":1350}}`},
+		"websocket":                   {`{"network":"WebSocket","wsSettings":{"path":"/w"}}`, `{"network":"ws","wsSettings":{"path":"/w"}}`},
+		"security in any letter case": {`{"network":"tcp","security":"TLS"}`, `{"network":"tcp","security":"tls"}`},
+		"blank security is none":      {`{"network":"tcp","security":""}`, `{"network":"tcp","security":"none"}`},
+		"alpn in one string": {
+			`{"network":"tcp","tlsSettings":{"alpn":"h2,http/1.1"}}`,
+			`{"network":"tcp","tlsSettings":{"alpn":["h2","http/1.1"]}}`,
+		},
+		"raw settings without a transport name": {
+			`{"rawSettings":{"acceptProxyProtocol":true}}`,
+			`{"network":"tcp","tcpSettings":{"acceptProxyProtocol":true}}`,
+		},
+		"no transport at all": {`{"sockopt":{"tproxy":"tproxy"}}`, `{"sockopt":{"tproxy":"tproxy"}}`},
+		"http header lists in one string": {
+			`{"network":"tcp","tcpSettings":{"header":{"type":"HTTP","request":{"path":"/a,/b","headers":{"Host":["a.test"],"Pragma":"no-cache"}},"response":{"headers":{"Pragma":"no-cache"}}}}}`,
+			`{"network":"tcp","tcpSettings":{"header":{"type":"http","request":{"path":["/a","/b"],"headers":{"Host":["a.test"],"Pragma":["no-cache"]}},"response":{"headers":{"Pragma":["no-cache"]}}}}}`,
+		},
 		"download stream": {
 			`{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"splithttp","splithttpSettings":{"path":"/d"}}}}`,
 			`{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"xhttp","xhttpSettings":{"path":"/d"}}}}`,
@@ -104,5 +121,40 @@ func TestCanonicalizeStreamNetworkKey_TransportNames(t *testing.T) {
 				t.Fatalf("got %v\nwant %v", got, want)
 			}
 		})
+	}
+}
+
+// The core runs a stream that names no transport over RAW. Links, the form and the PROXY protocol
+// check all look the transport up by name.
+func TestNormalizeStreamSettings_NamesTheDefaultTransport(t *testing.T) {
+	for name, tc := range map[string]struct {
+		protocol model.Protocol
+		stream   string
+		want     any
+	}{
+		"vless":        {model.VLESS, `{"security":"tls","tlsSettings":{}}`, "tcp"},
+		"null network": {model.Trojan, `{"network":null,"security":"none"}`, "tcp"},
+		"named":        {model.VMESS, `{"network":"ws"}`, "ws"},
+		"tunnel":       {model.Tunnel, `{"sockopt":{"tproxy":"tproxy"}}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inbound := &model.Inbound{Protocol: tc.protocol, StreamSettings: tc.stream}
+			(&InboundService{}).normalizeStreamSettings(inbound)
+			var stream map[string]any
+			if err := json.Unmarshal([]byte(inbound.StreamSettings), &stream); err != nil {
+				t.Fatal(err)
+			}
+			if stream["network"] != tc.want {
+				t.Fatalf("network = %v, want %v in %s", stream["network"], tc.want, inbound.StreamSettings)
+			}
+		})
+	}
+
+	for _, stream := range []string{"", "{}", "null"} {
+		inbound := &model.Inbound{Protocol: model.VLESS, StreamSettings: stream}
+		(&InboundService{}).normalizeStreamSettings(inbound)
+		if inbound.StreamSettings != stream {
+			t.Fatalf("stream %q became %q", stream, inbound.StreamSettings)
+		}
 	}
 }

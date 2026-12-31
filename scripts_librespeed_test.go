@@ -84,6 +84,7 @@ func newLibreSpeedHarness(t *testing.T) *libreSpeedHarness {
 	}
 	writeInstallerTestExecutable(t, filepath.Join(h.binDir, "curl"), libreSpeedCurlStub)
 	writeInstallerTestExecutable(t, filepath.Join(h.binDir, "install"), libreSpeedInstallStub)
+	writeLinuxToolShims(t, h.binDir)
 	return h
 }
 
@@ -276,7 +277,7 @@ if [ "${TEST_INSTALL_FAIL:-0}" = "1" ]; then
 fi
 [ -f "$TEST_LEGACY" ] || { echo "install stub: legacy binary already removed" >&2; exit 97; }
 cp -- "$src" "$dst"
-chmod 0755 -- "$dst"
+chmod 0755 "$dst"
 `
 
 func tarGzFixture(t *testing.T, name string, content []byte, mode int64) []byte {

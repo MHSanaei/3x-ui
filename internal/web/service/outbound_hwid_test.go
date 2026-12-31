@@ -30,7 +30,7 @@ func TestOutboundFetchSendsExternalSubscriptionHwid(t *testing.T) {
 	var gotHwid string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHwid = r.Header.Get("X-HWID")
-		_, _ = w.Write([]byte("outbounds:\n"))
+		_, _ = w.Write([]byte("vless://00000000-0000-4000-8000-000000000000@1.1.1.1:443?security=tls&type=tcp#node"))
 	}))
 	defer srv.Close()
 

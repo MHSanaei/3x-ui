@@ -15,7 +15,7 @@ export const MixedAccountSchema = z.object({
 export type MixedAccount = z.infer<typeof MixedAccountSchema>;
 
 export const MixedInboundSettingsSchema = z.object({
-  auth: MixedAuthSchema.default('password'),
+  auth: MixedAuthSchema.default('noauth'),
   accounts: z.array(MixedAccountSchema).optional(),
   udp: z.boolean().default(false),
   // Must be a local IP address: the core binds it for UDP and crashes on a blank one.

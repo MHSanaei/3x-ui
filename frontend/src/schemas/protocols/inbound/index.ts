@@ -11,7 +11,7 @@ import { TrojanInboundSettingsSchema } from './trojan';
 import { TuicInboundSettingsSchema } from './tuic';
 import { TunInboundSettingsSchema } from './tun';
 import { TunnelInboundSettingsSchema } from './tunnel';
-import { foldUsersAlias } from './users-alias';
+import { foldSettingsAliases } from './settings-aliases';
 import { VlessInboundSettingsSchema } from './vless';
 import { VmessInboundSettingsSchema } from './vmess';
 import { WireguardInboundSettingsSchema } from './wireguard';
@@ -27,7 +27,7 @@ export * from './trojan';
 export * from './tuic';
 export * from './tun';
 export * from './tunnel';
-export * from './users-alias';
+export * from './settings-aliases';
 export * from './vless';
 export * from './vmess';
 export * from './wireguard';
@@ -41,7 +41,7 @@ export const InboundSettingsSchema = z.preprocess(
   (value) => {
     if (!value || typeof value !== 'object' || !('settings' in value)) return value;
     const { protocol, settings } = value as { protocol?: unknown; settings: unknown };
-    return { ...value, settings: foldUsersAlias(String(protocol), settings) };
+    return { ...value, settings: foldSettingsAliases(String(protocol), settings) };
   },
   z.discriminatedUnion('protocol', [
     z.object({ protocol: z.literal('vmess'), settings: VmessInboundSettingsSchema }),

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,11 +77,36 @@ type PiaKeyView struct {
 }
 
 func NewPiaService() *PiaService {
-	return &PiaService{
-		Auth:      piaprotocol.NewAuthClient(piaprotocol.DefaultTokenEndpoint),
-		Catalog:   piaprotocol.NewCatalog(piaprotocol.NewCatalogClient(piaprotocol.DefaultServerListEndpoint, piaprotocol.EmbeddedServerListPublicKey)),
-		Registrar: piaprotocol.NewRegistrationClient(piaprotocol.EmbeddedPIACA),
+	s := &PiaService{}
+	auth := piaprotocol.NewAuthClient(piaprotocol.DefaultTokenEndpoint)
+	catalog := piaprotocol.NewCatalogClient(piaprotocol.DefaultServerListEndpoint, piaprotocol.EmbeddedServerListPublicKey)
+	registrar := piaprotocol.NewRegistrationClient(piaprotocol.EmbeddedPIACA)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// A kept connection would go on through the outbound that was the panel's when it opened.
+	transport.DisableKeepAlives = true
+	transport.Proxy = func(req *http.Request) (*url.URL, error) {
+		if bridge, err := s.panelEgressProxy(req); bridge != nil || err != nil {
+			return bridge, err
+		}
+		return http.ProxyFromEnvironment(req)
 	}
+	auth.HTTPClient.Transport, catalog.HTTPClient.Transport = transport, transport
+	registrar.Proxy = s.panelEgressProxy
+	s.Auth, s.Catalog, s.Registrar = auth, piaprotocol.NewCatalog(catalog), registrar
+	return s
+}
+
+// panelEgressProxy leads a request through the panel outbound, read again for each one. The
+// protocol client hides network errors, so a refusal has to be one of its own to be shown.
+func (s *PiaService) panelEgressProxy(*http.Request) (*url.URL, error) {
+	bridge, err := s.PanelEgressProxyURL()
+	if err != nil {
+		return nil, piaprotocol.WrapError(piaprotocol.CodeNetworkUnavailable, err.Error(), err)
+	}
+	if bridge == "" {
+		return nil, nil
+	}
+	return url.Parse(bridge)
 }
 
 // Login authenticates with PIA and stores the token; password retention for automatic

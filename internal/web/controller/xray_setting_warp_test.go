@@ -107,6 +107,48 @@ func TestUpdateOutboundSubSchedulesXrayReload(t *testing.T) {
 	}
 }
 
+// A refused save must leave nothing behind: the stored template would go live at the next restart.
+func TestUpdateXraySettingStoresNothingWhenTheTestURLIsRefused(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
+		c.Next()
+	})
+	NewXraySettingController(engine.Group("/panel/api"))
+	settings := service.SettingService{}
+	before, err := settings.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatalf("read template: %v", err)
+	}
+	form := url.Values{"xraySetting": {baseTemplate}, "outboundTestUrl": {"ftp://probe.example/204"}}
+	req := httptest.NewRequest(http.MethodPost, "/panel/api/xray/update", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"success":false`) {
+		t.Fatalf("update = %s, want the test URL refused", rec.Body.String())
+	}
+	if after, err := settings.GetXrayConfigTemplate(); err != nil || after != before {
+		t.Fatalf("the refused save stored the template (%v):\n%s", err, after)
+	}
+}
+
+func TestVPNActionsRefuseAnUnknownAction(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	engine := gin.New()
+	NewXraySettingController(engine.Group("/panel/api"))
+	for _, provider := range []string{"warp", "nord", "pia"} {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/panel/api/xray/"+provider+"/changeip", nil))
+		if !strings.Contains(rec.Body.String(), `"success":false`) {
+			t.Errorf("%s: %s, want the action refused", provider, rec.Body.String())
+		}
+	}
+}
+
 const baseTemplate = `{"log":{"loglevel":"warning"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
 
 // The config is saved and only waits for its database, so the operator must not be told

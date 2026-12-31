@@ -50,6 +50,8 @@ type configuredOutbound struct {
 	Tag      string   `json:"tag"`
 	Protocol string   `json:"protocol"`
 	Settings Settings `json:"settings"`
+	// The panel's on/off switch. A disabled outbound is dropped before the config is built.
+	Enabled *bool `json:"enabled"`
 }
 
 func parseOutbound(raw json.RawMessage) (configuredOutbound, client.Config, error) {

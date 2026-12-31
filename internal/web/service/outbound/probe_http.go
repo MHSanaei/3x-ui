@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -459,6 +460,7 @@ func buildBatchTestConfig(items []*httpBatchItem, allOutbounds []any, ports []in
 		if !ok {
 			continue
 		}
+		dropReverseTunnel(outbound)
 		// The temp instance must not touch kernel WireGuard devices.
 		if protocol, ok := outbound["protocol"].(string); ok && strings.EqualFold(protocol, "wireguard") {
 			if settings, ok := outbound["settings"].(map[string]any); ok {
@@ -507,6 +509,16 @@ func buildBatchTestConfig(items []*httpBatchItem, allOutbounds []any, ports []in
 		Policy:          json_util.RawMessage(`{}`),
 		Stats:           json_util.RawMessage(`{}`),
 	}
+}
+
+// dropReverseTunnel keeps the temp instance from joining a portal as one more bridge: the core
+// opens a VLESS reverse tunnel at start, and would answer its users without the operator's rules.
+func dropReverseTunnel(outbound map[string]any) {
+	if protocol, _ := outbound["protocol"].(string); !strings.EqualFold(protocol, "vless") {
+		return
+	}
+	settings, _ := outbound["settings"].(map[string]any)
+	maps.DeleteFunc(settings, func(key string, _ any) bool { return strings.EqualFold(key, "reverse") })
 }
 
 // outboundsContainTag reports whether any outbound in the slice has the given tag.

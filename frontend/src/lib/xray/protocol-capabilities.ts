@@ -61,6 +61,38 @@ export function dialsOverQuic(network: string | undefined, alpn: readonly string
   return network === 'masque' && !(alpn.includes('h2') && !alpn.includes('h3'));
 }
 
+// Whether a transport opens a UDP socket for the TCP side of a proxy, as the core's listeners do.
+export function transportListensOnUdp(
+  stream: { network?: string; security?: string } | undefined,
+  alpn: readonly string[],
+): boolean {
+  const { network, security } = stream ?? {};
+  if (network === 'xhttp') return security === 'tls' && alpn.length === 1 && alpn[0] === 'h3';
+  return network === 'kcp' || network === 'quic';
+}
+
+// Shadowsocks opens a socket of its own for native UDP, which these transports already use.
+export function opensUdpPortTwice(
+  values: CapabilityProtocolSlice,
+  alpn: readonly string[],
+): boolean {
+  return (
+    values.protocol === 'shadowsocks' &&
+    values.settings?.network === 'tcp,udp' &&
+    transportListensOnUdp(values.streamSettings, alpn)
+  );
+}
+
+// Whether an inbound accepts no TCP connection at all, so nothing read from one applies to it.
+export function listensOnUdpOnly(
+  values: CapabilityProtocolSlice,
+  alpn: readonly string[],
+): boolean {
+  if (values.protocol === 'wireguard' || values.protocol === 'hysteria') return true;
+  if (values.protocol === 'masque') return !alpn.includes('h2');
+  return transportListensOnUdp(values.streamSettings, alpn);
+}
+
 // Reports whether a TLS target dials a single TCP endpoint for automatic cert probing
 // (conservatively excludes QUIC, XHTTP, and XDRIVE transports).
 export function supportsTcpTlsCertProbe(
@@ -131,6 +163,11 @@ export function isProxyInbound(protocol: string): boolean {
 
 export function canEnableStream(values: { protocol: string }): boolean {
   return STREAM_PROTOCOLS.includes(values.protocol);
+}
+
+// Whether the panel offers a choice of transport, so a stream that names none means the core's RAW.
+export function hasTransportChoice(protocol: string): boolean {
+  return TLS_ELIGIBLE_PROTOCOLS.includes(protocol);
 }
 
 export function canEnableOutboundStream(values: { protocol: string }): boolean {

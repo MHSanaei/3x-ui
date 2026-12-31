@@ -3,6 +3,7 @@ package netproxy
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -76,5 +77,29 @@ func TestNewHTTPClient(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The proxy of the environment is this host's own way out: asked for through a SOCKS proxy, it is the
+// wrong address, or one that cannot be reached from there.
+func TestSOCKSClientAsksForTheSiteAndNotTheEnvironmentProxy(t *testing.T) {
+	direct := http.DefaultTransport.(*http.Transport)
+	t.Cleanup(func() { http.DefaultTransport = direct })
+	withProxy := direct.Clone()
+	withProxy.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: "192.0.2.10:3128"})
+	http.DefaultTransport = withProxy
+
+	// This proxy serves names only, so a request for the address above fails.
+	client, err := NewHTTPClient(delayedSOCKSProxy(t, 0), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Get("http://provider.test/")
+	if err != nil {
+		t.Fatalf("the SOCKS proxy was not asked for provider.test: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 }

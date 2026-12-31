@@ -82,6 +82,20 @@ describe('SubLinksTab inline QR card', () => {
 });
 
 describe('SubConfigsTab row titles (#7198)', () => {
+  it('keeps valid rows usable beside a VMess link with non-string metadata', () => {
+    const vmess = `vmess://${btoa(JSON.stringify({ ps: 'imported', port: '443', net: false, tls: 1 }))}`;
+    const vless = 'vless://11111111-1111-4111-8111-111111111111@h.example.com:443?type=tcp#valid';
+    const onCopy = vi.fn();
+    const view = renderWithProviders(<SubConfigsTab links={[vmess, vless]} onCopy={onCopy} />);
+    const rows = [...view.container.querySelectorAll('.sub-row')];
+    expect(rows.map((row) => row.querySelector('.sub-row-title')?.textContent)).toEqual([
+      'imported',
+      'valid',
+    ]);
+    fireEvent.click(within(rows[1] as HTMLElement).getByRole('button', { name: 'Copy' }));
+    expect(onCopy).toHaveBeenCalledWith(vless);
+  });
+
   it('names a remark-less tg://proxy row from linkRemarks at its own index', () => {
     const links = [
       'vless://11111111-1111-4111-8111-111111111111@h.example.com:443?type=tcp#DE-alice',
