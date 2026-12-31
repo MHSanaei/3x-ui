@@ -445,8 +445,6 @@ func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Durat
 	}
 	if transport, ok := client.Transport.(*http.Transport); ok {
 		if bridge != "" {
-			// A proxy from the environment would look the name up in place of Xray.
-			transport.Proxy = nil
 			transport.DialContext = dialPublicEgress(transport.DialContext)
 		}
 		if allowInsecure {
@@ -499,8 +497,14 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 		return nil, false, err
 	}
 	// An empty body or a maintenance page answered with 200 must not remove working servers.
+	// It is an answer all the same: the provider is asked again when the interval has passed.
 	if fetched.links == 0 {
-		s.recordError(sub, errOutboundSubscriptionHoldsNoLink)
+		if err := storeFetch(sub, readURL, map[string]any{
+			"last_updated": time.Now().Unix(),
+			"last_error":   errOutboundSubscriptionHoldsNoLink.Error(),
+		}); err != nil {
+			return nil, false, err
+		}
 		return nil, false, errOutboundSubscriptionHoldsNoLink
 	}
 	obsJSON, err := json.Marshal(fetched.outbounds)
@@ -524,8 +528,15 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	if changed || strings.TrimSpace(fetched.identities) != strings.TrimSpace(sub.LinkIdentities) {
 		updates["link_identities"] = fetched.identities
 	}
-	// Only the fetch's own columns, and only while the row still holds the snapshot
-	// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
+	if err := storeFetch(sub, readURL, updates); err != nil {
+		return nil, false, err
+	}
+	return fetched.outbounds, changed, nil
+}
+
+// storeFetch writes only the fetch's own columns, and only while the row still holds the snapshot
+// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
+func storeFetch(sub *model.OutboundSubscription, readURL string, updates map[string]any) error {
 	res := database.GetDB().Model(&model.OutboundSubscription{}).
 		Where("id = ? AND url = ?", sub.Id, readURL).
 		// COALESCE: legacy rows hold NULL until the first successful fetch stores them.
@@ -534,12 +545,12 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 		Where("COALESCE(allow_private,false) = ? AND COALESCE(allow_insecure,false) = ?", sub.AllowPrivate, sub.AllowInsecure).
 		Updates(updates)
 	if res.Error != nil {
-		return nil, false, res.Error
+		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, false, common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
+		return common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
 	}
-	return fetched.outbounds, changed, nil
+	return nil
 }
 
 // storedOutboundsUnchanged reports whether a fresh parse reproduces the stored column:

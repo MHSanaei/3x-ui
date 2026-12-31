@@ -1865,6 +1865,68 @@ func TestOutboundSubscriptionRefreshKeepsServersWhenTheReplyHoldsNoLink(t *testi
 	}
 }
 
+// A reply that names no server is an answer: the provider is asked again when the interval has passed.
+// A download that failed is tried again on the next run.
+func TestRefreshAllEnabledWaitsForTheIntervalAfterAReplyWithoutLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		wantFetches int32
+	}{
+		{"empty reply", http.StatusOK, 1},
+		{"failed download", http.StatusServiceUnavailable, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSettingTestDB(t)
+			var fetches atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fetches.Add(1)
+				w.WriteHeader(tc.status)
+			}))
+			t.Cleanup(server.Close)
+			svc := &OutboundSubscriptionService{}
+			if _, err := svc.Create("sub", server.URL, "p-", "", true, 86400, true, false, false); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, _, err := svc.RefreshAllEnabled(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := fetches.Load(); got != tc.wantFetches {
+				t.Fatalf("two runs within the interval fetched %d times, want %d", got, tc.wantFetches)
+			}
+		})
+	}
+}
+
+func TestOutboundSubscriptionReplyWithoutLinksDoesNotDelayAnEditedSource(t *testing.T) {
+	setupSettingTestDB(t)
+	svc := &OutboundSubscriptionService{}
+	var subID int
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if err := svc.Update(subID, "sub", "http://"+r.Host+"/new", "p-", "", true, 86400, true, false, false); err != nil {
+			t.Errorf("edit during the fetch: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	sub, err := svc.Create("sub", server.URL+"/old", "p-", "", true, 86400, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subID = sub.Id
+	if _, err := svc.Refresh(subID); err == nil {
+		t.Fatal("a fetch of the old source passed for one of the new")
+	}
+	after, err := svc.Get(subID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastUpdated != 0 || after.LastError != "" {
+		t.Fatalf("lastUpdated = %d, lastError = %q: the old source's reply was put on the new one", after.LastUpdated, after.LastError)
+	}
+}
+
 func TestOutboundSubscriptionEditOfTheSourceIsFetchedOnTheNextRun(t *testing.T) {
 	cases := []struct {
 		name          string
