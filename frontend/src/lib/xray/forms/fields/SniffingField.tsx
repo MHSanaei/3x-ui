@@ -1,5 +1,5 @@
 import SniffingFields from '@/lib/xray/forms/SniffingFields';
-import { SniffingSchema, type Sniffing } from '@/schemas/primitives/sniffing';
+import { DEFAULT_SNIFFING, type Sniffing } from '@/schemas/primitives/sniffing';
 
 import FormIsland from './FormIsland';
 
@@ -9,11 +9,9 @@ interface SniffingFieldProps {
   enableLabel: string;
 }
 
-const DEFAULTS = SniffingSchema.parse({});
-
 export default function SniffingField({ value, onChange, enableLabel }: SniffingFieldProps) {
   return (
-    <FormIsland name="sniffing" value={value ?? DEFAULTS} onChange={onChange} preserve>
+    <FormIsland name="sniffing" value={value ?? DEFAULT_SNIFFING} onChange={onChange} preserve>
       {(form) => <SniffingFields name={['sniffing']} form={form} enableLabel={enableLabel} />}
     </FormIsland>
   );

@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Divider, Form, Space, Spin, Switch, Table, Tag, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Collapse,
+  Flex,
+  Form,
+  Space,
+  Spin,
+  Switch,
+  Table,
+  Tag,
+  Typography,
+} from 'antd';
 import type { MessageInstance } from 'antd/es/message/interface';
 import { DeleteOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -130,37 +142,8 @@ export default function RealityWatchSection({
     }
   };
 
-  // Until the stored entry is here, any value shown could be saved over it.
-  if (!isDraft && !status) {
-    return (
-      <>
-        <Divider>{t('pages.inbounds.realityWatch.title')}</Divider>
-        {loadError !== null ? (
-          <Alert
-            type="error"
-            showIcon
-            title={loadError || t('somethingWentWrong')}
-            action={
-              <Button
-                size="small"
-                onClick={() => {
-                  setLoadError(null);
-                  load();
-                }}
-              >
-                {t('refresh')}
-              </Button>
-            }
-          />
-        ) : (
-          <Spin />
-        )}
-      </>
-    );
-  }
-
   const failing = !!status?.checkedAt && !status.ok;
-  const statusTag = !status?.checkedAt ? (
+  const statusTag = !status ? null : !status.checkedAt ? (
     <Tag>{t('pages.inbounds.realityWatch.notChecked')}</Tag>
   ) : failing ? (
     <Tag color="error">
@@ -170,9 +153,30 @@ export default function RealityWatchSection({
     <Tag color="success">{t('pages.inbounds.realityWatch.working')}</Tag>
   );
 
-  return (
+  const loading =
+    loadError !== null ? (
+      <Alert
+        type="error"
+        showIcon
+        title={loadError || t('somethingWentWrong')}
+        action={
+          <Button
+            size="small"
+            onClick={() => {
+              setLoadError(null);
+              load();
+            }}
+          >
+            {t('refresh')}
+          </Button>
+        }
+      />
+    ) : (
+      <Spin />
+    );
+
+  const content = (
     <>
-      <Divider>{t('pages.inbounds.realityWatch.title')}</Divider>
       <Typography.Paragraph type="secondary">
         {t('pages.inbounds.realityWatch.hint', { limit: FAIL_LIMIT })}
         {isDraft && ` ${t('pages.inbounds.realityWatch.savedWithInbound')}`}
@@ -181,22 +185,19 @@ export default function RealityWatchSection({
         <Alert
           type="info"
           showIcon
-          style={{ marginBottom: 12 }}
+          style={{ marginBottom: 14 }}
           title={t('pages.inbounds.realityWatch.onNode')}
         />
       )}
-      {!isDraft && (
+      {!!status?.checkedAt && (
         <Form.Item label={t('pages.inbounds.realityWatch.status')}>
           <Space wrap>
-            {statusTag}
-            {status?.checkedAt && status.ok && status.latencyMs > 0 ? (
+            {status.ok && status.latencyMs > 0 ? (
               <Typography.Text>{status.latencyMs} ms</Typography.Text>
             ) : null}
-            {status?.checkedAt ? (
-              <Typography.Text type="secondary">
-                {dayjs.unix(status.checkedAt).format('YYYY-MM-DD HH:mm')}
-              </Typography.Text>
-            ) : null}
+            <Typography.Text type="secondary">
+              {dayjs.unix(status.checkedAt).format('YYYY-MM-DD HH:mm')}
+            </Typography.Text>
             {failing && status.reason ? (
               <Typography.Text type="secondary">{status.reason}</Typography.Text>
             ) : null}
@@ -213,105 +214,110 @@ export default function RealityWatchSection({
           }}
         />
       </Form.Item>
-      <Form.Item
-        label={t('pages.inbounds.realityWatch.spares')}
-        labelCol={{ span: 24 }}
-        wrapperCol={{ span: 24 }}
-      >
-        <Space orientation="vertical" style={{ width: '100%' }}>
-          <Table
-            size="small"
-            rowKey={(r) => r}
-            pagination={false}
-            dataSource={spares}
-            locale={{ emptyText: t('pages.inbounds.realityWatch.noSpares') }}
-            columns={[
-              { title: t('pages.inbounds.form.target'), render: (_, r: string) => r },
-              {
-                title: t('pages.inbounds.realityWatch.realTest'),
-                width: 190,
-                render: (_, r: string) => {
-                  const res = tests[r];
-                  return res ? (
-                    <Tag color={res.feasible ? 'success' : 'error'} title={res.reason}>
-                      {res.feasible
-                        ? `${t('pages.inbounds.realityWatch.testOk')}${res.latencyMs > 0 ? ` · ${res.latencyMs} ms` : ''}`
-                        : t('pages.inbounds.realityWatch.testFailed')}
-                    </Tag>
-                  ) : (
-                    <Button
-                      size="small"
-                      loading={busy === 'test:' + r || (busy === 'testAll' && !tests[r])}
-                      onClick={() => test(r)}
-                    >
-                      {t('pages.inbounds.realityWatch.test')}
-                    </Button>
-                  );
-                },
-              },
-              {
-                width: 96,
-                render: (_, r: string) => (
-                  <Space size={4}>
-                    {!isDraft && (
-                      <Button
-                        size="small"
-                        icon={<SwapOutlined aria-hidden />}
-                        aria-label={t('pages.inbounds.realityWatch.switchNow')}
-                        title={t('pages.inbounds.realityWatch.switchNow')}
-                        loading={busy === 'switch:' + r}
-                        disabled={dirty || onNode}
-                        onClick={() => switchTo(r)}
-                      />
-                    )}
-                    <Button
-                      size="small"
-                      danger
-                      icon={<DeleteOutlined aria-hidden />}
-                      aria-label={t('delete')}
-                      onClick={() => {
-                        setSpares(spares.filter((s) => s !== r));
-                        setDirty(true);
-                      }}
-                    />
-                  </Space>
-                ),
-              },
-            ]}
-          />
-          <Space wrap>
-            <Button
-              icon={<SearchOutlined aria-hidden />}
-              disabled={spares.length >= REALITY_WATCH_MAX_SPARES}
-              onClick={() => setScannerOpen(true)}
-            >
-              {t('pages.inbounds.realityWatch.findSpares')}
-            </Button>
-            <Button
-              disabled={!spares.length || busy !== ''}
-              loading={busy === 'testAll'}
-              onClick={async () => {
-                setBusy('testAll');
-                setTests({});
-                try {
-                  for (const r of spares) await test(r, true);
-                } finally {
-                  setBusy('');
-                }
-              }}
-            >
-              {t('pages.inbounds.realityWatch.testAll')}
-            </Button>
-            {!isDraft && (
-              <Button type="primary" disabled={!dirty} loading={busy === 'save'} onClick={save}>
-                {t('pages.inbounds.realityWatch.save')}
-              </Button>
-            )}
-          </Space>
+      <Flex wrap justify="space-between" align="center" gap={8} style={{ marginBottom: 8 }}>
+        <Typography.Text strong>{t('pages.inbounds.realityWatch.spares')}</Typography.Text>
+        <Space wrap>
+          <Button
+            icon={<SearchOutlined aria-hidden />}
+            disabled={spares.length >= REALITY_WATCH_MAX_SPARES}
+            onClick={() => setScannerOpen(true)}
+          >
+            {t('pages.inbounds.realityWatch.findSpares')}
+          </Button>
+          <Button
+            disabled={!spares.length || busy !== ''}
+            loading={busy === 'testAll'}
+            onClick={async () => {
+              setBusy('testAll');
+              setTests({});
+              try {
+                for (const r of spares) await test(r, true);
+              } finally {
+                setBusy('');
+              }
+            }}
+          >
+            {t('pages.inbounds.realityWatch.testAll')}
+          </Button>
         </Space>
-      </Form.Item>
+      </Flex>
+      <Table
+        size="small"
+        rowKey={(r) => r}
+        pagination={false}
+        showHeader={spares.length > 0}
+        dataSource={spares}
+        locale={{ emptyText: t('pages.inbounds.realityWatch.noSpares') }}
+        columns={[
+          {
+            title: t('pages.inbounds.form.target'),
+            width: '100%',
+            onCell: () => ({ style: { overflowWrap: 'anywhere' } }),
+            render: (_, r: string) => r,
+          },
+          {
+            title: t('pages.inbounds.realityWatch.realTest'),
+            onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
+            render: (_, r: string) => {
+              const res = tests[r];
+              return res ? (
+                <Tag color={res.feasible ? 'success' : 'error'} title={res.reason}>
+                  {res.feasible
+                    ? `${t('pages.inbounds.realityWatch.testOk')}${res.latencyMs > 0 ? ` · ${res.latencyMs} ms` : ''}`
+                    : t('pages.inbounds.realityWatch.testFailed')}
+                </Tag>
+              ) : (
+                <Button
+                  size="small"
+                  loading={busy === 'test:' + r || (busy === 'testAll' && !tests[r])}
+                  onClick={() => test(r)}
+                >
+                  {t('pages.inbounds.realityWatch.test')}
+                </Button>
+              );
+            },
+          },
+          {
+            render: (_, r: string) => (
+              <Space size={4}>
+                {!isDraft && (
+                  <Button
+                    size="small"
+                    icon={<SwapOutlined aria-hidden />}
+                    aria-label={t('pages.inbounds.realityWatch.switchNow')}
+                    title={t('pages.inbounds.realityWatch.switchNow')}
+                    loading={busy === 'switch:' + r}
+                    disabled={dirty || onNode}
+                    onClick={() => switchTo(r)}
+                  />
+                )}
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined aria-hidden />}
+                  aria-label={t('delete')}
+                  onClick={() => {
+                    setSpares(spares.filter((s) => s !== r));
+                    setDirty(true);
+                  }}
+                />
+              </Space>
+            ),
+          },
+        ]}
+      />
+      {!isDraft && (
+        <Flex justify="end" style={{ marginTop: 14 }}>
+          <Button type="primary" disabled={!dirty} loading={busy === 'save'} onClick={save}>
+            {t('pages.inbounds.realityWatch.save')}
+          </Button>
+        </Flex>
+      )}
       {!!status?.events?.length && (
-        <Form.Item label={t('pages.inbounds.realityWatch.history')}>
+        <Form.Item
+          label={t('pages.inbounds.realityWatch.history')}
+          style={{ marginTop: 14, marginBottom: 0 }}
+        >
           <Space orientation="vertical" size={2}>
             {[...status.events].reverse().map((ev) => (
               <Typography.Text key={ev.at + ev.to} type={ev.to ? undefined : 'danger'}>
@@ -324,6 +330,22 @@ export default function RealityWatchSection({
           </Space>
         </Form.Item>
       )}
+    </>
+  );
+
+  return (
+    <>
+      <Collapse
+        items={[
+          {
+            key: 'realityWatch',
+            label: t('pages.inbounds.realityWatch.title'),
+            extra: statusTag,
+            // Until the stored entry is here, any value shown could be saved over it.
+            children: isDraft || status ? content : loading,
+          },
+        ]}
+      />
       <RealityTargetScannerModal
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}

@@ -1,9 +1,11 @@
-import type { ReactElement } from 'react';
+import { useEffect, type ReactElement } from 'react';
 import { render, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { message } from 'antd';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
+import { setMessageInstance } from '@/utils/messageBus';
 
 export function makeTestQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -14,10 +16,21 @@ export function renderWithProviders(ui: ReactElement, options?: { queryClient?: 
   return render(
     <QueryClientProvider client={queryClient}>
       <AntdRootConfig>
-        <ThemeProvider>{ui}</ThemeProvider>
+        <ThemeProvider>
+          <PageMessages />
+          {ui}
+        </ThemeProvider>
       </AntdRootConfig>
     </QueryClientProvider>,
   );
+}
+
+// The toast holder every panel page mounts for getMessage(). Without it a toast falls back to antd's own
+// React root, which cleanup() does not unmount: it goes on rendering after jsdom has removed `window`.
+export function PageMessages() {
+  const [messages, holder] = message.useMessage();
+  useEffect(() => setMessageInstance(messages), [messages]);
+  return holder;
 }
 
 export function fieldLabels(): string[] {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 
 import WarpModal from '@/pages/xray/overrides/WarpModal';
+import { emptyImpact } from '@/pages/xray/reference-cleanup';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
@@ -28,6 +29,7 @@ function renderModal() {
       onClose={() => {}}
       onAddOutbound={() => {}}
       onResetOutbound={() => {}}
+      planRemoveOutbound={emptyImpact}
       onRemoveOutbound={() => {}}
     />,
   );

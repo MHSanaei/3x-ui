@@ -7,7 +7,6 @@ import { fetchInboundDetail } from '@/api/inboundInfo';
 import { parseMsg } from '@/utils/zodValidate';
 import { DBInbound, coerceInboundJsonField } from '@/models/dbinbound';
 import type { ClientStats, DBInboundInit } from '@/models/dbinbound';
-import { Protocols } from '@/schemas/primitives';
 import { setDatepicker } from '@/hooks/useDatepicker';
 import { keys } from '@/api/queryKeys';
 import { SlimInboundListSchema, LastOnlineMapSchema } from '@/schemas/inbound';
@@ -15,6 +14,7 @@ import { OnlinesSchema, OnlineByNodeSchema, ActiveInboundsByNodeSchema } from '@
 import { DefaultsPayloadSchema, type DefaultsPayload } from '@/schemas/defaults';
 import type { InboundSummaryCounts } from '@/generated/types';
 
+import { isInboundMultiUser } from './list/helpers';
 import type { InboundSpeedEntry } from './list/types';
 import { summaryToInbound, useInboundSummary } from './summaryQuery';
 import { TRAFFIC_POLL_INTERVAL_S } from '@/lib/traffic/poll-interval';
@@ -72,19 +72,6 @@ interface CachedClientRollup {
 
 const EMPTY_ONLINE: string[] = [];
 const EMPTY_ROLLUPS: Record<number, ClientRollup> = {};
-
-const TRACKED_PROTOCOLS: readonly string[] = [
-  Protocols.VMESS,
-  Protocols.VLESS,
-  Protocols.TROJAN,
-  Protocols.SHADOWSOCKS,
-  Protocols.HYSTERIA,
-  Protocols.WIREGUARD,
-  Protocols.MTPROTO,
-  Protocols.AMNEZIAWG,
-  Protocols.TUIC,
-  Protocols.MASQUE,
-];
 
 async function fetchSlimInbounds(): Promise<unknown[]> {
   const msg = await HttpUtil.get('/panel/api/inbounds/list/slim', undefined, { silent: true });
@@ -409,7 +396,7 @@ export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
 
   const rollupForInbound = useCallback(
     (dbInbound: DBInboundInstance, now = Date.now()) => {
-      if (!TRACKED_PROTOCOLS.includes(dbInbound.protocol)) return undefined;
+      if (!isInboundMultiUser(dbInbound)) return undefined;
       let rollup = rollupCache.rows.get(dbInbound);
       if (rollup === undefined || now >= rollup.refreshAt) {
         rollup = rollupCache.compute(dbInbound, now);
@@ -540,7 +527,7 @@ export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
   const summaryCounts = useMemo(() => {
     const counts: Record<number, ClientRollup> = {};
     for (const row of summaryQuery.data ?? []) {
-      if (!TRACKED_PROTOCOLS.includes(row.protocol)) continue;
+      if (!isInboundMultiUser(row)) continue;
       counts[row.id] = {
         clients: row.counts.total,
         active: EMPTY_ONLINE,

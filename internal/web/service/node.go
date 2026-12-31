@@ -1134,6 +1134,21 @@ func (s *NodeService) GetWebCertFiles(id int) (*runtime.WebCertFiles, error) {
 	return remote.GetWebCertFiles(ctx)
 }
 
+// GetCertHash asks a node for the pins of a certificate file its inbounds use.
+func (s *NodeService) GetCertHash(ctx context.Context, id int, certFile string) ([]string, error) {
+	node, mgr, err := s.enabledNodeTarget(id)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := mgr.RemoteFor(node)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return remote.GetCertHash(ctx, certFile)
+}
+
 // NodeUpdateResult reports the outcome of triggering a panel self-update on one
 // node so the UI can show per-node success/failure for a bulk request.
 type NodeUpdateResult struct {

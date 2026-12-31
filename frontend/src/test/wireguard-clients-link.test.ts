@@ -92,7 +92,7 @@ describe('wireguard multi-client link/config fan-out', () => {
 describe('wireguard finalmask', () => {
   it('puts the inbound finalmask into the link as fm', () => {
     const base = wgInbound();
-    const mask = { tcp: [], udp: [{ type: 'salamander', settings: { password: 'pw' } }] };
+    const mask = { udp: [{ type: 'salamander', settings: { password: 'pw' } }] };
     const inbound = InboundSchema.parse({
       ...base,
       streamSettings: { network: 'tcp', security: 'none', tcpSettings: {}, finalmask: mask },

@@ -55,7 +55,7 @@ type vpnOutboundInput struct {
 	PrivateKey  string `json:"private_key,omitempty" jsonschema:"warp reg: WireGuard private key"`
 	PublicKey   string `json:"public_key,omitempty" jsonschema:"warp reg: WireGuard public key"`
 	License     string `json:"license,omitempty" jsonschema:"warp license: Warp+ key"`
-	Interval    *int   `json:"interval,omitempty" jsonschema:"warp interval: hours between IP rotations, e.g. 24; 0 disables"`
+	Interval    *int   `json:"interval,omitempty" jsonschema:"warp interval: days between IP rotations, e.g. 7; 0 disables"`
 	CountryID   string `json:"country_id,omitempty" jsonschema:"nord servers: id from countries, e.g. 81"`
 	Token       string `json:"token,omitempty" jsonschema:"nord reg: access token"`
 	Key         string `json:"key,omitempty" jsonschema:"nord setKey: NordLynx private key"`
@@ -203,8 +203,9 @@ func addServerTools(s *sdk.Server, d *dispatcher) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "test_outbounds",
 		Description: "Returns delay, HTTP status and timings per outbound, in input order, probed through a temporary Xray instance. " +
+			"Testing a wireguard outbound, or one that dials or resolves names through it, opens a second tunnel with the same key, which can stall the running one for about 15 seconds. " +
 			"Outbound shapes are in get_xray_config kind=template.",
-		Annotations: readOnly(),
+		Annotations: additive(),
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in testOutboundsInput) (*sdk.CallToolResult, any, error) {
 		if len(in.Outbounds) == 0 {
 			return errorResult("outbounds is required"), nil, nil

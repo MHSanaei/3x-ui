@@ -242,6 +242,36 @@ describe('NordVPN modal', () => {
     );
   });
 
+  it('shows the servers of the country picked last when an earlier reply comes late', async () => {
+    let releaseUs = () => {};
+    const german = {
+      locations: [],
+      servers: [{ id: 3, name: 'Germany #1', hostname: 'de1.nordvpn.com', station: 's', load: 1 }],
+    };
+    vi.mocked(HttpUtil.post).mockImplementation(async (url: string, data?: unknown) => {
+      if (url === '/panel/api/xray/nord/countries') {
+        const countries = [...COUNTRIES, { id: 81, name: 'Germany', code: 'DE' }];
+        return new Msg(true, '', JSON.stringify(countries));
+      }
+      if (url === '/panel/api/xray/nord/servers') {
+        if ((data as { countryId: number }).countryId === 81) {
+          return new Msg(true, '', JSON.stringify(german));
+        }
+        await new Promise<void>((resolve) => {
+          releaseUs = resolve;
+        });
+      }
+      return nordApiPost(url);
+    });
+    renderWithProviders(<NordHarness />);
+    await screen.findByText('nord-token');
+    await chooseOption('nord-country-select', 'United States');
+    await chooseOption('nord-country-select', 'Germany');
+    await act(async () => releaseUs());
+    const select = screen.getByTestId('nord-server-select').closest('.ant-select')!;
+    expect(select.textContent).toContain('de1.nordvpn.com');
+  });
+
   it('lists every server again when All Cities is chosen after a city', async () => {
     mockNordApi();
     renderWithProviders(<NordHarness />);

@@ -785,7 +785,7 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 		}
 	}
 	for _, client := range clients {
-		if err := validateClientRequiredCredentials(oldInbound.Protocol, client); err != nil {
+		if err := s.validateNewClient(oldInbound.Protocol, client); err != nil {
 			return false, err
 		}
 		if oldInbound.Protocol == model.AmneziaWG {
@@ -1110,6 +1110,17 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		}
 	}
 
+	if clients[0].ID != oldClients[clientIndex].ID {
+		if err := checkNewClientID(oldInbound.Protocol, clients[0]); err != nil {
+			return false, err
+		}
+	}
+	if clients[0].Flow != oldClients[clientIndex].Flow && !s.FromNodeSync {
+		if err := checkNewClientFlow(oldInbound.Protocol, clients[0]); err != nil {
+			return false, err
+		}
+	}
+
 	// WireGuard/AmneziaWG keys are never rotated by an edit: when the incoming
 	// payload omits them (a metadata-only change), carry the stored credentials
 	// forward so the settings JSON and the running peer keep the client's identity.
@@ -1174,6 +1185,12 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		}
 		if err := validateWireguardDevices(oldInbound.Settings, peers, &clients[0], crossUsed); err != nil {
 			return false, err
+		}
+		old := oldClients[clientIndex]
+		if clients[0].PublicKey != old.PublicKey || clients[0].PreSharedKey != old.PreSharedKey {
+			if err := checkWireguardPeer(clients[0]); err != nil {
+				return false, err
+			}
 		}
 	}
 	if err := validateAmneziaWGClientWrite(oldInbound, clients, oldEmail); err != nil {

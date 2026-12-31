@@ -6,6 +6,7 @@ import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 
 import { selectTagRender } from '@/components/form';
 import { FormField } from '@/components/form/rhf';
+import { isFragmentPackets } from '@/lib/xray/fragment-packets';
 import { LOG_LEVELS } from '@/pages/xray/basics/constants';
 import { activateOnKey } from '@/utils/a11y';
 import { OutboundDomainStrategies } from '@/schemas/primitives';
@@ -100,12 +101,8 @@ export default function FreedomFields() {
             label={t('pages.settings.subFormats.packets')}
             name={['settings', 'fragment', 'packets']}
             rules={{
-              validate: (value) => {
-                const str = String(value ?? '').trim();
-                /* xray accepts "tlshello" or any packet-number range (#5075) */
-                if (str === '' || str === 'tlshello' || /^\d+-\d+$/.test(str)) return true;
-                return 'Use "tlshello" or a packet range like 1-3';
-              },
+              validate: (value) =>
+                isFragmentPackets(value) || 'pages.xray.outboundForm.fragmentPacketsInvalid',
             }}
           >
             <AutoComplete

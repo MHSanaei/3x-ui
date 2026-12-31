@@ -3,6 +3,7 @@ package netsafe
 import (
 	"context"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -130,5 +131,23 @@ func TestSSRFGuardedDialContext_AllowPrivateBypassesGuard(t *testing.T) {
 func TestSSRFGuardedDialContext_BadAddress(t *testing.T) {
 	if _, err := SSRFGuardedDialContext(context.Background(), "tcp", "no-port"); err == nil {
 		t.Fatal("expected error for address without port")
+	}
+}
+
+func TestHoldsBlockedIP(t *testing.T) {
+	for network, want := range map[string]bool{
+		// Each starts outside the internal range that it reaches into.
+		"8.0.0.0/6": true, "126.0.0.0/7": true, "168.0.0.0/6": true, "172.0.0.0/11": true,
+		"192.160.0.0/12": true, "100.0.0.0/8": true, "192.0.0.0/3": true,
+		"f800::/5": true, "fe00::/8": true, "ff00::/14": true, "ff12::/16": true, "2000::/14": true,
+		// These carry IPv4 addresses.
+		"::ffff:8.0.0.0/102": true, "64:ff9b::800:0/102": true, "64:ff9a::/31": true,
+		"::ffff:8.8.8.0/120": false, "64:ff9b::808:800/120": false,
+		"10.0.0.7/32": true, "::1/128": true, "0.0.0.0/0": true, "::/0": true,
+		"8.8.8.0/24": false, "172.32.0.0/11": false, "2001:4860::/32": false, "2001::/32": true,
+	} {
+		if got := HoldsBlockedIP(netip.MustParsePrefix(network)); got != want {
+			t.Errorf("HoldsBlockedIP(%s) = %v, want %v", network, got, want)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -15,6 +16,58 @@ import (
 func encodeWireguardDevices(devices []model.WireguardDevice) string {
 	encoded, _ := json.Marshal(devices)
 	return string(encoded)
+}
+
+// checkWireguardPeer refuses a new client that Xray cannot make a peer of: one such peer and the core
+// refuses its whole config. A client stored before this check can still be disabled or repaired.
+func checkWireguardPeer(client model.Client) error {
+	if _, err := wgutil.KeyToHex(client.PublicKey); err != nil {
+		return fmt.Errorf("wireguard: client %q has an invalid public key: %w", client.Email, err)
+	}
+	if _, err := wgutil.KeyToHex(client.PreSharedKey); err != nil {
+		return fmt.Errorf("wireguard: client %q has an invalid preshared key: %w", client.Email, err)
+	}
+	if slices.ContainsFunc(client.AllowedIPs, func(entry string) bool { return strings.TrimSpace(entry) == "" }) {
+		return fmt.Errorf("wireguard: client %q has a blank allowedIPs entry", client.Email)
+	}
+	return nil
+}
+
+// prepareWireguardPeers checks the clients of an added inbound, with their devices, and stores a bare
+// address with its prefix. A push stays as its master has it: a refused one would hold back every later one.
+func (s *InboundService) prepareWireguardPeers(clients []model.Client) error {
+	if s.FromNodeSync {
+		return nil
+	}
+	for i := range clients {
+		if clients[i].Enable {
+			for _, peer := range model.WireguardClients(clients[i]) {
+				if err := checkWireguardPeer(peer); err != nil {
+					return err
+				}
+			}
+		}
+		if err := completeWireguardAddresses(&clients[i].AllowedIPs); err != nil {
+			return err
+		}
+		for d := range clients[i].WireguardDevices {
+			if err := completeWireguardAddresses(&clients[i].WireguardDevices[d].AllowedIPs); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func completeWireguardAddresses(addresses *[]string) error {
+	normalized, err := normalizeWireguardAllowedIPs(*addresses)
+	if err != nil {
+		return err
+	}
+	if len(normalized) > 0 {
+		*addresses = normalized
+	}
+	return nil
 }
 
 // Attached devices keep their identity while the target inbound may allocate

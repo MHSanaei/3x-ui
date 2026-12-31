@@ -1,8 +1,10 @@
+import type { ComponentProps } from 'react';
 import { describe, it, expect, vi } from 'vitest';
+import { fireEvent, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import OutboundsTab from '@/pages/xray/outbounds/OutboundsTab';
-import type { XraySettingsValue } from '@/hooks/useXraySetting';
+import { outboundTestKey, type XraySettingsValue } from '@/hooks/useXraySetting';
 
 import { renderWithProviders } from './test-utils';
 
@@ -21,7 +23,10 @@ function settingsWithCapitalisedProtocol(): XraySettingsValue {
   } as unknown as XraySettingsValue;
 }
 
-function renderTab(settings: XraySettingsValue) {
+function renderTab(
+  settings: XraySettingsValue,
+  more: Partial<ComponentProps<typeof OutboundsTab>> = {},
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderWithProviders(
     <QueryClientProvider client={queryClient}>
@@ -39,6 +44,7 @@ function renderTab(settings: XraySettingsValue) {
         onShowWarp={vi.fn()}
         onShowNord={vi.fn()}
         onShowPia={vi.fn()}
+        {...more}
       />
     </QueryClientProvider>,
   );
@@ -54,5 +60,38 @@ describe('OutboundsTab row for a case-variant protocol id', () => {
     );
     expect(tags).toEqual(['VMess', 'ws', 'tls']);
     expect(row?.textContent).toContain('a.example.com:443');
+  });
+
+  it.each([
+    ['a phone card', '.card-identity', { isMobile: true }],
+    ['a subscription row', '.identity-cell', { templateSettings: { outbounds: [] } }],
+    ['a subscription card', '.identity-cell', { templateSettings: null, isMobile: true }],
+  ])('renders the stream tags on %s', (_where, cell, more) => {
+    const settings = settingsWithCapitalisedProtocol();
+    renderTab(settings, {
+      subscriptionOutbounds: 'templateSettings' in more ? settings.outbounds : [],
+      ...(more as object),
+    });
+
+    const tags = Array.from(document.querySelectorAll(`${cell} .ant-tag`), (el) => el.textContent);
+    expect(tags).toEqual(['VMess', 'ws', 'tls']);
+  });
+});
+
+describe('OutboundsTab country cell', () => {
+  it('says on hover where the country came from', async () => {
+    const settings = settingsWithCapitalisedProtocol();
+    renderTab(settings, {
+      outboundTestStates: {
+        [outboundTestKey(settings.outbounds![0])]: {
+          testing: false,
+          mode: 'http',
+          result: { success: true, delay: 9, mode: 'http', egress: { country: 'GB', warp: 'on' } },
+        },
+      },
+    });
+
+    fireEvent.mouseEnter(screen.getByText('United Kingdom').closest('.country-pill')!);
+    expect(await screen.findByText('Cloudflare trace · WARP on')).toBeTruthy();
   });
 });

@@ -1,5 +1,8 @@
+import { tlsAlpn } from '@/lib/xray/inbound-tag';
+import { transportListensOnUdp } from '@/lib/xray/protocol-capabilities';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 import type { HostRecord } from '@/schemas/api/host';
+import { foldSettingsAliases } from '@/schemas/protocols/inbound';
 
 import type { StreamHints } from './types';
 
@@ -9,6 +12,7 @@ export function readStreamHints(streamSettings: unknown): StreamHints {
     network: stream.network ?? '',
     isTls: stream.security === 'tls',
     isReality: stream.security === 'reality',
+    isUdp: transportListensOnUdp(stream, tlsAlpn(stream)),
   };
 }
 
@@ -30,36 +34,20 @@ export function networkLabel(network: string): string {
   return n.toUpperCase();
 }
 
-// Returns the underlying L4 protocol for transports whose name isn't
-// already TCP/UDP. `kcp` and `quic` both ride on UDP; everything else
-// (`ws`, `grpc`, `http`, `httpupgrade`, `xhttp`) is TCP-based and gets
-// no extra tag (the transport name implies TCP).
-export function networkL4(network: string): 'UDP' | '' {
-  const n = (network || '').toLowerCase();
-  if (n === 'kcp' || n === 'quic') return 'UDP';
-  return '';
-}
-
-// Shadowsocks settings.network ("tcp" / "udp" / "tcp,udp") and Tunnel
-// settings.allowedNetwork (same shape, different field name) both carry
-// the L4 transport list independent of streamSettings. Returns a
-// comma-separated label.
-export function commaNetworkLabel(raw: string): string {
-  const parts = (raw || 'tcp')
-    .toLowerCase()
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return 'TCP';
-  return parts.map(networkLabel).join(',');
+// Shadowsocks and Tunnel keep their L4 list in settings, apart from streamSettings. A stored row can
+// hold any shape the core reads it in, an array included.
+function commaNetworkLabel(protocol: string, settings: unknown, key: string): string {
+  const folded = foldSettingsAliases(protocol, coerceInboundJsonField(settings));
+  const list = (folded as Record<string, unknown>)[key];
+  return typeof list === 'string' && list !== '' ? list.toUpperCase() : 'TCP';
 }
 
 export function shadowsocksNetworkLabel(settings: unknown): string {
-  return commaNetworkLabel(readSettings(settings).network || '');
+  return commaNetworkLabel('shadowsocks', settings, 'network');
 }
 
 export function tunnelNetworkLabel(settings: unknown): string {
-  return commaNetworkLabel(readSettings(settings).allowedNetwork || '');
+  return commaNetworkLabel('tunnel', settings, 'allowedNetwork');
 }
 
 // Mixed (socks+http combo) is always TCP at L4; settings.udp=true adds
@@ -67,18 +55,6 @@ export function tunnelNetworkLabel(settings: unknown): string {
 export function mixedNetworkLabel(settings: unknown): string {
   const st = coerceInboundJsonField(settings) as { udp?: boolean };
   return st.udp ? 'TCP,UDP' : 'TCP';
-}
-
-export function readSettings(settings: unknown): {
-  method?: string;
-  network?: string;
-  allowedNetwork?: string;
-} {
-  return coerceInboundJsonField(settings) as {
-    method?: string;
-    network?: string;
-    allowedNetwork?: string;
-  };
 }
 
 export function isInboundMultiUser(record: { protocol: string }): boolean {
