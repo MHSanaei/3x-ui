@@ -370,9 +370,11 @@ describe('Clients page dialog order', () => {
       const after = deferHydration();
       const readClient = vi
         .fn<(email: string) => Promise<Msg>>()
-        .mockReturnValueOnce(before.promise)
-        .mockResolvedValueOnce(hydrated(rows[0]!))
-        .mockReturnValueOnce(after.promise);
+        .mockReturnValueOnce(before.promise);
+      // The form reads its client; the enable switch does not.
+      if (mutation === 'an Edit save') readClient.mockResolvedValueOnce(hydrated(rows[0]!));
+      readClient.mockReturnValueOnce(after.promise);
+      const reads = mutation === 'an Edit save' ? 3 : 2;
       const post = renderPage(readClient);
       const saved = () => post.mock.calls.some(([url]) => url.startsWith(API + '/update/'));
       fireEvent.click(await rowAction(0, 'Client Information'));
@@ -391,13 +393,13 @@ describe('Clients page dialog order', () => {
       }
 
       fireEvent.click(await rowAction(0, 'Client Information'));
-      expect(readClient).toHaveBeenCalledTimes(3);
+      expect(readClient).toHaveBeenCalledTimes(reads);
       await act(async () => before.resolve(withComment('read before the change')));
       expect(screen.queryByRole('dialog')).toBeNull();
 
       // The older read settling must not drop the newer one, so this click joins it.
       fireEvent.click(await rowAction(0, 'Client Information'));
-      expect(readClient).toHaveBeenCalledTimes(3);
+      expect(readClient).toHaveBeenCalledTimes(reads);
       await act(async () => after.resolve(withComment('read after the change')));
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('read after the change')).toBeTruthy();
@@ -442,19 +444,89 @@ describe('Clients page dialog order', () => {
     expect(within(dialog).queryByText('read before the refresh')).toBeNull();
   });
 
-  it('lets the enable switch read the client itself while an Info read is pending', async () => {
-    const display = deferHydration();
-    const readClient = vi
-      .fn<(email: string) => Promise<Msg>>()
-      .mockReturnValueOnce(display.promise)
-      .mockResolvedValue(hydrated(rows[0]!));
-    const post = renderPage(readClient);
+  it('lets the enable switch save while an Info read is pending', async () => {
+    const post = renderPage(() => deferHydration().promise);
     fireEvent.click(await rowAction(0, 'Client Information'));
     const row = await screen.findByRole('row', { name: new RegExp(rows[0]!.email) });
     fireEvent.click(within(row).getByRole('switch'));
-    await waitFor(() => expect(readClient).toHaveBeenCalledTimes(2));
     await waitFor(() =>
-      expect(post.mock.calls.some(([url]) => url.startsWith(API + '/update/'))).toBe(true),
+      expect(post).toHaveBeenCalledWith(
+        `${API}/update/${encodeURIComponent(rows[0]!.email)}`,
+        { enable: false },
+        expect.anything(),
+      ),
     );
+  });
+});
+
+describe('Clients page save retry', () => {
+  // The links are saved in a request of their own, so it can fail after the client was saved.
+  function failFirstLinksSave(post: ReturnType<typeof renderPage>) {
+    const answer = post.getMockImplementation()!;
+    let failed = false;
+    post.mockImplementation(async (url, ...rest) => {
+      if (url.endsWith('/externalLinks') && !failed) {
+        failed = true;
+        return new Msg(false, 'links refused', null);
+      }
+      return answer(url, ...rest);
+    });
+  }
+
+  const writes = (post: ReturnType<typeof renderPage>) =>
+    post.mock.calls
+      .map(([url]) => decodeURIComponent(url.slice(API.length)))
+      .filter((path) => /^\/(add$|update\/)|\/(attach|detach|externalLinks)$/.test(path));
+
+  it('goes on under the new email after a rename', async () => {
+    const post = renderPage(async () => hydrated(rows[0]!));
+    failFirstLinksSave(post);
+    fireEvent.click(await rowAction(0, 'Edit'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByDisplayValue(rows[0]!.email), {
+      target: { value: 'renamed@example.test' },
+    });
+    const save = within(dialog).getByRole('button', { name: 'Save' });
+    fireEvent.click(save);
+    await waitFor(() => expect(writes(post)).toHaveLength(2));
+    await waitFor(() => expect(save.className).not.toContain('loading'));
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(writes(post)).toEqual([
+      '/update/first@example.test',
+      '/renamed@example.test/externalLinks',
+      '/update/renamed@example.test',
+      '/renamed@example.test/externalLinks',
+    ]);
+  });
+
+  it('does not create a client twice', async () => {
+    const post = renderPage(async () => hydrated(rows[0]!));
+    failFirstLinksSave(post);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Clients' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Email'), {
+      target: { value: 'new@example.test' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Links' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add External Subscription' }));
+    fireEvent.change(await within(dialog).findByPlaceholderText(/^https/), {
+      target: { value: 'https://example.test/token' },
+    });
+    const save = within(dialog).getByRole('button', { name: 'Create' });
+    fireEvent.click(save);
+    await waitFor(() => expect(writes(post)).toHaveLength(2));
+    await waitFor(() => expect(save.className).not.toContain('loading'));
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(writes(post)).toEqual([
+      '/add',
+      '/new@example.test/externalLinks',
+      '/update/new@example.test',
+      '/new@example.test/externalLinks',
+    ]);
   });
 });

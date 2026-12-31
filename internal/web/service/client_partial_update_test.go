@@ -50,7 +50,7 @@ func TestUpdateByEmailJSONKeepsOmittedFields(t *testing.T) {
 		AllowedIPs:   []string{"10.8.1.8/32"},
 		LimitIP:      3, TotalGB: 50 << 30, ExpiryTime: 1700000000000,
 		TgID: 123456, Comment: "laptop", Group: "family",
-		Reset: 30, ResetMax: 4,
+		Reset: 30, ResetMax: 4, TrafficReset: "monthly", TrafficResetDay: 15,
 	}
 	seed.AllowedIPsByInbound = map[int][]string{ib.Id: seed.AllowedIPs}
 	if _, err := svc.CreateOne(&InboundService{}, ib.Id, seed); err != nil {
@@ -84,7 +84,8 @@ func TestUpdateByEmailJSONKeepsOmittedFields(t *testing.T) {
 	if rec.Enable || rec.Comment != "" || rec.TotalGB != 0 {
 		t.Fatalf("explicit zeros were not applied: %+v", rec)
 	}
-	if rec.ExpiryTime != 1893456000000 || rec.LimitIP != 3 || rec.Group != "family" || rec.LimitHwid != 2 {
+	if rec.ExpiryTime != 1893456000000 || rec.LimitIP != 3 || rec.Group != "family" || rec.LimitHwid != 2 ||
+		rec.TrafficReset != "monthly" || rec.TrafficResetDay != 15 {
 		t.Fatalf("second partial update reset omitted fields: %+v", rec)
 	}
 }

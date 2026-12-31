@@ -419,6 +419,8 @@ export default function ClientsPage() {
     externalLinks?: ExternalLink[];
     tunnelAllowedIPs?: Record<number, string>;
   }>({ id: 0, mode: 'add', client: null });
+  // What this form session has saved so far: a retry goes on from there, not from the opened client.
+  const savedState = useRef({ session: 0, email: '', inboundIds: [] as number[] });
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoClient, setInfoClient] = useState<ClientRecord | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
@@ -734,8 +736,8 @@ export default function ClientsPage() {
     return ++dialogTurn.current;
   }, []);
 
-  // Edit, Clone and the enable switch keep their own reads, so a strict form read never
-  // takes a display result; a settled read only removes its own entry.
+  // Edit and Clone keep their own reads, so a strict form read never takes a display
+  // result; a settled read only removes its own entry.
   const readClientDetail = useCallback(
     (email: string) => {
       const pending = pendingDetailReads.current.get(email);
@@ -1133,34 +1135,51 @@ export default function ClientsPage() {
             externalLinks: ExternalLinkInput[];
           },
     ) => {
-      if (!meta.isEdit) {
+      const session = formSession.id;
+      const opened = formSession.attachedIds ?? [];
+      const saved = savedState.current.session === session ? savedState.current : null;
+      if (!meta.isEdit && !saved) {
         const createMsg = await create(payload);
         if (!createMsg?.success) return createMsg;
+        const { inboundIds } = payload as { inboundIds: number[] };
+        savedState.current = { session, email: meta.email, inboundIds };
         if (meta.email && meta.externalLinks.length > 0) {
           const r = await setExternalLinks(meta.email, meta.externalLinks);
           if (!r?.success) return r;
         }
         return createMsg;
       }
-      const updateMsg = await update(meta.email, payload);
+
+      const client = (meta.isEdit ? payload : (payload as { client: unknown }).client) as {
+        email?: string;
+      };
+      const wanted = meta.isEdit
+        ? [...opened.filter((id) => !meta.detach.includes(id)), ...meta.attach]
+        : (payload as { inboundIds: number[] }).inboundIds;
+      const updateMsg = await update(saved?.email ?? meta.email, client);
       if (!updateMsg?.success) return updateMsg;
-      const rawEmail = (payload as { email?: unknown }).email;
-      const emailKey =
-        typeof rawEmail === 'string' && rawEmail.trim() ? rawEmail.trim() : meta.email;
-      if (Array.isArray(meta.attach) && meta.attach.length > 0) {
-        const r = await attach(emailKey, meta.attach);
+      const email = client.email?.trim() || meta.email;
+      const progress = { session, email, inboundIds: saved?.inboundIds ?? opened };
+      savedState.current = progress;
+
+      const toAttach = wanted.filter((id) => !progress.inboundIds.includes(id));
+      if (toAttach.length > 0) {
+        const r = await attach(email, toAttach);
         if (!r?.success) return r;
+        progress.inboundIds = [...progress.inboundIds, ...toAttach];
       }
-      if (Array.isArray(meta.detach) && meta.detach.length > 0) {
-        const r = await detach(emailKey, meta.detach);
+      const toDetach = progress.inboundIds.filter((id) => !wanted.includes(id));
+      if (toDetach.length > 0) {
+        const r = await detach(email, toDetach);
         if (!r?.success) return r;
+        progress.inboundIds = wanted;
       }
       // Always replace the client's external links (an empty set clears them).
-      const r = await setExternalLinks(emailKey, meta.externalLinks);
+      const r = await setExternalLinks(email, meta.externalLinks);
       if (!r?.success) return r;
       return updateMsg;
     },
-    [create, update, attach, detach, setExternalLinks],
+    [create, update, attach, detach, setExternalLinks, formSession],
   );
 
   const pageClass = useMemo(() => {
