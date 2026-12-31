@@ -168,6 +168,12 @@ const LIGHT_BUTTON_TOKENS = {
   colorPrimaryHover: '#2468e5',
   colorPrimaryActive: '#073ea8',
 };
+// Status tags print these on a pale tint of the same hue, where antd's defaults stay under 4.5:1.
+const LIGHT_TAG_TOKENS = {
+  colorSuccess: '#237804',
+  colorInfo: '#0958d9',
+  colorWarning: '#874d00',
+};
 
 // hashed:false drops the `:where(.css-<hash>)` wrapper antd puts around every
 // rule. It costs nothing in specificity — `:where()` contributes zero, so the
@@ -192,6 +198,7 @@ export function buildAntdThemeConfig(isDark: boolean, isUltra: boolean): ThemeCo
       components: {
         Statistic: STATISTIC_TOKENS,
         Button: LIGHT_BUTTON_TOKENS,
+        Tag: LIGHT_TAG_TOKENS,
       },
     };
   }
