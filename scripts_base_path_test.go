@@ -36,6 +36,7 @@ state=$TEST_SETTINGS_DIR
 if [[ "$1" == migrate ]]; then
     printf 'migrate\n' >> "$state/lifecycle"
     if [[ "$TEST_READ_MODE" == migration_failure ]]; then exit 1; fi
+    if [[ -e "$state/running" ]]; then echo 'database maintenance lock is busy' >&2; exit 1; fi
     exit 0
 fi
 shift
@@ -62,11 +63,12 @@ case "$1" in
         esac
         exit 0 ;;
     -getCert)
-        if [[ "$TEST_READ_MODE" == ssl_failure || "$TEST_READ_MODE" == loopback_failure ]]; then
-            echo 'cert:'
-        else
-            echo 'cert: /tmp/panel.example/fullchain.pem'
-        fi
+        case "$TEST_READ_MODE" in
+            cert_failure) exit 1 ;;
+            cert_diagnostic) printf 'get cert file failed, error info: database is locked\ncert: \nkey: \n' ;;
+            ssl_failure | loopback_failure | ssl_restart | cert_empty) echo 'cert:' ;;
+            *) echo 'cert: /tmp/panel.example/fullchain.pem' ;;
+        esac
         exit 0 ;;
     -getApiToken) echo 'apiToken: test-token'; exit 0 ;;
 esac
@@ -149,7 +151,13 @@ curl() {
     if [[ "$TEST_READ_MODE" == no_ip ]]; then return 7; fi
     printf '203.0.113.10\n200\n'
 }
-systemctl() { printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"; }
+systemctl() {
+    printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"
+    case "$1" in
+        start | restart) touch "$TEST_SETTINGS_DIR/running" ;;
+        stop) rm -f "$TEST_SETTINGS_DIR/running" ;;
+    esac
+}
 rc-service() { printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"; }
 prompt_and_setup_ssl() {
     printf '%s\n' "$*" > "$TEST_SETTINGS_DIR/ssl"
@@ -160,6 +168,10 @@ prompt_and_setup_ssl() {
     if [[ "$TEST_READ_MODE" == loopback_failure ]]; then
         printf 'ssl\n' >> "$TEST_SETTINGS_DIR/lifecycle"
         return 2
+    fi
+    if [[ "$TEST_READ_MODE" == ssl_restart ]]; then
+        printf 'ssl\n' >> "$TEST_SETTINGS_DIR/lifecycle"
+        systemctl restart x-ui
     fi
 }
 write_install_result() { printf '%s\n' "$@" > "$TEST_SETTINGS_DIR/result"; }
@@ -173,7 +185,7 @@ fail2ban_mode=install
 `
 	driver += scriptFunction(t, script, "gen_random_string") + scriptFunction(t, script, function)
 	if script == "install.sh" {
-		for _, helper := range []string{"is_port_in_use", "normalize_panel_port", "select_panel_port"} {
+		for _, helper := range []string{"is_port_in_use", "normalize_panel_port", "select_panel_port", "read_existing_cert"} {
 			driver += scriptFunction(t, script, helper)
 		}
 	}
@@ -375,7 +387,7 @@ func TestScriptConfigReadFailureKeepsServiceSetup(t *testing.T) {
 			}
 			wantLifecycle, wantServices := "migrate\nfail2ban\nunit\n", "daemon-reload\nenable x-ui\nstart x-ui\n"
 			if script == "install.sh" {
-				wantServices = "daemon-reload\nenable x-ui\nrestart x-ui\n"
+				wantServices = "stop x-ui\ndaemon-reload\nenable x-ui\nrestart x-ui\n"
 			}
 			for name, want := range map[string]string{
 				"path": "/a/", "username": "admin", "password": "admin", "writes": "",
@@ -398,10 +410,57 @@ func TestInstallerSSLFailureKeepsServiceSetup(t *testing.T) {
 		t.Fatalf("SSL setup was not attempted: %v\n%s", err, out)
 	}
 	for name, want := range map[string]string{
-		"lifecycle": "ssl\nmigrate\nfail2ban\nunit\n", "restarts": "daemon-reload\nenable x-ui\nrestart x-ui\n",
+		"lifecycle": "ssl\nmigrate\nfail2ban\nunit\n", "restarts": "stop x-ui\ndaemon-reload\nenable x-ui\nrestart x-ui\n",
 	} {
 		if actual := readScriptState(t, dir, name); actual != want {
 			t.Errorf("%s after a failed certificate = %q, want %q: the panel must still be installed and started", name, actual, want)
+		}
+	}
+}
+
+// #7925: a failed -getCert read as "no certificate" and replaced a working domain certificate.
+func TestInstallerKeepsTLSWhenCertificateLookupFails(t *testing.T) {
+	for _, path := range []string{"/a/", "/"} {
+		for _, tc := range []struct {
+			mode     string
+			wantSSL  bool
+			wantDiag bool
+		}{
+			{"cert_failure", false, true},
+			{"cert_diagnostic", false, true},
+			{"cert_empty", true, false},
+			{"", false, false},
+		} {
+			t.Run(fmt.Sprintf("path=%q/mode=%q", path, tc.mode), func(t *testing.T) {
+				dir, out, err := runScriptConfig(t, "install.sh", path, false, tc.mode, 1, false)
+				if err != nil {
+					t.Fatalf("configuration failed: %v\n%s", err, out)
+				}
+				_, statErr := os.Stat(filepath.Join(dir, "ssl"))
+				if gotSSL := statErr == nil; gotSSL != tc.wantSSL {
+					t.Errorf("SSL setup opened = %t, want %t\n%s", gotSSL, tc.wantSSL, out)
+				}
+				diag := "Unable to read certificate settings; leaving TLS unchanged."
+				if gotDiag := strings.Contains(out, diag); gotDiag != tc.wantDiag {
+					t.Errorf("diagnostic shown = %t, want %t\n%s", gotDiag, tc.wantDiag, out)
+				}
+			})
+		}
+	}
+}
+
+// #7925: the SSL reload command restarted the panel, whose database lock then failed migrate.
+func TestInstallerMigratesAfterSSLReloadStartedPanel(t *testing.T) {
+	dir, out, err := runScriptConfig(t, "install.sh", "/a/", false, "ssl_restart", 1, true)
+	if err != nil {
+		t.Fatalf("migration must not run against the panel SSL setup restarted: %v\n%s", err, out)
+	}
+	for name, want := range map[string]string{
+		"lifecycle": "ssl\nmigrate\nfail2ban\nunit\n",
+		"restarts":  "restart x-ui\nstop x-ui\ndaemon-reload\nenable x-ui\nrestart x-ui\n",
+	} {
+		if actual := readScriptState(t, dir, name); actual != want {
+			t.Errorf("%s = %q, want %q", name, actual, want)
 		}
 	}
 }
@@ -425,7 +484,7 @@ func TestInstallMigrationFailurePreventsServiceStart(t *testing.T) {
 	if err == nil || !strings.Contains(out, "Database migration failed") {
 		t.Fatalf("migration failure should abort the update: %v\n%s", err, out)
 	}
-	if got := readScriptState(t, dir, "restarts"); got != "" {
+	if got := readScriptState(t, dir, "restarts"); got != "stop x-ui\n" {
 		t.Fatalf("service started after a failed migration: %q", got)
 	}
 	if got := readScriptState(t, dir, "lifecycle"); got != "migrate\n" {
