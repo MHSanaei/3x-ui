@@ -208,6 +208,13 @@ describe('mergeSelection', () => {
     ).toBe('ext:Rules.dat:corp, ext:rules.dat:corp');
   });
 
+  it('keeps a category beside the plain domain that an uppercase prefix makes of it', () => {
+    const value = 'GEOSITE:google, geosite:google, EXT:my_rules.dat:corp, ext:my_rules.dat:corp';
+    const selected = selectionFromValue(value, siteKnown);
+    expect(selected).toEqual(['geosite:google', 'ext:my_rules.dat:corp']);
+    expect(mergeSelection(value, selected, siteKnown)).toBe(value);
+  });
+
   it('round-trips with selectionFromValue', () => {
     const value = mergeSelection(
       'google.com, geosite:blabla',
@@ -222,10 +229,16 @@ describe('mergeSelection', () => {
 describe('token matching tolerates the spellings Xray accepts', () => {
   const cases: Array<[string, string, string[], string]> = [
     [
-      'an uppercase token is recognised instead of duplicated',
-      'GEOSITE:GOOGLE',
+      'an uppercase category is recognised instead of duplicated',
+      'geosite:GOOGLE',
       ['geosite:google'],
-      'GEOSITE:GOOGLE',
+      'geosite:GOOGLE',
+    ],
+    [
+      'an uppercase category of a custom database is recognised instead of duplicated',
+      'ext:my_rules.dat:CORP',
+      ['ext:my_rules.dat:corp'],
+      'ext:my_rules.dat:CORP',
     ],
     [
       'the long ext form of a default database is the same token as its shorthand',
@@ -241,7 +254,7 @@ describe('token matching tolerates the spellings Xray accepts', () => {
     ],
     [
       'clearing a category written in uppercase removes it',
-      'GEOSITE:GOOGLE, google.com',
+      'geosite:GOOGLE, google.com',
       [],
       'google.com',
     ],
@@ -259,8 +272,8 @@ describe('token matching tolerates the spellings Xray accepts', () => {
   });
 
   it('seeds the selection from tokens written in another spelling', () => {
-    expect(selectionFromValue('GEOSITE:GOOGLE, ext:geosite.dat:cn', siteKnown)).toEqual([
-      'GEOSITE:GOOGLE',
+    expect(selectionFromValue('geosite:GOOGLE, ext:geosite.dat:cn', siteKnown)).toEqual([
+      'geosite:GOOGLE',
       'ext:geosite.dat:cn',
     ]);
   });

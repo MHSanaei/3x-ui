@@ -24,24 +24,24 @@ export function tokenFor(file: string, code: string, kind: GeoKind): string {
 }
 
 /**
- * Xray treats category codes case-insensitively and accepts both the
+ * Xray treats category codes, not prefixes, case-insensitively and accepts both the
  * `geosite:cn` shorthand and its `ext:geosite.dat:cn` long form, so tokens are
  * compared through this normal form. Only comparison uses it — whatever the
  * user typed is what stays in the rule.
  */
 export function canonicalToken(token: string): string {
   const trimmed = token.trim();
-  const database = /^(ext(?:-domain|-site|-ip)?):([^:]+):(.+)$/i.exec(trimmed);
+  const database = /^(ext(?:-domain|-site|-ip)?):([^:]+):(.+)$/.exec(trimmed);
   if (database) {
     // Category codes are case-insensitive, but Linux database filenames are not.
-    const normalized = `${database[1].toLowerCase()}:${database[2]}:${database[3].toLowerCase()}`;
+    const normalized = `${database[1]}:${database[2]}:${database[3].toLowerCase()}`;
     for (const [pattern, shorthand] of LONG_FORMS) {
       if (pattern.test(normalized)) return normalized.replace(pattern, shorthand);
     }
     return normalized;
   }
-  if (/^!*(geoip|geosite):/i.test(trimmed)) return trimmed.toLowerCase();
-  // Non-geodata matchers are opaque: e.g. regex \d and \D are different rules.
+  if (/^!*(geoip|geosite):/.test(trimmed)) return trimmed.toLowerCase();
+  // Non-geodata matchers are opaque: regex \d and \D differ, GEOSITE:cn is a plain domain.
   return trimmed;
 }
 
