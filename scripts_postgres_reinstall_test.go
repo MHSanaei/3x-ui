@@ -12,7 +12,7 @@ func TestPostgresMenuReinstall(t *testing.T) {
 	var functions string
 	for _, name := range []string{
 		"pg_service_setting", "pg_panel_backend", "pg_check_panel_login", "pg_panel_owner_matches",
-		"pg_password_rejected", "pg_reinstall_local", "pg_install_local", "pg_install_server_action", "migrate_to_postgres",
+		"pg_password_rejected", "pg_create_panel_database", "pg_reinstall_local", "pg_install_local", "pg_install_server_action", "pg_write_env", "migrate_to_postgres",
 	} {
 		functions += scriptFunction(t, "x-ui.sh", name)
 	}
@@ -37,9 +37,13 @@ func TestPostgresMenuReinstall(t *testing.T) {
 		{"stillBroken", active, "probe\nserver setup\nprobe\nconfirm repair\nalter\nprobe\n", true},
 		{"concurrentEdit", active, "probe\nserver setup\nprobe\nconfirm repair\n", true},
 		{"unavailable", active, "probe\nserver setup\n", true},
-		{"tcpError", active, "probe\nserver setup\nprobe\n", true},
-		{"identAuth", active, "probe\nserver setup\nprobe\n", true},
-		{"tooManyClients", active, "probe\nserver setup\nprobe\n", true},
+		{"tcpError", active, "probe\nserver setup\nprobe\npassword rule\nprobe\n", true},
+		{"identAuth", active, "probe\nserver setup\nprobe\npassword rule\nprobe\n", false},
+		{"tooManyClients", active, "probe\nserver setup\nprobe\npassword rule\nprobe\n", true},
+		{"emptyServer", active, "probe\nserver setup\nconfirm create\ncreate role\ncreate db\nprobe\n", false},
+		{"emptyServerDeclined", active, "probe\nserver setup\nconfirm create\n", true},
+		{"databaseGone", active, "probe\nserver setup\nconfirm create\ncreate db\nprobe\n", false},
+		{"underscoreUser", strings.Replace(active, "Panel123", "xui_admin", 1), "probe\n", false},
 		{"badType", active + "XUI_DB_TYPE=sqlite\n", "", true},
 		{"changedOwner", active, "probe\nserver setup\nprobe\nconfirm repair\n", true},
 		{"customPass", strings.Replace(active, pass, "custom", 1), "", true},
@@ -51,9 +55,11 @@ func TestPostgresMenuReinstall(t *testing.T) {
 		{"missingDSN", "XUI_DB_TYPE=postgresql\n", "", true},
 		{"migrate", active, "", true},
 		{"sqliteMigration", "XUI_DB_TYPE=sqlite\n", "stop\nmigration\nstart\n", true},
+		{"unwritable", "XUI_DB_TYPE=sqlite\n", "stop\nmigration\nstart\n", true},
 		{"existingDB", "XUI_DB_TYPE=sqlite\n", "server setup\nconfirm new password\nalter\n", false},
 		{"existingDBDeclined", "XUI_DB_TYPE=sqlite\n", "server setup\nconfirm new password\n", true},
 		{"existingDBSuperuser", "XUI_DB_TYPE=sqlite\n", "server setup\n", true},
+		{"existingDBNoLogin", "XUI_DB_TYPE=sqlite\n", "server setup\n", true},
 		{"lookupFailed", "", "server setup\n", true},
 		{"sqlite", "XUI_DB_TYPE=sqlite\n", "server setup\ncreate role\ncreate db\n", false},
 		{"fresh", "", "server setup\ncreate role\ncreate db\n", false},
@@ -68,7 +74,7 @@ func TestPostgresMenuReinstall(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			writeInstallerTestExecutable(t, filepath.Join(dir, "x-ui"), "#!/bin/sh\necho migration >> events\nexit 1\n")
+			writeInstallerTestExecutable(t, filepath.Join(dir, "x-ui"), "#!/bin/sh\necho migration >> events\n[ \"$TEST_MODE\" = unwritable ]\n")
 			driver := functions + `set -u
 release=debian
 red='' green='' yellow='' plain=''
@@ -83,6 +89,9 @@ confirm() {
     if [[ "$1" == *"new password"* ]]; then
         echo 'confirm new password' >> events
         [[ "$TEST_MODE" != existingDBDeclined ]]
+    elif [[ "$1" == *"Create it empty"* ]]; then
+        echo 'confirm create' >> events
+        [[ "$TEST_MODE" != emptyServerDeclined ]]
     elif [[ "$1" == *"value saved"* ]]; then
         echo 'confirm repair' >> events
         if [[ "$TEST_MODE" == concurrentEdit ]]; then echo "XUI_DB_TYPE=sqlite" > "$TEST_FILE"; fi
@@ -94,7 +103,7 @@ confirm() {
 }
 apt-get() { :; }
 pg_has_debian_cluster() { return 0; }
-pg_ensure_hba_password_auth() { :; }
+pg_ensure_hba_password_auth() { [[ "$TEST_MODE" == fresh || "$TEST_MODE" == sqlite || "$TEST_MODE" == existingDB ]] || echo 'password rule' >> events; touch rule; }
 pg_ensure_client() { :; }
 sleep() { :; }
 systemctl() { echo 'server setup' >> events; touch started; [[ "$1" == enable ]]; }
@@ -104,7 +113,7 @@ restart() { echo restart >> events; }
 check_status() { return 0; }
 psql() {
     [[ "$*" != *"$TEST_PASS"* ]] || { echo leaked >> events; return 1; }
-    [[ "$*" == *"127.0.0.1"* && "$*" == *"5432"* && "$*" == *Panel123* && "$*" == *xui* ]] || return 1
+    [[ "$*" == *"127.0.0.1"* && "$*" == *"5432"* && "$*" == *"$TEST_USER"* && "$*" == *xui* ]] || return 1
     local given=${PGPASSWORD:-} source='' rejected='FATAL: password authentication failed for user "Panel123"'
     # Like libpq, which names the file a rejected password came from.
     if [[ -z "$given" ]]; then
@@ -114,14 +123,16 @@ psql() {
     [[ "$TEST_MODE" != translated ]] || rejected='ВАЖНО: пользователь "Panel123" не прошёл проверку подлинности (по паролю)'
     case "$given" in
         "$TEST_PASS") echo probe >> events ;;
-        "") [[ "$TEST_MODE" == identAuth ]] || rejected='fe_sendauth: no password supplied' ;;
+        "") [[ "$TEST_MODE" == identAuth || "$TEST_MODE" == tcpError || "$TEST_MODE" == tooManyClients ]] || rejected='fe_sendauth: no password supplied' ;;
         generated24) ;;
         *) echo "unexpected password" >> events ;;
     esac
     if [[ "$given" == "$TEST_PASS" ]]; then
         case "$TEST_MODE" in
-            healthy | quoted) return 0 ;;
-            stopped) [[ ! -e started ]] || return 0 ;;
+            healthy | quoted | underscoreUser) return 0 ;;
+            identAuth) [[ ! -e rule ]] || return 0; rejected='FATAL: Ident authentication failed for user "Panel123"' ;;
+            emptyServer | databaseGone) [[ ! -e created ]] || return 0 ;;
+            stopped) [[ ! -e started ]] || { echo 'WARNING: database "xui" has a collation version mismatch' >&2; return 0; } ;;
             tcpError) rejected='connection refused' ;;
             tooManyClients) rejected='FATAL: sorry, too many clients already' ;;
             stillBroken) ;;
@@ -133,16 +144,27 @@ psql() {
 }
 sudo() {
     case "$*" in
+        *"SELECT datname"*) [[ "$TEST_MODE" == emptyServer* || "$TEST_MODE" == databaseGone ]] || echo xui ;;
+        *"SELECT rolname"*) [[ "$TEST_MODE" != databaseGone ]] || echo Panel123 ;;
         *"SELECT 1"*) [[ "$TEST_MODE" != unavailable ]] || return 1; echo 1 ;;
         *"pg_get_userbyid"*)
             if [[ "$TEST_MODE" == existingDB* ]]; then echo Panel123; fi
             [[ "$TEST_MODE" != lookupFailed ]] ;;
-        *"SELECT r.rolname"*) if [[ "$TEST_MODE" != ownerMismatch && "$TEST_MODE" != existingDBSuperuser && ! -f changed ]]; then echo Panel123; fi ;;
+        *"SELECT r.rolname"*)
+            if [[ "$TEST_MODE" == ownerMismatch || -f changed ]]; then echo other; return 0; fi
+            [[ "$TEST_MODE" == existingDBSuperuser && "$*" == *"AND NOT r.rolsuper"* ]] && return 0
+            [[ "$TEST_MODE" == existingDBNoLogin && "$*" == *"AND r.rolcanlogin"* ]] && return 0
+            echo Panel123 ;;
         *"ALTER USER"*) echo unexpected-reset >> events ;;
-        *"CREATE DATABASE"*) echo 'create db' >> events ;;
+        *"CREATE DATABASE"*)
+            [[ "$TEST_MODE" == fresh || "$TEST_MODE" == sqlite || "$*" == *'"xui" OWNER "Panel123"'* ]] || return 1
+            echo 'create db' >> events; touch created ;;
         *ON_ERROR_STOP*)
             read -r statement
-            if [[ "$statement" == "CREATE USER "* ]]; then echo 'create role' >> events; return 0; fi
+            if [[ "$statement" == "CREATE USER "* ]]; then
+                [[ "$TEST_MODE" != emptyServer || "$statement" == "CREATE USER \"Panel123\" WITH PASSWORD '$TEST_PASS';" ]] || return 1
+                echo 'create role' >> events; return 0
+            fi
             echo alter >> events
             local new=$TEST_PASS
             if [[ "$TEST_MODE" == existingDB ]]; then new=generated24; fi
@@ -151,7 +173,8 @@ sudo() {
         *) return 99 ;;
     esac
 }
-if [[ "$TEST_MODE" == migrate || "$TEST_MODE" == sqliteMigration ]]; then
+[[ "$TEST_MODE" != unwritable ]] || mv() { return 1; }
+if [[ "$TEST_MODE" == migrate || "$TEST_MODE" == sqliteMigration || "$TEST_MODE" == unwritable ]]; then
     migrate_to_postgres
 else
     pg_install_server_action || exit 1
@@ -163,8 +186,12 @@ else
     esac
 fi
 `
+			user := "Panel123"
+			if tc.name == "underscoreUser" {
+				user = "xui_admin"
+			}
 			out, exit := runInstallerDriver(t, bash, driver, "", dir, isolatedInstallerEnv(t, "", dir,
-				"TEST_MODE="+tc.name, "TEST_FILE="+file, "TEST_PASS="+pass))
+				"TEST_MODE="+tc.name, "TEST_FILE="+file, "TEST_PASS="+pass, "TEST_USER="+user))
 			if (exit != 0) != tc.fail {
 				t.Errorf("exit %d, want failure %v: %s", exit, tc.fail, out)
 			}
@@ -177,6 +204,9 @@ fi
 			if got := readInstallerLog(t, file); got != seed {
 				t.Errorf("env = %q, want %q", got, seed)
 			}
+			if left, _ := filepath.Glob(file + ".*"); len(left) > 0 {
+				t.Errorf("left %v behind", left)
+			}
 			if _, err := os.Stat(filepath.Join(dir, "executed")); !os.IsNotExist(err) {
 				t.Error("evaluated the env file")
 			}
@@ -184,5 +214,24 @@ fi
 				t.Error("printed a password or suggested migration for a PostgreSQL panel")
 			}
 		})
+	}
+}
+
+func TestPostgresMenuLeavesOneDatabaseSetting(t *testing.T) {
+	bash := requireBash(t)
+	dir := realTempDir(t)
+	file := filepath.Join(dir, "env")
+	seed := "XUI_PORT=2053\nexport XUI_DB_TYPE=sqlite\n  XUI_DB_DSN = 'old'\n# XUI_DB_TYPE=note\nXUI_DB_TYPE=sqlite\n"
+	if err := os.WriteFile(file, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	driver := scriptFunction(t, "x-ui.sh", "pg_write_env") +
+		"xui_env_file_path() { echo \"$TEST_FILE\"; }\npg_write_env 'postgres://new'\n"
+	if out, exit := runInstallerDriver(t, bash, driver, "", dir, isolatedInstallerEnv(t, "", dir, "TEST_FILE="+file)); exit != 0 {
+		t.Fatalf("exit %d: %s", exit, out)
+	}
+	want := "XUI_PORT=2053\n# XUI_DB_TYPE=note\nXUI_DB_TYPE=postgres\nXUI_DB_DSN=postgres://new\n"
+	if got := readInstallerLog(t, file); got != want {
+		t.Errorf("env = %q, want %q", got, want)
 	}
 }

@@ -43,6 +43,7 @@ func writeLinuxToolShims(t *testing.T, binDir string) {
 		return
 	}
 	writeInstallerTestExecutable(t, filepath.Join(binDir, "mktemp"), `#!/bin/sh
+case "$*" in /*.XXXXXX) exec /usr/bin/mktemp "$1" ;; esac
 [ "$*" = "-d" ] || { echo "mktemp shim: unexpected arguments: $*" >&2; exit 90; }
 exec /usr/bin/mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"
 `)
