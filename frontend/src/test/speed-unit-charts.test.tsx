@@ -5,6 +5,7 @@ import { Sparkline } from '@/components/viz';
 import { setSpeedUnit } from '@/hooks/useSpeedUnit';
 import { historyValueFormatter } from '@/lib/history-chart';
 import SystemHistoryModal from '@/pages/index/SystemHistoryModal';
+import NodeHistoryModal from '@/pages/nodes/NodeHistoryModal';
 import { Status } from '@/models/status';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
@@ -141,5 +142,30 @@ describe('speed unit on charts', () => {
       plot.hooks.setCursor[0](u);
       expect(over.textContent).toContain('632.01 Kbit/s');
     });
+  });
+  it('honors the selected network speed unit in node history axes and tooltips', async () => {
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(
+      new Msg(true, '', [{ t: 1_700_000_000, v: 79_001 }]),
+    );
+    renderWithProviders(<NodeHistoryModal node={{ id: 7, name: 'edge' }} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('tab', { name: /Bandwidth/ }));
+
+    await waitFor(() => expect(axisLabel(125_000)).toBe('122 KB/s'));
+    act(() => setSpeedUnit('bits'));
+    await waitFor(() => expect(axisLabel(125_000)).toBe('1 Mbit/s'));
+    expect(axisLabel(79_001)).toBe('632 Kbit/s');
+
+    const over = document.createElement('div');
+    const u = { over, cursor: { idx: 0, left: 1, top: 1 } };
+    const plot = plots.at(-1)!;
+    await waitFor(() => {
+      over.textContent = '';
+      plot.hooks.init[0](u);
+      plot.hooks.setCursor[0](u);
+      expect(over.textContent).toContain('632.01 Kbit/s');
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /CPU/ }));
+    await waitFor(() => expect(axisLabel(50)).toBe('50.0%'));
   });
 });
