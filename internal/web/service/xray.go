@@ -1179,7 +1179,7 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 			port++
 		}
 		used[port] = struct{}{}
-		bridge.Listen, bridge.Port = json_util.RawMessage(`"127.0.0.1"`), port
+		bridge.Listen, bridge.Port, bridge.PanelBridge = json_util.RawMessage(`"127.0.0.1"`), port, true
 		cfg.InboundConfigs = append(cfg.InboundConfigs, bridge)
 	}
 }
@@ -3245,8 +3245,8 @@ func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure 
 
 func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure {
 	inboundAdds := make([]func(*xray.XrayAPI) error, len(diff.AddedInbounds))
-	for i, inbound := range diff.AddedInbounds {
-		add, err := xray.PrepareAddInbound(inbound)
+	for i, added := range diff.AddedInbounds {
+		add, err := xray.PrepareAddInbound(added.JSON)
 		if err != nil {
 			return hotApplyFailure{step: "prepare_inbound", err: err}
 		}
@@ -3309,8 +3309,8 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 			return hotApplyFailure{step: "add_outbound", err: err, uncertain: true}
 		}
 	}
-	for i, ib := range diff.AddedInbounds {
-		if err := addInboundReconciling(process, hotAPI, ib, inboundAdds[i]); err != nil {
+	for i, added := range diff.AddedInbounds {
+		if err := addInboundReconciling(process, hotAPI, added.Inbound, inboundAdds[i]); err != nil {
 			return hotApplyFailure{step: "add_inbound", err: err, uncertain: true}
 		}
 	}
@@ -3357,14 +3357,11 @@ func addUserReconciling(process *xray.Process, api *xray.XrayAPI, u xray.UserOp)
 // addInboundReconciling adds an inbound, and on a tag conflict (the handler
 // was already created through the runtime API while the stored snapshot was
 // stale) replaces the existing handler instead.
-func addInboundReconciling(process *xray.Process, api *xray.XrayAPI, inbound []byte, send func(*xray.XrayAPI) error) error {
+func addInboundReconciling(process *xray.Process, api *xray.XrayAPI, inbound *xray.InboundConfig, send func(*xray.XrayAPI) error) error {
 	add := func() error {
 		err := send(api)
 		if process != nil && xray.InboundAddMayHaveApplied(err) {
-			var config xray.InboundConfig
-			if json.Unmarshal(inbound, &config) == nil {
-				process.RecordServedInbound(&config)
-			}
+			process.RecordServedInbound(inbound)
 		}
 		return err
 	}
@@ -3372,16 +3369,13 @@ func addInboundReconciling(process *xray.Process, api *xray.XrayAPI, inbound []b
 	if err == nil || !xray.IsExistingTagErr(err) {
 		return err
 	}
-	var meta struct {
-		Tag string `json:"tag"`
-	}
-	if jsonErr := json.Unmarshal(inbound, &meta); jsonErr != nil || meta.Tag == "" {
+	if inbound.Tag == "" {
 		return err
 	}
-	if delErr := api.DelInbound(meta.Tag); delErr != nil && !xray.HandlerRemovalConfirmed(delErr) {
+	if delErr := api.DelInbound(inbound.Tag); delErr != nil && !xray.HandlerRemovalConfirmed(delErr) {
 		return delErr
 	}
-	process.ForgetInboundAuthorization(meta.Tag)
+	process.ForgetInboundAuthorization(inbound.Tag)
 	return add()
 }
 
