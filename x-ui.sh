@@ -4350,16 +4350,12 @@ pg_panel_backend() {
     esac
 }
 
-# Verify the same TCP login as the panel, independently of the admin socket.
+# Verify the same TCP login as the panel, independently of the admin socket. The password is not
+# in a file: psql names the file in its answer, and pg_password_rejected compares two answers.
 pg_check_panel_login() {
     (
-        unset PGHOSTADDR PGPASSWORD PGSERVICE PGOPTIONS
-        umask 077
-        local passfile
-        passfile=$(mktemp) || exit 1
-        trap 'rm -f -- "$passfile"' EXIT
-        printf '127.0.0.1:5432:xui:%s:%s\n' "$1" "$2" > "$passfile" || exit 1
-        LC_ALL=C PGPASSFILE="$passfile" PGSSLMODE=disable PGCONNECT_TIMEOUT=5 \
+        unset PGHOSTADDR PGSERVICE PGOPTIONS
+        LC_ALL=C PGPASSWORD="$2" PGPASSFILE=/dev/null PGSSLMODE=disable PGCONNECT_TIMEOUT=5 \
             psql -X -w -h 127.0.0.1 -p 5432 -U "$1" -d xui -tAc 'SELECT 1' > /dev/null
     )
 }

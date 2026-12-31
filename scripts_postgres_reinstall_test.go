@@ -40,7 +40,6 @@ func TestPostgresMenuReinstall(t *testing.T) {
 		{"tcpError", active, "probe\nserver setup\nprobe\n", true},
 		{"identAuth", active, "probe\nserver setup\nprobe\n", true},
 		{"tooManyClients", active, "probe\nserver setup\nprobe\n", true},
-		{"passfileError", active, "server setup\n", true},
 		{"badType", active + "XUI_DB_TYPE=sqlite\n", "", true},
 		{"changedOwner", active, "probe\nserver setup\nprobe\nconfirm repair\n", true},
 		{"customPass", strings.Replace(active, pass, "custom", 1), "", true},
@@ -103,20 +102,23 @@ stop() { echo stop >> events; }
 start() { echo start >> events; }
 restart() { echo restart >> events; }
 check_status() { return 0; }
-mktemp() { [[ "$TEST_MODE" != passfileError ]] && command mktemp "$@"; }
 psql() {
     [[ "$*" != *"$TEST_PASS"* ]] || { echo leaked >> events; return 1; }
     [[ "$*" == *"127.0.0.1"* && "$*" == *"5432"* && "$*" == *Panel123* && "$*" == *xui* ]] || return 1
-    local given rejected='FATAL: password authentication failed for user "Panel123"'
-    given=$(cat "$PGPASSFILE")
+    local given=${PGPASSWORD:-} source='' rejected='FATAL: password authentication failed for user "Panel123"'
+    # Like libpq, which names the file a rejected password came from.
+    if [[ -z "$given" ]]; then
+        given=$(cat "$PGPASSFILE") && given=${given#127.0.0.1:5432:xui:Panel123:}
+        [[ -z "$given" ]] || source="password retrieved from file \"$PGPASSFILE\""
+    fi
     [[ "$TEST_MODE" != translated ]] || rejected='ВАЖНО: пользователь "Panel123" не прошёл проверку подлинности (по паролю)'
-    case "${given#127.0.0.1:5432:xui:Panel123:}" in
+    case "$given" in
         "$TEST_PASS") echo probe >> events ;;
         "") [[ "$TEST_MODE" == identAuth ]] || rejected='fe_sendauth: no password supplied' ;;
         generated24) ;;
-        *) echo "unexpected passfile" >> events ;;
+        *) echo "unexpected password" >> events ;;
     esac
-    if [[ "$given" == *":$TEST_PASS" ]]; then
+    if [[ "$given" == "$TEST_PASS" ]]; then
         case "$TEST_MODE" in
             healthy | quoted) return 0 ;;
             stopped) [[ ! -e started ]] || return 0 ;;
@@ -126,7 +128,7 @@ psql() {
             *) [[ ! -e repaired ]] || return 0 ;;
         esac
     fi
-    echo "$rejected" >&2
+    echo "$rejected${source:+$'\n'$source}" >&2
     return 2
 }
 sudo() {
