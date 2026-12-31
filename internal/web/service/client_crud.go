@@ -910,10 +910,14 @@ func (s *ClientService) queueBatchedNodeCreates(inboundSvc *InboundService, batc
 	}
 	rt, push, _, err := inboundSvc.nodePushPlan(plans[0].inbound)
 	remote, remoteOK := rt.(*runtime.Remote)
+	db := database.GetDB()
+	over, overErr := clientsOverNodeLimit(db, *batch.nodeID)
+	err = errors.Join(err, overErr)
 	for _, plan := range plans {
 		id := plan.inbound.Id
 		turn := turns[id]
-		if turn == nil || err != nil || !push || !remoteOK || !plan.client.Enable {
+		_, off := over[plan.client.Email]
+		if turn == nil || err != nil || !push || !remoteOK || !plan.client.Enable || off {
 			s.recordClientNodeDeferred(batch.nodeID)
 			continue
 		}
@@ -924,9 +928,12 @@ func (s *ClientService) queueBatchedNodeCreates(inboundSvc *InboundService, batc
 			s.recordClientNodePush(*batch.nodeID, true, runtime.ClientApplyResult{}, err)
 			continue
 		}
-		previous := *plan.inbound
-		previous.Settings = plan.prevSettings
-		batch.pushes[id].prepare(turn, remote, &previous, plan.inbound, string(raw), plan.pruned)
+		previous, pushed, err := sentAroundEdit(db, plan.inbound, plan.prevSettings, plan.inbound.Settings)
+		if err != nil {
+			s.recordClientNodePush(*batch.nodeID, true, runtime.ClientApplyResult{}, err)
+			continue
+		}
+		batch.pushes[id].prepare(turn, remote, previous, pushed, string(raw), plan.pruned)
 		delete(turns, id)
 	}
 }
@@ -2316,7 +2323,7 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		if err := tx.Where("client_id = ?", id).Delete(&model.ClientInbound{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("client_id = ?", id).Delete(&model.ClientExternalLink{}).Error; err != nil {
+		if err := deleteClientExtras(tx, []int{id}); err != nil {
 			return err
 		}
 		res := tx.Delete(&model.ClientRecord{}, id)

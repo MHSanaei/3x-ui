@@ -41,7 +41,7 @@ func (s *ClientService) DeleteOrphansContext(ctx context.Context) (int, error) {
 			return err
 		}
 		for _, batch := range chunkInts(ids, sqlInChunk) {
-			if err := tx.Where("client_id IN ?", batch).Delete(&model.ClientExternalLink{}).Error; err != nil {
+			if err := deleteClientExtras(tx, batch); err != nil {
 				return err
 			}
 			result := tx.Where("id IN ?", batch).Where(noClientMembership).Delete(&model.ClientRecord{})

@@ -1,0 +1,437 @@
+package service
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+const offOnlyThere = "on on on off"
+
+// limitThere caps the client on the node at total bytes with used of them spent, and has the node told.
+func (n *syncedNode) limitThere(email string, used, total int64) {
+	n.t.Helper()
+	limit := model.ClientNodeLimit{ClientId: lookupClientRecord(n.t, email).Id, NodeId: n.node.Id, Total: total, Down: used}
+	if err := database.GetDB().Save(&limit).Error; err != nil {
+		n.t.Fatal(err)
+	}
+	if err := (&NodeService{}).MarkNodeDirty(n.node.Id); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+func TestClientOverItsNodeLimitIsOffOnlyOnThatNode(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps func(n *syncedNode)
+		want  string
+	}{
+		{"within the limit", func(n *syncedNode) { n.limitThere("a", 9, 10) }, allOn},
+		{"limit used up", func(n *syncedNode) { n.limitThere("a", 10, 10) }, offOnlyThere},
+		{"limit raised", func(n *syncedNode) {
+			n.limitThere("a", 10, 10)
+			n.tick()
+			n.limitThere("a", 10, 20)
+		}, allOn},
+		{"its inbound edited", func(n *syncedNode) {
+			n.limitThere("a", 10, 10)
+			n.tick()
+			n.edit("a", func(ib *model.Inbound) { ib.Total = 5 })
+		}, offOnlyThere},
+		{"switched on there by another panel", func(n *syncedNode) {
+			n.limitThere("a", 10, 10)
+			n.tick()
+			n.switchThere("a", true, 0)
+		}, offOnlyThere},
+		{"switched on there by the node's admin", func(n *syncedNode) {
+			n.limitThere("a", 10, 10)
+			n.tick()
+			n.switchThere("a", true, 100)
+		}, offOnlyThere},
+		{"switched off here as well", func(n *syncedNode) {
+			n.limitThere("a", 10, 10)
+			n.tick()
+			switchHere(n.t, "a", false)
+		}, allOff},
+	} {
+		for _, shared := range []bool{false, true} {
+			name := tc.name + map[bool]string{true: ", also on another server"}[shared]
+			t.Run(name, func(t *testing.T) {
+				n := newSyncedNode(t, "all", nil)
+				n.add("a", 443, oursUUID)
+				n.sync()
+				if shared {
+					entry, err := ParseInboundSettingsClients(n.row("a").Settings)
+					if err != nil {
+						t.Fatal(err)
+					}
+					seedMasterInbound(t, database.GetDB(), "local", 41010, subscriberEntry("a", oursUUID, entry[0].SubID))
+				}
+				tc.steps(n)
+				n.tick()
+				n.tick()
+				pushes, marked := len(n.claims), reloadNode(t, n.node.Id).ConfigDirtyAt
+				for range 40 {
+					n.later += time.Minute
+					n.tick()
+				}
+				if got := n.clientStates("a"); got != tc.want {
+					t.Errorf("record, usage, entry here and there are %q, want %q", got, tc.want)
+				}
+				if again := n.claims[pushes:]; len(again) > 0 || reloadNode(t, n.node.Id).ConfigDirtyAt != marked {
+					t.Errorf("the node was sent %v or marked again once all agreed", again)
+				}
+			})
+		}
+	}
+}
+
+// These go to the node one client at a time, past the build of a whole inbound.
+func TestSingleClientPushKeepsAClientOverItsNodeLimitOff(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	n.add("b", 444, heldUUID)
+	n.sync()
+	n.limitThere("a", 10, 10)
+	n.sync()
+
+	n.sentOn = nil
+	n.editClient("a", func(c *model.Client) { c.Comment = "vip" })
+	n.editClient("b", func(c *model.Client) { c.Comment = "vip" })
+	if want := []bool{false, true}; !slices.Equal(n.sentOn, want) {
+		t.Fatalf("the node was told the clients are on: %v, want %v", n.sentOn, want)
+	}
+	if rec := lookupClientRecord(t, "a"); !rec.Enable || rec.Comment != "vip" {
+		t.Fatalf("the client here is on: %t, comment %q, want it on and edited", rec.Enable, rec.Comment)
+	}
+
+	// One is on the node already, the others join it with their limit used up.
+	const cUUID, dUUID = "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"
+	seedMasterInbound(t, database.GetDB(), "local", 41010, subscriberEntry("c", cUUID, "sub-c")+","+subscriberEntry("d", dUUID, "sub-d"))
+	n.limitThere("c", 10, 10)
+	n.limitThere("d", 10, 10)
+	n.sync()
+	n.clientCalls = nil
+	for _, email := range []string{"a", "c"} {
+		if _, err := (&ClientService{}).AttachByEmail(n.svc, email, []int{n.row("b").Id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := (&ClientService{}).Create(n.svc, &ClientCreatePayload{
+		Client: model.Client{Email: "d", ID: dUUID, SubID: "sub-d", Enable: true}, InboundIds: []int{n.row("b").Id},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.clientCalls) > 0 {
+		t.Fatalf("the node got %q, which adds a client switched on", n.clientCalls)
+	}
+	n.sync()
+	for _, ib := range n.remote.inbounds() {
+		clients, err := ParseInboundSettingsClients(ib.Settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ib.Remark == "b" && len(clients) != 4 {
+			t.Errorf("inbound b has %d clients there, want 4", len(clients))
+		}
+		for _, c := range clients {
+			if c.Enable != (c.Email == "b") {
+				t.Errorf("client %s of inbound %s is on: %t", c.Email, ib.Remark, c.Enable)
+			}
+		}
+	}
+}
+
+// The panel has to know what the node runs after such a push, or its next sync sends the whole inbound again.
+func TestSingleClientPushNextToAClientOverItsNodeLimitIsEnough(t *testing.T) {
+	clients := &ClientService{}
+	for name, push := range map[string]func(n *syncedNode) error{
+		"edit": func(n *syncedNode) error {
+			_, _, err := clients.BulkSetEnable(n.svc, []string{"b"}, false)
+			return err
+		},
+		"create": func(n *syncedNode) error {
+			_, err := clients.Create(n.svc, &ClientCreatePayload{
+				Client:     model.Client{Email: "new", ID: "44444444-4444-4444-8444-444444444444", SubID: "sub-new", Enable: true},
+				InboundIds: []int{n.row("a").Id},
+			})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil)
+			n.add("a", 443, oursUUID)
+			n.sync()
+			seedMasterInbound(t, database.GetDB(), "local", 41010, subscriberEntry("b", heldUUID, "sub-b"))
+			if _, err := clients.AttachByEmail(n.svc, "b", []int{n.row("a").Id}); err != nil {
+				t.Fatal(err)
+			}
+			n.limitThere("a", 10, 10)
+			n.sync()
+			n.clientCalls = nil
+			if err := push(n); err != nil {
+				t.Fatal(err)
+			}
+			if len(n.clientCalls) != 1 {
+				t.Fatalf("the node got %q, want one request for the client", n.clientCalls)
+			}
+			pushes := len(n.claims)
+			if err := (&NodeService{}).MarkNodeDirty(n.node.Id); err != nil {
+				t.Fatal(err)
+			}
+			n.tick()
+			if again := n.claims[pushes:]; len(again) > 0 {
+				t.Fatalf("the node was sent the inbound again: %v", again)
+			}
+		})
+	}
+}
+
+func TestNodeLimitsGoWithTheirClientAndNode(t *testing.T) {
+	clients := &ClientService{}
+	for _, tc := range []struct {
+		name   string
+		remove func(n *syncedNode) error
+	}{
+		{"client deleted", func(n *syncedNode) error {
+			_, err := clients.DeleteByEmail(n.svc, "a", false)
+			return err
+		}},
+		{"clients deleted in bulk", func(n *syncedNode) error {
+			_, _, err := clients.BulkDelete(n.svc, []string{"a"}, false)
+			return err
+		}},
+		{"client without inbounds deleted", func(n *syncedNode) error {
+			if _, err := clients.DetachByEmailMany(n.svc, "a", []int{n.row("a").Id}); err != nil {
+				return err
+			}
+			_, err := clients.DeleteOrphans()
+			return err
+		}},
+		{"node deleted", func(n *syncedNode) error {
+			if err := database.GetDB().Where("node_id = ?", n.node.Id).Delete(&model.Inbound{}).Error; err != nil {
+				return err
+			}
+			return (&NodeService{}).Delete(n.node.Id)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil)
+			n.add("a", 443, oursUUID)
+			n.sync()
+			n.limitThere("a", 1, 10)
+			if err := tc.remove(n); err != nil {
+				t.Fatal(err)
+			}
+			var left int64
+			if err := database.GetDB().Model(&model.ClientNodeLimit{}).Count(&left).Error; err != nil {
+				t.Fatal(err)
+			}
+			if left != 0 {
+				t.Fatalf("%d limits are left, want none", left)
+			}
+		})
+	}
+}
+
+func nodeLimitOf(t *testing.T, email string, nodeID int) model.ClientNodeLimit {
+	t.Helper()
+	var limit model.ClientNodeLimit
+	if err := database.GetDB().Where("client_id = ? AND node_id = ?", lookupClientRecord(t, email).Id, nodeID).Take(&limit).Error; err != nil {
+		t.Fatal(err)
+	}
+	return limit
+}
+
+// useThere is what the node has counted for the client of an inbound by now. This node loses it with a push.
+func (n *syncedNode) useThere(remark string, down int64) {
+	n.t.Helper()
+	for _, ib := range n.remote.inbounds() {
+		if ib.Remark == remark {
+			n.remote.change(ib.Id, func(ib *model.Inbound) { ib.Down = down })
+		}
+	}
+}
+
+func TestNodeLimitCutsTheClientOffOnceItIsUsedUp(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	n.sync()
+	n.limitThere("a", 30, 100)
+	n.sync()
+	for _, step := range []struct {
+		counted, used int64
+		want          string
+	}{{60, 90, allOn}, {69, 99, allOn}, {70, 100, offOnlyThere}, {75, 105, offOnlyThere}} {
+		n.useThere("a", step.counted)
+		n.tick() // reports the usage
+		n.tick() // sends what it asks for
+		if got := nodeLimitOf(t, "a", n.node.Id).Down; got != step.used {
+			t.Fatalf("with %d counted there the client used %d of its limit, want %d", step.counted, got, step.used)
+		}
+		if got := n.clientStates("a"); got != step.want {
+			t.Fatalf("with %d used: record, usage, entry here and there are %q, want %q", step.used, got, step.want)
+		}
+	}
+	if total := readTraffic(t, database.GetDB(), "a"); total.Down != 75 {
+		t.Fatalf("the client's own counter is at %d, want the 75 used on the node", total.Down)
+	}
+}
+
+func TestNodeLimitCountsItsNodeOnce(t *testing.T) {
+	const email = "shared"
+	db := initTrafficTestDB(t)
+	createNodeInboundWithClient(t, db, 1, "n1-a", 41001, email)
+	createNodeInboundWithClient(t, db, 1, "n1-b", 41002, email)
+	createNodeInboundWithClient(t, db, 2, "n2-in", 41003, email)
+	record := lookupClientRecord(t, email)
+	if err := db.Create(&model.ClientNodeLimit{ClientId: record.Id, NodeId: 1, Total: 1000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	report := func(nodeID int, up, down int64, tags ...string) {
+		t.Helper()
+		var inbounds []*model.Inbound
+		for _, tag := range tags {
+			inbounds = append(inbounds, &model.Inbound{
+				Tag: tag, Settings: `{"clients": [{"email": "shared", "enable": true}]}`,
+				ClientStats: []xray.ClientTraffic{{Email: email, Up: up, Down: down, Enable: true}},
+			})
+		}
+		if err := syncNodeSnapshot(t, &InboundService{}, nodeID, inbounds...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, used := range []int64{10, 40, 100} {
+		report(1, used, 2*used, "n1-a", "n1-b")
+		report(2, 7*used, 7*used, "n2-in")
+	}
+	if got := nodeLimitOf(t, email, 1); got.Up != 90 || got.Down != 180 {
+		t.Fatalf("used %d up and %d down of the limit, want the 90 and 180 since the first report", got.Up, got.Down)
+	}
+}
+
+func TestTrafficResetBeginsTheNodeLimitAnew(t *testing.T) {
+	clients := &ClientService{}
+	for _, tc := range []struct {
+		name  string
+		reset func(n *syncedNode) error
+		// other is what a client apart from the one that is reset used of its limit then.
+		other int64
+	}{
+		{"one client", func(n *syncedNode) error {
+			_, err := clients.ResetTrafficByEmail(n.svc, "a")
+			return err
+		}, 30},
+		{"some clients", func(n *syncedNode) error {
+			_, err := clients.BulkResetTraffic(n.svc, []string{"a"})
+			return err
+		}, 30},
+		{"the clients of an inbound", func(n *syncedNode) error {
+			_, err := clients.ResetAllClientTrafficsFor(n.svc, n.row("a").Id, ResetOnSchedule)
+			return err
+		}, 30},
+		{"every client", func(n *syncedNode) error {
+			_, err := clients.ResetAllTraffics()
+			return err
+		}, 0},
+		{"usage set to zero", func(n *syncedNode) error {
+			_, err := clients.SetTrafficByEmail(n.svc, "a", 0, 0)
+			return err
+		}, 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newSyncedNode(t, "all", nil)
+			n.add("a", 443, oursUUID)
+			n.add("b", 444, heldUUID)
+			n.sync()
+			n.limitThere("a", 0, 100)
+			n.limitThere("b", 30, 100)
+			n.sync()
+			n.useThere("a", 100)
+			n.tick()
+			n.tick()
+			if got := n.clientStates("a"); got != offOnlyThere {
+				t.Fatalf("before the reset the states are %q, want %q", got, offOnlyThere)
+			}
+			if err := tc.reset(n); err != nil {
+				t.Fatal(err)
+			}
+			if got := nodeLimitOf(t, "a", n.node.Id); got.Down != 0 || got.Total != 100 {
+				t.Fatalf("after the reset %d of %d are used, want 0 of 100", got.Down, got.Total)
+			}
+			if got := nodeLimitOf(t, "b", n.node.Id).Down; got != tc.other {
+				t.Fatalf("after the reset the other client used %d, want %d", got, tc.other)
+			}
+			n.sync()
+			if got := n.clientStates("a"); got != allOn {
+				t.Fatalf("after the reset the states are %q, want %q", got, allOn)
+			}
+		})
+	}
+}
+
+func TestUsageSetByHandHoldsForTheNodeLimit(t *testing.T) {
+	n := newSyncedNode(t, "all", nil)
+	n.add("a", 443, oursUUID)
+	n.sync()
+	n.limitThere("a", 0, 100)
+	n.sync()
+	n.useThere("a", 60)
+	n.tick()
+	for _, step := range []struct{ set, want int64 }{{500, 60}, {40, 40}, {45, 40}} {
+		if _, err := (&ClientService{}).SetTrafficByEmail(n.svc, "a", 0, step.set); err != nil {
+			t.Fatal(err)
+		}
+		if got := nodeLimitOf(t, "a", n.node.Id).Down; got != step.want {
+			t.Fatalf("with the client's usage set to %d, %d of the limit are used, want %d", step.set, got, step.want)
+		}
+	}
+}
+
+func TestRenewalBeginsTheNodeLimitAnew(t *testing.T) {
+	const email = "renewed"
+	seed := func(t *testing.T, traffic xray.ClientTraffic) {
+		t.Helper()
+		db := initTrafficTestDB(t)
+		createNodeInboundWithClient(t, db, 1, "n1-in", 41001, email)
+		syncNode(t, &InboundService{}, 1, "n1-in", traffic)
+		limit := model.ClientNodeLimit{ClientId: lookupClientRecord(t, email).Id, NodeId: 1, Total: 1000, Down: 1000}
+		if err := db.Create(&limit).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("by the node", func(t *testing.T) {
+		stats := xray.ClientTraffic{Email: email, Down: 1000, ExpiryTime: renewFirstExpiry, Reset: renewPeriodDays, Enable: true}
+		seed(t, stats)
+		stats.Up, stats.Down, stats.ExpiryTime = 5, 2, renewSecondExpiry
+		syncNode(t, &InboundService{}, 1, "n1-in", stats)
+		if got := nodeLimitOf(t, email, 1); got.Up != 5 || got.Down != 2 {
+			t.Fatalf("used %d up and %d down, want the 5 and 2 of the new period", got.Up, got.Down)
+		}
+	})
+	t.Run("by this panel", func(t *testing.T) {
+		seed(t, xray.ClientTraffic{Email: email, Enable: true})
+		db := database.GetDB()
+		if err := db.Create(&model.Node{Id: 1, Name: "n1"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Updates(map[string]any{
+			"down": 1000, "reset": 30, "expiry_time": time.Now().Add(-time.Hour).UnixMilli(),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, renewed, err := (&InboundService{}).autoRenewClients(db, newTrafficMutationBatch()); err != nil || renewed != 1 {
+			t.Fatalf("renewed %d clients: %v, want 1", renewed, err)
+		}
+		if got := nodeLimitOf(t, email, 1); got.Down != 0 {
+			t.Fatalf("%d are used in the new period, want 0", got.Down)
+		}
+		if !reloadNode(t, 1).ConfigDirty {
+			t.Fatal("the node is not told that the client may be on again")
+		}
+	})
+}

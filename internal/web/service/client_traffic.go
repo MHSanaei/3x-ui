@@ -96,6 +96,9 @@ func (s *ClientService) SetTrafficByEmail(inboundSvc *InboundService, email stri
 			if err := clearGlobalTraffic(tx, email); err != nil {
 				return err
 			}
+			if err := lowerNodeLimitUsageTx(tx, []string{email}, up, down); err != nil {
+				return err
+			}
 			if resetNodes, err = queueNodeResets(tx, []string{email}, ResetByHand); err != nil {
 				return err
 			}

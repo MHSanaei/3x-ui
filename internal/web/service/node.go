@@ -964,7 +964,7 @@ func (s *NodeService) Delete(id int) error {
 			return err
 		}
 		hadEgress = n.Enable && n.OutboundTag != ""
-		for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}} {
+		for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}, &model.ClientNodeLimit{}} {
 			if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
 				return err
 			}

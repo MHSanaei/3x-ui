@@ -3696,6 +3696,9 @@ func (s *InboundService) buildInboundForNodePush(tx *gorm.DB, inbound *model.Inb
 // prepareInboundForNode is buildInboundForNodePush. A rule to an inbound that is off leads nowhere there, but one the
 // node has stays: without it the host is set up anew. unsure are the dests of those the base does not tell about.
 func (s *InboundService) prepareInboundForNode(tx *gorm.DB, inbound *model.Inbound) (built *model.Inbound, unsure []string, err error) {
+	if inbound, err = withNodeLimits(tx, inbound); err != nil {
+		return nil, nil, err
+	}
 	built, idle, err := s.buildInboundForNode(tx, inbound)
 	if err != nil || len(idle) == 0 {
 		return built, nil, err

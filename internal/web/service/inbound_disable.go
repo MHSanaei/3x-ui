@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -268,46 +267,14 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 
 	// A blob that does not parse (a node can send one) leaves the settings as they are: the
 	// stats and client rows still disable the client, and one inbound must not stop the tick.
-	members, entries, ok := splitSettingsClients(ib.Settings)
+	settings, changed, ok := switchOffInSettings(ib.Settings, emails, time.Now().UnixMilli())
 	if !ok {
 		logger.Warningf("disable clients: inbound %d settings do not parse; leaving them unchanged", inboundID)
+	}
+	if !changed {
 		return &snapshot, &ib, nil
 	}
-	now := time.Now().UnixMilli()
-	mutated := false
-	for i, entry := range entries {
-		c, ok := readSettingsClient(entry)
-		if !ok {
-			continue
-		}
-		if _, hit := emails[c.Email]; !hit {
-			continue
-		}
-		var enabled bool
-		if json.Unmarshal(c.Enable, &enabled) != nil || !enabled {
-			continue
-		}
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(entry, &fields) != nil {
-			continue
-		}
-		fields["enable"] = json.RawMessage("false")
-		fields["updated_at"] = json.RawMessage(strconv.FormatInt(now, 10))
-		rewritten, err := json.Marshal(fields)
-		if err != nil {
-			continue
-		}
-		entries[i] = rewritten
-		mutated = true
-	}
-	if !mutated {
-		return &snapshot, &ib, nil
-	}
-	joined, ok := joinSettingsClients(ib.Settings, members, entries)
-	if !ok {
-		return &snapshot, &ib, nil
-	}
-	ib.Settings = joined
+	ib.Settings = settings
 	if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).
 		Update("settings", ib.Settings).Error; err != nil {
 		return nil, nil, err

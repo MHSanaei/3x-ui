@@ -2411,6 +2411,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err != nil {
 		return false, err
 	}
+	limits, err := loadNodeLimitMeter(tx, nodeID)
+	if err != nil {
+		return false, err
+	}
 	for _, snapIb := range snap.Inbounds {
 		if snapIb == nil {
 			continue
@@ -2440,6 +2444,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				continue
 			}
 			snapEmails[cs.Email] = struct{}{}
+			if cs.Enable {
+				limits.seenOn(cs.Email)
+			}
 			cs.LastOnline = min(cs.LastOnline, now)
 			if _, ours := panelPlans[cs.Email]; ours {
 				copyTrafficPlan(&cs, statByEmail[cs.Email])
@@ -2637,6 +2644,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				// A renewal starts a fresh quota window: adopt the node's counters
 				// and enable state, drop stale pushes (mirrors autoRenewClients).
 				trafficWrites = append(trafficWrites, nodeClientTrafficWrite{stats: cs, canon: canon, renewed: true})
+				limits.renew(cs.Email, canon)
 				existing.Up = canon.Up
 				existing.Down = canon.Down
 				existing.Enable = cs.Enable
@@ -2654,6 +2662,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				next.Up = clampTrafficCounter(row.Up + deltaUp)
 				next.Down = clampTrafficCounter(row.Down + deltaDown)
 				next.LastOnline = max(row.LastOnline, cs.LastOnline)
+				limits.add(cs.Email, deltaUp, deltaDown)
 				if !clientFrozen {
 					if !cs.Enable && !nodeDisableIsStale(row, canon.Up+canon.Down, now, deltaUp, deltaDown) {
 						next.Enable = false
@@ -2862,7 +2871,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				if lifted, changed := liftClientLifecycleInSettingsCached(p.wireSettings, judged, &settingsCache); changed {
 					adoptedSettings, liftChanged = lifted, true
 					off, mayWait = clientsOnlyKeptOff(p.wireSettings, judged, &settingsCache)
-					off = switches.notHeld(off)
+					off = slices.DeleteFunc(switches.notHeld(off), limits.usedUp)
 				}
 			}
 			updates := p.config
@@ -2986,6 +2995,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		return false, err
 	}
 	if err := applyNodeTrafficWrites(tx, trafficWrites, now); err != nil {
+		return false, err
+	}
+	if err := limits.save(tx); err != nil {
 		return false, err
 	}
 	if err := switches.save(tx); err != nil {
@@ -3193,6 +3205,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		} else {
 			logger.Debugf("setRemoteTraffic: node %d keeps %d clients off that are allowed here", nodeID, len(keptOffThere))
 		}
+	}
+	if off := limits.toSwitchOff(); len(off) > 0 && !dirty && !justPushed && (authority == nil || authority.fence.overLimit.due(off, observedAt)) {
+		lifecycleLifted = true
 	}
 	if lifecycleLifted && !dirty {
 		var already model.Node

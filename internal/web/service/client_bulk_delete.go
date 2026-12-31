@@ -257,7 +257,7 @@ func (p *bulkDeletePlan) finalize(candidates []string, keepTraffic bool, skipped
 			if result.RowsAffected != int64(len(batch)) {
 				return errBulkDeleteChanged
 			}
-			if err := tx.Where("client_id IN ?", batch).Delete(&model.ClientExternalLink{}).Error; err != nil {
+			if err := deleteClientExtras(tx, batch); err != nil {
 				return err
 			}
 		}

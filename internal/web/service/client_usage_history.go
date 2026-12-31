@@ -95,10 +95,13 @@ func (s *ClientService) GetUsageHistory(email string) (*ClientUsageHistory, erro
 }
 
 // archiveClosedWindowsTx is the one place a client's used counters become history. Call it
-// before zeroing them, in the same transaction; nil emails means every client.
+// before zeroing them, in the same transaction; nil emails means every client. Their node limits begin anew with it.
 func archiveClosedWindowsTx(tx *gorm.DB, emails []string, reason string) error {
 	if emails != nil && len(emails) == 0 {
 		return nil
+	}
+	if err := lowerNodeLimitUsageTx(tx, emails, 0, 0); err != nil {
+		return err
 	}
 	used := func() *gorm.DB {
 		return tx.Model(&xray.ClientTraffic{}).Select("email, up, down").Where("up > 0 OR down > 0")

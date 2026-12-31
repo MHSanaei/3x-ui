@@ -45,6 +45,8 @@ type syncedNode struct {
 	clientCalls []string
 	// passwords are what the updates among those requests said.
 	passwords []string
+	// sentOn is whether those updates had the client on.
+	sentOn []bool
 	// claims are what the updates named as changed: the parts, then the clients.
 	claims []string
 	// joined are the clients each push of an inbound only adds to it, after the remark.
@@ -121,11 +123,15 @@ func (n *syncedNode) record(r *http.Request) {
 		n.clientCalls = append(n.clientCalls, r.URL.Path)
 		n.known = r.URL.Query().Get(runtime.KnownSwitchParam)
 		if strings.Contains(r.URL.Path, "/clients/update/") {
-			var sent struct{ Password string }
+			var sent struct {
+				Password string
+				Enable   bool
+			}
 			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 				n.t.Errorf("%s: %v", r.URL.Path, err)
 			}
 			n.passwords = append(n.passwords, sent.Password)
+			n.sentOn = append(n.sentOn, sent.Enable)
 		}
 		return
 	}
