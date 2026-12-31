@@ -192,6 +192,34 @@ describe('mergeSelection', () => {
     expect(mergeSelection(value, selected, known)).toBe(expected);
   });
 
+  it('keeps regexes whose escapes differ only in case when adding a category', () => {
+    const value = String.raw`regexp:^\d+[.]example$, regexp:^\D+[.]example$`;
+    expect(mergeSelection(value, ['geosite:cn'], siteKnown)).toBe(`${value}, geosite:cn`);
+  });
+
+  it('does not confuse distinct case-sensitive database filenames', () => {
+    const known = new Set(['ext:Rules.dat:corp', 'ext:rules.dat:corp']);
+    expect(selectionFromValue('ext:Rules.dat:corp', new Set(['ext:rules.dat:corp']))).toEqual([]);
+    expect(mergeSelection('ext:Rules.dat:corp', ['ext:rules.dat:corp'], known)).toBe(
+      'ext:rules.dat:corp',
+    );
+    expect(
+      mergeSelection('ext:Rules.dat:corp', ['ext:Rules.dat:corp', 'ext:rules.dat:corp'], known),
+    ).toBe('ext:Rules.dat:corp, ext:rules.dat:corp');
+  });
+
+  it('matches the shorthand to a default database that is GeoSite.dat on a case-insensitive disk', () => {
+    const known = new Set(['ext:GeoSite.dat:cn']);
+    expect(selectionFromValue('geosite:cn', known, ['GeoSite.dat'])).toEqual(['geosite:cn']);
+  });
+
+  it('keeps a category beside the plain domain that an uppercase prefix makes of it', () => {
+    const value = 'GEOSITE:google, geosite:google, EXT:my_rules.dat:corp, ext:my_rules.dat:corp';
+    const selected = selectionFromValue(value, siteKnown);
+    expect(selected).toEqual(['geosite:google', 'ext:my_rules.dat:corp']);
+    expect(mergeSelection(value, selected, siteKnown)).toBe(value);
+  });
+
   it('round-trips with selectionFromValue', () => {
     const value = mergeSelection(
       'google.com, geosite:blabla',
@@ -206,10 +234,16 @@ describe('mergeSelection', () => {
 describe('token matching tolerates the spellings Xray accepts', () => {
   const cases: Array<[string, string, string[], string]> = [
     [
-      'an uppercase token is recognised instead of duplicated',
-      'GEOSITE:GOOGLE',
+      'an uppercase category is recognised instead of duplicated',
+      'geosite:GOOGLE',
       ['geosite:google'],
-      'GEOSITE:GOOGLE',
+      'geosite:GOOGLE',
+    ],
+    [
+      'an uppercase category of a custom database is recognised instead of duplicated',
+      'ext:my_rules.dat:CORP',
+      ['ext:my_rules.dat:corp'],
+      'ext:my_rules.dat:CORP',
     ],
     [
       'the long ext form of a default database is the same token as its shorthand',
@@ -225,7 +259,7 @@ describe('token matching tolerates the spellings Xray accepts', () => {
     ],
     [
       'clearing a category written in uppercase removes it',
-      'GEOSITE:GOOGLE, google.com',
+      'geosite:GOOGLE, google.com',
       [],
       'google.com',
     ],
@@ -243,8 +277,8 @@ describe('token matching tolerates the spellings Xray accepts', () => {
   });
 
   it('seeds the selection from tokens written in another spelling', () => {
-    expect(selectionFromValue('GEOSITE:GOOGLE, ext:geosite.dat:cn', siteKnown)).toEqual([
-      'GEOSITE:GOOGLE',
+    expect(selectionFromValue('geosite:GOOGLE, ext:geosite.dat:cn', siteKnown)).toEqual([
+      'geosite:GOOGLE',
       'ext:geosite.dat:cn',
     ]);
   });

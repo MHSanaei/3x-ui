@@ -768,6 +768,7 @@ export interface ClientSlim {
   enable: boolean;
   expiryTime: number;
   group?: string;
+  id: number;
   inboundIds: number[];
   limitHwid: number;
   limitIp: number;
@@ -910,6 +911,7 @@ export interface GeoEntryPage {
 }
 
 export interface GeoFile {
+  caseInsensitive?: boolean;
   categories: number;
   error?: string;
   kind: GeoKind;

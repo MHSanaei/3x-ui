@@ -1038,7 +1038,9 @@ export default function InboundInfoModal({
                     link && (
                       <div key={`wg-link-${j}`} className="link-panel">
                         <div className="link-panel-header">
-                          <Tag>Peer {peerOffset + idx + 1} link</Tag>
+                          <Tag>
+                            {t('pages.inbounds.info.peerNumberLink', { n: peerOffset + idx + 1 })}
+                          </Tag>
                           <Tooltip title={t('copy')}>
                             <Button
                               size="small"
@@ -1099,7 +1101,9 @@ export default function InboundInfoModal({
                   link && (
                     <div key={`awg-link-${j}`} className="link-panel">
                       <div className="link-panel-header">
-                        <Tag>Peer {peerOffset + idx + 1} link</Tag>
+                        <Tag>
+                          {t('pages.inbounds.info.peerNumberLink', { n: peerOffset + idx + 1 })}
+                        </Tag>
                         <Tooltip title={t('copy')}>
                           <Button
                             size="small"

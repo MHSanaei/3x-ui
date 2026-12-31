@@ -119,7 +119,11 @@ export default function CloneInboundModal({
         okText={t('pages.inbounds.clone')}
         cancelText={t('cancel')}
         okButtonProps={{ disabled: targets.length === 0, loading: submitting }}
-        onCancel={onClose}
+        cancelButtonProps={{ disabled: submitting }}
+        closable={!submitting}
+        onCancel={() => {
+          if (!submitting) onClose();
+        }}
         onOk={submit}
         destroyOnHidden
       >

@@ -45,6 +45,12 @@ _openapi:
         panel.
       url: '#fetch-a-nodes-own-web-tls-certificatekey-file-paths-proxied-to-the-node-used-by-the-inbound-forms-set-cert-from-panel-so-a-node-assigned-inbound-gets-paths-that-exist-on-the-node-not-the-central-panel'
     - depth: 2
+      title: Compute the hex SHA-256 of a certificate file on the node (proxied to the
+        node) for pinning (pinnedPeerCertSha256). The node reads only files its
+        own inbounds or web settings reference. Used by the inbound form's
+        certificate pin for a node-assigned inbound.
+      url: '#compute-the-hex-sha-256-of-a-certificate-file-on-the-node-proxied-to-the-node-for-pinning-pinnedpeercertsha256-the-node-reads-only-files-its-own-inbounds-or-web-settings-reference-used-by-the-inbound-forms-certificate-pin-for-a-node-assigned-inbound'
+    - depth: 2
       title: Register a new remote node. Provide its URL, write-only apiToken, and
         optional remark / allowPrivateAddress flag. Responses expose hasApiToken
         only.
@@ -175,6 +181,11 @@ _openapi:
           node-assigned inbound gets paths that exist on the node, not the
           central panel.
         id: fetch-a-nodes-own-web-tls-certificatekey-file-paths-proxied-to-the-node-used-by-the-inbound-forms-set-cert-from-panel-so-a-node-assigned-inbound-gets-paths-that-exist-on-the-node-not-the-central-panel
+      - content: Compute the hex SHA-256 of a certificate file on the node (proxied to
+          the node) for pinning (pinnedPeerCertSha256). The node reads only
+          files its own inbounds or web settings reference. Used by the inbound
+          form's certificate pin for a node-assigned inbound.
+        id: compute-the-hex-sha-256-of-a-certificate-file-on-the-node-proxied-to-the-node-for-pinning-pinnedpeercertsha256-the-node-reads-only-files-its-own-inbounds-or-web-settings-reference-used-by-the-inbound-forms-certificate-pin-for-a-node-assigned-inbound
       - content: Register a new remote node. Provide its URL, write-only apiToken, and
           optional remark / allowPrivateAddress flag. Responses expose
           hasApiToken only.
@@ -297,7 +308,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/nodes/list","method":"get"},{"path":"/panel/api/nodes/overview","method":"get"},{"path":"/panel/api/nodes/mtls/ca","method":"post"},{"path":"/panel/api/nodes/mtls/trustCA","method":"get"},{"path":"/panel/api/nodes/mtls/trustCA","method":"post"},{"path":"/panel/api/nodes/mtls/reloadClient","method":"post"},{"path":"/panel/api/nodes/get/{id}","method":"get"},{"path":"/panel/api/nodes/webCert/{id}","method":"get"},{"path":"/panel/api/nodes/add","method":"post"},{"path":"/panel/api/nodes/update/{id}","method":"post"},{"path":"/panel/api/nodes/del/{id}","method":"post"},{"path":"/panel/api/nodes/setEnable/{id}","method":"post"},{"path":"/panel/api/nodes/test","method":"post"},{"path":"/panel/api/nodes/certFingerprint","method":"post"},{"path":"/panel/api/nodes/inbounds","method":"post"},{"path":"/panel/api/nodes/probe/{id}","method":"post"},{"path":"/panel/api/nodes/restartXray/{id}","method":"post"},{"path":"/panel/api/nodes/restartPanel/{id}","method":"post"},{"path":"/panel/api/nodes/updatePanel","method":"post"},{"path":"/panel/api/nodes/routing","method":"get"},{"path":"/panel/api/nodes/routing","method":"post"},{"path":"/panel/api/nodes/history/{id}/{metric}/{bucket}","method":"get"},{"path":"/panel/api/nodes/pendingDeletes/{id}","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/nodes/list","method":"get"},{"path":"/panel/api/nodes/overview","method":"get"},{"path":"/panel/api/nodes/mtls/ca","method":"post"},{"path":"/panel/api/nodes/mtls/trustCA","method":"get"},{"path":"/panel/api/nodes/mtls/trustCA","method":"post"},{"path":"/panel/api/nodes/mtls/reloadClient","method":"post"},{"path":"/panel/api/nodes/get/{id}","method":"get"},{"path":"/panel/api/nodes/webCert/{id}","method":"get"},{"path":"/panel/api/nodes/certHash/{id}","method":"post"},{"path":"/panel/api/nodes/add","method":"post"},{"path":"/panel/api/nodes/update/{id}","method":"post"},{"path":"/panel/api/nodes/del/{id}","method":"post"},{"path":"/panel/api/nodes/setEnable/{id}","method":"post"},{"path":"/panel/api/nodes/test","method":"post"},{"path":"/panel/api/nodes/certFingerprint","method":"post"},{"path":"/panel/api/nodes/inbounds","method":"post"},{"path":"/panel/api/nodes/probe/{id}","method":"post"},{"path":"/panel/api/nodes/restartXray/{id}","method":"post"},{"path":"/panel/api/nodes/restartPanel/{id}","method":"post"},{"path":"/panel/api/nodes/updatePanel","method":"post"},{"path":"/panel/api/nodes/routing","method":"get"},{"path":"/panel/api/nodes/routing","method":"post"},{"path":"/panel/api/nodes/history/{id}/{metric}/{bucket}","method":"get"},{"path":"/panel/api/nodes/pendingDeletes/{id}","method":"post"}]} showTitle />
     </>
   );
 }

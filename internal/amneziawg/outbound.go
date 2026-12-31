@@ -145,24 +145,9 @@ func InstanceFromOutbound(tag string, raw []byte) (OutboundInstance, bool) {
 		PrivateKey: parsed.SecretKey,
 		ListenPort: parsed.ListenPort,
 		DNS:        NormalizeDNSServer(parsed.DNS),
-		Obfuscation: Obfuscation31{
-			Jc: parsed.Jc, Jmin: parsed.Jmin, Jmax: parsed.Jmax,
-			S1: parsed.S1, S2: parsed.S2, S3: parsed.S3, S4: parsed.S4,
-			H1: parsed.H1, H2: parsed.H2, H3: parsed.H3, H4: parsed.H4,
-			I1: parsed.I1, I2: parsed.I2, I3: parsed.I3, I4: parsed.I4, I5: parsed.I5,
-			HeaderProtectionKey:    parsed.HeaderProtectionKey,
-			ContentPaddingAddition: parsed.ContentPaddingAddition,
-			RekeyAfterTime:         parsed.RekeyAfterTime,
-			RekeyTimeout:           parsed.RekeyTimeout,
-			RejectAfterTime:        parsed.RejectAfterTime,
-			KeepaliveTimeout:       parsed.KeepaliveTimeout,
-			MaxHandshakeAttempts:   parsed.MaxHandshakeAttempts,
-			RandomTrailers:         parsed.RandomTrailers,
-			DisableCookies:         parsed.DisableCookies,
-		},
+		// The template keeps ranges as typed.
+		Obfuscation: parsed.Obfuscation().canonicalRanges(),
 	}
-	// The template keeps ranges as typed.
-	inst.Obfuscation = inst.Obfuscation.canonicalRanges()
 	for _, p := range parsed.Peers {
 		if p.PublicKey == "" || len(p.AllowedIPs) == 0 || p.Endpoint == "" {
 			continue

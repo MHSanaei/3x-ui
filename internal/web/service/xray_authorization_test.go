@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -142,6 +143,65 @@ func TestRejectedCandidateKeepsTheCoreForAConfirmedCredentialRotation(t *testing
 	refuseCandidate(t, candidate)
 	if currentXrayProcess() != before || !before.IsRunning() {
 		t.Fatal("a confirmed credential removal stopped the healthy core")
+	}
+}
+
+// The password of the panel's own bridge admits no client, so clearing the panel outbound withdraws nobody's access.
+func TestRejectedCandidateKeepsTheCoreWhenThePanelOutboundIsCleared(t *testing.T) {
+	cleared := vlessRotationConfig(t)
+	pinned := *cleared
+	pinned.InboundConfigs = slices.Clone(cleared.InboundConfigs)
+	injectPanelEgress(&pinned, "direct")
+	if len(pinned.InboundConfigs) != 3 {
+		t.Fatalf("the panel's bridges were not added: %+v", pinned.InboundConfigs)
+	}
+	before := startAuthorizationCore(t, &pinned)
+	refuseCandidate(t, rotationCandidate(t, cleared, func(*xray.InboundConfig) {}))
+	if currentXrayProcess() != before || !before.IsRunning() {
+		t.Fatal("clearing the panel outbound stopped the healthy core")
+	}
+}
+
+// Setting the panel outbound adds the bridges to the running core, where their password must admit no client either.
+func TestPanelOutboundSetOnARunningCoreKeepsTheCore(t *testing.T) {
+	cleared := vlessRotationConfig(t)
+	pinned := *cleared
+	pinned.InboundConfigs = slices.Clone(cleared.InboundConfigs)
+	injectPanelEgress(&pinned, "direct")
+	before := startAuthorizationCore(t, cleared)
+
+	var adds atomic.Int32
+	port := serveRemovalTestRPC(t, func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		if _, ok := req.(*command.AddInboundRequest); !ok {
+			return nil, status.Error(codes.InvalidArgument, "unexpected handler operation")
+		}
+		adds.Add(1)
+		return &command.AddInboundResponse{}, nil
+	})
+	var api xray.XrayAPI
+	if err := api.Init(port); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+	diff, ok := xray.ComputeHotDiff(cleared, &pinned)
+	if !ok {
+		t.Fatal("setting the panel outbound asks for a restart")
+	}
+	diff.RoutingConfig = nil // the stand-in core serves no routing API
+	if failure := applyXrayHotDiffForProcess(before, &api, diff); failure.step != "" || adds.Load() != 2 {
+		t.Fatalf("hot apply = %+v after %d adds, want both bridges added", failure, adds.Load())
+	}
+	before.SetConfig(&pinned)
+
+	lock.Lock()
+	err := new(XrayService).restartXrayFromLocked(false, XrayOriginConfigChange, "", false, 0, &pinned)
+	lock.Unlock()
+	if err != nil || currentXrayProcess() != before || !before.IsRunning() {
+		t.Fatalf("applying the same config again replaced the core: %v", err)
+	}
+	refuseCandidate(t, rotationCandidate(t, &pinned, func(*xray.InboundConfig) {}))
+	if currentXrayProcess() != before || !before.IsRunning() {
+		t.Fatal("a refused config stopped the healthy core")
 	}
 }
 

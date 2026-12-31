@@ -21,9 +21,13 @@ import { selectTagRender } from '@/components/form/SelectTag';
 import { RandomUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { OutboundProtocols } from '@/schemas/primitives';
+import type { UdpMaskType } from '@/schemas/protocols/stream/finalmask';
 import { isCertPinList } from '@/schemas/protocols/security/tls';
 import { TCP_MASK_PRESETS } from '@/lib/xray/finalmask-presets';
+import { isFragmentPackets } from '@/lib/xray/fragment-packets';
 import { upgradeLegacyUdpHop } from '@/lib/xray/udphop-mask';
+import { canonicalMasks } from '@/lib/xray/finalmask-aliases';
+import { udpMaskChoice, XDNS_KCP_MTU, type UdpMaskChoice } from '@/lib/xray/udp-mask-choice';
 import { upgradeLegacyXdnsMasks, XDNS_LEGACY_EDNS0 } from '@/lib/xray/xdns-mask';
 
 export interface FinalMaskFormProps {
@@ -43,9 +47,8 @@ export interface FinalMaskFormProps {
 }
 
 const TCP_NETWORKS = ['raw', 'tcp', 'httpupgrade', 'ws', 'grpc', 'xhttp', 'xdrive', 'masque'];
-const XDNS_KCP_MTU = 900;
 
-const UDP_MASK_LABELS = {
+const UDP_MASK_LABELS: Record<UdpMaskType, string> = {
   salamander: 'Salamander',
   'mkcp-legacy': 'mKCP Legacy',
   xdns: 'xDNS',
@@ -57,49 +60,7 @@ const UDP_MASK_LABELS = {
   udphop: 'UDP Hop',
   turn: 'TURN relay',
   filter: 'Filter (source IPs)',
-} as const;
-type UdpMask = keyof typeof UDP_MASK_LABELS;
-
-interface UdpMaskChoice {
-  types: UdpMask[];
-  initial: UdpMask;
-}
-
-// What each carrier was seen to work with on core 26.12.22: QUIC packets overflow xDNS answers, a
-// Shadowsocks listener takes noise for a client, and a storage API undoes no mask at all.
-function udpMaskChoice(
-  protocol: string,
-  network: string,
-  side: 'server' | 'client',
-): UdpMaskChoice {
-  const oneSided: UdpMask[] = side === 'client' ? ['udphop', 'turn'] : ['filter'];
-  const all: UdpMask[] = [
-    'salamander',
-    'mkcp-legacy',
-    'xdns',
-    'xicmp',
-    'realm',
-    'header-custom',
-    'noise',
-    'sudoku',
-    ...oneSided,
-  ];
-  const without = (...excluded: UdpMask[]) => all.filter((type) => !excluded.includes(type));
-  switch (protocol) {
-    case 'freedom':
-      return { types: all, initial: 'turn' };
-    case 'wireguard':
-      return { types: all, initial: 'salamander' };
-    case 'hysteria':
-    case 'masque':
-      return { types: without('xdns', 'xicmp'), initial: 'salamander' };
-  }
-  if (network === 'xdrive') return { types: ['noise'], initial: 'noise' };
-  if (protocol === 'shadowsocks' && network !== 'kcp' && network !== 'xhttp') {
-    return { types: without('xdns', 'xicmp', 'realm', 'noise'), initial: 'salamander' };
-  }
-  return { types: all, initial: 'mkcp-legacy' };
-}
+};
 
 const DEFAULT_GECKO_PACKET_SIZE = { min: 512, max: 1200 };
 // Xray-core caps the Gecko output packet size at its internal buffer (2048)
@@ -244,35 +205,6 @@ export function migrateXmcSettings(settings: Record<string, unknown>): {
   return { next: out, changed };
 }
 
-// xray-core #6334 replaced a fragment mask's single `length`/`delay` ranges
-// with `lengths`/`delays` arrays (the singular keys remain in core only as a
-// fallback). Lift any legacy singular value into a one-element array so the
-// list UI shows it, and drop the singular key so we never emit both.
-function migrateFragmentSettings(settings: Record<string, unknown>): {
-  next: Record<string, unknown>;
-  changed: boolean;
-} {
-  const out: Record<string, unknown> = { ...settings };
-  let changed = false;
-  if (!Array.isArray(out.lengths) && typeof out.length === 'string' && out.length.trim() !== '') {
-    out.lengths = [out.length];
-    changed = true;
-  }
-  if ('length' in out) {
-    delete out.length;
-    changed = true;
-  }
-  if (!Array.isArray(out.delays) && typeof out.delay === 'string' && out.delay.trim() !== '') {
-    out.delays = [out.delay];
-    changed = true;
-  }
-  if ('delay' in out) {
-    delete out.delay;
-    changed = true;
-  }
-  return { next: out, changed };
-}
-
 function defaultUdpMaskSettings(type: string): Record<string, unknown> {
   switch (type) {
     case 'salamander':
@@ -361,25 +293,24 @@ export default function FinalMaskForm({
     migratedRef.current = true;
     const tcp = form.getFieldValue([...base, 'tcp']);
     if (Array.isArray(tcp)) {
-      let anyChanged = false;
-      const next = tcp.map((mask) => {
+      const { next, changed } = canonicalMasks(tcp);
+      let anyChanged = changed;
+      const migrated = next.map((mask) => {
         if (!mask || typeof mask !== 'object') return mask;
         const m = mask as Record<string, unknown>;
-        if (m.type !== 'fragment' && m.type !== 'xmc') return mask;
-        if (!m.settings || typeof m.settings !== 'object') return mask;
-        const settings = m.settings as Record<string, unknown>;
-        const { next: migrated, changed } =
-          m.type === 'fragment' ? migrateFragmentSettings(settings) : migrateXmcSettings(settings);
-        if (!changed) return mask;
+        if (m.type !== 'xmc' || !m.settings || typeof m.settings !== 'object') return mask;
+        const xmc = migrateXmcSettings(m.settings as Record<string, unknown>);
+        if (!xmc.changed) return mask;
         anyChanged = true;
-        return { ...m, settings: migrated };
+        return { ...m, settings: xmc.next };
       });
-      if (anyChanged) form.setFieldValue([...base, 'tcp'], next);
+      if (anyChanged) form.setFieldValue([...base, 'tcp'], migrated);
     }
     const udp = form.getFieldValue([...base, 'udp']);
     if (Array.isArray(udp)) {
-      const { next, changed } = upgradeLegacyXdnsMasks(udp);
-      if (changed) form.setFieldValue([...base, 'udp'], next);
+      const canonical = canonicalMasks(udp);
+      const { next, changed } = upgradeLegacyXdnsMasks(canonical.next);
+      if (changed || canonical.changed) form.setFieldValue([...base, 'udp'], next);
     }
     if (side === 'client') {
       const finalmask = form.getFieldValue(base) as Record<string, unknown> | undefined;
@@ -1078,15 +1009,9 @@ function SudokuSettings({ fieldName }: { fieldName: number }) {
   );
 }
 
-// xray's fragment `packets` accepts "tlshello" or an arbitrary packet-number
-// range like "1-3" (#5075 — presets only covered the common cases).
+// Presets only cover the common ranges (#5075).
 function validateFragmentPackets(_rule: unknown, value: unknown): Promise<void> {
-  const str = typeof value === 'string' ? value.trim() : String(value ?? '').trim();
-  // Packets count from 1, and the core takes a lone number as a range of one.
-  const [from, to = from] = str.split('-').map(Number);
-  if (str === '' || str === 'tlshello' || (/^\d+(-\d+)?$/.test(str) && Math.min(from, to) > 0)) {
-    return Promise.resolve();
-  }
+  if (isFragmentPackets(value)) return Promise.resolve();
   return Promise.reject(new Error('Use "tlshello" or a packet range like 1-3'));
 }
 
@@ -1382,21 +1307,32 @@ function HeaderCustomGroups({
                             onClick={() => addItem(defaultClientServerItem())}
                           />
                         </Form.Item>
-                        {items.map((item) => (
-                          <ItemEditor
-                            key={item.key}
-                            fieldName={item.name}
-                            form={form}
-                            absoluteItemPath={[
-                              ...absoluteSettingsPath,
-                              groupKey,
-                              group.name,
-                              item.name,
-                            ]}
-                            showDelay
-                            allowVariables
-                            onRemove={() => removeItem(item.name)}
-                          />
+                        {items.map((item, ii) => (
+                          <div key={item.key}>
+                            <Divider style={{ margin: 0 }}>
+                              Item {ii + 1}
+                              <DeleteOutlined
+                                className="danger-icon"
+                                role="button"
+                                tabIndex={0}
+                                aria-label={t('remove')}
+                                onClick={() => removeItem(item.name)}
+                                onKeyDown={activateOnKey(() => removeItem(item.name))}
+                              />
+                            </Divider>
+                            <ItemEditor
+                              fieldName={item.name}
+                              form={form}
+                              absoluteItemPath={[
+                                ...absoluteSettingsPath,
+                                groupKey,
+                                group.name,
+                                item.name,
+                              ]}
+                              showDelay
+                              allowVariables
+                            />
+                          </div>
                         ))}
                       </>
                     )}
@@ -1478,7 +1414,7 @@ function UdpMaskItem({
   displayIndex: number;
   form: FormInstance;
   listPath: (string | number)[];
-  types: UdpMask[];
+  types: UdpMaskType[];
   warnLinkLoss: boolean;
   onKcpMtu?: (mtu: number) => void;
   onRemove: () => void;
@@ -1489,7 +1425,7 @@ function UdpMaskItem({
   const linkLosesMask =
     warnLinkLoss && maskType !== undefined && !HYSTERIA_LINK_MASKS.includes(maskType);
 
-  const onTypeChange = (v: UdpMask) => {
+  const onTypeChange = (v: UdpMaskType) => {
     form.setFieldValue([...absolutePath, 'settings'], defaultUdpMaskSettings(v));
     if (v === 'xdns') onKcpMtu?.(XDNS_KCP_MTU);
   };
@@ -1926,7 +1862,6 @@ function UdpHeaderCustom({
                     form={form}
                     absoluteItemPath={[...absoluteSettingsPath, groupKey, item.name]}
                     allowVariables
-                    onRemove={() => remove(item.name)}
                   />
                 </div>
               ))}
@@ -2364,7 +2299,6 @@ function NoiseItemList({
                   absoluteItemPath={[...absoluteSettingsPath, 'noise', item.name]}
                   showDelay
                   isNoise
-                  onRemove={() => remove(item.name)}
                 />
               </div>
             ))}
@@ -2453,7 +2387,6 @@ function ItemEditor({
   showDelay = false,
   isNoise = false,
   allowVariables = false,
-  onRemove: _onRemove,
 }: {
   fieldName: number;
   form: FormInstance;
@@ -2461,7 +2394,6 @@ function ItemEditor({
   showDelay?: boolean;
   isNoise?: boolean;
   allowVariables?: boolean;
-  onRemove?: () => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();

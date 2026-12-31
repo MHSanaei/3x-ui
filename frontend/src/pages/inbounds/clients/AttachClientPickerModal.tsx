@@ -13,43 +13,23 @@ import {
   Table,
   Tag,
   Typography,
-  message,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 
 import { selectTagRender } from '@/components/form';
 import { formatInboundLabel } from '@/lib/inbounds/label';
+import type {
+  AttachCandidate as Candidate,
+  AttachCandidatePage as CandidatePage,
+  AttachSelectionResult as AttachResult,
+} from '@/generated/types';
 import type { DBInbound } from '@/models/dbinbound';
 import { HttpUtil, PromiseUtil } from '@/utils';
+import { getMessage } from '@/utils/messageBus';
 import { isInboundMultiUser } from '../list';
 
 const PAGE_SIZE = 100;
 const CANDIDATES = '/panel/api/clients/attachCandidates';
-
-interface Candidate {
-  id: number;
-  email: string;
-  comment: string;
-  group: string;
-  enable: boolean;
-  alreadyAttached: boolean;
-  inScope: boolean;
-}
-
-interface CandidatePage {
-  items: Candidate[];
-  total: number;
-  eligible: number;
-  groups: string[];
-  scopeToken?: string;
-  maxId?: number;
-}
-
-interface AttachResult {
-  attached: number;
-  skipped: number;
-  errors: number;
-}
 
 interface FrozenSelection {
   token: string;
@@ -77,7 +57,6 @@ export default function AttachClientPickerModal({
   onAttached,
 }: AttachClientPickerProps) {
   const { t } = useTranslation();
-  const [messages, holder] = message.useMessage();
   const sourceId = sourceInbounds ? inbound.id : 0;
   const [targets, setTargets] = useState(sourceId ? [] : [inbound.id]);
   const targetScope = targets.join(',');
@@ -174,7 +153,7 @@ export default function AttachClientPickerModal({
       );
       const scope = response?.obj as CandidatePage | undefined;
       if (!response?.success || !scope?.scopeToken) {
-        messages.error(response?.msg || t('somethingWentWrong'));
+        getMessage().error(response?.msg || t('somethingWentWrong'));
         return;
       }
       clear();
@@ -212,7 +191,7 @@ export default function AttachClientPickerModal({
         { headers: { 'Content-Type': 'application/json' }, silent: true },
       );
       if (!response?.success || !response.obj?.jobId) {
-        messages.error(response?.msg || t('somethingWentWrong'));
+        getMessage().error(response?.msg || t('somethingWentWrong'));
         return;
       }
       const statusURL = '/panel/api/clients/bulkAttach/' + encodeURIComponent(response.obj.jobId);
@@ -229,13 +208,13 @@ export default function AttachClientPickerModal({
             await PromiseUtil.sleep(1000);
             continue;
           }
-          messages.error(status?.msg || t('somethingWentWrong'));
+          getMessage().error(status?.msg || t('somethingWentWrong'));
           return;
         }
         failedPolls = 0;
         if (!status.obj?.running) {
           if (!status.obj?.result) {
-            messages.error(status.obj?.error || t('somethingWentWrong'));
+            getMessage().error(status.obj?.error || t('somethingWentWrong'));
             return;
           }
           result = status.obj.result;
@@ -245,14 +224,14 @@ export default function AttachClientPickerModal({
       }
       const { attached, skipped, errors } = result;
       if (errors > 0)
-        messages.warning(
+        getMessage().warning(
           t('pages.inbounds.attachClientsResultMixed', {
             attached,
             skipped,
             errors,
           }),
         );
-      else messages.success(t('pages.inbounds.attachClientsResult', { attached, skipped }));
+      else getMessage().success(t('pages.inbounds.attachClientsResult', { attached, skipped }));
       onAttached?.();
       onClose();
     } finally {
@@ -314,7 +293,6 @@ export default function AttachClientPickerModal({
       }}
       cancelButtonProps={{ disabled: !!busy }}
     >
-      {holder}
       <Typography.Paragraph type="secondary">
         {t(sourceId ? 'pages.inbounds.attachClientsDesc' : 'pages.inbounds.attachExistingDesc', {
           count: rows?.eligible ?? 0,

@@ -62,6 +62,8 @@ type GeoFile struct {
 	ModifiedAt int64   `json:"modifiedAt" example:"1769558400000"`
 	Categories int     `json:"categories" example:"1043"`
 	Error      string  `json:"error,omitempty" example:""`
+	// CaseInsensitive reports that the host opens the file whatever letter case its name is typed in.
+	CaseInsensitive bool `json:"caseInsensitive,omitempty" example:"false"`
 }
 
 // GeoCategory is one code inside a database, such as geosite's "google".
@@ -155,9 +157,10 @@ func (s *Store) ListFiles() ([]GeoFile, error) {
 			continue
 		}
 		file := GeoFile{
-			Name:       dirEntry.Name(),
-			Size:       info.Size(),
-			ModifiedAt: info.ModTime().UnixMilli(),
+			Name:            dirEntry.Name(),
+			Size:            info.Size(),
+			ModifiedAt:      info.ModTime().UnixMilli(),
+			CaseInsensitive: opensInAnyCase(filepath.Join(s.dir, dirEntry.Name())),
 		}
 		idx, err := s.index(dirEntry.Name())
 		if err != nil {
@@ -169,6 +172,21 @@ func (s *Store) ListFiles() ([]GeoFile, error) {
 		files = append(files, file)
 	}
 	return files, nil
+}
+
+// opensInAnyCase asks the disk, not the OS name: macOS and Windows can mount either kind.
+func opensInAnyCase(path string) bool {
+	dir, name := filepath.Split(path)
+	respelled := strings.ToUpper(name)
+	if respelled == name {
+		respelled = strings.ToLower(name)
+	}
+	file, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	other, err := os.Lstat(filepath.Join(dir, respelled))
+	return err == nil && os.SameFile(file, other)
 }
 
 // resolve validates a client-supplied file name and stats it through an

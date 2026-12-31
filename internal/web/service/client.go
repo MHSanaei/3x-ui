@@ -80,6 +80,24 @@ type clientPayloadWithHwid struct {
 	LimitHwid int `json:"limitHwid"`
 }
 
+// UnmarshalJSON ignores a numeric id: a client's own id is a UUID string, while the
+// client lists give the row number under that name, and callers send edited rows back.
+func (p *clientPayloadWithHwid) UnmarshalJSON(data []byte) error {
+	type fields clientPayloadWithHwid
+	raw := struct {
+		*fields
+		ID json.RawMessage `json:"id"`
+	}{fields: (*fields)(p)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var rowNumber float64
+	if len(raw.ID) == 0 || json.Unmarshal(raw.ID, &rowNumber) == nil {
+		return nil
+	}
+	return json.Unmarshal(raw.ID, &p.ID)
+}
+
 func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Client      json.RawMessage        `json:"client"`

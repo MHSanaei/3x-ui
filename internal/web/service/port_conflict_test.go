@@ -91,6 +91,10 @@ func TestInboundTransports(t *testing.T) {
 		{"vless empty stream defaults to tcp", model.VLESS, ``, ``, transportTCP},
 		{"vless garbage stream stays tcp", model.VLESS, `not json`, ``, transportTCP},
 
+		// The core serves XHTTP over QUIC when TLS offers h3 alone, and over TCP otherwise.
+		{"xhttp h3 alone is udp", model.VLESS, `{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h3"]}}`, ``, transportUDP},
+		{"xhttp h3 beside h2 is tcp", model.VLESS, `{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h3","h2"]}}`, ``, transportTCP},
+
 		{"vmess default tcp", model.VMESS, `{"network":"tcp"}`, ``, transportTCP},
 		{"trojan grpc is tcp", model.Trojan, `{"network":"grpc"}`, ``, transportTCP},
 
@@ -107,6 +111,8 @@ func TestInboundTransports(t *testing.T) {
 		{"shadowsocks tcp,udp", model.Shadowsocks, ``, `{"network":"tcp,udp"}`, transportTCP | transportUDP},
 		{"shadowsocks udp only", model.Shadowsocks, ``, `{"network":"udp"}`, transportUDP},
 		{"shadowsocks tcp only", model.Shadowsocks, ``, `{"network":"tcp"}`, transportTCP},
+		// The core hands the proxy's TCP side to the transport, which opens its own socket.
+		{"shadowsocks tcp over kcp is udp", model.Shadowsocks, `{"network":"kcp"}`, `{"network":"tcp"}`, transportUDP},
 		{"shadowsocks empty network falls back to streamSettings", model.Shadowsocks, `{"network":"tcp"}`, `{}`, transportTCP},
 
 		{"mixed udp on", model.Mixed, `{"network":"tcp"}`, `{"udp":true}`, transportTCP | transportUDP},

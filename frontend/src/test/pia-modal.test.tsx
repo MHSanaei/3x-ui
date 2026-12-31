@@ -350,6 +350,93 @@ describe('PIA modal', () => {
     });
   });
 
+  // A reset renews the key; the operator's tag, tuning and chain are not part of it.
+  it('keeps what was set on the outbound besides its key', async () => {
+    const onResetOutbound = vi.fn();
+    mockPiaApi();
+    const chain = { sockopt: { dialerProxy: 'hop' } };
+    const peer = { keepAlive: 5, allowedIPs: ['10.0.0.0/8'] };
+    const stored = {
+      tag: 'pia-work',
+      piaHostname: 'useast1',
+      protocol: 'wireguard',
+      sendThrough: '192.0.2.7',
+      streamSettings: chain,
+      settings: {
+        secretKey: 'old',
+        address: ['10.9.9.9/32'],
+        mtu: 1280,
+        reserved: [1, 2, 3],
+        peers: [{ ...peer, publicKey: 'old-pub', endpoint: '203.0.113.1:1337' }],
+      },
+    };
+    renderWithProviders(
+      <PiaModal
+        open
+        templateSettings={{ outbounds: [stored] }}
+        onClose={vi.fn()}
+        onAddOutbound={vi.fn()}
+        onResetOutbound={onResetOutbound}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId('pia-reset-0'));
+    await waitFor(() => expect(onResetOutbound).toHaveBeenCalledTimes(1));
+    expect(onResetOutbound.mock.calls[0][0]).toEqual({
+      index: 0,
+      oldTag: 'pia-work',
+      newTag: 'pia-work',
+      outbound: {
+        ...stored,
+        settings: {
+          ...stored.settings,
+          noKernelTun: true,
+          secretKey: 'secret',
+          address: ['10.8.0.1/32'],
+          peers: [{ ...peer, publicKey: 'pubkey', endpoint: '198.51.100.10:1337' }],
+        },
+      },
+    });
+  });
+
+  it('shows the servers of the country picked last when an earlier reply comes late', async () => {
+    let releaseUs = () => {};
+    vi.mocked(HttpUtil.post).mockImplementation(async (url: string, data?: unknown) => {
+      const code = (data as { countryCode?: string } | undefined)?.countryCode;
+      if (url === '/panel/api/xray/pia/servers' && code === 'US') {
+        await new Promise<void>((resolve) => {
+          releaseUs = resolve;
+        });
+      }
+      return piaApiPost(url, data);
+    });
+    renderWithProviders(<PiaHarness />);
+    await screen.findByTestId('pia-country-select');
+    await chooseOption('pia-country-select', 'US');
+    await chooseOption('pia-country-select', 'AL');
+    await act(async () => releaseUs());
+    const select = screen.getByTestId('pia-server-select').closest('.ant-select')!;
+    expect(select.textContent).toContain('Server-12406-1a');
+  });
+
+  it('still lists an outbound renamed to something without the prefix', async () => {
+    mockPiaApi();
+    renderWithProviders(
+      <PiaModal
+        open
+        templateSettings={{
+          outbounds: [{ tag: 'direct' }, { tag: 'usa', piaHostname: 'useast1' }],
+        }}
+        onClose={vi.fn()}
+        onAddOutbound={vi.fn()}
+        onResetOutbound={vi.fn()}
+      />,
+    );
+    const table = await screen.findByTestId('pia-added-table');
+    expect(Array.from(table.querySelectorAll('tr'), (row) => row.cells[0].textContent)).toEqual([
+      'usa',
+    ]);
+  });
+
   it('resets from the outbound tag when piaHostname was stripped', async () => {
     const onResetOutbound = vi.fn();
     const posts: unknown[] = [];
