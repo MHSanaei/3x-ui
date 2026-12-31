@@ -2854,6 +2854,42 @@ export const SCHEMAS: Record<string, unknown> = {
     },
     "type": "object"
   },
+  "ClientNodeLimit": {
+    "description": "ClientNodeLimit caps what one client may use on one node (#7379). Total is in bytes, as are Up and Down, the\nusage of the running period there; it also counts toward the client's own quota.",
+    "properties": {
+      "clientId": {
+        "example": 5,
+        "type": "integer"
+      },
+      "down": {
+        "example": 2097152,
+        "format": "int64",
+        "type": "integer"
+      },
+      "nodeId": {
+        "example": 7,
+        "type": "integer"
+      },
+      "total": {
+        "example": 53687091200,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 1048576,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "clientId",
+      "down",
+      "nodeId",
+      "total",
+      "up"
+    ],
+    "type": "object"
+  },
   "ClientNodeUsage": {
     "description": "ClientNodeUsage is one node's counters for a client since its last reset.",
     "properties": {
@@ -6161,6 +6197,25 @@ export const SCHEMAS: Record<string, unknown> = {
       "down",
       "id",
       "up"
+    ],
+    "type": "object"
+  },
+  "NodeLimitInput": {
+    "description": "NodeLimitInput is one row of the limits a client is given.",
+    "properties": {
+      "nodeId": {
+        "example": 7,
+        "type": "integer"
+      },
+      "total": {
+        "example": 53687091200,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "nodeId",
+      "total"
     ],
     "type": "object"
   },

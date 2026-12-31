@@ -2,16 +2,113 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+// NodeLimitInput is one row of the limits a client is given.
+type NodeLimitInput struct {
+	NodeID int   `json:"nodeId" example:"7"`
+	Total  int64 `json:"total" example:"53687091200"`
+}
+
+// SetNodeLimitsByEmail replaces the limits of a client. One that stays keeps its usage, and a new one starts from
+// what the client used on the node since its last traffic reset.
+func (s *ClientService) SetNodeLimitsByEmail(email string, inputs []NodeLimitInput) error {
+	totals := make(map[int]int64, len(inputs))
+	for _, in := range inputs {
+		if in.Total <= 0 {
+			return common.NewErrorf("the traffic limit on node %d must be above 0 bytes", in.NodeID)
+		}
+		if _, twice := totals[in.NodeID]; twice {
+			return common.NewErrorf("node %d has two traffic limits", in.NodeID)
+		}
+		totals[in.NodeID] = in.Total
+	}
+	return runSerializedTx(func(tx *gorm.DB) error {
+		rec, err := s.GetRecordByEmail(tx, email)
+		if err != nil {
+			return err
+		}
+		var stored []model.ClientNodeLimit
+		if err := tx.Where("client_id = ?", rec.Id).Find(&stored).Error; err != nil {
+			return err
+		}
+		limits := make(map[int]model.ClientNodeLimit, len(stored))
+		// The nodes where this switches the client on or off.
+		var affected []int
+		for _, limit := range stored {
+			limits[limit.NodeId] = limit
+			if _, kept := totals[limit.NodeId]; kept {
+				continue
+			}
+			if err := tx.Delete(&limit).Error; err != nil {
+				return err
+			}
+			if limit.UsedUp() {
+				affected = append(affected, limit.NodeId)
+			}
+		}
+		for nodeID, total := range totals {
+			limit, known := limits[nodeID]
+			if !known {
+				if limit, err = newNodeLimitTx(tx, rec, nodeID); err != nil {
+					return err
+				}
+			}
+			wasOff := limit.UsedUp()
+			limit.Total = total
+			if err := tx.Save(&limit).Error; err != nil {
+				return err
+			}
+			if limit.UsedUp() != wasOff {
+				affected = append(affected, nodeID)
+			}
+		}
+		slices.Sort(affected)
+		for _, nodeID := range affected {
+			if err := (&NodeService{}).MarkNodeDirtyTx(tx, nodeID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// newNodeLimitTx reads what the node counted since the last reset. That can include usage from before this panel ran
+// the client there, which its own counter leaves out.
+func newNodeLimitTx(tx *gorm.DB, rec *model.ClientRecord, nodeID int) (model.ClientNodeLimit, error) {
+	limit := model.ClientNodeLimit{ClientId: rec.Id, NodeId: nodeID}
+	var nodes int64
+	if err := tx.Model(&model.Node{}).Where("id = ?", nodeID).Count(&nodes).Error; err != nil {
+		return limit, err
+	}
+	if nodes == 0 {
+		return limit, common.NewErrorf("node %d does not exist", nodeID)
+	}
+	var there []model.NodeClientTraffic
+	if err := tx.Where("node_id = ? AND email = ?", nodeID, rec.Email).Find(&there).Error; err != nil {
+		return limit, err
+	}
+	var own []xray.ClientTraffic
+	if err := tx.Where("email = ?", rec.Email).Find(&own).Error; err != nil {
+		return limit, err
+	}
+	if len(there) > 0 && len(own) > 0 {
+		limit.Up, limit.Down = min(there[0].Up, own[0].Up), min(there[0].Down, own[0].Down)
+	}
+	return limit, nil
+}
 
 func usedUpNodeLimits(tx *gorm.DB) *gorm.DB {
 	return tx.Table("client_node_limits l").Joins("JOIN clients c ON c.id = l.client_id").
@@ -111,16 +208,23 @@ func (m *nodeLimitMeter) toSwitchOff() []string {
 }
 
 func (m *nodeLimitMeter) save(tx *gorm.DB) error {
-	for _, email := range slices.Sorted(maps.Keys(m.added)) {
-		if err := tx.Exec(
-			fmt.Sprintf("UPDATE client_node_limits SET up = %s, down = %s WHERE client_id = ? AND node_id = ?",
-				database.ClampedAddExpr("up"), database.ClampedAddExpr("down")),
-			m.added[email].Up, m.added[email].Down, m.limits[email].ClientId, m.nodeID,
-		).Error; err != nil {
-			return err
-		}
+	if len(m.added) == 0 {
+		return nil
 	}
-	return nil
+	rows := make([]model.ClientNodeLimit, 0, len(m.added))
+	for _, email := range slices.Sorted(maps.Keys(m.added)) {
+		limit, added := m.limits[email], m.added[email]
+		rows = append(rows, model.ClientNodeLimit{ClientId: limit.ClientId, NodeId: m.nodeID, Total: limit.Total, Up: added.Up, Down: added.Down})
+	}
+	plus := func(column string) clause.Assignment {
+		sum := strings.Replace(database.ClampedAddExpr("client_node_limits."+column), "?", "excluded."+column, 1)
+		return clause.Assignment{Column: clause.Column{Name: column}, Value: gorm.Expr(sum)}
+	}
+	// The rows are there, so this only adds: one statement for many clients, on every report of the node.
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "client_id"}, {Name: "node_id"}},
+		DoUpdates: clause.Set{plus("up"), plus("down")},
+	}).CreateInBatches(rows, sqliteMaxVars/5).Error
 }
 
 // lowerNodeLimitUsageTx takes what clients, nil being all, used of their node limits down to up and down, as it is

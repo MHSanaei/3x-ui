@@ -4,6 +4,33 @@
   margin-bottom: 0;
 }
 
+.node-limit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.node-limit-row .ant-form-item {
+  margin-bottom: 0;
+}
+
+.node-limit-node {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.node-limit-total {
+  flex: 0 0 140px;
+}
+
+.node-limit-used {
+  flex: 0 0 150px;
+  line-height: 32px;
+  text-align: end;
+}
+
 /* Four labelled buttons are wider than a phone and would widen the modal past the
    screen, so below the md breakpoint the two extra actions keep only their icon. */
 .client-form-footer {
@@ -20,6 +47,11 @@
 }
 
 @media (max-width: 767px) {
+  .node-limit-used {
+    flex-grow: 1;
+    text-align: start;
+  }
+
   .client-form-footer-extra.ant-btn {
     padding-inline: 0;
     width: 32px;

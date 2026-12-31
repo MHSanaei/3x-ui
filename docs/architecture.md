@@ -456,6 +456,12 @@ so both begin a period at the same moment and a cap is spent once in each; the z
 inbound with a period of their own too. The job keeps the time of its last run (setting `trafficResetsRunAt`) and
 resets what began since, so a period that began while the panel was down is made up at its next start.
 
+A client can also have a cap per node (`model.ClientNodeLimit`, `service/client_node_limits.go`). The node sync adds
+the delta of each report to it. Once it is used up, pushes to that node carry the client switched off
+(`withNodeLimits`) while it stays on here: a client left out of a push would be deleted there, and then here. What a
+node reports is never rewritten, so a client that it runs against its cap is noticed and pushed off again. Every reset
+and renewal passes `archiveClosedWindowsTx`, which starts the caps anew.
+
 Cross-panel totals are stored per master GUID and hosted email, separately from local
 `client_traffics`. Directional counter changes, including lower values and resets, persist
 on the next push. Identical totals refresh only when the persisted timestamp is at least
@@ -602,6 +608,7 @@ for AutoMigrate in `internal/database/db.go`.
 | `Host`                          | Subscription host overrides (per inbound) | `Address`, `Port`, `Sni`, `Path`, `Security`, `Fingerprint`, `SortOrder`, visibility/exclusion flags                                                               |
 | `Node`                          | A managed child panel                     | `Guid`, `Address`, `Status`, `TlsVerifyMode`, `PinnedCertSha256`, `ConfigDirty`, version/heartbeat/metric fields                                                   |
 | `NodeClientTraffic`             | Per-node client traffic baseline          | cross-node merge (anti-double-count)                                                                                                                               |
+| `ClientNodeLimit`               | A client's traffic cap on one node        | `ClientId`, `NodeId`, `Total`, `Up`, `Down`; used up, the client is off on that node only                                                                          |
 | `NodePendingReset`              | Client resets a node has not confirmed    | `NodeId`, `Email`, `QueuedAt`; replayed by the node sync, freezes that client's node verdict until delivered                                                       |
 | `NodeInboundBase`               | What a node last had of an inbound        | `InboundId`, `NodeId`, `Fields`/`Clients` (digests), `Source`; a full push names what differs from it, and the node keeps its own version of all else              |
 | `NodeClientIp`                  | Per-node client IP attribution            | `NodeGuid`, `Email`, `Ips`                                                                                                                                         |

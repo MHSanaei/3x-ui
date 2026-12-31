@@ -30,7 +30,10 @@ import { formatInboundLabel } from '@/lib/inbounds/label';
 import { generateMtprotoSecret } from '@/lib/xray/inbound-defaults';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
 import { ExternalLinksFormSchema, type ExternalLinkRow } from '@/schemas/external-link';
+import type { NodeLimitInput, NodeLimitsFormValues } from '@/schemas/node-limit';
+import type { NodeRecord } from '@/schemas/node';
 import ClientExternalLinksFields from './ClientExternalLinksFields';
+import ClientNodeLimitsFields from './ClientNodeLimitsFields';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useClientHwids } from '@/hooks/useClientHwids';
 import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
@@ -48,6 +51,7 @@ import {
 import type {
   ClientRecord,
   InboundOption,
+  ClientNodeLimit,
   ExternalLink,
   ExternalLinkInput,
 } from '@/hooks/useClients';
@@ -89,12 +93,14 @@ interface SaveMetaEdit {
   attach: number[];
   detach: number[];
   externalLinks: ExternalLinkInput[];
+  nodeLimits?: NodeLimitInput[];
 }
 
 interface SaveMetaCreate {
   isEdit: false;
   email: string;
   externalLinks: ExternalLinkInput[];
+  nodeLimits?: NodeLimitInput[];
 }
 
 interface SaveCreatePayload {
@@ -110,6 +116,9 @@ interface ClientFormModalProps {
   cloneOf?: ClientRecord | null;
   inbounds: InboundOption[];
   attachedExternalLinks?: ExternalLink[];
+  /** Edit: the client's own limits. Clone: those of the source, which the new client starts unused. */
+  attachedNodeLimits?: ClientNodeLimit[];
+  nodes?: NodeRecord[];
   attachedIds?: number[];
   tunnelAllowedIPs?: Record<number, string>;
   tgBotEnable?: boolean;
@@ -122,22 +131,23 @@ interface ClientFormModalProps {
   onOpenChange: (open: boolean) => void;
 }
 
-type Values = ClientFormValues & {
-  expiryDate: number;
-  limitHwid: number;
-  wgDeviceLimit: number;
-  externalLinks: ExternalLinkRow[];
-  clientHostRuleIds: number[];
-  wgPrivateKey: string;
-  wgPublicKey: string;
-  wgPreSharedKey: string;
-  wgAllowedIPs: string;
-  awgAllowedIPs: string;
-  awgForwardedPorts: string;
-  wgKeepAlive: number | string | undefined;
-  secret: string;
-  adTag: string;
-};
+type Values = ClientFormValues &
+  NodeLimitsFormValues & {
+    expiryDate: number;
+    limitHwid: number;
+    wgDeviceLimit: number;
+    externalLinks: ExternalLinkRow[];
+    clientHostRuleIds: number[];
+    wgPrivateKey: string;
+    wgPublicKey: string;
+    wgPreSharedKey: string;
+    wgAllowedIPs: string;
+    awgAllowedIPs: string;
+    awgForwardedPorts: string;
+    wgKeepAlive: number | string | undefined;
+    secret: string;
+    adTag: string;
+  };
 
 const EMPTY: Values = {
   email: '',
@@ -168,6 +178,7 @@ const EMPTY: Values = {
   enable: true,
   inboundIds: [],
   externalLinks: [],
+  nodeLimits: [],
   wgPrivateKey: '',
   wgPublicKey: '',
   wgPreSharedKey: '',
@@ -189,6 +200,15 @@ function toExternalLinkRows(links: ExternalLink[] | undefined): ExternalLinkRow[
     namePrefix: l.namePrefix || '',
     lastFetchAt: Number(l.lastFetchAt) || 0,
     lastFetchError: l.lastFetchError || '',
+  }));
+}
+
+function toNodeLimitRows(limits: ClientNodeLimit[], isEdit: boolean): Values['nodeLimits'] {
+  return limits.map((limit) => ({
+    nodeId: limit.nodeId,
+    total: limit.total,
+    used: isEdit ? limit.up + limit.down : 0,
+    stored: isEdit,
   }));
 }
 
@@ -282,6 +302,8 @@ export default function ClientFormModal({
   cloneOf,
   inbounds,
   attachedExternalLinks = [],
+  attachedNodeLimits = [],
+  nodes = [],
   attachedIds = [],
   tunnelAllowedIPs = {},
   tgBotEnable = false,
@@ -295,6 +317,9 @@ export default function ClientFormModal({
   const [messageApi, messageContextHolder] = message.useMessage();
   const isEdit = mode === 'edit';
   const minWireguardDeviceLimit = Math.max(1, (client?.wireguardDevices?.length ?? 0) + 1);
+
+  // A node below another one is run by that node, not by this panel.
+  const limitableNodes = useMemo(() => nodes.filter((node) => !node.transitive), [nodes]);
 
   const methods = useForm<Values>({ defaultValues: EMPTY });
   const inboundIds = useWatch({ control: methods.control, name: 'inboundIds' });
@@ -407,6 +432,7 @@ export default function ClientFormModal({
         reverseTag: client.reverse?.tag || '',
         tgId: Number(client.tgId) || 0,
         externalLinks: toExternalLinkRows(attachedExternalLinks),
+        nodeLimits: toNodeLimitRows(attachedNodeLimits, true),
         wgPrivateKey: client.privateKey || '',
         wgPublicKey: client.publicKey || '',
         wgPreSharedKey: client.preSharedKey || '',
@@ -429,6 +455,7 @@ export default function ClientFormModal({
         const keepAlive = keepAliveSchema.safeParse(source.wgKeepAlive);
         policies = {
           ...source,
+          nodeLimits: toNodeLimitRows(attachedNodeLimits, false),
           wgKeepAlive: keepAlive.success
             ? (keepAlive.data ?? EMPTY.wgKeepAlive)
             : EMPTY.wgKeepAlive,
@@ -768,6 +795,10 @@ export default function ClientFormModal({
       setActiveTab('links');
       return;
     }
+    if (!(await methods.trigger('nodeLimits'))) {
+      setActiveTab('basic');
+      return;
+    }
     const unchangedLegacyKeepAlive =
       isEdit &&
       typeof client?.keepAlive === 'number' &&
@@ -919,6 +950,11 @@ export default function ClientFormModal({
         namePrefix: (r.namePrefix || '').trim(),
       }))
       .filter((r) => r.value !== '');
+    // Without nodes there is nothing to set or to clear.
+    const nodeLimits =
+      values.nodeLimits.length > 0 || (isEdit && attachedNodeLimits.length > 0)
+        ? values.nodeLimits.map(({ nodeId, total }) => ({ nodeId, total }))
+        : undefined;
 
     setSubmitting(true);
     try {
@@ -935,11 +971,12 @@ export default function ClientFormModal({
           attach: toAttach,
           detach: toDetach,
           externalLinks,
+          nodeLimits,
         });
       } else {
         msg = await save(
           { client: clientPayload, inboundIds: values.inboundIds },
-          { isEdit: false, email: clientPayload.email as string, externalLinks },
+          { isEdit: false, email: clientPayload.email as string, externalLinks, nodeLimits },
         );
       }
       if (msg?.success) close();
@@ -1149,6 +1186,10 @@ export default function ClientFormModal({
                           </Col>
                         )}
                       </Row>
+
+                      {limitableNodes.length > 0 && (
+                        <ClientNodeLimitsFields nodes={limitableNodes} />
+                      )}
 
                       <Row gutter={16}>
                         <Col xs={24} md={12}>

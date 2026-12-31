@@ -74,6 +74,13 @@ to block, or `{"blocked": false}` to unblock. The device list includes a
 
 - **Traffic / expiry** caps disable the client when hit; a **Reset** period
   auto-renews the quota.
+- **Node traffic limits** cap what a client may use on a single node, for
+  example one behind a paid CDN. Once a limit is used up, the client is switched
+  off on that node only and the node's servers leave its subscription; the other
+  servers keep working. Usage there still counts toward the client's own quota,
+  and resetting the client's traffic starts the limits anew. The section shows up
+  in the client form when the panel has nodes. The cut-off follows the node sync,
+  so a client can go a few seconds over its limit.
 - **Limit IP** caps simultaneous source IPs. Enforcement relies on Fail2ban —
   see [Security](/docs/operations/security). You can view a client's recent IPs
   and clear them from the client's actions.

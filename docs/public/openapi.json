@@ -2880,6 +2880,42 @@
         },
         "type": "object"
       },
+      "ClientNodeLimit": {
+        "description": "ClientNodeLimit caps what one client may use on one node (#7379). Total is in bytes, as are Up and Down, the\nusage of the running period there; it also counts toward the client's own quota.",
+        "properties": {
+          "clientId": {
+            "example": 5,
+            "type": "integer"
+          },
+          "down": {
+            "example": 2097152,
+            "format": "int64",
+            "type": "integer"
+          },
+          "nodeId": {
+            "example": 7,
+            "type": "integer"
+          },
+          "total": {
+            "example": 53687091200,
+            "format": "int64",
+            "type": "integer"
+          },
+          "up": {
+            "example": 1048576,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clientId",
+          "down",
+          "nodeId",
+          "total",
+          "up"
+        ],
+        "type": "object"
+      },
       "ClientNodeUsage": {
         "description": "ClientNodeUsage is one node's counters for a client since its last reset.",
         "properties": {
@@ -6187,6 +6223,25 @@
           "down",
           "id",
           "up"
+        ],
+        "type": "object"
+      },
+      "NodeLimitInput": {
+        "description": "NodeLimitInput is one row of the limits a client is given.",
+        "properties": {
+          "nodeId": {
+            "example": 7,
+            "type": "integer"
+          },
+          "total": {
+            "example": 53687091200,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "nodeId",
+          "total"
         ],
         "type": "object"
       },
@@ -14396,6 +14451,12 @@
                               "type": "object"
                             }
                           },
+                          "nodeLimits": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/ClientNodeLimit"
+                            }
+                          },
                           "usedTraffic": {
                             "type": "integer",
                             "format": "int64"
@@ -15489,6 +15550,103 @@
                 },
                 "example": {
                   "success": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/{email}/nodeLimits": {
+      "post": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Replace a client's traffic limits per node.",
+        "operationId": "post_panel_api_clients_email_nodeLimits",
+        "description": "A client that uses up its limit on a node is switched off on that node only, and the node's servers leave its subscription; its other servers keep working. Usage on the node still counts toward totalGB. Resetting or renewing the client's traffic starts the limits anew. Send the full set: a node that is left out loses its limit, an empty list removes all of them, and a missing nodeLimits is refused. A limit that stays keeps its usage, and a new one starts from what the client used on the node since its last traffic reset. GET /clients/get/:email returns the limits with their usage in up and down.",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "path",
+            "required": true,
+            "description": "Client email (unique identifier).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "nodeLimits": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "description": "Full replacement list of { nodeId, total }. nodeId is a node of this panel and total is the limit in bytes, above 0."
+                  }
+                },
+                "required": [
+                  "nodeLimits"
+                ]
+              },
+              "example": {
+                "nodeLimits": [
+                  {
+                    "nodeId": 7,
+                    "total": 53687091200
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "example": {
+                  "success": false,
+                  "msg": "Something went wrong (node 99 does not exist)"
                 }
               }
             }

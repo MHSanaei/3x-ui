@@ -756,6 +756,13 @@ export const EXAMPLES: Record<string, unknown> = {
       }
     ]
   },
+  "ClientNodeLimit": {
+    "clientId": 5,
+    "down": 2097152,
+    "nodeId": 7,
+    "total": 53687091200,
+    "up": 1048576
+  },
   "ClientNodeUsage": {
     "down": 2097152,
     "nodeId": 7,
@@ -1665,6 +1672,10 @@ export const EXAMPLES: Record<string, unknown> = {
     "down": 0,
     "id": 1,
     "up": 0
+  },
+  "NodeLimitInput": {
+    "nodeId": 7,
+    "total": 53687091200
   },
   "NodeMasterView": {
     "counts": {

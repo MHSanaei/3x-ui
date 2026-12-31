@@ -1708,7 +1708,7 @@ export const sections: readonly Section[] = [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
         ],
         response:
-          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ]\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ],\n    "nodeLimits": [\n      { "clientId": 1, "nodeId": 7, "total": 53687091200, "up": 1048576, "down": 2097152 }\n    ]\n  }\n}',
       },
       {
         method: 'GET',
@@ -1728,7 +1728,7 @@ export const sections: readonly Section[] = [
           },
         ],
         response:
-          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ]\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ],\n    "nodeLimits": [\n      { "clientId": 1, "nodeId": 7, "total": 53687091200, "up": 1048576, "down": 2097152 }\n    ]\n  }\n}',
       },
       {
         method: 'GET',
@@ -1753,6 +1753,10 @@ export const sections: readonly Section[] = [
               client: { $ref: '#/components/schemas/ClientRecord' },
               inboundIds: { type: 'array', items: { type: 'integer' } },
               externalLinks: { type: 'array', items: { type: 'object' } },
+              nodeLimits: {
+                type: 'array',
+                items: { $ref: '#/components/schemas/ClientNodeLimit' },
+              },
               usedTraffic: { type: 'integer', format: 'int64' },
               tunnelAllowedIPs: { type: 'object', additionalProperties: { type: 'string' } },
             },
@@ -2041,6 +2045,26 @@ export const sections: readonly Section[] = [
         ],
         body: '{\n  "externalLinks": [\n    { "kind": "link", "value": "vless://uuid@host:443?...#srv", "remark": "DE", "enable": true, "expiryTime": 0 },\n    { "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] " }\n  ]\n}',
         response: '{\n  "success": true\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/clients/:email/nodeLimits',
+        summary: "Replace a client's traffic limits per node.",
+        description:
+          "A client that uses up its limit on a node is switched off on that node only, and the node's servers leave its subscription; its other servers keep working. Usage on the node still counts toward totalGB. Resetting or renewing the client's traffic starts the limits anew. Send the full set: a node that is left out loses its limit, an empty list removes all of them, and a missing nodeLimits is refused. A limit that stays keeps its usage, and a new one starts from what the client used on the node since its last traffic reset. GET /clients/get/:email returns the limits with their usage in up and down.",
+        params: [
+          { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'nodeLimits',
+            in: 'body',
+            type: 'object[]',
+            desc: 'Full replacement list of { nodeId, total }. nodeId is a node of this panel and total is the limit in bytes, above 0.',
+          },
+        ],
+        body: '{\n  "nodeLimits": [\n    { "nodeId": 7, "total": 53687091200 }\n  ]\n}',
+        response: '{\n  "success": true\n}',
+        errorResponse:
+          '{\n  "success": false,\n  "msg": "Something went wrong (node 99 does not exist)"\n}',
       },
       {
         method: 'GET',
