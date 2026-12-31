@@ -94,24 +94,84 @@ function testableTemplateOutbounds(
   );
 }
 
+type ProbeTarget = { tag?: unknown; protocol?: unknown };
+
+/** The tested outbounds, then every outbound that they are chained through. */
+function dialerProxyChain(
+  tested: readonly unknown[],
+  template: readonly unknown[],
+  subscribed: readonly unknown[],
+): unknown[] {
+  const chain = [...tested];
+  for (const outbound of chain) {
+    for (const { tag } of dialerProxyRefs(outbound)) {
+      const carriesTag = (o: unknown) => (o as { tag?: unknown } | null)?.tag === tag;
+      const hop = template.find(carriesTag) ?? subscribed.find(carriesTag);
+      if (hop && !chain.includes(hop)) chain.push(hop);
+    }
+  }
+  return chain;
+}
+
 /** The template, plus the subscription outbounds that a tested one is chained through. */
 function probeContext(
   tested: unknown[],
   template: unknown[],
   subscribed: readonly unknown[],
 ): unknown[] {
-  const context = [...template];
-  const queue = [...tested];
-  for (const outbound of queue) {
-    for (const { tag } of dialerProxyRefs(outbound)) {
-      const carriesTag = (o: unknown) => (o as { tag?: unknown } | null)?.tag === tag;
-      const hop = context.find(carriesTag) ?? subscribed.find(carriesTag);
-      if (!hop || queue.includes(hop)) continue;
-      if (!context.includes(hop)) context.push(hop);
-      queue.push(hop);
+  const hops = dialerProxyChain(tested, template, subscribed).slice(tested.length);
+  return [...template, ...hops.filter((hop) => !template.includes(hop))];
+}
+
+/** A server answers only the latest device with a key, so this probe stalls the running tunnel. */
+export function probeStartsWireguard(
+  outbound: unknown,
+  mode: string,
+  template: readonly unknown[],
+  subscribed: readonly unknown[],
+): boolean {
+  if (mode === 'tcp' && !isUdpOutbound(outbound)) return false;
+  return dialerProxyChain([outbound], template, subscribed).some((o) =>
+    isOutboundProtocol(o as ProbeTarget, 'wireguard'),
+  );
+}
+
+/** What "Test all" probes in each lane, and the WireGuard outbounds that it leaves out. */
+export function testAllQueues(
+  settings: XraySettingsValue | null,
+  external: ExternalOutbounds,
+  subscribed: readonly unknown[],
+  mode: string,
+) {
+  const template = testableTemplateOutbounds(settings, external);
+  const queues = {
+    tcp: [] as ProbeTarget[],
+    // HTTP batches stay homogeneous (all template or all subscription) so a
+    // tag shared between a template and a subscription outbound can't collide.
+    httpTemplate: [] as ProbeTarget[],
+    httpSubscribed: [] as ProbeTarget[],
+    wireguard: [] as ProbeTarget[],
+  };
+  const enqueue = (ob: ProbeTarget, httpQueue: ProbeTarget[]) => {
+    if (
+      isOutboundProtocol(ob, 'blackhole') ||
+      isOutboundProtocol(ob, 'loopback') ||
+      ob?.tag === 'blocked'
+    ) {
+      return;
     }
-  }
-  return context;
+    // freedom ("direct") and dns aren't proxies — skip them in every mode.
+    if (isOutboundProtocol(ob, 'freedom') || isOutboundProtocol(ob, 'dns')) return;
+    if (probeStartsWireguard(ob, mode, template, subscribed)) queues.wireguard.push(ob);
+    else if (mode !== 'tcp' || isUdpOutbound(ob)) httpQueue.push(ob);
+    else queues.tcp.push(ob);
+  };
+  template.forEach((ob) => enqueue(ob, queues.httpTemplate));
+  runningOutbounds(
+    subscribed as readonly ProbeTarget[],
+    resolveOutboundAvailability(settings, external),
+  ).forEach((ob) => enqueue(ob, queues.httpSubscribed));
+  return queues;
 }
 
 export interface OutboundTestState {
@@ -438,41 +498,21 @@ export function useXraySetting(): UseXraySettingResult {
 
   const testAllOutbounds = useCallback(
     async (mode = 'tcp') => {
-      const external = externalOutboundsRef.current;
-      const templateList = testableTemplateOutbounds(templateSettingsRef.current, external);
-      const subList = runningOutbounds(
-        (subscriptionOutboundsRef.current || []) as Array<{ tag?: unknown; protocol?: unknown }>,
-        resolveOutboundAvailability(templateSettingsRef.current, external),
+      const queues = testAllQueues(
+        templateSettingsRef.current,
+        externalOutboundsRef.current,
+        subscriptionOutboundsRef.current || [],
+        mode,
       );
-      if ((templateList.length === 0 && subList.length === 0) || testingAll) return;
+      const probes = queues.tcp.length + queues.httpTemplate.length + queues.httpSubscribed.length;
+      if (probes === 0 || testingAll) return;
       setTestingAll(true);
       try {
-        const tcpQueue: unknown[] = [];
-        // HTTP batches stay homogeneous (all template or all subscription) so a
-        // tag shared between a template and a subscription outbound can't collide.
         const probeMode = mode === 'real' ? 'real' : 'http';
-        const httpTplQueue: unknown[] = [];
-        const httpSubQueue: unknown[] = [];
-        const enqueue = (ob: { tag?: unknown; protocol?: unknown }, httpQueue: unknown[]) => {
-          if (
-            isOutboundProtocol(ob, 'blackhole') ||
-            isOutboundProtocol(ob, 'loopback') ||
-            ob?.tag === 'blocked'
-          ) {
-            return;
-          }
-          // freedom ("direct") and dns aren't proxies — skip them in every mode.
-          if (isOutboundProtocol(ob, 'freedom') || isOutboundProtocol(ob, 'dns')) return;
-          if (mode !== 'tcp' || isUdpOutbound(ob)) httpQueue.push(ob);
-          else tcpQueue.push(ob);
-        };
-        templateList.forEach((ob) => enqueue(ob, httpTplQueue));
-        subList.forEach((ob) => enqueue(ob, httpSubQueue));
-
         // TCP probes are dial-only and cheap server-side; per-item requests
         // keep results landing one by one.
         const runTcpLane = async () => {
-          const queue = [...tcpQueue];
+          const queue = [...queues.tcp];
           const worker = async () => {
             while (queue.length > 0) {
               await testOutbound(queue.shift(), mode);
@@ -504,8 +544,8 @@ export function useXraySetting(): UseXraySettingResult {
         // The backend rejects a second concurrent HTTP batch, so the two HTTP
         // queues run one after the other; TCP probes take no lock and run alongside.
         const runHttpLane = async () => {
-          await runHttpQueue(httpTplQueue);
-          await runHttpQueue(httpSubQueue);
+          await runHttpQueue(queues.httpTemplate);
+          await runHttpQueue(queues.httpSubscribed);
         };
         await Promise.all([runTcpLane(), runHttpLane()]);
       } finally {

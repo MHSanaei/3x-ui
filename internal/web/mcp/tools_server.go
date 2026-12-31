@@ -203,6 +203,7 @@ func addServerTools(s *sdk.Server, d *dispatcher) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "test_outbounds",
 		Description: "Returns delay, HTTP status and timings per outbound, in input order, probed through a temporary Xray instance. " +
+			"Testing a wireguard outbound, or one chained through it, opens a second tunnel with the same key, which can stall the running one for about 15 seconds. " +
 			"Outbound shapes are in get_xray_config kind=template.",
 		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in testOutboundsInput) (*sdk.CallToolResult, any, error) {

@@ -3764,7 +3764,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/xray/testOutbound',
         summary:
-          'Test an outbound configuration. Sends the outbound JSON (required), optionally all outbounds (to resolve sockopt.dialerProxy dependencies), and a mode flag.',
+          'Test an outbound configuration. Sends the outbound JSON (required), optionally all outbounds (to resolve sockopt.dialerProxy dependencies), and a mode flag. Testing a WireGuard outbound, or one chained through it, opens a second tunnel with the same key, which can stall the running one for about 15 seconds.',
         params: [
           {
             name: 'outbound',
@@ -3793,7 +3793,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/xray/testOutbounds',
         summary:
-          'Test a batch of outbounds (max 50) through one shared temp xray instance. Returns an array of results in input order, each with the outbound tag, delay, HTTP status and a connect/TLS/TTFB timing breakdown.',
+          'Test a batch of outbounds (max 50) through one shared temp xray instance. Returns an array of results in input order, each with the outbound tag, delay, HTTP status and a connect/TLS/TTFB timing breakdown. Testing a WireGuard outbound, or one chained through it, opens a second tunnel with the same key, which can stall the running one for about 15 seconds.',
         params: [
           {
             name: 'outbounds',

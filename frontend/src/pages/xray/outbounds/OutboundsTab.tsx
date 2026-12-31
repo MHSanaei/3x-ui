@@ -51,11 +51,12 @@ import {
   outboundLostVia,
   planOutboundDisable,
   resolveOutboundAvailability,
+  runningOutbounds,
   switchOutboundOn,
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
-import { outboundTestKey } from '@/hooks/useXraySetting';
+import { outboundTestKey, probeStartsWireguard, testAllQueues } from '@/hooks/useXraySetting';
 import type {
   XraySettingsValue,
   SetTemplate,
@@ -511,7 +512,44 @@ export default function OutboundsTab({
     [modal, onRefreshXrayData, t],
   );
 
-  const testOutboundAt = (index: number, mode: string) => onTest(outbounds[index], mode);
+  function testOutbound(outbound: unknown, mode: string) {
+    const running = runningOutbounds(outbounds, availability);
+    if (!probeStartsWireguard(outbound, mode, running, subscriptionOutbounds ?? [])) {
+      onTest(outbound, mode);
+      return;
+    }
+    modal.confirm({
+      title: t('pages.xray.outbound.testWireguardTitle', { tag: outboundTagValue(outbound) ?? '' }),
+      content: t('pages.xray.outbound.testWireguardContent'),
+      okText: t('check'),
+      cancelText: t('cancel'),
+      onOk: () => {
+        onTest(outbound, mode);
+      },
+    });
+  }
+  const testOutboundAt = (index: number, mode: string) => testOutbound(outbounds[index], mode);
+
+  function testAll() {
+    const { wireguard } = testAllQueues(
+      templateSettings,
+      externalOutbounds ?? {},
+      subscriptionOutbounds ?? [],
+      testMode,
+    );
+    if (wireguard.length > 0) {
+      messageApi.info({
+        content: (
+          <>
+            {t('pages.xray.outbound.testAllSkipped')}
+            <div dir="ltr">{wireguard.map((o) => outboundTagValue(o)).join(', ')}</div>
+          </>
+        ),
+        duration: 8,
+      });
+    }
+    onTestAll(testMode);
+  }
 
   const columns = useOutboundColumns({
     testMode,
@@ -626,7 +664,7 @@ export default function OutboundsTab({
                 loading={testingAll}
                 icon={<PlayCircleOutlined aria-hidden />}
                 aria-label={t('pages.xray.outbound.testAll')}
-                onClick={() => onTestAll(testMode)}
+                onClick={testAll}
               >
                 {!isMobile && t('pages.xray.outbound.testAll')}
               </Button>
@@ -758,7 +796,7 @@ export default function OutboundsTab({
             outboundTestStates={outboundTestStates}
             testMode={testMode}
             isMobile={isMobile}
-            onTest={onTest}
+            onTest={testOutbound}
           />
         )}
       </Space>
