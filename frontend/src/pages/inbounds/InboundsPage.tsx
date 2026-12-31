@@ -66,7 +66,7 @@ const AddClientsToGroupModal = lazy(() => import('./clients/AddClientsToGroupMod
 
 const subscriptionExportBatchSize = 4;
 
-export default function InboundsPage({ summaryMode = false }: { summaryMode?: boolean }) {
+export default function InboundsPage({ summaryMode = true }: { summaryMode?: boolean }) {
   const generation = useRef(0);
   const [viewGeneration, setViewGeneration] = useState(0);
   const resetView = useCallback(() => {

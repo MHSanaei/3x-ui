@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { keys } from '@/api/queryKeys';
@@ -46,6 +46,7 @@ export function useInboundSummary(enabled: boolean, onReset?: () => void) {
     },
     staleTime: 10_000,
     gcTime: 0,
+    placeholderData: keepPreviousData,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
