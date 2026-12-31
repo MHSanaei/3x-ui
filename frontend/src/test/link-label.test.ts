@@ -26,10 +26,19 @@ describe('link-label parseLinkParts', () => {
   });
 
   it.each([
-    { net: false, tls: 'tls' },
-    { net: 'tcp', tls: 1 },
-    { net: ['tcp'], tls: {} },
-  ])('does not crash on non-string VMess metadata: %j', (metadata) => {
+    [
+      { net: false, tls: 'tls' },
+      { network: '', security: 'TLS' },
+    ],
+    [
+      { net: 'tcp', tls: 1 },
+      { network: 'TCP', security: '' },
+    ],
+    [
+      { net: ['tcp'], tls: {} },
+      { network: '', security: '' },
+    ],
+  ])('leaves out only the non-string VMess metadata: %j', (metadata, tags) => {
     const payload = {
       v: '2',
       ps: 'imported',
@@ -41,8 +50,7 @@ describe('link-label parseLinkParts', () => {
     const parts = parseLinkParts(`vmess://${btoa(JSON.stringify(payload))}`);
     expect(parts).toEqual({
       protocol: 'Vmess',
-      network: typeof metadata.net === 'string' ? metadata.net.toUpperCase() : '',
-      security: typeof metadata.tls === 'string' ? metadata.tls.toUpperCase() : '',
+      ...tags,
       remark: 'imported',
       port: '443',
     });
