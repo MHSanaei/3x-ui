@@ -118,14 +118,9 @@ func SSRFGuardedDialContext(ctx context.Context, network, addr string) (net.Conn
 	ctx, cancel := context.WithTimeout(ctx, defaultDialer.Timeout)
 	defer cancel()
 	allowPrivate := AllowPrivateFromContext(ctx)
-	var ips []net.IPAddr
-	if ip := net.ParseIP(host); ip != nil {
-		ips = []net.IPAddr{{IP: ip}}
-	} else {
-		ips, err = net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil {
-			return nil, err
-		}
+	ips, err := resolveHost(ctx, host)
+	if err != nil {
+		return nil, err
 	}
 	var lastErr, blockedErr error
 	for i, ipAddr := range ips {
@@ -159,6 +154,55 @@ func SSRFGuardedDialContext(ctx context.Context, network, addr string) (net.Conn
 		lastErr = fmt.Errorf("no usable address for %s", host)
 	}
 	return nil, lastErr
+}
+
+func resolveHost(ctx context.Context, host string) ([]net.IPAddr, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []net.IPAddr{{IP: ip}}, nil
+	}
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// GuardProxyDial holds a proxy that connects from this host to the rule of SSRFGuardedDialContext:
+// it is asked for an address checked here. With private addresses allowed it gets the name.
+func GuardProxyDial(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if AllowPrivateFromContext(ctx) {
+			return dial(ctx, network, addr)
+		}
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := resolveHost(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		allowed := slices.DeleteFunc(slices.Clone(ips), func(ip net.IPAddr) bool { return IsBlockedIP(ip.IP) })
+		if len(allowed) == 0 {
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no usable address for %s", host)
+			}
+			return nil, fmt.Errorf("%w %s", ErrPrivateAddressBlocked, ips[0].IP)
+		}
+		return dial(ctx, network, net.JoinHostPort(proxiedAddress(ctx, allowed).String(), port))
+	}
+}
+
+// proxiedAddress picks the one address to ask for. A proxy reports success before it connects, so
+// no other can be tried, and a host's IPv6 is the one more often set up without working.
+func proxiedAddress(ctx context.Context, ips []net.IPAddr) net.IP {
+	for _, ip := range ips {
+		if ip.IP.To4() == nil {
+			continue
+		}
+		// Connecting a UDP socket sends nothing; it fails without a route.
+		if conn, err := defaultDialer.DialContext(ctx, "udp4", net.JoinHostPort(ip.IP.String(), "9")); err == nil {
+			_ = conn.Close()
+			return ip.IP
+		}
+	}
+	return ips[0].IP
 }
 
 var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)

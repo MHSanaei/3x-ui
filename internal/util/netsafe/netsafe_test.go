@@ -151,3 +151,19 @@ func TestHoldsBlockedIP(t *testing.T) {
 		}
 	}
 }
+
+// A proxy cannot be asked for a second address, and a host's IPv6 may have a route but no connection.
+func TestProxiedAddressPrefersARoutedIPv4(t *testing.T) {
+	conn, err := net.Dial("udp4", "8.8.8.8:9")
+	if err != nil {
+		t.Skip("this host has no IPv4 route")
+	}
+	_ = conn.Close()
+	v6, v4 := net.IPAddr{IP: net.ParseIP("2001:4860:4860::8888")}, net.IPAddr{IP: net.ParseIP("8.8.8.8")}
+	if got := proxiedAddress(t.Context(), []net.IPAddr{v6, v4}); !got.Equal(v4.IP) {
+		t.Errorf("proxiedAddress = %s, want %s", got, v4.IP)
+	}
+	if got := proxiedAddress(t.Context(), []net.IPAddr{v6}); !got.Equal(v6.IP) {
+		t.Errorf("proxiedAddress = %s, want %s", got, v6.IP)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -833,6 +834,72 @@ func egressBridgeURL(bridge, tag string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// These hand a name to their server, which looks it up and connects from its own network.
+var proxyOutboundProtocols = []string{
+	"http", "hysteria", "masque", "shadowsocks", "socks", "trojan", "vless", "vmess", "wireguard",
+}
+
+// bridgeDialsFromHere reports whether the running core may itself connect to what a request through
+// the bridge names. A target that it cannot find or does not know counts as one that does.
+func bridgeDialsFromHere(bridge string) bool {
+	proc := XrayProcess()
+	if proc == nil {
+		return true
+	}
+	cfg := proc.GetConfig()
+	if cfg == nil {
+		return true
+	}
+	var routing map[string]any
+	var outbounds []struct{ Tag, Protocol string }
+	if json.Unmarshal(cfg.RouterConfig, &routing) != nil || json.Unmarshal(cfg.OutboundConfigs, &outbounds) != nil {
+		return true
+	}
+	rules, _ := routing["rules"].([]any)
+	index := slices.IndexFunc(rules, func(rule any) bool {
+		object, _ := rule.(map[string]any)
+		return slices.Contains(readInboundTags(object["inboundTag"]), bridge)
+	})
+	if index < 0 {
+		return true
+	}
+	leadsTo := bridgeTargets(rules[index], routing["balancers"])
+	found := false
+	for _, outbound := range outbounds {
+		if !leadsTo(outbound.Tag) {
+			continue
+		}
+		if !slices.Contains(proxyOutboundProtocols, strings.ToLower(outbound.Protocol)) {
+			return true
+		}
+		found = true
+	}
+	return !found
+}
+
+// bridgeTargets matches the tags of the outbounds that a rule can send a request to.
+func bridgeTargets(rule, balancers any) func(tag string) bool {
+	name := stringField(rule, "balancerTag")
+	if name == "" {
+		target := stringField(rule, "outboundTag")
+		return func(tag string) bool { return tag != "" && tag == target }
+	}
+	list, _ := balancers.([]any)
+	var fallback string
+	var selectors []string
+	for _, balancer := range list {
+		if stringField(balancer, "tag") == name {
+			object, _ := balancer.(map[string]any)
+			fallback, selectors = stringField(balancer, "fallbackTag"), readInboundTags(object["selector"])
+			break
+		}
+	}
+	return func(tag string) bool {
+		return tag != "" && (tag == fallback ||
+			slices.ContainsFunc(selectors, func(prefix string) bool { return strings.HasPrefix(tag, prefix) }))
+	}
 }
 
 type refusedTransport struct{ err error }

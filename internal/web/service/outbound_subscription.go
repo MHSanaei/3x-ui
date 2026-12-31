@@ -27,6 +27,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/netproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -425,21 +426,25 @@ func (s *OutboundSubscriptionService) RefreshAllEnabled() (refreshed, changed in
 	return refreshed, changed, nil
 }
 
-// subscriptionFetchClient builds the HTTP client used to fetch a subscription.
-// A configured panel egress proxy dials the loopback SOCKS bridge (xray handles
-// the real egress), so its localhost dial must not be SSRF-blocked. A direct
-// fetch dials the target itself and re-resolves the hostname at dial time, so it
-// goes through the SSRF-guarded dialer, which resolves, checks and dials the same
-// IP atomically — closing the DNS-rebinding gap left by validating the hostname
-// separately from the dial.
+// subscriptionFetchClient builds the HTTP client used to fetch a subscription. The panel looks the
+// name up, checks the address and connects to that one, unless a proxy server does the connecting.
 func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Duration, allowInsecure bool) *http.Client {
-	var client *http.Client
-	if bridge, err := s.settingService.PanelEgressProxyURL(); bridge != "" || err != nil {
-		client = s.settingService.NewProxiedHTTPClient(timeout)
-	} else {
-		client = &http.Client{
-			Timeout:   timeout,
-			Transport: &http.Transport{DialContext: netsafe.SSRFGuardedDialContext},
+	bridge, err := s.settingService.PanelEgressProxyURL()
+	if err != nil {
+		return &http.Client{Timeout: timeout, Transport: refusedTransport{err}}
+	}
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: &http.Transport{DialContext: netsafe.SSRFGuardedDialContext},
+	}
+	if bridge != "" {
+		if client, err = netproxy.NewHTTPClient(bridge, timeout); err != nil {
+			return &http.Client{Timeout: timeout, Transport: refusedTransport{err}}
+		}
+		if transport, ok := client.Transport.(*http.Transport); ok && bridgeDialsFromHere(PanelEgressInboundTag) {
+			// A proxy from the environment would be dialed in place of the checked address.
+			transport.Proxy = nil
+			transport.DialContext = netsafe.GuardProxyDial(transport.DialContext)
 		}
 	}
 	if allowInsecure {
