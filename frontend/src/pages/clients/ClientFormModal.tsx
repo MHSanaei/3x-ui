@@ -131,8 +131,8 @@ type Values = ClientFormValues & {
   wgPrivateKey: string;
   wgPublicKey: string;
   wgPreSharedKey: string;
-  wgAllowedIPs: string;
-  awgAllowedIPs: string;
+  /** One address field per tunnel inbound, keyed by tunnelAddressKey. */
+  tunnelAddresses: Record<string, string>;
   awgForwardedPorts: string;
   wgKeepAlive: number | string | undefined;
   secret: string;
@@ -171,8 +171,7 @@ const EMPTY: Values = {
   wgPrivateKey: '',
   wgPublicKey: '',
   wgPreSharedKey: '',
-  wgAllowedIPs: '',
-  awgAllowedIPs: '',
+  tunnelAddresses: {},
   awgForwardedPorts: '',
   wgKeepAlive: 25,
   secret: '',
@@ -209,25 +208,21 @@ export function parseAllowedIPsList(raw: string): string[] {
     .filter((s) => s !== '');
 }
 
-// Maps each of the two AllowedIPs fields to the specific wg/awg inbound the
-// client is currently attached to, so a save with both protocols attached at
-// once can send each its own value instead of one shared field ambiguously
-// covering both (see model.Client.AllowedIPsByInbound on the Go side).
-// Absent from the result when the client isn't actually attached to that
-// protocol's inbound (e.g. mid-edit, before the attach takes effect).
-export function resolveTunnelAllowedIPsByInbound(
-  attachedInboundIds: number[],
-  wireguardInboundIds: Set<number>,
-  amneziawgInboundIds: Set<number>,
-  wgAllowedIPs: string[],
-  awgAllowedIPs: string[],
+// The prefix keeps React Hook Form from reading the id in the field path as an array index.
+export function tunnelAddressKey(inboundId: number): string {
+  return `ib${inboundId}`;
+}
+
+// A blank address is left out: the server assigns one to a new peer and keeps that of an old one.
+export function tunnelAddressesByInbound(
+  inboundIds: number[],
+  addresses: Record<string, string>,
 ): Record<number, string[]> {
-  const wgId = attachedInboundIds.find((id) => wireguardInboundIds.has(id));
-  const awgId = attachedInboundIds.find((id) => amneziawgInboundIds.has(id));
-  const result: Record<number, string[]> = {};
-  if (wgId != null) result[wgId] = wgAllowedIPs;
-  if (awgId != null) result[awgId] = awgAllowedIPs;
-  return result;
+  return Object.fromEntries(
+    inboundIds
+      .map((id) => [id, parseAllowedIPsList(addresses[tunnelAddressKey(id)] ?? '')] as const)
+      .filter(([, allowedIPs]) => allowedIPs.length > 0),
+  );
 }
 
 export function resolveTotalBytes(
@@ -342,11 +337,6 @@ export default function ClientFormModal({
   const limitIpDisabled = !fail2ban.usable;
   const limitIpNotice = getLimitIpNotice(fail2ban, t);
 
-  // Declared ahead of the seeding effect below (which needs them to resolve
-  // which specific wg/awg inbound this client is attached to, for seeding
-  // wgAllowedIPs/awgAllowedIPs from tunnelAllowedIPs) -- both are pure
-  // derivations of the stable `inbounds` prop, so moving them earlier is
-  // just a declaration-order change, not a behavior change.
   const wireguardIds = useMemo(() => {
     const ids = new Set<number>();
     for (const row of inbounds || []) {
@@ -390,12 +380,8 @@ export default function ClientFormModal({
     if (isEdit && client) {
       const policies = clientPolicySeed(client, attachedIds);
       const seedIds = policies.inboundIds;
-      const attachedWireguardId = seedIds.find((id) => wireguardIds.has(id));
-      const attachedAmneziawgId = seedIds.find((id) => amneziawgIds.has(id));
-      const wgTunnelIPs =
-        attachedWireguardId != null ? tunnelAllowedIPs[attachedWireguardId] : undefined;
-      const awgTunnelIPs =
-        attachedAmneziawgId != null ? tunnelAllowedIPs[attachedAmneziawgId] : undefined;
+      const seedTunnelIds = seedIds.filter((id) => wireguardIds.has(id) || amneziawgIds.has(id));
+      const sharedAddress = seedTunnelIds.length === 1 ? (client.allowedIPs ?? '') : '';
       const seed: Values = {
         ...EMPTY,
         email: client.email || '',
@@ -410,8 +396,9 @@ export default function ClientFormModal({
         wgPrivateKey: client.privateKey || '',
         wgPublicKey: client.publicKey || '',
         wgPreSharedKey: client.preSharedKey || '',
-        wgAllowedIPs: wgTunnelIPs ?? client.allowedIPs ?? '',
-        awgAllowedIPs: awgTunnelIPs ?? client.allowedIPs ?? '',
+        tunnelAddresses: Object.fromEntries(
+          seedTunnelIds.map((id) => [tunnelAddressKey(id), tunnelAllowedIPs[id] ?? sharedAddress]),
+        ),
         awgForwardedPorts: client.forwardedPorts || '',
         secret: client.secret || '',
       };
@@ -534,6 +521,26 @@ export default function ClientFormModal({
     [inboundIds, amneziawgIds],
   );
 
+  // An inbound being attached by this save gets its address from the server, so in edit mode only
+  // the ones the client is already on have a field.
+  const addressedInbounds = useMemo(
+    () =>
+      (inbounds || []).filter(
+        (ib) =>
+          (wireguardIds.has(ib.id) || amneziawgIds.has(ib.id)) &&
+          (inboundIds || []).includes(ib.id) &&
+          (!isEdit || attachedIds.includes(ib.id)),
+      ),
+    [inbounds, wireguardIds, amneziawgIds, inboundIds, isEdit, attachedIds],
+  );
+
+  // What an inbound supports is unknown until its option has loaded, and a field that only looks
+  // unsupported must not be cleared.
+  const inboundsKnown = useMemo(() => {
+    const known = new Set((inbounds || []).map((ib) => ib.id));
+    return (inboundIds || []).every((id) => known.has(id));
+  }, [inbounds, inboundIds]);
+
   const showMtproto = useMemo(
     () => (inboundIds || []).some((id) => mtprotoIds.has(id)),
     [inboundIds, mtprotoIds],
@@ -554,21 +561,16 @@ export default function ClientFormModal({
   }
 
   useEffect(() => {
-    // Only clear the flow once we actually have inbound options to judge
-    // capability from. While the options list is momentarily empty (e.g. the
-    // options query is (re)loading and `inbounds` falls back to `[]`), showFlow
-    // is a false negative, so clearing here would silently drop a valid
-    // xtls-rprx-vision flow the user picked for a Reality/TLS inbound.
-    if (inbounds.length > 0 && !showFlow && flow) {
+    if (inboundsKnown && !showFlow && flow) {
       methods.setValue('flow', '');
     }
-  }, [inbounds, showFlow, flow, methods]);
+  }, [inboundsKnown, showFlow, flow, methods]);
 
   useEffect(() => {
-    if (!showReverseTag && reverseTag) {
+    if (inboundsKnown && !showReverseTag && reverseTag) {
       methods.setValue('reverseTag', '');
     }
-  }, [showReverseTag, reverseTag, methods]);
+  }, [inboundsKnown, showReverseTag, reverseTag, methods]);
 
   useEffect(() => {
     if (!ss2022Method) return;
@@ -832,8 +834,6 @@ export default function ClientFormModal({
       uuid: values.uuid,
       password: values.password,
       auth: values.auth,
-      flow: showFlow ? values.flow || '' : '',
-      security: showSecurity ? values.security || 'auto' : 'auto',
       // An empty list clears the override.
       clientHostRuleIds: Array.isArray(values.clientHostRuleIds)
         ? values.clientHostRuleIds.filter((id) => typeof id === 'number' && id > 0)
@@ -854,44 +854,30 @@ export default function ClientFormModal({
       enable: !!values.enable,
     };
     if (showWireguard) clientPayload.wgDeviceLimit = values.wgDeviceLimit;
-    // Sent even when empty, so clearing the tag never rests on how the server
-    // reads an omitted key.
-    const reverseTagValue = showReverseTag ? (values.reverseTag || '').trim() : '';
+    // One flow for the whole client is sent only when it was changed here: left out, every inbound
+    // keeps its own.
+    const flowValue = showFlow || !inboundsKnown ? values.flow || '' : '';
+    if (!isEdit || flowValue !== (client?.flow || '')) clientPayload.flow = flowValue;
+    const securityValue = showSecurity || !inboundsKnown ? values.security : '';
+    clientPayload.security = securityValue || 'auto';
+    const reverseTagValue =
+      showReverseTag || !inboundsKnown ? (values.reverseTag || '').trim() : '';
     clientPayload.reverse = reverseTagValue ? { tag: reverseTagValue } : null;
 
     if (showWireguard || showAmneziawg) {
-      // AmneziaWG peers are wire-identical to WireGuard peers (same
-      // privateKey/publicKey/preSharedKey/allowedIPs fields on model.Client),
-      // so both protocols share this one field set — see wgPrivateKey etc.
-      // below and the AmneziaWG-labeled variants of the same inputs.
+      // Both protocols have the same peer fields, so they share one set of inputs.
       clientPayload.privateKey = values.wgPrivateKey;
-      if (!unchangedLegacyKeepAlive && values.wgKeepAlive !== undefined) {
-        clientPayload.keepAlive = values.wgKeepAlive;
-      }
       clientPayload.publicKey = values.wgPublicKey;
-      if (values.wgPreSharedKey) {
-        clientPayload.preSharedKey = values.wgPreSharedKey;
+      if (isEdit || values.wgPreSharedKey) clientPayload.preSharedKey = values.wgPreSharedKey;
+      if (!unchangedLegacyKeepAlive) {
+        if (values.wgKeepAlive !== undefined) clientPayload.keepAlive = values.wgKeepAlive;
+        else if (isEdit && client?.keepAlive) clientPayload.keepAlive = 0;
       }
-      const wgAllowedIPs = parseAllowedIPsList(values.wgAllowedIPs);
-      if (showWireguard && showAmneziawg) {
-        // Both protocols are attached at once: the two fields hold genuinely
-        // different addresses, so each must land on its own inbound instead
-        // of one broadcast value overwriting the other's (allowedIPsByInbound
-        // is what Update/Create key their per-inbound override off of).
-        const awgAllowedIPs = parseAllowedIPsList(values.awgAllowedIPs);
-        clientPayload.allowedIPsByInbound = resolveTunnelAllowedIPsByInbound(
-          values.inboundIds || [],
-          wireguardIds,
-          amneziawgIds,
-          wgAllowedIPs,
-          awgAllowedIPs,
-        );
-        if (wgAllowedIPs.length > 0) {
-          clientPayload.allowedIPs = wgAllowedIPs;
-        }
-      } else if (wgAllowedIPs.length > 0) {
-        clientPayload.allowedIPs = wgAllowedIPs;
-      }
+      const addresses = tunnelAddressesByInbound(
+        addressedInbounds.map((ib) => ib.id),
+        values.tunnelAddresses,
+      );
+      if (Object.keys(addresses).length > 0) clientPayload.allowedIPsByInbound = addresses;
       // Port-forwarding has no WireGuard equivalent — Xray-native WireGuard
       // has no host-level iptables layer to hang per-client DNAT off of.
       if (showAmneziawg) {
@@ -1511,40 +1497,35 @@ export default function ClientFormModal({
                               />
                             </Space.Compact>
                           </Form.Item>
-                          {showWireguard && showAmneziawg ? (
-                            <>
+                          {addressedInbounds.map((ib) => {
+                            const isAmneziawg = amneziawgIds.has(ib.id);
+                            const label = t(
+                              isAmneziawg
+                                ? 'pages.clients.amneziaWgAllowedIPs'
+                                : 'pages.clients.wireguardAllowedIPs',
+                            );
+                            const sameProtocol = addressedInbounds.filter(
+                              (other) => amneziawgIds.has(other.id) === isAmneziawg,
+                            );
+                            return (
                               <FormField
-                                name="wgAllowedIPs"
-                                label={t('pages.clients.wireguardAllowedIPs')}
-                                extra={t('pages.clients.wireguardAllowedIPsHint')}
+                                key={ib.id}
+                                name={`tunnelAddresses.${tunnelAddressKey(ib.id)}`}
+                                label={
+                                  sameProtocol.length > 1
+                                    ? `${label} · ${formatInboundLabel(ib.tag, ib.remark)}`
+                                    : label
+                                }
+                                extra={t(
+                                  isAmneziawg
+                                    ? 'pages.clients.amneziaWgAllowedIPsHint'
+                                    : 'pages.clients.wireguardAllowedIPsHint',
+                                )}
                               >
-                                <Input placeholder="10.0.0.2/32" />
+                                <Input placeholder={isAmneziawg ? '10.8.1.2/32' : '10.0.0.2/32'} />
                               </FormField>
-                              <FormField
-                                name="awgAllowedIPs"
-                                label={t('pages.clients.amneziaWgAllowedIPs')}
-                                extra={t('pages.clients.amneziaWgAllowedIPsHint')}
-                              >
-                                <Input placeholder="10.8.1.2/32" />
-                              </FormField>
-                            </>
-                          ) : (
-                            <FormField
-                              name="wgAllowedIPs"
-                              label={t(
-                                showAmneziawg
-                                  ? 'pages.clients.amneziaWgAllowedIPs'
-                                  : 'pages.clients.wireguardAllowedIPs',
-                              )}
-                              extra={t(
-                                showAmneziawg
-                                  ? 'pages.clients.amneziaWgAllowedIPsHint'
-                                  : 'pages.clients.wireguardAllowedIPsHint',
-                              )}
-                            >
-                              <Input placeholder="10.8.1.2/32" />
-                            </FormField>
-                          )}
+                            );
+                          })}
                           <FormField
                             name="wgKeepAlive"
                             label={t('pages.clients.tunnelKeepAlive')}
