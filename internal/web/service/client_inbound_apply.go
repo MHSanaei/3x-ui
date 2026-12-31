@@ -245,11 +245,12 @@ func advancePushedInbound(ctx context.Context, rt runtime.Runtime, prevSettings,
 	if !ok {
 		return true
 	}
-	prev := *ib
-	prev.Settings = prevSettings
-	pushed := *ib
-	pushed.Settings = pushedSettings
-	if !rem.AdvancePushedInbound(&prev, &pushed) {
+	prev, pushed, err := sentAroundEdit(database.GetDB().WithContext(ctx), ib, prevSettings, pushedSettings)
+	if err != nil {
+		logger.Warningf("client push baseline of inbound %d: %v", ib.Id, err)
+		return false
+	}
+	if !rem.AdvancePushedInbound(prev, pushed) {
 		return true
 	}
 	if ib.NodeID == nil {
@@ -257,8 +258,8 @@ func advancePushedInbound(ctx context.Context, rt runtime.Runtime, prevSettings,
 	}
 	nodeID := *ib.NodeID
 	guard := deliveredFingerprintGuard{inboundID: ib.Id, nodeID: nodeID, generation: batch.generation, remote: rem}
-	prevFP := runtime.InboundWireFingerprint(&prev, nodeID)
-	nextFP := runtime.InboundWireFingerprint(&pushed, nodeID)
+	prevFP := runtime.InboundWireFingerprint(prev, nodeID)
+	nextFP := runtime.InboundWireFingerprint(pushed, nodeID)
 	if err := advanceInboundDeliveredFingerprint(ctx, guard, prevFP, nextFP); err != nil {
 		rem.ForgetPushedInbound(ib.Tag)
 		logger.Warningf("client push baseline advance failed for node %d inbound %d: %v", nodeID, ib.Id, err)
@@ -915,6 +916,14 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 			}
 			push = !joins
 		}
+		if push && oldInbound.NodeID != nil {
+			over, err := clientsOverNodeLimit(tx, *oldInbound.NodeID)
+			if err != nil {
+				return err
+			}
+			// Joining is a switch-on there, so a sync brings these.
+			push = !slices.ContainsFunc(clients, func(c model.Client) bool { _, off := over[c.Email]; return off })
+		}
 		return nil
 	}
 	var txErr error
@@ -979,12 +988,13 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 					s.recordClientNodePush(*oldInbound.NodeID, true, runtime.ClientApplyResult{}, err)
 					return needRestart, nil
 				}
-				previous := *oldInbound
-				previous.Settings = prevSettings
-				pushed := *oldInbound
 				// The add RPC omits unrelated settings merged by the write transaction.
-				pushed.Settings = string(newSettings)
-				queued.prepare(mutation.turn, remote, &previous, &pushed, string(raw), prunedOrphans)
+				previous, pushed, err := sentAroundEdit(database.GetDB(), oldInbound, prevSettings, string(newSettings))
+				if err != nil {
+					s.recordClientNodePush(*oldInbound.NodeID, true, runtime.ClientApplyResult{}, err)
+					return needRestart, nil
+				}
+				queued.prepare(mutation.turn, remote, previous, pushed, string(raw), prunedOrphans)
 				mutation.turn = nil
 			}
 			return needRestart, nil

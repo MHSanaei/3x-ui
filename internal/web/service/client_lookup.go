@@ -223,6 +223,7 @@ type ClientDetailPayload struct {
 	Client           *model.ClientRecord        `json:"client"`
 	InboundIds       []int                      `json:"inboundIds"`
 	ExternalLinks    []model.ClientExternalLink `json:"externalLinks"`
+	NodeLimits       []model.ClientNodeLimit    `json:"nodeLimits"`
 	UsedTraffic      int64                      `json:"usedTraffic"`
 	TunnelAllowedIPs map[int]string             `json:"tunnelAllowedIPs"`
 }
@@ -288,6 +289,17 @@ func (s *ClientService) BuildClientPayloads(inboundSvc *InboundService, records 
 		}
 	}
 
+	nodeLimitsByClient := make(map[int][]model.ClientNodeLimit)
+	for _, batch := range chunkInts(clientIDs, sqlInChunk) {
+		var rows []model.ClientNodeLimit
+		if err := db.Where("client_id IN ?", batch).Order("node_id").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			nodeLimitsByClient[row.ClientId] = append(nodeLimitsByClient[row.ClientId], row)
+		}
+	}
+
 	trafficByEmail := make(map[string]*xray.ClientTraffic, len(emails))
 	if len(emails) > 0 {
 		var stats []xray.ClientTraffic
@@ -337,6 +349,10 @@ func (s *ClientService) BuildClientPayloads(inboundSvc *InboundService, records 
 		if extLinks == nil {
 			extLinks = []model.ClientExternalLink{}
 		}
+		nodeLimits := nodeLimitsByClient[r.Id]
+		if nodeLimits == nil {
+			nodeLimits = []model.ClientNodeLimit{}
+		}
 		var usedTraffic int64
 		if t := trafficByEmail[r.Email]; t != nil {
 			usedTraffic = t.Up + t.Down
@@ -356,6 +372,7 @@ func (s *ClientService) BuildClientPayloads(inboundSvc *InboundService, records 
 			Client:           &recCopy,
 			InboundIds:       ibIds,
 			ExternalLinks:    extLinks,
+			NodeLimits:       nodeLimits,
 			UsedTraffic:      usedTraffic,
 			TunnelAllowedIPs: tunnelAllowedIPs,
 		})

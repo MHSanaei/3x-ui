@@ -2411,6 +2411,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err != nil {
 		return false, err
 	}
+	limits, err := loadNodeLimitMeter(tx, nodeID, authority)
+	if err != nil {
+		return false, err
+	}
 	for _, snapIb := range snap.Inbounds {
 		if snapIb == nil {
 			continue
@@ -2440,6 +2444,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				continue
 			}
 			snapEmails[cs.Email] = struct{}{}
+			if cs.Enable {
+				limits.seenOn(cs.Email)
+			}
 			cs.LastOnline = min(cs.LastOnline, now)
 			if _, ours := panelPlans[cs.Email]; ours {
 				copyTrafficPlan(&cs, statByEmail[cs.Email])
@@ -2747,6 +2754,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 
+	limits.count(trafficWrites)
+	owesConfig = owesConfig || limits.owesNode
 	syncFailedInbounds := map[int]struct{}{}
 	if skipStructure && structuralChange {
 		// A stats-only lifecycle transition can resume structural writes on a cache hit.
@@ -2855,14 +2864,15 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			p, adopt := pendingAdopts[c.Id]
 			_, isNew := newInboundIDs[c.Id]
 			adoptedSettings := p.wireSettings
-			liftChanged, mayWait := false, false
+			liftChanged, mayWait, offByLimit := false, false, false
 			var off []string
 			if adopt && !isNew {
 				// Use the staged traffic values before flushing their SQL updates (#6228).
 				if lifted, changed := liftClientLifecycleInSettingsCached(p.wireSettings, judged, &settingsCache); changed {
 					adoptedSettings, liftChanged = lifted, true
 					off, mayWait = clientsOnlyKeptOff(p.wireSettings, judged, &settingsCache)
-					off = switches.notHeld(off)
+					offByLimit = mayWait && !slices.ContainsFunc(off, func(email string) bool { return !limits.usedUp(email) })
+					off = slices.DeleteFunc(switches.notHeld(off), limits.usedUp)
 				}
 			}
 			updates := p.config
@@ -2874,7 +2884,13 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				updates["settings"] = adoptedSettings
 			}
 			var linkResult nodeInboundSyncResult
-			wireChanged := gives || liftChanged || c.Settings != p.wireSettings || adoptedWireConfigChanged(c, snapIb)
+			wireChanged := gives || adoptedWireConfigChanged(c, snapIb)
+			if offByLimit {
+				// The node runs what it was sent, so only a change of the row itself is one.
+				wireChanged = wireChanged || settingsChanged
+			} else {
+				wireChanged = wireChanged || liftChanged || c.Settings != p.wireSettings
+			}
 			reported, hasRaw := rawSettings[snapIb]
 			if !hasRaw {
 				reported = snapIb.Settings
@@ -2982,10 +2998,16 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 	// Client reconciliation used the planned traffic values in memory. Lock
 	// the existing traffic rows only now, in snapshot order, before commit.
+	if err := limits.endRenewedPeriods(tx); err != nil {
+		return false, err
+	}
 	if err := recordRenewedPeriodsTx(tx, slices.Sorted(maps.Keys(renewals)), renewedExpiries); err != nil {
 		return false, err
 	}
 	if err := applyNodeTrafficWrites(tx, trafficWrites, now); err != nil {
+		return false, err
+	}
+	if err := limits.save(tx); err != nil {
 		return false, err
 	}
 	if err := switches.save(tx); err != nil {
@@ -3193,6 +3215,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		} else {
 			logger.Debugf("setRemoteTraffic: node %d keeps %d clients off that are allowed here", nodeID, len(keptOffThere))
 		}
+	}
+	if off := limits.toSwitchOff(); len(off) > 0 && !dirty && !justPushed && (authority == nil || authority.fence.overLimit.due(off, observedAt)) {
+		lifecycleLifted = true
 	}
 	if lifecycleLifted && !dirty {
 		var already model.Node

@@ -108,7 +108,7 @@ func (s *ClientService) RetireManagedReplica(ctx context.Context, req runtime.Re
 		if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{current.Email}); err != nil {
 			return err
 		}
-		if err := tx.Where("client_id = ?", current.Id).Delete(&model.ClientExternalLink{}).Error; err != nil {
+		if err := deleteClientExtras(tx, []int{current.Id}); err != nil {
 			return err
 		}
 		res := tx.Where("id = ? AND email = ? AND replica_owner_guid = ?", current.Id, current.Email, masterGuid).

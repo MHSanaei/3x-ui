@@ -192,7 +192,7 @@ func reapSyncOrphanBatch(tx *gorm.DB, cutoff int64, listed []int) (int, []int, e
 	if result.RowsAffected != int64(len(ids)) {
 		return 0, nil, errors.New("sync orphan client eligibility changed during cleanup")
 	}
-	if err := tx.Where("client_id IN ?", ids).Delete(&model.ClientExternalLink{}).Error; err != nil {
+	if err := deleteClientExtras(tx, ids); err != nil {
 		return 0, nil, err
 	}
 	// The node can authoritatively report this client again. Keep device

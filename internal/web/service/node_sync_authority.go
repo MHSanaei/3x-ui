@@ -25,6 +25,8 @@ type NodeConfigFence struct {
 	phase  atomic.Pointer[nodeConfigPhase]
 	legacy *legacyCounterObservation // guarded by nodeSnapshotMergeMu
 	lifts  nodeLifts                 // guarded by nodeSnapshotMergeMu
+	// overLimit paces the same for clients the node runs over their limit on it.
+	overLimit nodeLifts // guarded by nodeSnapshotMergeMu
 }
 
 type nodeConfigPhase struct {

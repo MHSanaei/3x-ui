@@ -92,6 +92,14 @@ func loadKnownSwitchesTx(tx *gorm.DB, inbounds []*model.Inbound) error {
 // updateUserOn sends a node one client, with the switch by the node's own admin that this panel knows of.
 func updateUserOn(ctx context.Context, rt runtime.Runtime, ib *model.Inbound, email string, client model.Client) (runtime.ClientApplyResult, error) {
 	if ib.NodeID != nil && client.Enable {
+		over, err := clientsOverNodeLimit(database.GetDB(), *ib.NodeID)
+		if err != nil {
+			return runtime.ClientApplyResult{}, err
+		}
+		_, off := over[client.Email]
+		client.Enable = !off
+	}
+	if ib.NodeID != nil && client.Enable {
 		var known []int64
 		if err := database.GetDB().Model(&model.NodeClientSwitch{}).Where("node_id = ? AND email = ?", *ib.NodeID, email).
 			Pluck("known_at", &known).Error; err != nil {

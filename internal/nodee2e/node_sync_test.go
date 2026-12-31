@@ -350,6 +350,39 @@ func runNodeSyncScenarios(t *testing.T, bin, scope string) {
 		}
 	})
 
+	t.Run("a client that uses up its limit on the node is off only there until its traffic is reset", func(t *testing.T) {
+		pr.t = t
+		setLimits := func(limits ...map[string]any) {
+			master.call(http.MethodPost, "/panel/api/clients/p3/nodeLimits", map[string]any{"nodeLimits": append([]map[string]any{}, limits...)})
+		}
+		used := func() int64 {
+			var payload struct {
+				NodeLimits []struct{ Up, Down int64 }
+			}
+			if err := json.Unmarshal(master.call(http.MethodGet, "/panel/api/clients/get/p3", nil), &payload); err != nil || len(payload.NodeLimits) != 1 {
+				t.Fatalf("p3 has limits %+v: %v, want one", payload.NodeLimits, err)
+			}
+			return payload.NodeLimits[0].Up + payload.NodeLimits[0].Down
+		}
+		setLimits(map[string]any{"nodeId": pr.nodeID, "total": 3000})
+		node.call(http.MethodPost, "/panel/api/clients/updateTraffic/p3", map[string]any{"upload": 1000, "download": 1900})
+		eventually(t, settleTimeout, "the master counts what p3 used there", func() (bool, string) {
+			u := used()
+			return u == 2900, fmt.Sprintf("counted %d of 2900", u)
+		})
+		if !onAtTheNode(t) {
+			t.Fatal("p3 is off on the node before its limit is used up")
+		}
+		node.call(http.MethodPost, "/panel/api/clients/updateTraffic/p3", map[string]any{"upload": 1000, "download": 2000})
+		settle(t, "p3 goes off on the node", false)
+		master.call(http.MethodPost, "/panel/api/clients/resetTraffic/p3", nil)
+		settle(t, "the reset brings p3 back", true)
+		if u := used(); u != 0 {
+			t.Fatalf("p3 used %d after the reset, want 0", u)
+		}
+		setLimits()
+	})
+
 	t.Run("a client its node cut off is off everywhere until the renewal brings it back", func(t *testing.T) {
 		pr.t = t
 		const email, quota = "renewing", 1_000_000

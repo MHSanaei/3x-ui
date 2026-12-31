@@ -733,6 +733,15 @@ export const ClientNodeApplyResponseSchema = z.object({
 });
 export type ClientNodeApplyResponse = z.infer<typeof ClientNodeApplyResponseSchema>;
 
+export const ClientNodeLimitSchema = z.object({
+  clientId: z.number().int(),
+  down: z.number().int(),
+  nodeId: z.number().int(),
+  total: z.number().int(),
+  up: z.number().int(),
+});
+export type ClientNodeLimit = z.infer<typeof ClientNodeLimitSchema>;
+
 export const ClientNodeUsageSchema = z.object({
   down: z.number().int(),
   nodeId: z.number().int(),
@@ -1546,6 +1555,12 @@ export const NodeInboundTrafficSchema = z.object({
   up: z.number().int(),
 });
 export type NodeInboundTraffic = z.infer<typeof NodeInboundTrafficSchema>;
+
+export const NodeLimitInputSchema = z.object({
+  nodeId: z.number().int(),
+  total: z.number().int(),
+});
+export type NodeLimitInput = z.infer<typeof NodeLimitInputSchema>;
 
 export const NodeMasterViewSchema = z.object({
   counts: z.lazy(() => NodeFleetCountsSchema),

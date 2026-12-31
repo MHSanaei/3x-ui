@@ -85,6 +85,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/:email/attach", a.attach)
 	g.POST("/:email/detach", a.detach)
 	g.POST("/:email/externalLinks", a.setExternalLinks)
+	g.POST("/:email/nodeLimits", a.setNodeLimits)
 	g.GET("/wireguardDevices", a.wireguardDevices)
 	g.POST("/wireguardDevices", a.addWireguardDevice)
 	g.PUT("/wireguardDevices/limit", a.setWireguardDeviceLimit)
@@ -604,6 +605,10 @@ type attachDetachBody struct {
 	InboundIds []int `json:"inboundIds"`
 }
 
+type nodeLimitsBody struct {
+	NodeLimits []service.NodeLimitInput `json:"nodeLimits" binding:"required"`
+}
+
 type externalLinksBody struct {
 	ExternalLinks []service.ExternalLinkInput `json:"externalLinks"`
 }
@@ -646,6 +651,20 @@ func (a *ClientController) setExternalLinks(c *gin.Context) {
 		return
 	}
 	if err := a.clientService.SetExternalLinksByEmail(email, body.ExternalLinks); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientUpdateSuccess"), nil)
+	notifyClientsChanged()
+}
+
+func (a *ClientController) setNodeLimits(c *gin.Context) {
+	var body nodeLimitsBody
+	if err := c.ShouldBindJSON(&body); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if err := a.clientService.SetNodeLimitsByEmail(c.Param("email"), body.NodeLimits); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}

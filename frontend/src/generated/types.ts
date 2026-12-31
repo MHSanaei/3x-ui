@@ -680,6 +680,14 @@ export interface ClientNodeApplyResponse {
   nodeResults?: ClientNodeApplyOutcome[];
 }
 
+export interface ClientNodeLimit {
+  clientId: number;
+  down: number;
+  nodeId: number;
+  total: number;
+  up: number;
+}
+
 export interface ClientNodeUsage {
   down: number;
   nodeId: number;
@@ -1424,6 +1432,11 @@ export interface NodeInboundTraffic {
   down: number;
   id: number;
   up: number;
+}
+
+export interface NodeLimitInput {
+  nodeId: number;
+  total: number;
 }
 
 export interface NodeMasterView {

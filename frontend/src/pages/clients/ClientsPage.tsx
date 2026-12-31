@@ -61,12 +61,14 @@ import { formatInboundLabel } from '@/lib/inbounds/label';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { useClients } from '@/hooks/useClients';
+import type { NodeLimitInput } from '@/schemas/node-limit';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type {
   ClientRecord,
   InboundOption,
+  ClientNodeLimit,
   ExternalLink,
   ExternalLinkInput,
 } from '@/hooks/useClients';
@@ -372,6 +374,7 @@ export default function ClientsPage() {
     bulkRemoveFromGroup,
     attach,
     setExternalLinks,
+    setNodeLimits,
     bulkAttach,
     detach,
     bulkDetach,
@@ -417,6 +420,7 @@ export default function ClientsPage() {
     cloneOf?: ClientRecord;
     attachedIds?: number[];
     externalLinks?: ExternalLink[];
+    nodeLimits?: ClientNodeLimit[];
     tunnelAllowedIPs?: Record<number, string>;
   }>({ id: 0, mode: 'add', client: null });
   const [infoOpen, setInfoOpen] = useState(false);
@@ -783,9 +787,17 @@ export default function ClientsPage() {
               client: { ...row, ...full.client },
               attachedIds,
               externalLinks: full.externalLinks,
+              nodeLimits: full.nodeLimits,
               tunnelAllowedIPs: full.tunnelAllowedIPs,
             }
-          : { id, mode: 'add', client: null, cloneOf: full.client, attachedIds };
+          : {
+              id,
+              mode: 'add',
+              client: null,
+              cloneOf: full.client,
+              attachedIds,
+              nodeLimits: full.nodeLimits,
+            };
 
       intent.active = id;
       setFormSession(nextSession);
@@ -1124,13 +1136,19 @@ export default function ClientsPage() {
     async (
       payload: Record<string, unknown> | { client: Record<string, unknown>; inboundIds: number[] },
       meta:
-        | { isEdit: false; email: string; externalLinks: ExternalLinkInput[] }
+        | {
+            isEdit: false;
+            email: string;
+            externalLinks: ExternalLinkInput[];
+            nodeLimits?: NodeLimitInput[];
+          }
         | {
             isEdit: true;
             email: string;
             attach: number[];
             detach: number[];
             externalLinks: ExternalLinkInput[];
+            nodeLimits?: NodeLimitInput[];
           },
     ) => {
       if (!meta.isEdit) {
@@ -1138,6 +1156,10 @@ export default function ClientsPage() {
         if (!createMsg?.success) return createMsg;
         if (meta.email && meta.externalLinks.length > 0) {
           const r = await setExternalLinks(meta.email, meta.externalLinks);
+          if (!r?.success) return r;
+        }
+        if (meta.email && meta.nodeLimits) {
+          const r = await setNodeLimits(meta.email, meta.nodeLimits);
           if (!r?.success) return r;
         }
         return createMsg;
@@ -1158,9 +1180,13 @@ export default function ClientsPage() {
       // Always replace the client's external links (an empty set clears them).
       const r = await setExternalLinks(emailKey, meta.externalLinks);
       if (!r?.success) return r;
+      if (meta.nodeLimits) {
+        const limited = await setNodeLimits(emailKey, meta.nodeLimits);
+        if (!limited?.success) return limited;
+      }
       return updateMsg;
     },
-    [create, update, attach, detach, setExternalLinks],
+    [create, update, attach, detach, setExternalLinks, setNodeLimits],
   );
 
   const pageClass = useMemo(() => {
@@ -2216,6 +2242,8 @@ export default function ClientsPage() {
             client={formSession.client}
             attachedIds={formSession.attachedIds}
             attachedExternalLinks={formSession.externalLinks}
+            attachedNodeLimits={formSession.nodeLimits}
+            nodes={nodes}
             tunnelAllowedIPs={formSession.tunnelAllowedIPs}
             inbounds={inbounds}
             tgBotEnable={tgBotEnable}

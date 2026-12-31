@@ -107,6 +107,7 @@ func allModels() []any {
 		&model.NodeRosterRemoval{},
 		&model.NodeInboundBase{},
 		&model.NodeClientSwitch{},
+		&model.ClientNodeLimit{},
 		&model.NodePendingInboundDelete{},
 		&model.NodeInboundLink{},
 		&model.NodePendingInboundReset{},

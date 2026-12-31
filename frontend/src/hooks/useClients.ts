@@ -27,6 +27,7 @@ import {
   type ClientPageResponse,
   type InboundOption,
   type ExternalLink,
+  type ClientNodeLimit,
   type BulkAdjustResult,
   type BulkAttachResult,
   type BulkCreateResult,
@@ -37,11 +38,19 @@ import {
 import { defaultSettingsQuery, publicHostOf } from '@/api/queries/defaultSettings';
 import { TRAFFIC_POLL_INTERVAL_S } from '@/lib/traffic/poll-interval';
 import { ExternalLinksAppendSchema, type ExternalLinkInput } from '@/schemas/external-link';
+import type { NodeLimitInput } from '@/schemas/node-limit';
 
 // One row sent to POST /clients/:email/externalLinks.
 export type { ExternalLinkInput } from '@/schemas/external-link';
 
-export type { ClientRecord, ClientTraffic, ClientsSummary, InboundOption, ExternalLink };
+export type {
+  ClientRecord,
+  ClientTraffic,
+  ClientsSummary,
+  InboundOption,
+  ExternalLink,
+  ClientNodeLimit,
+};
 
 const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } } as const;
 
@@ -474,6 +483,18 @@ export function useClients(options: UseClientsOptions = {}) {
     },
   });
 
+  const setNodeLimitsMut = useMutation({
+    mutationFn: ({ email, nodeLimits }: { email: string; nodeLimits: NodeLimitInput[] }) =>
+      HttpUtil.post(
+        `/panel/api/clients/${encodeURIComponent(email)}/nodeLimits`,
+        { nodeLimits },
+        { ...JSON_HEADERS, silentSuccess: true },
+      ),
+    onSuccess: (msg) => {
+      if (msg?.success) invalidateAll();
+    },
+  });
+
   const bulkAttachMut = useMutation({
     mutationFn: async (payload: {
       emails: string[];
@@ -666,6 +687,13 @@ export function useClients(options: UseClientsOptions = {}) {
       return setExternalLinksMut.mutateAsync({ email, externalLinks });
     },
     [setExternalLinksMut],
+  );
+  const setNodeLimits = useCallback(
+    (email: string, nodeLimits: NodeLimitInput[]) => {
+      if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
+      return setNodeLimitsMut.mutateAsync({ email, nodeLimits });
+    },
+    [setNodeLimitsMut],
   );
   const bulkAttach = useCallback(
     (emails: string[], inboundIds: number[]) => {
@@ -903,6 +931,7 @@ export function useClients(options: UseClientsOptions = {}) {
     bulkRemoveFromGroup,
     attach,
     setExternalLinks,
+    setNodeLimits,
     bulkAttach,
     detach,
     bulkDetach,

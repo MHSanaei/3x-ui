@@ -210,6 +210,13 @@ export const ExternalLinkListSchema = z
   .nullable()
   .transform((v) => v ?? []);
 
+export const ClientNodeLimitSchema = z.object({
+  nodeId: z.number().int(),
+  total: z.number(),
+  up: z.number(),
+  down: z.number(),
+});
+
 // tunnelAllowedIPs carries the real, per-inbound AllowedIPs value (keyed by
 // inbound id) for every WireGuard/AmneziaWG inbound this client is attached
 // to. ClientRecord's own allowedIPs is a single string and cannot represent
@@ -220,6 +227,7 @@ export const ClientHydrateSchema = z.object({
   client: ClientRecordSchema,
   inboundIds: nullableNumberArray,
   externalLinks: ExternalLinkListSchema.optional(),
+  nodeLimits: z.array(ClientNodeLimitSchema).optional(),
   tunnelAllowedIPs: z.record(z.number().int(), z.string()).optional(),
 });
 
@@ -427,6 +435,7 @@ export type ClientRecord = z.infer<typeof ClientRecordSchema>;
 export type ClientTraffic = z.infer<typeof ClientTrafficSchema>;
 export type InboundOption = z.infer<typeof InboundOptionSchema>;
 export type ExternalLink = z.infer<typeof ExternalLinkSchema>;
+export type ClientNodeLimit = z.infer<typeof ClientNodeLimitSchema>;
 export type ClientsSummary = z.infer<typeof ClientsSummarySchema>;
 export type ClientPageResponse = z.infer<typeof ClientPageResponseSchema>;
 export type ClientHydrate = z.infer<typeof ClientHydrateSchema>;
