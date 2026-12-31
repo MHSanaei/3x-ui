@@ -547,10 +547,13 @@ var displayRemoveTokens = mergeTokenSets(usageInfoTokens, connectionTokens)
 // client's first one: the usage/info tokens plus the per-client EMAIL/USERNAME
 // identity. A client app needs the email once, so repeating it on every link of
 // the same subscription is noise — show it on the first link only, like traffic.
-var firstLinkOnlyBodyTokens = mergeTokenSets(usageInfoTokens, map[string]bool{
+var firstLinkOnlyBodyTokens = mergeTokenSets(usageInfoTokens, identityTokens)
+
+// identityTokens name the client rather than describe its usage.
+var identityTokens = map[string]bool{
 	"EMAIL":    true,
 	"USERNAME": true,
-})
+}
 
 func mergeTokenSets(sets ...map[string]bool) map[string]bool {
 	out := make(map[string]bool)
@@ -639,6 +642,13 @@ func (s *SubService) effectiveTemplate(client model.Client) string {
 		remove := firstLinkOnlyBodyTokens
 		if s.showIdentityOnAllLinks {
 			remove = usageInfoTokens
+		}
+		// The info node already carries usage, so this only applies without it.
+		if s.showUsageOnAllLinks && !s.subInfoNodeEnable {
+			if s.showIdentityOnAllLinks {
+				return translated
+			}
+			remove = identityTokens
 		}
 		return filterRemarkTemplate(translated, remove)
 	}

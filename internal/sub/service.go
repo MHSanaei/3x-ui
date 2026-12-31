@@ -63,6 +63,7 @@ type SubService struct {
 	// PrepareForRequest resets this per-request state.
 	usageShown                 map[string]bool
 	showIdentityOnAllLinks     bool
+	showUsageOnAllLinks        bool
 	subInfoNodeEnable          bool
 	subCalendarExpireInclusive bool
 	calendarExpireLocation     *time.Location
@@ -466,6 +467,9 @@ func (s *SubService) loadRemarkSettings(settings service.SubscriptionRenderSetti
 	}
 	if settings.ShowIdentityOnAllLinks {
 		s.showIdentityOnAllLinks = true
+	}
+	if settings.ShowUsageOnAllLinks {
+		s.showUsageOnAllLinks = true
 	}
 	if settings.InfoNodeEnabled {
 		s.subInfoNodeEnable = true

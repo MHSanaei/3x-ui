@@ -243,6 +243,17 @@ export default function SubscriptionGeneralTab({
                   onChange={(v) => updateSetting({ subShowIdentityOnAllLinks: v })}
                 />
               </SettingListItem>
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.subShowUsageOnAllLinks')}
+                description={t('pages.settings.subShowUsageOnAllLinksDesc')}
+              >
+                <Switch
+                  aria-label={t('pages.settings.subShowUsageOnAllLinks')}
+                  checked={allSetting.subShowUsageOnAllLinks}
+                  onChange={(v) => updateSetting({ subShowUsageOnAllLinks: v })}
+                />
+              </SettingListItem>
 
               <SettingListItem
                 paddings="small"
