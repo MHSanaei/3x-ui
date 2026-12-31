@@ -818,15 +818,16 @@ func TestDepletionCutoffAfterWholeInboundAdd(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				diff := &xray.HotDiff{AddedInbounds: [][]byte{raw}}
+				diff := &xray.HotDiff{AddedInbounds: []xray.InboundAddition{{Inbound: config, JSON: raw}}}
 				if mode == "hot-partial" {
-					config.Tag = "rejected"
-					config.Settings = []byte(`{"decryption":"none","clients":[{"email":"` + rejectedEmail + `","id":"00000000-0000-4000-8000-000000000014"}]}`)
-					raw, err := json.Marshal(config)
+					rejected := *config
+					rejected.Tag = "rejected"
+					rejected.Settings = []byte(`{"decryption":"none","clients":[{"email":"` + rejectedEmail + `","id":"00000000-0000-4000-8000-000000000014"}]}`)
+					raw, err := json.Marshal(&rejected)
 					if err != nil {
 						t.Fatal(err)
 					}
-					diff.AddedInbounds = append(diff.AddedInbounds, raw)
+					diff.AddedInbounds = append(diff.AddedInbounds, xray.InboundAddition{Inbound: &rejected, JSON: raw})
 				} else {
 					wantCode, wantCalls = codes.Unavailable, 1
 				}

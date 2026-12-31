@@ -117,6 +117,28 @@ func TestGetClientTrafficTgBot_IndexedPostgres(t *testing.T) {
 	testIndexedTgLookup(t, durablePostgresDB(t))
 }
 
+// The bot has to show the usage the client is cut off on, as the subscription page does.
+func TestTelegramUsageIncludesOtherPanels(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	client := model.Client{Email: "c@tg", ID: oursUUID, SubID: "s", Enable: true, TotalGB: 100, TgID: 77}
+	ib := mkInbound(t, 41889, model.VLESS, clientsSettings(t, []model.Client{client}))
+	if err := (&ClientService{}).SyncInbound(nil, ib.Id, []model.Client{client}); err != nil {
+		t.Fatal(err)
+	}
+	mkTraffic(t, ib.Id, client.Email, 10, 5, 100, 0, true)
+	if err := db.Create(&model.ClientGlobalTraffic{MasterGuid: "m", Email: client.Email, Up: 60, Down: 40, UpdatedAt: time.Now().UnixMilli()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&InboundService{}).GetClientTrafficTgBot(77)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Up != 60 || got[0].Down != 40 {
+		t.Fatalf("usage shown = %+v, want the 60 up and 40 down of all panels", got)
+	}
+}
+
 func TestGetClientTrafficTgBot_LargeAccount(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	db := database.GetDB()
@@ -153,8 +175,9 @@ func TestGetClientTrafficTgBot_LargeAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != size || len(trace.queries) != 1 {
-		t.Fatalf("got %d rows in %d queries, want %d rows in 1 query", len(got), len(trace.queries), size)
+	// One for the clients, one that finds no other panel's usage to add.
+	if len(got) != size || len(trace.queries) != 2 {
+		t.Fatalf("got %d rows in %d queries, want %d rows in 2 queries", len(got), len(trace.queries), size)
 	}
 	for i, traffic := range got {
 		if traffic.Email != records[i].Email || traffic.UUID != records[i].UUID || traffic.SubId != records[i].SubID || !traffic.Enable || traffic.Up != int64(i) {
@@ -248,10 +271,8 @@ func testIndexedTgLookup(t *testing.T, db *gorm.DB) {
 				}
 			}
 		}
-		wantQueries := 1
-		if id <= 0 {
-			wantQueries = 0
-		}
+		// The clients, and for them a look for usage on other panels.
+		wantQueries := map[int64]int{tgID: 2, tgID + 100: 1}[id]
 		if len(trace.queries) != wantQueries {
 			t.Fatalf("lookup(%d) executed %d queries, want %d: %v", id, len(trace.queries), wantQueries, trace.queries)
 		}

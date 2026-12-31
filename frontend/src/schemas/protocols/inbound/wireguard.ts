@@ -55,6 +55,8 @@ export type WireguardClient = z.infer<typeof WireguardClientSchema>;
 export const WireguardInboundSettingsSchema = z.object({
   mtu: optionalClearedInt(z.number().int().min(1)),
   secretKey: z.string().min(1),
+  // Not in the form: the server's own tunnel addresses, a pair of the core's when absent.
+  address: z.array(z.string()).optional(),
   dns: z.string().optional(),
   // Export-only [Peer] AllowedIPs of generated client configs (#7343); blank
   // keeps 0.0.0.0/0, ::/0. Unrelated to a client's own allowedIPs address.

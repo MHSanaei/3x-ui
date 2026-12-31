@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -184,32 +185,90 @@ func TestInboundMoveLeavesDestinationDisabledForManualActivation(t *testing.T) {
 	}
 }
 
-func TestInboundMoveDriverExcludesConcurrentRecoveryAndAbort(t *testing.T) {
-	operation := uuid.NewString()
-	release, err := acquireDisabledMoveDriver(operation)
+// A backup of the source from before the move brings the copy back there, which ran next to the moved one and
+// was imported as another inbound.
+func TestSourceRestoredFromBeforeAMoveDropsItsCopyAgain(t *testing.T) {
+	backup := []model.Inbound{identityInbound("in-443-tcp", 443, "moved", oursUUID, 700), identityInbound("in-444-tcp", 444, "stays", heldUUID, 5)}
+	n := newSyncedNode(t, "all", nil, backup...)
+	db := database.GetDB()
+	source, inbound := reloadNode(t, n.node.Id), n.row("moved")
+	if err := db.Model(source).Update("guid", uuid.NewString()).Error; err != nil {
+		t.Fatal(err)
+	}
+	n.remote.guid = source.Guid
+	n.sync()
+	dest := model.Node{Name: "dest", Address: "192.0.2.1", Port: 2053, Enable: true, Guid: uuid.NewString()}
+	if err := db.Create(&dest).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	job, err := n.svc.ReserveInboundMove(ctx, inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: inbound.Id, SourceNodeID: source.Id, DestinationNodeID: dest.Id,
+		SnapshotDigest: strings.Repeat("a", 64), KeepDisabled: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() {
-		unlock, err := acquireDisabledMoveDriver(operation)
-		if unlock != nil {
-			unlock()
+	if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	for driver := (&inboundMoveDriverProbe{}); job.Phase != inboundmove.Completed; {
+		if job, err = advanceInboundMove(ctx, db, driver, job.OperationID, job.Epoch); err != nil {
+			t.Fatal(err)
 		}
-		done <- err
-	}()
-	if err := <-done; !errors.Is(err, inboundmove.ErrDispatchInProgress) {
-		t.Fatalf("same operation admitted concurrently: %v", err)
+		if job.PendingStep == string(inboundmove.ReleaseSource) {
+			n.remote.mu.Lock()
+			delete(n.remote.rows, 1)
+			n.remote.mu.Unlock()
+		}
 	}
-	other, err := acquireDisabledMoveDriver(uuid.NewString())
+	n.sync()
+	if got := n.remote.state(); got != "2:in-444-tcp:444:stays:5" {
+		t.Fatalf("after the move the source holds %q", got)
+	}
+	n.remote.restore(3, backup...)
+	n.sequence = 1
+	n.sync()
+	n.sync()
+	if got := n.remote.state(); got != "2:in-444-tcp:444:stays:5" {
+		t.Errorf("the restored source holds %q, want only the inbound that stays", got)
+	}
+	if got := n.panel(); got != "443:moved:700 444:stays:5" {
+		t.Errorf("the panel holds %q, want the moved inbound once", got)
+	}
+	if got := n.row("moved"); got.NodeID == nil || *got.NodeID != dest.Id {
+		t.Errorf("the moved inbound is on node %v, want %d", got.NodeID, dest.Id)
+	}
+}
+
+// Two of these on one move at once would send its servers contradicting steps.
+func TestAMoveThatIsBeingWorkedOnTakesNoOtherOrder(t *testing.T) {
+	db := initNodeSnapshotDB(t, t.TempDir()+"/move-orders.db")
+	inbound := model.Inbound{UserId: 1, Tag: "moving", Port: 443, Protocol: model.VLESS}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	job := model.InboundMoveJob{
+		OperationID: uuid.NewString(), InboundID: inbound.Id, DestinationNodeID: 1, KeepDisabled: true, Phase: inboundmove.RecoveryRequired,
+		CoordinatorIncarnation: inboundmove.CurrentIncarnation(), PendingStep: string(inboundmove.StageDestination),
+	}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireDisabledMoveDriver(job.OperationID)
 	if err != nil {
-		t.Fatalf("unrelated operation was blocked: %v", err)
+		t.Fatal(err)
 	}
-	other()
-	release()
-	again, err := acquireDisabledMoveDriver(operation)
-	if err != nil {
-		t.Fatalf("operation could not be retried: %v", err)
+	defer release()
+	for _, order := range []string{"recover", "cancel", "abandon"} {
+		t.Run(order, func(t *testing.T) {
+			if err := ChangeDisabledInboundMove(t.Context(), 1, job.OperationID, order); !errors.Is(err, inboundmove.ErrDispatchInProgress) {
+				t.Fatalf("the order ended with %v, want it refused", err)
+			}
+			var after model.InboundMoveJob
+			if err := db.Take(&after, job.Epoch).Error; err != nil || after != job {
+				t.Fatalf("the move is now %+v (%v), want %+v", after, err, job)
+			}
+		})
 	}
-	again()
 }

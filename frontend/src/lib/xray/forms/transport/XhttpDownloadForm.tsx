@@ -164,7 +164,7 @@ export function XhttpDownloadForm({ mode }: { mode?: string }) {
                   required: true,
                   pattern: {
                     value: /^[A-Za-z0-9_-]{43}$/,
-                    message: 'Enter a 32-byte unpadded base64url REALITY public key.',
+                    message: 'pages.inbounds.form.realityPublicKeyInvalid',
                   },
                 }}
               >
@@ -182,7 +182,7 @@ export function XhttpDownloadForm({ mode }: { mode?: string }) {
                 rules={{
                   pattern: {
                     value: /^(?:[0-9a-fA-F]{2}){0,8}$/,
-                    message: 'Enter up to 8 hexadecimal bytes.',
+                    message: 'pages.inbounds.form.realityShortIdInvalid',
                   },
                 }}
               >
@@ -192,7 +192,9 @@ export function XhttpDownloadForm({ mode }: { mode?: string }) {
                 name={root + '.realitySettings.spiderX'}
                 label={t('pages.inbounds.form.spiderX')}
                 transform={omitEmpty}
-                rules={{ pattern: { value: /^\//, message: 'Start the path with /.' } }}
+                rules={{
+                  pattern: { value: /^\//, message: 'pages.settings.validation.pathLeadingSlash' },
+                }}
               >
                 <Input placeholder="/" />
               </FormField>
@@ -203,7 +205,7 @@ export function XhttpDownloadForm({ mode }: { mode?: string }) {
                 rules={{
                   pattern: {
                     value: /^[A-Za-z0-9_-]{2603}$/,
-                    message: 'Enter a 1952-byte unpadded base64url ML-DSA-65 key.',
+                    message: 'pages.inbounds.form.mldsa65VerifyInvalid',
                   },
                 }}
               >

@@ -32,6 +32,7 @@ export type DBInboundInit = Partial<{
   expiryTime: number;
   trafficReset: string;
   trafficResetDay: number;
+  trafficResetZone: string;
   preserveClientTraffic: boolean;
   lastTrafficResetTime: number;
   listen: string;
@@ -84,6 +85,7 @@ export class DBInbound {
   expiryTime: number;
   trafficReset: string;
   trafficResetDay: number;
+  trafficResetZone: string;
   preserveClientTraffic: boolean;
   lastTrafficResetTime: number;
 
@@ -120,6 +122,7 @@ export class DBInbound {
     this.expiryTime = 0;
     this.trafficReset = 'never';
     this.trafficResetDay = 1;
+    this.trafficResetZone = '';
     this.preserveClientTraffic = false;
     this.lastTrafficResetTime = 0;
 

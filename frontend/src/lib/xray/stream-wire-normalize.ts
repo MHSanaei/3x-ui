@@ -244,6 +244,13 @@ export function normalizeXhttpForWire(
     out.xmux = resolveXmuxExclusivity(out.xmux);
   }
 
+  // The separate download is an XHTTP client block of its own, whichever side stores it.
+  const download = out.downloadSettings;
+  if (isRecord(download) && isRecord(download.xhttpSettings)) {
+    const xhttpSettings = normalizeXhttpForWire(download.xhttpSettings, 'outbound');
+    out.downloadSettings = { ...download, xhttpSettings };
+  }
+
   dropEmptyStrings(out, PLACEMENT_STRING_FIELDS);
   // Empty tuning fields mean "use xray-core's default" — never emit them.
   dropEmptyStrings(out, ['scMaxEachPostBytes', 'scMinPostsIntervalMs', 'scStreamUpServerSecs']);
@@ -350,6 +357,18 @@ export function dropEmptyFinalMask(stream: Record<string, unknown>): void {
   if (!hasUdp) delete fm.udp;
 }
 
+// The path input is one comma-separated line, so a comma just typed leaves an empty entry.
+function dropEmptyRequestPaths(tcp: Record<string, unknown>): Record<string, unknown> {
+  const header = tcp.header;
+  if (!isRecord(header) || !isRecord(header.request) || !Array.isArray(header.request.path)) {
+    return tcp;
+  }
+  const { path, ...rest } = header.request;
+  const filled = (path as unknown[]).filter((entry) => entry !== '');
+  const request = filled.length > 0 ? { ...rest, path: filled } : rest;
+  return { ...tcp, header: { ...header, request } };
+}
+
 export function normalizeStreamSettingsForWire(
   stream: Record<string, unknown>,
   opts: { side: StreamWireSide },
@@ -360,6 +379,9 @@ export function normalizeStreamSettingsForWire(
   if (isRecord(xhttp)) {
     out.xhttpSettings = normalizeXhttpForWire(xhttp, opts.side);
   }
+
+  const tcp = out.tcpSettings;
+  if (isRecord(tcp)) out.tcpSettings = dropEmptyRequestPaths(tcp);
 
   const tls = out.tlsSettings;
   if (isRecord(tls)) {

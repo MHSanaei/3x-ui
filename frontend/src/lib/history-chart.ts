@@ -14,7 +14,7 @@ export function historyTooltipFormatter(activeKey: string, speedUnit: SpeedUnit)
 export function historyValueFormatter(
   unit: string,
   activeKey: string,
-  speedUnit: SpeedUnit = 'bytes',
+  speedUnit: SpeedUnit,
 ): (v: number) => string {
   if (unit === 'B/s') {
     // The preference covers network rates only; three significant digits fit the chart's axis gutter.

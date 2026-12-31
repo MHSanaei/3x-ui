@@ -131,6 +131,11 @@ Set a client's forwarded ports (e.g. `80, 443, 8000-8100`) to open a real
 listener on the host that relays that traffic straight to the client's
 tunnel address — useful for a client that needs to expose a service through
 the server.
+
+The ports belong to one inbound. Attaching the client to a further AmneziaWG
+inbound does not open them there. When you change them on a client that has
+several, the change applies to all of them; any other edit leaves the ports of
+each inbound as they are.
 </Step>
 
 </Steps>

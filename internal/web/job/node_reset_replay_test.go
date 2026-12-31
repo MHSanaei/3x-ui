@@ -75,15 +75,7 @@ func testNodeSyncResetBeforeSnapshot(t *testing.T, reject bool) {
 	if err := database.GetDB().Create(node).Error; err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if reject {
-		ib := &model.Inbound{
-			NodeID: &node.Id, Enable: true, Port: 14567, Protocol: model.VLESS, Tag: "rejected",
-			Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp"}`,
-		}
-		if err := database.GetDB().Create(ib).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
+	hostOwedClient(t, node.Id, "owed@node")
 	if err := database.GetDB().Create(&model.NodePendingReset{NodeId: node.Id, Email: "owed@node", QueuedAt: 1}).Error; err != nil {
 		t.Fatalf("seed pending reset: %v", err)
 	}
@@ -122,5 +114,24 @@ func testNodeSyncResetBeforeSnapshot(t *testing.T, reject bool) {
 	}
 	if left != 0 {
 		t.Fatalf("replayed reset still queued (%d rows)", left)
+	}
+}
+
+// hostOwedClient attaches the client to an inbound of the node, as an owed reset needs.
+func hostOwedClient(t *testing.T, nodeID int, email string) {
+	t.Helper()
+	db := database.GetDB()
+	host := &model.Inbound{
+		NodeID: &nodeID, OriginNodeGuid: model.SyntheticNodeGuid(nodeID), Enable: true, Port: 14567, Protocol: model.VLESS, Tag: "hosts-owed",
+		Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp"}`,
+	}
+	record := &model.ClientRecord{Email: email, SubID: "sub-" + email, Enable: true}
+	for _, row := range []any{host, record} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: record.Id, InboundId: host.Id}).Error; err != nil {
+		t.Fatal(err)
 	}
 }

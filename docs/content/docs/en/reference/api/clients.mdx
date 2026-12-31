@@ -32,8 +32,10 @@ _openapi:
         *Count fields are exact, while the email arrays beside them stop at 200
         entries so the payload does not grow with the panel. Page size capped at
         200; fetch /get/:email to obtain the full per-client payload for an
-        edit/info modal.'
-      url: '#filter-sort-and-paginate-clients-on-the-server-each-item-is-a-slim-row-no-uuidpasswordauthflowsecurityreversetgid-so-the-clients-page-can-ship-25-ish-rows-in-a-few-kb-instead-of-the-full-table-the-response-also-includes-a-summary-computed-across-the-full-db-row-set-so-dashboard-counters-stay-stable-as-the-user-paginates-or-filters-the-count-fields-are-exact-while-the-email-arrays-beside-them-stop-at-200-entries-so-the-payload-does-not-grow-with-the-panel-page-size-capped-at-200-fetch-getemail-to-obtain-the-full-per-client-payload-for-an-editinfo-modal'
+        edit/info modal. As in /list, `id` is the row number of the client, not
+        its UUID. The routes that write a client ignore a numeric `id`, so an
+        edited row can be sent back to POST /panel/api/clients/update/:email.'
+      url: '#filter-sort-and-paginate-clients-on-the-server-each-item-is-a-slim-row-no-uuidpasswordauthflowsecurityreversetgid-so-the-clients-page-can-ship-25-ish-rows-in-a-few-kb-instead-of-the-full-table-the-response-also-includes-a-summary-computed-across-the-full-db-row-set-so-dashboard-counters-stay-stable-as-the-user-paginates-or-filters-the-count-fields-are-exact-while-the-email-arrays-beside-them-stop-at-200-entries-so-the-payload-does-not-grow-with-the-panel-page-size-capped-at-200-fetch-getemail-to-obtain-the-full-per-client-payload-for-an-editinfo-modal-as-in-list-id-is-the-row-number-of-the-client-not-its-uuid-the-routes-that-write-a-client-ignore-a-numeric-id-so-an-edited-row-can-be-sent-back-to-post-panelapiclientsupdateemail'
     - depth: 2
       title: Fetch one client by email, including the inbound IDs and external config
         IDs it is attached to.
@@ -404,11 +406,12 @@ _openapi:
         changes is the metadata change log, newest first, capped at the newest
         200 rows: one row per changed field (subId, expiry, dataLimit, enable,
         limitIp, limitHwid, adTag, group, renewalPlan) and a name row for a
-        rename; source is panel | tgbot | auto-renew. A renamed client keeps its
-        history under the new email. The history belongs to the client: once the
-        client is deleted, its history is removed within five minutes. Requires
-        an admin token or a panel login session."
-      url: '#usage-and-change-history-for-one-client-behind-the-edit-modals-history-button-lifetimeuplifetimedown-are-every-archived-window-plus-the-clients-live-counters-currentupcurrentdown-are-the-still-open-window-windows-lists-the-closed-cycles-newest-first-reason-reset--renew--earlier-one-is-archived-whenever-a-traffic-reset-or-an-auto-renewal-zeroes-the-clients-counters-the-newest-100-are-kept-and-older-ones-are-folded-into-a-single-earlier-row-so-the-lifetime-total-does-not-change-nodes-is-the-per-node-uploaddownload-accumulated-since-the-last-reset-changes-is-the-metadata-change-log-newest-first-capped-at-the-newest-200-rows-one-row-per-changed-field-subid-expiry-datalimit-enable-limitip-limithwid-adtag-group-renewalplan-and-a-name-row-for-a-rename-source-is-panel--tgbot--auto-renew-a-renamed-client-keeps-its-history-under-the-new-email-the-history-belongs-to-the-client-once-the-client-is-deleted-its-history-is-removed-within-five-minutes-requires-an-admin-token-or-a-panel-login-session'
+        rename; source is panel | tgbot | auto-renew | node (renamed on a node
+        or by another master of it). A renamed client keeps its history under
+        the new email. The history belongs to the client: once the client is
+        deleted, its history is removed within five minutes. Requires an admin
+        token or a panel login session."
+      url: '#usage-and-change-history-for-one-client-behind-the-edit-modals-history-button-lifetimeuplifetimedown-are-every-archived-window-plus-the-clients-live-counters-currentupcurrentdown-are-the-still-open-window-windows-lists-the-closed-cycles-newest-first-reason-reset--renew--earlier-one-is-archived-whenever-a-traffic-reset-or-an-auto-renewal-zeroes-the-clients-counters-the-newest-100-are-kept-and-older-ones-are-folded-into-a-single-earlier-row-so-the-lifetime-total-does-not-change-nodes-is-the-per-node-uploaddownload-accumulated-since-the-last-reset-changes-is-the-metadata-change-log-newest-first-capped-at-the-newest-200-rows-one-row-per-changed-field-subid-expiry-datalimit-enable-limitip-limithwid-adtag-group-renewalplan-and-a-name-row-for-a-rename-source-is-panel--tgbot--auto-renew--node-renamed-on-a-node-or-by-another-master-of-it-a-renamed-client-keeps-its-history-under-the-new-email-the-history-belongs-to-the-client-once-the-client-is-deleted-its-history-is-removed-within-five-minutes-requires-an-admin-token-or-a-panel-login-session'
     - depth: 2
       title: Return every protocol URL (vless://, vmess://, trojan://, ss://,
         hysteria://, hy2://) for clients matching the subscription ID. Same
@@ -461,8 +464,11 @@ _openapi:
           the *Count fields are exact, while the email arrays beside them stop
           at 200 entries so the payload does not grow with the panel. Page size
           capped at 200; fetch /get/:email to obtain the full per-client payload
-          for an edit/info modal.'
-        id: filter-sort-and-paginate-clients-on-the-server-each-item-is-a-slim-row-no-uuidpasswordauthflowsecurityreversetgid-so-the-clients-page-can-ship-25-ish-rows-in-a-few-kb-instead-of-the-full-table-the-response-also-includes-a-summary-computed-across-the-full-db-row-set-so-dashboard-counters-stay-stable-as-the-user-paginates-or-filters-the-count-fields-are-exact-while-the-email-arrays-beside-them-stop-at-200-entries-so-the-payload-does-not-grow-with-the-panel-page-size-capped-at-200-fetch-getemail-to-obtain-the-full-per-client-payload-for-an-editinfo-modal
+          for an edit/info modal. As in /list, `id` is the row number of the
+          client, not its UUID. The routes that write a client ignore a numeric
+          `id`, so an edited row can be sent back to POST
+          /panel/api/clients/update/:email.'
+        id: filter-sort-and-paginate-clients-on-the-server-each-item-is-a-slim-row-no-uuidpasswordauthflowsecurityreversetgid-so-the-clients-page-can-ship-25-ish-rows-in-a-few-kb-instead-of-the-full-table-the-response-also-includes-a-summary-computed-across-the-full-db-row-set-so-dashboard-counters-stay-stable-as-the-user-paginates-or-filters-the-count-fields-are-exact-while-the-email-arrays-beside-them-stop-at-200-entries-so-the-payload-does-not-grow-with-the-panel-page-size-capped-at-200-fetch-getemail-to-obtain-the-full-per-client-payload-for-an-editinfo-modal-as-in-list-id-is-the-row-number-of-the-client-not-its-uuid-the-routes-that-write-a-client-ignore-a-numeric-id-so-an-edited-row-can-be-sent-back-to-post-panelapiclientsupdateemail
       - content: Fetch one client by email, including the inbound IDs and external
           config IDs it is attached to.
         id: fetch-one-client-by-email-including-the-inbound-ids-and-external-config-ids-it-is-attached-to
@@ -777,11 +783,12 @@ _openapi:
           first, capped at the newest 200 rows: one row per changed field
           (subId, expiry, dataLimit, enable, limitIp, limitHwid, adTag, group,
           renewalPlan) and a name row for a rename; source is panel | tgbot |
-          auto-renew. A renamed client keeps its history under the new email.
-          The history belongs to the client: once the client is deleted, its
-          history is removed within five minutes. Requires an admin token or a
-          panel login session."
-        id: usage-and-change-history-for-one-client-behind-the-edit-modals-history-button-lifetimeuplifetimedown-are-every-archived-window-plus-the-clients-live-counters-currentupcurrentdown-are-the-still-open-window-windows-lists-the-closed-cycles-newest-first-reason-reset--renew--earlier-one-is-archived-whenever-a-traffic-reset-or-an-auto-renewal-zeroes-the-clients-counters-the-newest-100-are-kept-and-older-ones-are-folded-into-a-single-earlier-row-so-the-lifetime-total-does-not-change-nodes-is-the-per-node-uploaddownload-accumulated-since-the-last-reset-changes-is-the-metadata-change-log-newest-first-capped-at-the-newest-200-rows-one-row-per-changed-field-subid-expiry-datalimit-enable-limitip-limithwid-adtag-group-renewalplan-and-a-name-row-for-a-rename-source-is-panel--tgbot--auto-renew-a-renamed-client-keeps-its-history-under-the-new-email-the-history-belongs-to-the-client-once-the-client-is-deleted-its-history-is-removed-within-five-minutes-requires-an-admin-token-or-a-panel-login-session
+          auto-renew | node (renamed on a node or by another master of it). A
+          renamed client keeps its history under the new email. The history
+          belongs to the client: once the client is deleted, its history is
+          removed within five minutes. Requires an admin token or a panel login
+          session."
+        id: usage-and-change-history-for-one-client-behind-the-edit-modals-history-button-lifetimeuplifetimedown-are-every-archived-window-plus-the-clients-live-counters-currentupcurrentdown-are-the-still-open-window-windows-lists-the-closed-cycles-newest-first-reason-reset--renew--earlier-one-is-archived-whenever-a-traffic-reset-or-an-auto-renewal-zeroes-the-clients-counters-the-newest-100-are-kept-and-older-ones-are-folded-into-a-single-earlier-row-so-the-lifetime-total-does-not-change-nodes-is-the-per-node-uploaddownload-accumulated-since-the-last-reset-changes-is-the-metadata-change-log-newest-first-capped-at-the-newest-200-rows-one-row-per-changed-field-subid-expiry-datalimit-enable-limitip-limithwid-adtag-group-renewalplan-and-a-name-row-for-a-rename-source-is-panel--tgbot--auto-renew--node-renamed-on-a-node-or-by-another-master-of-it-a-renamed-client-keeps-its-history-under-the-new-email-the-history-belongs-to-the-client-once-the-client-is-deleted-its-history-is-removed-within-five-minutes-requires-an-admin-token-or-a-panel-login-session
       - content: Return every protocol URL (vless://, vmess://, trojan://, ss://,
           hysteria://, hy2://) for clients matching the subscription ID. Same
           result set as the configured subPath endpoint, but as a JSON array —
@@ -1142,6 +1149,10 @@ _openapi:
           subsequent pages, send maxId and scopeSearch to mark rows inside the
           frozen filter.
         heading: page-through-group-candidates-members-or-subscription-ids-pages-are-one-based-with-a-fixed-size-of-100-and-an-exact-total
+      - content: 'The new usage holds on every server of the client: a node that counted
+          more starts from zero again. A client its quota had switched off comes
+          back when the new usage is below the quota.'
+        heading: manually-adjust-a-clients-upload--download-counters-useful-for-migrations-from-external-accounting-systems
 ---
 
 {/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}

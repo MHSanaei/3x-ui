@@ -145,6 +145,7 @@ function migrateLegacyXhttp(v: unknown): unknown {
   }
   delete o.sessionPlacement;
   delete o.sessionKey;
+  if (o.mode === '') delete o.mode;
   return o;
 }
 

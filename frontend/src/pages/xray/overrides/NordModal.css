@@ -3,9 +3,7 @@
 }
 
 .nord-modal .ant-modal-body {
-  max-height: min(720px, calc(100vh - 160px));
-  overflow-y: auto;
-  padding-right: 2px;
+  max-height: 720px;
 }
 
 .nord-login-form {
@@ -282,10 +280,6 @@
   .nord-modal {
     max-width: calc(100vw - 24px);
     margin: 12px auto;
-  }
-
-  .nord-modal .ant-modal-body {
-    max-height: calc(100vh - 124px);
   }
 
   .nord-account-card {

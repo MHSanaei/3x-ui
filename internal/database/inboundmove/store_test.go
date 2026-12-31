@@ -457,3 +457,26 @@ func failMoveUpdate(t *testing.T, db *gorm.DB, table string) error {
 	t.Cleanup(func() { _ = updates.Remove(hook) })
 	return failed
 }
+
+func TestReserveRefusesAnInboundAnotherPanelIsMoving(t *testing.T) {
+	openMoveDB(t)
+	ctx, db := t.Context(), database.GetDB()
+	plan := newPlan(t)
+	p := newParticipantRequest()
+	p.Role, p.Resource, p.KeepDisabled, p.ExpectedLocalID, p.Authority = inboundmove.Source, "tag:move-source", true, plan.InboundID, testMoveAuthority()
+	if err := inboundmove.EnrollPeer(ctx, db, p.CoordinatorGUID, p.Authority); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inboundmove.ReserveBoundParticipant(ctx, db, p, func(*gorm.DB) (int, error) { return plan.InboundID, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := inboundmove.Reserve(ctx, db, plan); !errors.Is(err, inboundmove.ErrReserved) {
+		t.Fatalf("two panels move one inbound: %+v, %v", job, err)
+	}
+	if err := inboundmove.ReleaseHeldElsewhere(ctx, db, p.OperationID, p.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inboundmove.Reserve(ctx, db, plan); err != nil {
+		t.Fatalf("reserve after the other panel let go: %v", err)
+	}
+}

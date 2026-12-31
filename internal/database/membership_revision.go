@@ -13,7 +13,7 @@ type membershipTrigger struct {
 }
 
 func postgresMembershipTriggers() []membershipTrigger {
-	const columns = "client_id, inbound_id, flow_override, created_at"
+	const columns = "client_id, inbound_id, flow_override, password, created_at"
 	update := fmt.Sprintf(`SELECT inbound_id FROM (
 		(SELECT %s FROM old_links EXCEPT SELECT %s FROM new_links)
 		UNION
@@ -98,6 +98,7 @@ func installPostgresMembershipTriggers(tx *gorm.DB, revision string) error {
 		default:
 			body = "DELETE FROM " + membershipRevisionTable
 		}
+		body += "; " + advanceConfigSequence(tx.Name())
 		if err := tx.Exec(fmt.Sprintf("CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN %s; RETURN NULL; END; $$", name, body)).Error; err != nil {
 			return err
 		}
@@ -115,13 +116,13 @@ func installSQLiteMembershipTriggers(tx *gorm.DB, revision string) error {
 	for _, trigger := range []struct{ table, event, when, body string }{
 		{"client_inbounds", "insert", "", writeMembershipRevisions("SELECT NEW.inbound_id AS inbound_id", revision)},
 		{"client_inbounds", "delete", "", writeMembershipRevisions("SELECT OLD.inbound_id AS inbound_id", revision)},
-		{"client_inbounds", "update", "WHEN NEW.client_id IS NOT OLD.client_id OR NEW.inbound_id IS NOT OLD.inbound_id OR NEW.flow_override IS NOT OLD.flow_override OR NEW.created_at IS NOT OLD.created_at", update},
+		{"client_inbounds", "update", "WHEN NEW.client_id IS NOT OLD.client_id OR NEW.inbound_id IS NOT OLD.inbound_id OR NEW.flow_override IS NOT OLD.flow_override OR NEW.password IS NOT OLD.password OR NEW.created_at IS NOT OLD.created_at", update},
 		{"inbounds", "insert", "", writeMembershipRevisions("SELECT NEW.id AS inbound_id", revision)},
 		{"inbounds", "delete", "", "DELETE FROM " + membershipRevisionTable + " WHERE inbound_id = OLD.id"},
 	} {
 		name := membershipTriggerName(trigger.table, trigger.event)
-		statement := fmt.Sprintf("CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s; END",
-			name, trigger.event, trigger.table, trigger.when, trigger.body)
+		statement := fmt.Sprintf("CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s; %s; END",
+			name, trigger.event, trigger.table, trigger.when, trigger.body, advanceConfigSequence(tx.Name()))
 		if err := tx.Exec(statement).Error; err != nil {
 			return err
 		}

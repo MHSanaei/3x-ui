@@ -19,6 +19,8 @@ type RegistrationClient struct {
 	MaxBody   int64
 	Timeout   time.Duration
 	UserAgent string
+	// Proxy picks the way to the server for each request; nil always dials it directly.
+	Proxy func(*http.Request) (*url.URL, error)
 }
 
 func NewRegistrationClient(caPEM []byte) *RegistrationClient {
@@ -46,18 +48,16 @@ func (c *RegistrationClient) RegisterKey(ctx context.Context, server WireGuardSe
 	if port == 0 {
 		port = DefaultAddKeyPort
 	}
-	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, net.JoinHostPort(server.IP.String(), strconv.Itoa(int(port))))
-		},
+		Proxy:               c.Proxy,
+		DialContext:         (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig:     &tls.Config{ServerName: server.Hostname, RootCAs: roots, MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout: 8 * time.Second, ResponseHeaderTimeout: 12 * time.Second, ForceAttemptHTTP2: true,
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: c.Timeout, CheckRedirect: noRedirect}
-	endpoint := url.URL{Scheme: "https", Host: net.JoinHostPort(server.Hostname, strconv.Itoa(int(port))), Path: "/addKey"}
+	// The name is no public DNS name: the server is dialed by address and proves the name in TLS.
+	endpoint := url.URL{Scheme: "https", Host: net.JoinHostPort(server.IP.String(), strconv.Itoa(int(port))), Path: "/addKey"}
 	query := endpoint.Query()
 	query.Set("pt", token)
 	query.Set("pubkey", publicKey)
@@ -66,6 +66,7 @@ func (c *RegistrationClient) RegisterKey(ctx context.Context, server WireGuardSe
 	if err != nil {
 		return Registration{}, WrapError(CodeRegistrationRejected, "Could not prepare PIA key registration.", err)
 	}
+	request.Host = net.JoinHostPort(server.Hostname, strconv.Itoa(int(port)))
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.UserAgent)
 	response, err := client.Do(request)

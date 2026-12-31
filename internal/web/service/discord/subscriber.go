@@ -46,7 +46,7 @@ func (s *Subscriber) HandleEvent(e eventbus.Event) {
 	if !ok {
 		return
 	}
-	if e.Type != eventbus.EventLoginAttempt {
+	if e.Type != eventbus.EventLoginAttempt && !eventbus.IsHealth(e.Type) {
 		if !s.limiter.Allow(e.Type, e.Source) {
 			return
 		}
@@ -220,8 +220,8 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 		case eventbus.NodeHealthData:
 			data = &d
 		}
-		if data != nil && data.XrayError != "" {
-			fields = append(fields, cleanField(tr("discord.fields.error"), data.XrayError, false))
+		if data != nil && data.DownReason() != "" {
+			fields = append(fields, cleanField(tr("discord.fields.error"), data.DownReason(), false))
 		}
 		return Embed{
 			Title:     tr("discord.alerts.nodeDown"),

@@ -25,7 +25,12 @@ type ClientTraffic struct {
 	// ResetMax caps how many times auto-renew may fire; 0 means no cap.
 	ResetMax int `json:"resetMax" form:"resetMax" gorm:"default:0" example:"0"`
 	// ResetCount is how many have fired, so a prepaid plan stops on its own.
-	ResetCount   int   `json:"resetCount" form:"resetCount" gorm:"default:0" example:"0"`
+	ResetCount int `json:"resetCount" form:"resetCount" gorm:"default:0" example:"0"`
+	// CounterEpoch counts how often Up and Down started again from zero; 0 is a node that does not tell.
+	CounterEpoch int64 `json:"-" form:"-" gorm:"not null;default:1"`
+	// SwitchedAt stamps the last time this panel's own admin switched the client, SwitchedOff which way; 0 is never.
+	SwitchedAt   int64 `json:"-" form:"-" gorm:"not null;default:0"`
+	SwitchedOff  bool  `json:"-" form:"-" gorm:"not null;default:false"`
 	LastOnline   int64 `json:"lastOnline" form:"lastOnline" gorm:"default:0" example:"1735680000000"`
 	LastSubFetch int64 `json:"lastSubFetch" form:"lastSubFetch" gorm:"default:0" example:"1735680000000"`
 }

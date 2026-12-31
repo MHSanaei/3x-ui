@@ -366,7 +366,7 @@ func TestAdjustTrafficsMovePhaseAndStalePositivePostgres(t *testing.T) {
 }
 
 // Local first-use activation converges canonical and linked settings (including stale
-// positive copies) atomically and lets reserved move capture/stage fail closed.
+// positive copies) atomically and lets the capture and stage of a stuck move fail closed.
 func testAdjustTrafficsMovePhaseAndStalePositive(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	useTestRuntimeManager(t)
@@ -458,6 +458,7 @@ func testAdjustTrafficsMovePhaseAndStalePositive(t *testing.T, db *gorm.DB) {
 		t.Fatal(err)
 	}
 
+	stickInboundMove(t, db, jobA)
 	batchA := "batch-" + tag + "-a"
 	if _, _, err := svc.AddXrayTrafficBatch(batchA, nil, []*xray.ClientTraffic{{Email: emailA, Up: 10, Down: 20}}); err != nil {
 		t.Fatalf("AddXrayTrafficBatch(A): %v", err)
@@ -582,6 +583,7 @@ func testAdjustTrafficsMovePhaseAndStalePositive(t *testing.T, db *gorm.DB) {
 	if _, err := driver.ExecuteMoveStep(t.Context(), jobB, inboundmove.CaptureSource, &snapBeforeB); err != nil {
 		t.Fatalf("CaptureSource before activation: %v", err)
 	}
+	stickInboundMove(t, db, jobB)
 	if _, _, err := svc.AddXrayTrafficBatch("batch-"+tag+"-b", nil, []*xray.ClientTraffic{{Email: emailB, Up: 15, Down: 25}}); err != nil {
 		t.Fatalf("AddXrayTrafficBatch(B): %v", err)
 	}

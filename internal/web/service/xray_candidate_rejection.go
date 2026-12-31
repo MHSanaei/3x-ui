@@ -112,12 +112,8 @@ func (s *xrayLifecycle) noteLocalRevocation() {
 	s.mu.Lock()
 	s.configEpoch++
 	s.revocationGen++
-	s.startupCanceled = true
-	cancel := s.startupCancel
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	s.cancelStartupForRemoval()
 }
 
 func (s *xrayLifecycle) currentBuildState() (configEpoch, revocationGen uint64) {
@@ -388,7 +384,7 @@ func xrayCandidateDependencies(config *xray.Config) [32]byte {
 
 func xrayCandidateDependenciesWithUnscheduled(config *xray.Config, unscheduled []string) [32]byte {
 	paths, asset := xrayBaseDependencyPaths()
-	scanXrayConfigFiles(config, paths, asset)
+	scanXrayConfigFiles(config, paths, func(name string, _ bool) { asset(name) })
 	presenceOnly := map[string]struct{}{}
 	addPresence := xrayAssetPathAdder(presenceOnly, xrayAssetDirs())
 	visitScheduledGeofiles(config, addPresence)
@@ -398,8 +394,9 @@ func xrayCandidateDependenciesWithUnscheduled(config *xray.Config, unscheduled [
 	return hashDependencyPaths(paths, presenceOnly)
 }
 
-// scanXrayConfigFiles finds ordinary certificate and geo database dependencies.
-func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset func(string)) {
+// scanXrayConfigFiles finds ordinary certificate and geo database dependencies. A database is
+// shipped when a geoip: or geosite: rule implies it: every build carries those two.
+func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset func(name string, shipped bool)) {
 	if config == nil {
 		return
 	}
@@ -419,10 +416,12 @@ func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset f
 	}
 }
 
-func collectXrayCandidateFiles(value any, paths map[string]struct{}, asset func(string)) {
+func collectXrayCandidateFiles(value any, paths map[string]struct{}, asset func(name string, shipped bool)) {
 	switch value := value.(type) {
 	case map[string]any:
 		for name, field := range value {
+			// DNS hosts carry their domain rule in the key.
+			collectXrayCandidateFiles(name, paths, asset)
 			switch strings.ToLower(name) {
 			case "certificatefile", "keyfile":
 				if path, ok := field.(string); ok && path != "" {
@@ -445,8 +444,12 @@ func collectXrayCandidateFiles(value any, paths map[string]struct{}, asset func(
 		switch strings.ToLower(strings.TrimLeft(prefix, "!")) {
 		case "ext", "ext-ip", "ext-domain", "ext-site":
 			if name, _, ok := strings.Cut(rule, ":"); ok {
-				asset(name)
+				asset(name, false)
 			}
+		case "geoip":
+			asset("geoip.dat", true)
+		case "geosite":
+			asset("geosite.dat", true)
 		}
 	}
 }

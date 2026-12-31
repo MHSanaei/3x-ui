@@ -30,6 +30,7 @@ func SanitizeHTTPURL(raw string) (string, error) {
 	}
 	clean := &url.URL{
 		Scheme:   u.Scheme,
+		User:     u.User,
 		Host:     u.Host,
 		Path:     u.Path,
 		RawPath:  u.RawPath,

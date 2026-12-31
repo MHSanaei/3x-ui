@@ -2,10 +2,9 @@ import { useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Form, Input, InputNumber, Select, Space, Switch } from 'antd';
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons';
-import { useFieldArray, useFormContext } from 'react-hook-form';
 
 import { selectTagRender } from '@/components/form';
-import { FormField } from '@/components/form/rhf';
+import { FormField, useStringRows } from '@/components/form/rhf';
 
 interface StringListProps {
   name: string[];
@@ -17,15 +16,14 @@ interface StringListProps {
 function StringList({ name, label, tooltip, placeholder }: StringListProps) {
   const { t } = useTranslation();
   const labelId = useId();
-  const { control } = useFormContext();
-  const { fields, append, remove } = useFieldArray({ control, name: name.join('.') });
+  const { count, append, remove } = useStringRows(name.join('.'));
   return (
     <Form.Item label={<span id={labelId}>{label}</span>} tooltip={tooltip}>
-      <Button aria-label={t('add')} size="small" onClick={() => append('')}>
+      <Button aria-label={t('add')} size="small" onClick={append}>
         <PlusOutlined aria-hidden />
       </Button>
-      {fields.map((field, j) => (
-        <Space.Compact key={field.id} block className="mt-4">
+      {Array.from({ length: count }, (_, j) => (
+        <Space.Compact key={j} block className="mt-4">
           <FormField name={[...name, j]} noStyle>
             <Input
               aria-labelledby={labelId}

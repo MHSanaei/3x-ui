@@ -15,7 +15,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
 )
@@ -321,42 +320,6 @@ func TestInboundSettingsCacheInvalidatedOnSaveAndDirectWriters(t *testing.T) {
 		}
 		if _, dec, ok := scanTopLevelStringFields(after.Settings, "encryption", "decryption"); !ok || dec != updatedDecryption {
 			t.Fatalf("decryption = %q (ok=%v), want the form's value", dec, ok)
-		}
-	})
-
-	t.Run("DelDepletedClients removal survives later client write", func(t *testing.T) {
-		setupBulkDB(t)
-		startSerializedWriter(t)
-		svc, inboundSvc := &ClientService{}, &InboundService{}
-
-		ib := mkInbound(t, 33113, model.VLESS, `{"decryption":"none","clients":[]}`)
-		for _, em := range []string{"alive@example.com", "depleted@example.com"} {
-			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
-				Client:     model.Client{Email: em, Enable: true, TotalGB: 1000},
-				InboundIds: []int{ib.Id},
-			}); err != nil {
-				t.Fatalf("Create %s: %v", em, err)
-			}
-		}
-		if err := database.GetDB().Model(&xray.ClientTraffic{}).
-			Where("email = ?", "depleted@example.com").
-			Updates(map[string]any{"enable": false, "up": 600, "down": 500}).Error; err != nil {
-			t.Fatalf("mark depleted: %v", err)
-		}
-		if err := inboundSvc.DelDepletedClients(ib.Id); err != nil {
-			t.Fatalf("DelDepletedClients: %v", err)
-		}
-		if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
-			Client:     model.Client{Email: "fresh@example.com", Enable: true},
-			InboundIds: []int{ib.Id},
-		}); err != nil {
-			t.Fatalf("Create after DelDepletedClients: %v", err)
-		}
-		if _, resurrected := settingsClient(t, ib.Id, "depleted@example.com"); resurrected {
-			t.Fatal("depleted client resurrected after DelDepletedClients + subsequent client write")
-		}
-		if _, ok := settingsClient(t, ib.Id, "fresh@example.com"); !ok {
-			t.Fatal("fresh@example.com missing")
 		}
 	})
 

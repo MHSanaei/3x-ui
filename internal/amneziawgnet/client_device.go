@@ -20,9 +20,8 @@ func buildClientUAPIConfig(inst amneziawg.OutboundInstance, opts DeviceOptions) 
 		return "", fmt.Errorf("invalid private key: %w", err)
 	}
 	fmt.Fprintf(&b, "private_key=%s\n", privHex)
-	if inst.ListenPort > 0 {
-		fmt.Fprintf(&b, "listen_port=%d\n", inst.ListenPort)
-	}
+	// Always written: an in-place update keeps what an absent line names. 0 picks a free port.
+	fmt.Fprintf(&b, "listen_port=%d\n", inst.ListenPort)
 	b.WriteString("replace_peers=true\n")
 	if err := writeObfuscationLines(&b, inst.Obfuscation, opts); err != nil {
 		return "", err

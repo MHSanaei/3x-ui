@@ -66,28 +66,26 @@ func TestRemoteLegacyDepletionWriteFailure(t *testing.T) {
 			remote := NewRemote(nodeForPlainServer(t, srv, "insecure", "test-token"), nil)
 			writeErr := errors.New("injected stale connection write failure")
 			var requests int
-			remote.clientOnce.Do(func() {
-				remote.client = &http.Client{Transport: cutoffRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-					requests++
-					if requests != 1 {
-						return http.DefaultTransport.RoundTrip(req)
-					}
-					trace := httptrace.ContextClientTrace(req.Context())
-					if trace.GotConn != nil {
-						trace.GotConn(httptrace.GotConnInfo{Reused: true})
-					}
-					if tc.headers && trace.WroteHeaders != nil {
-						trace.WroteHeaders()
-					}
-					if trace.WroteRequest != nil {
-						trace.WroteRequest(httptrace.WroteRequestInfo{Err: writeErr})
-					}
-					if tc.transportRetry && trace.GetConn != nil {
-						trace.GetConn(req.URL.Host)
-					}
-					return nil, writeErr
-				})}
-			})
+			remote.client = &http.Client{Transport: cutoffRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if requests != 1 {
+					return http.DefaultTransport.RoundTrip(req)
+				}
+				trace := httptrace.ContextClientTrace(req.Context())
+				if trace.GotConn != nil {
+					trace.GotConn(httptrace.GotConnInfo{Reused: true})
+				}
+				if tc.headers && trace.WroteHeaders != nil {
+					trace.WroteHeaders()
+				}
+				if trace.WroteRequest != nil {
+					trace.WroteRequest(httptrace.WroteRequestInfo{Err: writeErr})
+				}
+				if tc.transportRetry && trace.GetConn != nil {
+					trace.GetConn(req.URL.Host)
+				}
+				return nil, writeErr
+			})}
 			if dispatched, err := remote.TryLegacyDepletionCutoff(t.Context()); dispatched != tc.wantDispatched || !errors.Is(err, writeErr) {
 				t.Fatalf("write failure dispatched=%t, want %t; error=%v", dispatched, tc.wantDispatched, err)
 			}

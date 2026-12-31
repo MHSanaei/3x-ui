@@ -42,6 +42,7 @@ import {
 } from '@ant-design/icons';
 
 import NodeHistoryModal from './NodeHistoryModal';
+import NodePendingDeletesModal from './NodePendingDeletesModal';
 import { NetworkSpeedValues } from './NodeNetworkSpeed';
 import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
 import { routingRefusalText } from './sharedRouting';
@@ -663,6 +664,7 @@ export default function NodeList({
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [historyId, setHistoryId] = useState<number>();
+  const [pendingDeletesId, setPendingDeletesId] = useState<number>();
   const [showAddress, setShowAddress] = useState(false);
   const hasNodes = nodes.length > 0;
   const samples = useMemo(() => nodes.map((node) => node.telemetry), [nodes]);
@@ -670,7 +672,7 @@ export default function NodeList({
 
   const rows = useMemo<NodeRow[]>(() => {
     const all = nodes.map((node): NodeRow => ({
-      key: node.transitive ? 't-' + node.guid : node.id,
+      key: node.transitive ? 't-' + node.key : node.id,
       node,
       telemetry: liveTelemetry(node, now, nodesUpdatedAt),
     }));
@@ -679,7 +681,8 @@ export default function NodeList({
     const visible = all.filter(
       ({ node }) =>
         (filter === 'all' ||
-          (node.enable === false ? 'disabled' : (node.status ?? 'unknown')) === filter) &&
+          (filter === 'disabled' && node.enable === false) ||
+          (effectiveStatus(node) ?? 'unknown') === filter) &&
         (!word ||
           [node.name, node.remark, ...(showAddress ? [node.address] : [])].some((value) =>
             value?.toLocaleLowerCase().includes(word),
@@ -687,18 +690,17 @@ export default function NodeList({
     );
     const children = new Map<string, typeof visible>();
     for (const row of visible) {
-      if (!row.node.transitive || !row.node.parentGuid) continue;
-      const group = children.get(row.node.parentGuid) ?? [];
+      if (!row.node.transitive || !row.node.parentKey) continue;
+      const group = children.get(row.node.parentKey) ?? [];
       group.push(row);
-      children.set(row.node.parentGuid, group);
+      children.set(row.node.parentKey, group);
     }
     const inserted = new Set<string | number>();
     for (const row of visible) {
       if (row.node.transitive) continue;
       results.push(row);
-      if (!row.node.guid) continue;
-      for (const child of children.get(row.node.guid) ?? []) {
-        if (inserted.has(child.key)) continue;
+      if (!row.node.key) continue;
+      for (const child of children.get(row.node.key) ?? []) {
         results.push(child);
         inserted.add(child.key);
       }
@@ -707,9 +709,8 @@ export default function NodeList({
     return results;
   }, [nodes, nodesUpdatedAt, now, search, filter, showAddress]);
 
-  const nameByGuid = useMemo(
-    () =>
-      new Map(nodes.filter((n) => n.guid && !n.transitive).map((n) => [n.guid, n.name || n.guid])),
+  const nameByKey = useMemo(
+    () => new Map(nodes.filter((n) => !n.transitive).map((n) => [n.key, n.name || n.guid])),
     [nodes],
   );
 
@@ -784,16 +785,25 @@ export default function NodeList({
                 <Dropdown
                   trigger={['click']}
                   menu={{
-                    items: (['xray', 'panel'] as const).map((target) => ({
-                      key: target,
-                      label:
-                        target === 'xray'
-                          ? t('pages.nodes.restartXray')
-                          : t('pages.nodes.restartPanel'),
-                      icon: <ReloadOutlined aria-hidden />,
-                      disabled: !managed.enable || restartingIds.has(managed.id),
-                      onClick: () => onRestart(managed, target),
-                    })),
+                    items: [
+                      ...(['xray', 'panel'] as const).map((target) => ({
+                        key: target,
+                        label:
+                          target === 'xray'
+                            ? t('pages.nodes.restartXray')
+                            : t('pages.nodes.restartPanel'),
+                        icon: <ReloadOutlined aria-hidden />,
+                        disabled: !managed.enable || restartingIds.has(managed.id),
+                        onClick: () => onRestart(managed, target),
+                      })),
+                      { type: 'divider' as const },
+                      {
+                        key: 'pendingDeletes',
+                        label: t('pages.nodes.pendingDeletes.menuItem'),
+                        icon: <ExclamationCircleOutlined aria-hidden />,
+                        onClick: () => setPendingDeletesId(managed.id),
+                      },
+                    ],
                   }}
                 >
                   <Button
@@ -816,7 +826,7 @@ export default function NodeList({
             <Tooltip
               trigger={['hover', 'focus', 'click']}
               title={t('pages.nodes.subNodeTip', {
-                parent: nameByGuid.get(row.node.parentGuid) || '-',
+                parent: nameByKey.get(row.node.parentKey) || '-',
               })}
             >
               <button type="button" className="node-readonly-action">
@@ -1022,7 +1032,7 @@ export default function NodeList({
     formatUptime,
     i18n.language,
     latestVersions,
-    nameByGuid,
+    nameByKey,
     onDelete,
     onEdit,
     onProbe,
@@ -1040,6 +1050,7 @@ export default function NodeList({
   ]);
 
   const historyNode = nodes.find((node) => node.id === historyId && !node.transitive);
+  const pendingDeletesNode = nodes.find((node) => node.id === pendingDeletesId && !node.transitive);
   const filterOptions = [
     { value: 'all', label: t('pages.nodes.fleet.allStatuses') },
     { value: 'online', label: t('pages.nodes.statusValues.online') },
@@ -1156,6 +1167,10 @@ export default function NodeList({
             />
           )
         }
+      />
+      <NodePendingDeletesModal
+        node={pendingDeletesNode}
+        onClose={() => setPendingDeletesId(undefined)}
       />
     </section>
   );

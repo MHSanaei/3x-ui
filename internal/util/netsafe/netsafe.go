@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -50,6 +52,44 @@ func IsBlockedIP(ip net.IP) bool {
 		return IsBlockedIP(net.IP(embedded[12:16]))
 	}
 	return false
+}
+
+// The ranges that IsBlockedIP takes from Go's predicates, for questions about a whole network.
+var goInternalPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/32"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("224.0.0.0/24"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff02::/16"),
+}
+
+// Networks that carry an IPv4 address in their last 32 bits.
+var embeddedIPv4Prefixes = []netip.Prefix{netip.MustParsePrefix("::ffff:0:0/96"), nat64WellKnown}
+
+// HoldsBlockedIP reports whether any address of network is one that IsBlockedIP refuses.
+func HoldsBlockedIP(network netip.Prefix) bool {
+	network = network.Masked()
+	if IsBlockedIP(network.Addr().AsSlice()) {
+		return true
+	}
+	for _, prefix := range embeddedIPv4Prefixes {
+		if !prefix.Overlaps(network) {
+			continue
+		}
+		if network.Bits() < prefix.Bits() {
+			return true
+		}
+		embedded := network.Addr().As16()
+		return HoldsBlockedIP(netip.PrefixFrom(netip.AddrFrom4([4]byte(embedded[12:])), network.Bits()-prefix.Bits()))
+	}
+	return slices.ContainsFunc(slices.Concat(goInternalPrefixes, blockedPrefixes), network.Overlaps)
 }
 
 type allowPrivateCtxKey struct{}
@@ -138,4 +178,17 @@ func NormalizeHost(addr string) (string, error) {
 		return "", fmt.Errorf("invalid host %q", addr)
 	}
 	return addr, nil
+}
+
+// WithoutRequestURL keeps only the host of the URL net/url and net/http quote in their
+// errors: a subscription URL or the path of a panel is a secret, and these errors are logged and stored.
+func WithoutRequestURL(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil && u.Host != "" {
+		return fmt.Errorf("%s %s: %w", urlErr.Op, u.Host, urlErr.Err)
+	}
+	return fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
 }

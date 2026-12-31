@@ -75,6 +75,14 @@ func TestMigrate_ExternalProxyToHosts(t *testing.T) {
 	}
 }
 
+// A remark cut in the middle of a character is text that neither PostgreSQL nor Protobuf takes.
+func TestImportedHostRemarkIsCutBetweenCharacters(t *testing.T) {
+	host := externalProxyEntryToHost(1, 0, map[string]any{"dest": "a.cdn.com", "remark": "x" + strings.Repeat("é", 200)})
+	if want := "x" + strings.Repeat("é", 127); host.Remark != want {
+		t.Fatalf("remark = %q (%d bytes), want %d characters", host.Remark, len(host.Remark), 128)
+	}
+}
+
 // #1b — a hosts row that entered the DB without a group_id (older-build import
 // or restored backup) is repaired on every start, so it stays addressable by
 // the group-scoped update/delete API instead of surfacing as fallback_<id>.

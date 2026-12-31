@@ -35,10 +35,10 @@ func TestParseAccepts(t *testing.T) {
 			[]Header{{"subscriptions-collapse", "0"}, {"mux-enable", "1"}},
 		},
 		{
-			// Happ documents these three, so no blanket Proxy-* ban.
+			// Happ documents both, so no blanket Proxy-* ban.
 			"documented proxy parameters",
-			"proxy-enable: 1\nproxy-ping-timeout: 10\nproxy-ping-mode: keepalive",
-			[]Header{{"proxy-enable", "1"}, {"proxy-ping-timeout", "10"}, {"proxy-ping-mode", "keepalive"}},
+			"proxy-enable: 1\nproxy-ping-timeout: 10",
+			[]Header{{"proxy-enable", "1"}, {"proxy-ping-timeout", "10"}},
 		},
 	}
 	for _, tc := range cases {

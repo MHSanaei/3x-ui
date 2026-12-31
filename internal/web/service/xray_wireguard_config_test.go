@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"testing"
@@ -12,6 +13,12 @@ import (
 
 func wgTestSecretKey() string {
 	return base64.StdEncoding.EncodeToString(make([]byte, 32))
+}
+
+// wgTestKey is a key the core can read, one for each label.
+func wgTestKey(label string) string {
+	sum := sha256.Sum256([]byte(label))
+	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
 func wgInboundEmittedSettings(t *testing.T, tag string) map[string]any {
@@ -65,15 +72,15 @@ func seedDualTunnelClient(t *testing.T, enabled bool, wgKeepAlive *model.KeepAli
 	wgClient := model.Client{
 		Email:        email,
 		Enable:       true,
-		PublicKey:    "pub-wg",
+		PublicKey:    wgTestKey("pub-wg"),
 		AllowedIPs:   []string{"10.0.0.5/32"},
-		PreSharedKey: "wg-psk",
+		PreSharedKey: wgTestKey("wg-psk"),
 		KeepAlive:    wgKeepAlive,
 	}
 	awgClient := wgClient
-	awgClient.PublicKey = "pub-awg"
+	awgClient.PublicKey = wgTestKey("pub-awg")
 	awgClient.AllowedIPs = []string{"10.8.1.5/32"}
-	awgClient.PreSharedKey = "awg-psk"
+	awgClient.PreSharedKey = wgTestKey("awg-psk")
 	awgClient.KeepAlive = model.KeepAlivePtr(25)
 
 	wgSettings, err := json.Marshal(map[string]any{
@@ -135,8 +142,8 @@ func wgPeerList(t *testing.T, settings map[string]any) []map[string]any {
 
 func TestGetXrayConfigWireGuardPeers(t *testing.T) {
 	clients := []model.Client{
-		{Email: "alice@wg.test", Enable: true, PublicKey: "pub-alice", AllowedIPs: []string{"10.0.0.2/32"}, KeepAlive: model.KeepAlivePtr(25)},
-		{Email: "bob@wg.test", Enable: true, PublicKey: "pub-bob", AllowedIPs: []string{"10.0.0.3/32"}},
+		{Email: "alice@wg.test", Enable: true, PublicKey: wgTestKey("pub-alice"), AllowedIPs: []string{"10.0.0.2/32"}, KeepAlive: model.KeepAlivePtr(25)},
+		{Email: "bob@wg.test", Enable: true, PublicKey: wgTestKey("pub-bob"), AllowedIPs: []string{"10.0.0.3/32"}},
 	}
 	seedWGInbound(t, "wg-multi", 51820, clients)
 
@@ -176,8 +183,8 @@ func TestGetXrayConfigWireGuardPeers(t *testing.T) {
 
 func TestGetXrayConfigWireGuardDisabledClientExcluded(t *testing.T) {
 	clients := []model.Client{
-		{Email: "on@wg.test", Enable: true, PublicKey: "pub-on", AllowedIPs: []string{"10.0.0.2/32"}},
-		{Email: "off@wg.test", Enable: true, PublicKey: "pub-off", AllowedIPs: []string{"10.0.0.3/32"}},
+		{Email: "on@wg.test", Enable: true, PublicKey: wgTestKey("pub-on"), AllowedIPs: []string{"10.0.0.2/32"}},
+		{Email: "off@wg.test", Enable: true, PublicKey: wgTestKey("pub-off"), AllowedIPs: []string{"10.0.0.3/32"}},
 	}
 	seedWGInbound(t, "wg-disabled", 51821, clients)
 
@@ -197,13 +204,13 @@ func TestGetXrayConfigWireGuardDisabledClientExcluded(t *testing.T) {
 
 func TestGetXrayConfigWireGuardDevicesUseInboundIdentityAndParentLifecycle(t *testing.T) {
 	client := model.Client{
-		Email: "devices@wg.test", Enable: true, PublicKey: "primary", AllowedIPs: []string{"10.0.0.2/32"},
-		WireguardDevices: []model.WireguardDevice{{Id: "stale", Enable: true, PublicKey: "stale-shared-key", AllowedIPs: []string{"10.9.0.3/32"}}},
+		Email: "devices@wg.test", Enable: true, PublicKey: wgTestKey("primary"), AllowedIPs: []string{"10.0.0.2/32"},
+		WireguardDevices: []model.WireguardDevice{{Id: "stale", Enable: true, PublicKey: wgTestKey("stale-shared-key"), AllowedIPs: []string{"10.9.0.3/32"}}},
 	}
 	seedWGInbound(t, "wg-devices", 51829, []model.Client{client})
 	client.WireguardDevices = []model.WireguardDevice{
-		{Id: "phone", Enable: true, PublicKey: "phone-key", AllowedIPs: []string{"10.0.0.3/32"}},
-		{Id: "disabled", Enable: false, PublicKey: "disabled-key", AllowedIPs: []string{"10.0.0.4/32"}},
+		{Id: "phone", Enable: true, PublicKey: wgTestKey("phone-key"), AllowedIPs: []string{"10.0.0.3/32"}},
+		{Id: "disabled", Enable: false, PublicKey: wgTestKey("disabled-key"), AllowedIPs: []string{"10.0.0.4/32"}},
 	}
 	settings, err := json.Marshal(map[string]any{"secretKey": wgTestSecretKey(), "clients": []model.Client{client}})
 	if err != nil {
@@ -213,7 +220,7 @@ func TestGetXrayConfigWireGuardDevicesUseInboundIdentityAndParentLifecycle(t *te
 		t.Fatal(err)
 	}
 	peers := wgPeerList(t, wgInboundEmittedSettings(t, "wg-devices"))
-	if len(peers) != 2 || peers[1]["publicKey"] != "phone-key" {
+	if len(peers) != 2 || peers[1]["publicKey"] != wgTestKey("phone-key") {
 		t.Fatalf("expected inbound-local primary and phone peers: %v", peers)
 	}
 	for _, peer := range peers {
@@ -236,7 +243,7 @@ func TestGetXrayConfigWireGuardUsesInboundLocalTunnelFields(t *testing.T) {
 	if err := database.GetDB().Where("email = ?", email).First(&shared).Error; err != nil {
 		t.Fatalf("read shared client: %v", err)
 	}
-	if shared.AllowedIPs != "10.8.1.5/32" || shared.PreSharedKey != "awg-psk" || shared.PublicKey != "pub-awg" || shared.KeepAlive.Seconds() != 25 {
+	if shared.AllowedIPs != "10.8.1.5/32" || shared.PreSharedKey != wgTestKey("awg-psk") || shared.PublicKey != wgTestKey("pub-awg") || shared.KeepAlive.Seconds() != 25 {
 		t.Fatalf("test setup did not persist AmneziaWG identity: allowedIPs=%q preSharedKey=%q publicKey=%q keepAlive=%d", shared.AllowedIPs, shared.PreSharedKey, shared.PublicKey, shared.KeepAlive.Seconds())
 	}
 
@@ -248,10 +255,10 @@ func TestGetXrayConfigWireGuardUsesInboundLocalTunnelFields(t *testing.T) {
 	if !ok || len(allowed) != 1 || allowed[0] != "10.0.0.5/32" {
 		t.Fatalf("WireGuard peer allowedIPs = %v, want [10.0.0.5/32]", peers[0]["allowedIPs"])
 	}
-	if peers[0]["preSharedKey"] != "wg-psk" {
+	if peers[0]["preSharedKey"] != wgTestKey("wg-psk") {
 		t.Fatalf("WireGuard peer preSharedKey = %v, want wg-psk", peers[0]["preSharedKey"])
 	}
-	if peers[0]["publicKey"] != "pub-wg" {
+	if peers[0]["publicKey"] != wgTestKey("pub-wg") {
 		t.Fatalf("WireGuard peer publicKey = %v, want pub-wg", peers[0]["publicKey"])
 	}
 	if peers[0]["keepAlive"] != float64(15) {
@@ -266,7 +273,7 @@ func TestGetXrayConfigWireGuardOmitsKeepAliveAbsentFromSettings(t *testing.T) {
 	if err := database.GetDB().Where("email = ?", email).First(&shared).Error; err != nil {
 		t.Fatalf("read shared client: %v", err)
 	}
-	if shared.PublicKey != "pub-awg" || shared.KeepAlive.Seconds() != 25 {
+	if shared.PublicKey != wgTestKey("pub-awg") || shared.KeepAlive.Seconds() != 25 {
 		t.Fatalf("test setup did not persist AmneziaWG identity: publicKey=%q keepAlive=%d", shared.PublicKey, shared.KeepAlive.Seconds())
 	}
 
@@ -274,7 +281,7 @@ func TestGetXrayConfigWireGuardOmitsKeepAliveAbsentFromSettings(t *testing.T) {
 	if len(peers) != 1 {
 		t.Fatalf("expected 1 peer, got %d: %v", len(peers), peers)
 	}
-	if peers[0]["publicKey"] != "pub-wg" {
+	if peers[0]["publicKey"] != wgTestKey("pub-wg") {
 		t.Fatalf("WireGuard peer publicKey = %v, want pub-wg", peers[0]["publicKey"])
 	}
 	if _, ok := peers[0]["keepAlive"]; ok {

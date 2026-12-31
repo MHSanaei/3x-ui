@@ -205,6 +205,7 @@ type AllSetting struct {
 	SubHappExcludeApns         bool   `json:"subHappExcludeApns" form:"subHappExcludeApns"`
 	SubHappColorProfile        string `json:"subHappColorProfile" form:"subHappColorProfile"`
 	SubHappPingType            string `json:"subHappPingType" form:"subHappPingType"`
+	SubHappProxyPingMode       string `json:"subHappProxyPingMode" form:"subHappProxyPingMode"`
 	SubHappAutoConnect         bool   `json:"subHappAutoConnect" form:"subHappAutoConnect"`
 	SubHappAutoConnectType     string `json:"subHappAutoConnectType" form:"subHappAutoConnectType"`
 	SubHappPerAppMode          string `json:"subHappPerAppMode" form:"subHappPerAppMode"`
@@ -581,6 +582,15 @@ type HostGroup struct {
 	MihomoX25519           bool     `json:"mihomoX25519"`
 	ShuffleHost            bool     `json:"shuffleHost"`
 	RandomCount            int      `json:"randomCount" validate:"omitempty,min=1,max=100"`
+	// Rows are the ids behind Hosts on each inbound, which the host bindings of clients name.
+	Rows []HostRowRef `json:"rows,omitempty"`
+}
+
+// HostRowRef is one address of a host group on one inbound.
+type HostRowRef struct {
+	Id        int    `json:"id" example:"1"`
+	InboundId int    `json:"inboundId" example:"1"`
+	Host      string `json:"host" example:"cdn.example.com:443"`
 }
 
 // checkSubPathsRoutable refuses served subscription paths Gin would panic on at startup:

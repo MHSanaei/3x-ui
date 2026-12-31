@@ -490,8 +490,9 @@ func TestReconcileCollisionRetriesAddOnlyAfterConfirmedRemoval(t *testing.T) {
 				var err error
 				switch kind {
 				case "inbound":
-					raw := mustJSON(t, ib.GenXrayInboundConfig())
-					err = addInboundReconciling(process, api, raw, func(a *xray.XrayAPI) error { return a.AddInbound(raw) })
+					config := ib.GenXrayInboundConfig()
+					raw := mustJSON(t, config)
+					err = addInboundReconciling(process, api, config, func(a *xray.XrayAPI) error { return a.AddInbound(raw) })
 				case "outbound":
 					raw := []byte(`{"tag":"reused","protocol":"freedom"}`)
 					err = addOutboundReconciling(api, raw, func(a *xray.XrayAPI) error { return a.AddOutbound(raw) })
@@ -777,7 +778,7 @@ func TestBuildAndTransientDBFailuresEnterSharedRetryAdmission(t *testing.T) {
 		}
 		updated := *node
 		updated.OutboundTag = "node-out"
-		if err := (&NodeService{}).Update(node.Id, &updated); err != nil {
+		if err := saveNode(node.Id, &updated); err != nil {
 			t.Fatal(err)
 		}
 		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); errors.Is(err, ErrXrayCandidateDeferred) {
@@ -1405,7 +1406,7 @@ func TestFailedLocalRevocationLiftsBuildCooldownAndRevokesCredential(t *testing.
 			}
 			nodeEdit := *node
 			nodeEdit.Remark = "cosmetic-remark"
-			if err := (&NodeService{}).Update(node.Id, &nodeEdit); err != nil {
+			if err := saveNode(node.Id, &nodeEdit); err != nil {
 				t.Fatal(err)
 			}
 			if _, preBuild := XrayPreBuildDeferral(xraySvc.RestartXrayFrom(false, XrayOriginWatchdog)); !preBuild {

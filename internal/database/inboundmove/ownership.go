@@ -109,18 +109,29 @@ func finalizeOwnership(tx *gorm.DB, job *model.InboundMoveJob, digest string) er
 	var nodeID *int
 	if destination.Id != 0 {
 		nodeID = &destination.Id
-		if destination.InboundSyncMode == "selected" && !slices.Contains(destination.InboundTags, inbound.Tag) {
-			destination.InboundTags = append(destination.InboundTags, inbound.Tag)
+		tag := destination.TagThere(inbound.Tag)
+		if destination.InboundSyncMode == "selected" && !slices.Contains(destination.InboundTags, tag) {
+			destination.InboundTags = append(destination.InboundTags, tag)
 			if err := tx.Model(&destination).Select("InboundTags").Updates(&destination).Error; err != nil {
 				return err
 			}
 		}
 	}
-	if err := tx.Model(&inbound).Updates(map[string]any{"node_id": nodeID, "origin_node_guid": destination.Guid}).Error; err != nil {
+	owner := map[string]any{
+		"node_id": nodeID, "origin_node_guid": destination.Guid,
+		"node_counter_up": 0, "node_counter_down": 0, "node_counter_epoch": 1,
+	}
+	if nodeID == nil {
+		owner["traffic_reset_zone"] = ""
+	}
+	if err := tx.Model(&inbound).Updates(owner).Error; err != nil {
 		return err
 	}
 	// Ownership changed; drop old-node delivery evidence via explicit SQL (field is read-only).
 	if err := tx.Exec("UPDATE inbounds SET node_delivered_fp = '' WHERE id = ?", inbound.Id).Error; err != nil {
+		return err
+	}
+	if err := database.ForgetNodeInboundTx(tx, inbound.Id); err != nil {
 		return err
 	}
 	return database.RecordInboundMoveReplicaChangeTx(tx, job.InboundID, job.SourceNodeID, job.DestinationNodeID)

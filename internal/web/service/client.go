@@ -48,6 +48,13 @@ type ClientService struct {
 	FromNodeSync bool
 	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
 	MasterGuid string
+	// SwitchesKnown stamps the switches by this panel's own admin that a push knows of. Nil is one that does not
+	// say, from an older build, which may undo them.
+	SwitchesKnown map[string]int64
+	// retainedEmails are clients a push kept for another owner; syncing them claims nothing.
+	retainedEmails map[string]struct{}
+	// pushedOver are the entries a master's push replaces: what one had and the new one lacks was cleared.
+	pushedOver []model.Client
 	// WriteOrigin specifies who initiated a client mutation for provenance transitions.
 	WriteOrigin ClientWriteOrigin
 }
@@ -71,6 +78,24 @@ const sqlInChunk = 400
 type clientPayloadWithHwid struct {
 	model.Client
 	LimitHwid int `json:"limitHwid"`
+}
+
+// UnmarshalJSON ignores a numeric id: a client's own id is a UUID string, while the
+// client lists give the row number under that name, and callers send edited rows back.
+func (p *clientPayloadWithHwid) UnmarshalJSON(data []byte) error {
+	type fields clientPayloadWithHwid
+	raw := struct {
+		*fields
+		ID json.RawMessage `json:"id"`
+	}{fields: (*fields)(p)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var rowNumber float64
+	if len(raw.ID) == 0 || json.Unmarshal(raw.ID, &rowNumber) == nil {
+		return nil
+	}
+	return json.Unmarshal(raw.ID, &p.ID)
 }
 
 func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {

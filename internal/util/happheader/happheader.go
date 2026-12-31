@@ -34,7 +34,7 @@ var reservedNames = nameSet(
 	"Sub-Expire", "Sub-Expire-Button-Link", "Notification-Subs-Expire",
 	"No-Limit-Enabled", "Subscription-Always-Hwid-Enable",
 	"Tun-Mode", "Tun-Type", "Exclude-Routes", "Exclude-Apns-Enable",
-	"Color-Profile", "Ping-Type", "Subscription-Autoconnect", "Subscription-Autoconnect-Type",
+	"Color-Profile", "Ping-Type", "Proxy-Ping-Mode", "Subscription-Autoconnect", "Subscription-Autoconnect-Type",
 	"Socks-Auth-Mode", "Http-Auth-Mode", "Per-App-Proxy-Mode", "Per-App-Proxy-List",
 	// Owned by the HTTP server, caches and reverse proxies.
 	"Transfer-Encoding", "Connection", "Keep-Alive", "Upgrade", "Trailer", "TE",

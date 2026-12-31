@@ -116,6 +116,7 @@ message Inbound {
   bool disable_flow = 26;
   string origin_node_guid = 27;
   optional FallbackParentInfo fallback_parent = 28;
+  string traffic_reset_zone = 29;
 }
 
 message InboundList {
@@ -129,6 +130,7 @@ message RemoteInboundOption {
   string listen = 4;
   string protocol = 5;
   int32 port = 6;
+  string origin_node_guid = 7;
 }
 
 message RemoteInboundOptionList {
@@ -158,6 +160,7 @@ message NodeInboundTraffic {
   int64 id = 1;
   int64 up = 2;
   int64 down = 3;
+  int64 counter_epoch = 4;
 }
 
 message NodeClientTraffic {
@@ -175,6 +178,10 @@ message NodeClientTraffic {
   int32 reset_max = 12;
   int32 reset_count = 13;
   int64 last_online = 14;
+  int64 counter_epoch = 15;
+  // When the node's own admin last switched the client, and whether that was off.
+  int64 switched_at = 16;
+  bool switched_off = 17;
 }
 
 message NodeTrafficSnapshotV1 {
@@ -190,6 +197,10 @@ message NodeTrafficSnapshotV1 {
   optional StringListMap online_tree = 10;
   optional StringListMap active_inbound_tree = 11;
   optional LastOnlineMap last_online_map = 12;
+  // Grows with every config change of the node.
+  int64 config_sequence = 13;
+  // The data that count belongs to, and where it stood when the node opened it.
+  string config_run = 14;
 }
 
 // Master -> Node inbound requests.
@@ -214,6 +225,21 @@ message InboundConfigPushRequest {
   optional string traffic_reset = 17;
   optional int32 traffic_reset_day = 18;
   optional bool preserve_client_traffic = 19;
+  bool roster_scoped = 20;
+  repeated string removed_clients = 21;
+  // With names_changes, whatever these two leave out is as the node has it.
+  bool names_changes = 22;
+  repeated string changed_fields = 23;
+  repeated string changed_clients = 24;
+  string traffic_reset_zone = 25;
+  // One per removed_clients: the created_at its panel knew, and the milliseconds since the removal.
+  repeated int64 removed_stamps = 26;
+  repeated int64 removed_ago = 27;
+  // The switches made by hand on the node that the panel knows of.
+  repeated string switch_emails = 28;
+  repeated int64 switch_stamps = 29;
+  // The clients that the node runs on another inbound already: it keeps its own values of them.
+  repeated string joined_clients = 30;
 }
 
 message SubSortIndexRequest {
@@ -233,6 +259,8 @@ message GuardedRemarkResult {
 message PushClientTrafficsRequest {
   string master_guid = 1;
   repeated ClientTraffic traffics = 2;
+  // The master tells a renewal of the node by its counter epoch, so the node may take over reset_count.
+  bool judges_by_epoch = 3;
 }
 
 // Client management requests and responses.
@@ -459,6 +487,14 @@ message NodeSummary {
   optional bool enabled = 14;
   string base_path = 15;
   optional NodeTelemetry telemetry = 16;
+  repeated ServerRef below = 17;
+  string instance = 18;
+  string key = 19;
+}
+
+message ServerRef {
+  string guid = 1;
+  string instance = 2;
 }
 
 message NodeSummaryList {
@@ -574,6 +610,13 @@ message HostGroup {
   bool mihomo_x25519 = 33;
   bool shuffle_host = 34;
   int32 random_count = 35;
+  repeated HostRowRef rows = 36;
+}
+
+message HostRowRef {
+  int64 id = 1;
+  int64 inbound_id = 2;
+  string host = 3;
 }
 
 message HostGroupList {

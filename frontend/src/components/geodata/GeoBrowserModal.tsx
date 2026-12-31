@@ -81,6 +81,14 @@ export default function GeoBrowserModal({
 
   const filesQuery = useGeodataFiles(open);
   const files = useMemo(() => databasesFor(filesQuery.data ?? [], kind), [filesQuery.data, kind]);
+  const anyCaseFiles = useMemo(
+    () => (filesQuery.data ?? []).filter((f) => f.caseInsensitive).map((f) => f.name),
+    [filesQuery.data],
+  );
+  const canonical = useCallback(
+    (token: string) => canonicalToken(token, anyCaseFiles),
+    [anyCaseFiles],
+  );
   const activeFile = useMemo(
     () => files.find((candidate) => candidate.name === file),
     [files, file],
@@ -148,7 +156,7 @@ export default function GeoBrowserModal({
     const tokens = categories.map((category) => tokenFor(file, category.code, fileKind));
     setKnown(new Set([...known, ...tokens]));
     setSeededFiles(new Set(seededFiles).add(file));
-    const fromValue = selectionFromValue(value, new Set(tokens));
+    const fromValue = selectionFromValue(value, new Set(tokens), anyCaseFiles);
     if (fromValue.length > 0) {
       setSelected((previous) => [
         ...previous,
@@ -168,37 +176,32 @@ export default function GeoBrowserModal({
   // category as the geosite:cn this modal generates.
   const selectedCodes = useMemo(() => {
     if (!file) return [];
-    const chosen = new Set(selected.map(canonicalToken));
+    const chosen = new Set(selected.map(canonical));
     return categories
-      .filter((category) => chosen.has(canonicalToken(tokenFor(file, category.code, fileKind))))
+      .filter((category) => chosen.has(canonical(tokenFor(file, category.code, fileKind))))
       .map((category) => category.code);
-  }, [categories, file, fileKind, selected]);
+  }, [canonical, categories, file, fileKind, selected]);
 
   const toggle = useCallback(
     (codes: string[]) => {
       if (!file) return;
       const chosen = new Set(codes.map((code) => tokenFor(file, code, fileKind)));
-      const chosenCanonical = new Set([...chosen].map(canonicalToken));
+      const chosenCanonical = new Set([...chosen].map(canonical));
       // The table reports keys for the rows it currently shows, so a selection
       // made before the search box was narrowed must survive untouched.
       const shown = new Set(
-        visibleCategories.map((category) =>
-          canonicalToken(tokenFor(file, category.code, fileKind)),
-        ),
+        visibleCategories.map((category) => canonical(tokenFor(file, category.code, fileKind))),
       );
       setSelected((previous) => {
         const kept = previous.filter((token) => {
-          const canonical = canonicalToken(token);
-          return !shown.has(canonical) || chosenCanonical.has(canonical);
+          const normal = canonical(token);
+          return !shown.has(normal) || chosenCanonical.has(normal);
         });
-        const keptCanonical = new Set(kept.map(canonicalToken));
-        return [
-          ...kept,
-          ...[...chosen].filter((token) => !keptCanonical.has(canonicalToken(token))),
-        ];
+        const keptCanonical = new Set(kept.map(canonical));
+        return [...kept, ...[...chosen].filter((token) => !keptCanonical.has(canonical(token)))];
       });
     },
-    [visibleCategories, file, fileKind],
+    [canonical, visibleCategories, file, fileKind],
   );
 
   const categoryColumns: ColumnsType<GeoCategory> = useMemo(
@@ -290,7 +293,7 @@ export default function GeoBrowserModal({
       title={t('pages.xray.geoBrowser.title')}
       width={880}
       onCancel={onClose}
-      onOk={() => onApply(mergeSelection(value, selected, known))}
+      onOk={() => onApply(mergeSelection(value, selected, known, anyCaseFiles))}
       okText={t('pages.xray.geoBrowser.apply')}
       cancelText={t('close')}
       className="geo-browser-modal"

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { onlineStatusLabel } from './onlineStatusLabel';
 import { Pagination, Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
@@ -12,6 +12,7 @@ import { SUMMARY_REFRESH_INTERVAL_MS } from '../summaryQuery';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
+import { canMoveInbound } from '@/lib/xray/node-protocols';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
@@ -22,15 +23,8 @@ import {
   SPEED_TAG_STYLE,
 } from '@/components/utility/speedTagStyle';
 import { InboundSpeedTag, isActiveSpeed } from './InboundSpeedTag';
-import {
-  readStreamHints,
-  networkLabel,
-  networkL4,
-  shadowsocksNetworkLabel,
-  tunnelNetworkLabel,
-  mixedNetworkLabel,
-  formatHostRemarksLabel,
-} from './helpers';
+import { formatHostRemarksLabel } from './helpers';
+import { ProtocolTags } from './ProtocolTags';
 import type {
   ClientBadgeCategory,
   ClientCountEntry,
@@ -264,7 +258,7 @@ export function useInboundColumns({
           <RowActionsCell
             record={record}
             subEnable={subEnable}
-            canMove={nodesById.size > 0}
+            canMove={canMoveInbound(record, nodesById.size > 0)}
             hasClients={(clientCount[record.id]?.clients || 0) > 0}
             onClick={(key) => onRowAction({ key, dbInbound: record })}
           />
@@ -361,79 +355,11 @@ export function useInboundColumns({
         align: 'left',
         width: 190,
         sorter: (a, b) => compareText(a.protocol, b.protocol),
-        render: (_, record) => {
-          const tags: ReactElement[] = [
-            <Tag key="p" color="purple">
-              {record.protocol}
-            </Tag>,
-          ];
-          if (record.isWireguard || record.isAmneziawg || record.isHysteria || record.isTuic) {
-            tags.push(
-              <Tag key="n" color="green">
-                UDP
-              </Tag>,
-            );
-          } else if (record.isSS) {
-            const stream = readStreamHints(record.streamSettings);
-            tags.push(
-              <Tag key="n" color="green">
-                {shadowsocksNetworkLabel(record.settings)}
-              </Tag>,
-            );
-            if (stream.isTls)
-              tags.push(
-                <Tag key="tls" color="blue">
-                  TLS
-                </Tag>,
-              );
-          } else if (record.isTunnel) {
-            tags.push(
-              <Tag key="n" color="green">
-                {tunnelNetworkLabel(record.settings)}
-              </Tag>,
-            );
-          } else if (record.isMixed || record.isHTTP) {
-            if (record.isMixed)
-              tags.push(
-                <Tag key="n" color="green">
-                  {mixedNetworkLabel(record.settings)}
-                </Tag>,
-              );
-            if (readStreamHints(record.streamSettings).isTls)
-              tags.push(
-                <Tag key="tls" color="blue">
-                  TLS
-                </Tag>,
-              );
-          } else if (record.isVMess || record.isVLess || record.isTrojan) {
-            const stream = readStreamHints(record.streamSettings);
-            tags.push(
-              <Tag key="n" color="green">
-                {networkLabel(stream.network)}
-              </Tag>,
-            );
-            const l4 = networkL4(stream.network);
-            if (l4)
-              tags.push(
-                <Tag key="l4" color="green">
-                  {l4}
-                </Tag>,
-              );
-            if (stream.isTls)
-              tags.push(
-                <Tag key="tls" color="blue">
-                  TLS
-                </Tag>,
-              );
-            if (stream.isReality)
-              tags.push(
-                <Tag key="reality" color="blue">
-                  Reality
-                </Tag>,
-              );
-          }
-          return <div className="protocol-tags">{tags}</div>;
-        },
+        render: (_, record) => (
+          <div className="protocol-tags">
+            <ProtocolTags record={record} />
+          </div>
+        ),
       },
       {
         title: t('clients'),

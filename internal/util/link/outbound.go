@@ -79,14 +79,10 @@ func ParseSubscriptionBody(body []byte) ([]Outbound, []string, error) {
 			// Ignore unparseable lines (comments, unsupported protocols, etc.)
 			continue
 		}
-		identity := res.Identity
 		// A repeated identity would share one stored tag, shifting both tags on every refresh.
-		if n := seen[res.Identity]; n > 0 {
-			identity = fmt.Sprintf("%s#%d", res.Identity, n)
-		}
+		identities = append(identities, RepeatedIdentity(res.Identity, seen[res.Identity]))
 		seen[res.Identity]++
 		outbounds = append(outbounds, res.Outbound)
-		identities = append(identities, identity)
 	}
 	return outbounds, identities, nil
 }
@@ -415,16 +411,39 @@ func applyXhttpParams(xh map[string]any, p url.Values) {
 }
 
 func vmessIdentity(j map[string]any) string {
-	// Remove ps (remark) for identity
+	reality := getString(j, "tls", "") == "reality"
 	core := map[string]any{}
 	for k, v := range j {
-		if k == "ps" {
+		if k == "ps" || (reality && realityPerRequestParams[k]) {
 			continue
 		}
 		core[k] = v
 	}
 	b, _ := json.Marshal(core)
 	return "vmess:" + string(b)
+}
+
+// RepeatedIdentity is the identity of the nth further link in a document that shares one.
+func RepeatedIdentity(identity string, n int) string {
+	if n == 0 {
+		return identity
+	}
+	return fmt.Sprintf("%s#%d", identity, n)
+}
+
+// OutdatedIdentity reports an identity stored when vmess still kept REALITY's per-request
+// params, with the one its link has now. A repeat number is dropped: it has to be given anew.
+func OutdatedIdentity(stored string) (current string, outdated bool) {
+	raw, isVmess := strings.CutPrefix(stored, "vmess:")
+	if !isVmess {
+		return stored, false
+	}
+	var j map[string]any
+	if err := json.NewDecoder(strings.NewReader(raw)).Decode(&j); err != nil {
+		return stored, false
+	}
+	current = vmessIdentity(j)
+	return current, !strings.HasPrefix(stored, current)
 }
 
 // --- vless / trojan (URL forms) ---
@@ -476,7 +495,7 @@ func parseTrojan(link string) (*ParseResult, error) {
 	if u.Scheme != "trojan" {
 		return nil, fmt.Errorf("not trojan")
 	}
-	pw := u.User.Username()
+	pw := userinfoSecret(u)
 	host := u.Hostname()
 	port := defaultPort(u.Port(), 443)
 	params := u.Query()
@@ -635,6 +654,7 @@ func rawQueryPlugin(rawQuery string) string {
 // --- hysteria2 ---
 
 func parseHysteria2(link string) (*ParseResult, error) {
+	link, hopPorts := cutHysteria2HopPorts(link)
 	u, remark, err := parseShareURL(link)
 	if err != nil {
 		return nil, err
@@ -642,14 +662,13 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	if u.Scheme != "hysteria2" && u.Scheme != "hy2" {
 		return nil, fmt.Errorf("not hysteria2")
 	}
-	// Userpass auth arrives as user:pass; apernet/hysteria parseURI joins the halves back.
-	auth := u.User.Username()
-	if password, ok := u.User.Password(); ok {
-		auth += ":" + password
-	}
+	auth := userinfoSecret(u)
 	host := u.Hostname()
 	port := defaultPort(u.Port(), 443)
 	params := u.Query()
+	if hopPorts != "" && params.Get("mport") == "" {
+		params.Set("mport", hopPorts)
+	}
 
 	stream := map[string]any{
 		"network":  "hysteria",
@@ -683,10 +702,49 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
 }
 
+// cutHysteria2HopPorts reduces a multi-port authority ("host:123,5000-6000") to its first port and
+// returns the list. Anything else, a malformed list included, is left for url.Parse to judge.
+func cutHysteria2HopPorts(link string) (string, string) {
+	start := strings.Index(link, "://") + len("://")
+	end := len(link)
+	if i := strings.IndexAny(link[start:], "/?#"); i >= 0 {
+		end = start + i
+	}
+	hostStart := start + strings.LastIndex(link[start:end], "@") + 1
+	colon := strings.LastIndex(link[hostStart:end], ":")
+	if colon < 0 {
+		return link, ""
+	}
+	portStart := hostStart + colon + 1
+	ports := link[portStart:end]
+	if !strings.ContainsAny(ports, ",-") {
+		return link, ""
+	}
+	parts := strings.Split(ports, ",")
+	for i, part := range parts {
+		from, to, isRange := strings.Cut(part, "-")
+		if !isRange {
+			to = from
+		}
+		lo, loErr := strconv.ParseUint(from, 10, 16)
+		hi, hiErr := strconv.ParseUint(to, 10, 16)
+		if loErr != nil || hiErr != nil || lo == 0 || hi == 0 {
+			return link, ""
+		}
+		// Hysteria swaps a reversed range; the core would read it as no ports at all.
+		if lo > hi {
+			parts[i] = to + "-" + from
+		}
+	}
+	ports = strings.Join(parts, ",")
+	first := ports[:strings.IndexAny(ports, ",-")]
+	return link[:portStart] + first + link[end:], ports
+}
+
 // --- wireguard ---
 
 func parseWireguard(link string) (*ParseResult, error) {
-	u, remark, err := parseShareURL(link)
+	u, remark, err := parseShareURL(escapeUserinfoSlashes(link))
 	if err != nil {
 		return nil, err
 	}
@@ -714,11 +772,11 @@ func parseWireguard(link string) (*ParseResult, error) {
 	}
 
 	peer := map[string]any{
-		"publicKey":  firstParam(params, "publickey", "publicKey", "public_key", "peerPublicKey"),
+		"publicKey":  keyParam(params, "publickey", "publicKey", "public_key", "peerPublicKey"),
 		"endpoint":   endpoint,
 		"allowedIPs": allowed,
 	}
-	if psk := firstParam(params, "presharedkey", "preshared_key", "pre-shared-key", "psk"); psk != "" {
+	if psk := keyParam(params, "presharedkey", "preshared_key", "pre-shared-key", "psk"); psk != "" {
 		peer["preSharedKey"] = psk
 	}
 	if ka := firstParam(params, "keepalive", "persistentkeepalive", "persistent_keepalive"); ka != "" {
@@ -769,6 +827,26 @@ func parseWireguard(link string) (*ParseResult, error) {
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
 }
 
+// escapeUserinfoSlashes keeps a base64 private key pasted unescaped in the userinfo:
+// url.Parse ends the authority at the first "/" and would dial a host named after the key.
+func escapeUserinfoSlashes(link string) string {
+	start := strings.Index(link, "://") + len("://")
+	end := len(link)
+	if i := strings.IndexAny(link[start:], "?#"); i >= 0 {
+		end = start + i
+	}
+	at := strings.LastIndex(link[start:end], "@")
+	if at < 0 {
+		return link
+	}
+	return link[:start] + strings.ReplaceAll(link[start:start+at], "/", "%2F") + link[start+at:]
+}
+
+// keyParam reads a base64 key: it never holds a space, so one is a "+" the link left unescaped.
+func keyParam(p url.Values, keys ...string) string {
+	return strings.ReplaceAll(firstParam(p, keys...), " ", "+")
+}
+
 // --- amneziawg (vpn://) ---
 
 // maxAmneziaVPNPayload bounds the inflated AmneziaVPN key; a real one is a few KiB.
@@ -816,6 +894,8 @@ func amneziaVPNKeyConf(zlibData []byte, inflateBudget *int) (conf, description s
 	}
 	var key struct {
 		Description string `json:"description"`
+		DNS1        string `json:"dns1"`
+		DNS2        string `json:"dns2"`
 		Containers  []struct {
 			Awg *struct {
 				LastConfig string `json:"last_config"`
@@ -836,7 +916,9 @@ func amneziaVPNKeyConf(zlibData []byte, inflateBudget *int) (conf, description s
 			return "", "", err
 		}
 		if last.Config != "" {
-			return last.Config, key.Description, nil
+			// The app fills these only when it exports a .conf file, not in the key.
+			dns := strings.NewReplacer("$PRIMARY_DNS", key.DNS1, "$SECONDARY_DNS", key.DNS2)
+			return dns.Replace(last.Config), key.Description, nil
 		}
 	}
 	return "", "", fmt.Errorf("amneziavpn key has no amneziawg container")
@@ -1431,6 +1513,16 @@ func parseShareURL(link string) (*url.URL, string, error) {
 	return u, decodeHash(fragment), err
 }
 
+// userinfoSecret is the whole userinfo of a scheme that has one secret there: url.Parse cuts a
+// raw ":" in it into user and password, and apernet/hysteria's parseURI joins them back too.
+func userinfoSecret(u *url.URL) string {
+	secret := u.User.Username()
+	if password, ok := u.User.Password(); ok {
+		secret += ":" + password
+	}
+	return secret
+}
+
 // decodeHash path-unescapes a remark, since a "+" in a fragment is a plus, not a space.
 func decodeHash(h string) string {
 	if h == "" {
@@ -1540,6 +1632,10 @@ func padBase64(s string) string {
 }
 
 func base64DecodeFlexible(s string) (string, error) {
+	// Exporters that escape the whole userinfo write the padding as %3D.
+	if dec, err := url.PathUnescape(s); err == nil {
+		s = dec
+	}
 	s = padBase64(s)
 	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
 		return string(b), nil

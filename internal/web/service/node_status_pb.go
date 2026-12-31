@@ -1,7 +1,6 @@
 package service
 
 import (
-	"math"
 	"slices"
 	"time"
 
@@ -79,87 +78,17 @@ func ServerStatusToProto(s *Status) *nodepb.ServerStatus {
 	return pb
 }
 
-// ServerStatusFromProto decodes a typed ServerStatus wire message back into Status.
-func ServerStatusFromProto(pb *nodepb.ServerStatus) *Status {
-	if pb == nil {
-		return nil
-	}
-	s := &Status{
-		ResourceScope: pb.ResourceScope,
-		Cpu:           pb.Cpu,
-		CpuCores:      int(pb.CpuCores),
-		LogicalPro:    int(pb.LogicalPro),
-		CpuSpeedMhz:   pb.CpuSpeedMhz,
-		PanelVersion:  pb.PanelVersion,
-		PanelGuid:     pb.PanelGuid,
-		Uptime:        pb.Uptime,
-		TcpCount:      int(pb.TcpCount),
-		UdpCount:      int(pb.UdpCount),
-	}
-	s.Mem.Current = pb.MemCurrent
-	s.Mem.Total = pb.MemTotal
-	if pb.MemAvailable != nil {
-		v := *pb.MemAvailable
-		s.Mem.Available = &v
-	}
-	s.Swap.Current = pb.SwapCurrent
-	s.Swap.Total = pb.SwapTotal
-	s.Disk.Current = pb.DiskCurrent
-	s.Disk.Total = pb.DiskTotal
-	s.DiskIO.Read = pb.DiskIoRead
-	s.DiskIO.Write = pb.DiskIoWrite
-	s.DiskTraffic.Read = pb.DiskTrafficRead
-	s.DiskTraffic.Write = pb.DiskTrafficWrite
-	s.Xray.State = ProcessState(pb.XrayState)
-	s.Xray.ErrorMsg = pb.XrayErrorMsg
-	s.Xray.Version = pb.XrayVersion
-	s.AmneziaWG.Configured = pb.AmneziawgConfigured
-	s.AmneziaWG.Running = pb.AmneziawgRunning
-	s.NetIO.Up = pb.NetIoUp
-	s.NetIO.Down = pb.NetIoDown
-	s.NetIO.PktUp = pb.NetIoPktUp
-	s.NetIO.PktDown = pb.NetIoPktDown
-	s.NetTraffic.Sent = pb.NetTrafficSent
-	s.NetTraffic.Recv = pb.NetTrafficRecv
-	s.NetTraffic.PktSent = pb.NetTrafficPktSent
-	s.NetTraffic.PktRecv = pb.NetTrafficPktRecv
-	s.PublicIP.IPv4 = pb.PublicIpV4
-	s.PublicIP.IPv6 = pb.PublicIpV6
-	s.AppStats.Threads = pb.AppStatsThreads
-	s.AppStats.Mem = pb.AppStatsMem
-	s.AppStats.Uptime = pb.AppStatsUptime
-	if pb.NetworkInterface != nil {
-		s.NetworkInterface = &NetworkTrafficSelection{
-			Mode:      pb.NetworkInterface.Mode,
-			Name:      pb.NetworkInterface.Name,
-			Available: pb.NetworkInterface.Available,
-			Error:     pb.NetworkInterface.Error,
-		}
-	}
-	if len(pb.UnavailableMetrics) > 0 {
-		s.UnavailableMetrics = append([]string(nil), pb.UnavailableMetrics...)
-	}
-	if pb.SampleAgeMillis != nil {
-		v := *pb.SampleAgeMillis
-		s.SampleAgeMillis = &v
-	}
-	if len(pb.Loads) > 0 {
-		s.Loads = append([]float64(nil), pb.Loads...)
-	}
-	return s
-}
-
 func serverStatusTelemetryFromProto(pb *nodepb.ServerStatus, received time.Time) *model.NodeTelemetry {
 	unavailable := pb.UnavailableMetrics
 	metricFloat := func(v float64, key string) *float64 {
-		if slices.Contains(unavailable, key) || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		if slices.Contains(unavailable, key) {
 			return nil
 		}
 		out := v
 		return &out
 	}
 	metricInt := func(v int32, key string) *int {
-		if slices.Contains(unavailable, key) || v < 0 {
+		if slices.Contains(unavailable, key) {
 			return nil
 		}
 		out := int(v)
@@ -206,20 +135,5 @@ func serverStatusTelemetryFromProto(pb *nodepb.ServerStatus, received time.Time)
 		NetUp:             metricUint64(pb.NetIoUp, "netUp"),
 		NetDown:           metricUint64(pb.NetIoDown, "netDown"),
 	}
-	if sample.CpuPct != nil && *sample.CpuPct > 100 {
-		sample.CpuPct = nil
-	}
-	if sample.ResourceScope != "" || (sample.PhysicalCores != nil && *sample.PhysicalCores == 0) {
-		sample.PhysicalCores = nil
-	}
-	if sample.LogicalCores != nil && *sample.LogicalCores == 0 {
-		sample.LogicalCores = nil
-	}
-	if sample.MemTotalBytes == nil || *sample.MemTotalBytes == 0 ||
-		sample.MemUsedBytes == nil || *sample.MemUsedBytes > *sample.MemTotalBytes {
-		sample.MemUsedBytes, sample.MemTotalBytes, sample.MemAvailableBytes = nil, nil, nil
-	} else if sample.MemAvailableBytes != nil && *sample.MemAvailableBytes > *sample.MemTotalBytes {
-		sample.MemAvailableBytes = nil
-	}
-	return sample
+	return soundTelemetry(sample)
 }

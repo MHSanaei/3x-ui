@@ -215,7 +215,7 @@ func TestCheckForwardedPortsConflict_CollidesWithTuicRelayPort(t *testing.T) {
 	relayPort := tuic.RelayPortForInbound(tuicInbound.Id)
 
 	svc := &InboundService{}
-	ctx, err := svc.loadPortConflictContext(database.GetDB(), nil)
+	ctx, err := svc.loadPortConflictContext(database.GetDB(), nil, 0)
 	if err != nil {
 		t.Fatalf("loadPortConflictContext: %v", err)
 	}

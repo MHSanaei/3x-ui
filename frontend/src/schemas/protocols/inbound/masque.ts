@@ -25,7 +25,7 @@ export const MASQUE_DEFAULT_ADDRESS_POOL = ['10.14.0.1/24', 'fd14::1/64'];
 
 export const MasqueInboundSettingsSchema = z.object({
   clients: z.array(MasqueClientSchema).default([]),
-  // Tunnel addresses are leased from these prefixes: at most one IPv4 and one IPv6.
+  // The server's own address and the prefix it leases from: at most one IPv4 and one IPv6.
   address: z.array(z.string()).default(MASQUE_DEFAULT_ADDRESS_POOL),
   mtu: z.number().int().min(1280).max(65535).optional(),
 });

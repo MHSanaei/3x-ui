@@ -146,6 +146,7 @@ export const AllSettingSchema = z.object({
   subHappPerAppMode: z.string(),
   subHappPingType: z.string(),
   subHappProviderId: z.string(),
+  subHappProxyPingMode: z.string(),
   subHappSubExpire: z.boolean(),
   subHappSubExpireButtonLink: z.string(),
   subHappSubInfoButtonLink: z.string(),
@@ -376,6 +377,7 @@ export const AllSettingViewSchema = z.object({
   subHappPerAppMode: z.string(),
   subHappPingType: z.string(),
   subHappProviderId: z.string(),
+  subHappProxyPingMode: z.string(),
   subHappSubExpire: z.boolean(),
   subHappSubExpireButtonLink: z.string(),
   subHappSubInfoButtonLink: z.string(),
@@ -827,6 +829,7 @@ export const ClientSlimSchema = z.object({
   enable: z.boolean(),
   expiryTime: z.number().int(),
   group: z.string().optional(),
+  id: z.number().int(),
   inboundIds: z.array(z.number().int()),
   limitHwid: z.number().int(),
   limitIp: z.number().int(),
@@ -986,6 +989,7 @@ export const GeoEntryPageSchema = z.object({
 export type GeoEntryPage = z.infer<typeof GeoEntryPageSchema>;
 
 export const GeoFileSchema = z.object({
+  caseInsensitive: z.boolean().optional(),
   categories: z.number().int(),
   error: z.string().optional(),
   kind: z.lazy(() => GeoKindSchema),
@@ -1035,6 +1039,16 @@ export const HappLinkResultSchema = z.object({
   encryptedLink: z.string(),
 });
 export type HappLinkResult = z.infer<typeof HappLinkResultSchema>;
+
+export const HeldInboundSchema = z.object({
+  inboundId: z.number().int(),
+  operationId: z.string(),
+  remark: z.string(),
+  role: z.string(),
+  since: z.number().int(),
+  tag: z.string(),
+});
+export type HeldInbound = z.infer<typeof HeldInboundSchema>;
 
 export const HistoryOfSeedersSchema = z.object({
   id: z.number().int(),
@@ -1109,6 +1123,7 @@ export const HostGroupSchema = z.object({
   port: z.number().int().min(0).max(65535),
   randomCount: z.number().int().min(1).max(100),
   remark: z.string().max(256),
+  rows: z.array(z.lazy(() => HostRowRefSchema)).optional(),
   security: z.enum(['same', 'tls', 'none', 'reality']),
   serverDescription: z.string().max(64),
   shuffleHost: z.boolean(),
@@ -1122,6 +1137,13 @@ export const HostGroupSchema = z.object({
   vlessRoute: z.string(),
 });
 export type HostGroup = z.infer<typeof HostGroupSchema>;
+
+export const HostRowRefSchema = z.object({
+  host: z.string(),
+  id: z.number().int(),
+  inboundId: z.number().int(),
+});
+export type HostRowRef = z.infer<typeof HostRowRefSchema>;
 
 export const HwidSlotStatusSchema = z.object({
   active: z.boolean(),
@@ -1159,6 +1181,7 @@ export const InboundSchema = z.object({
   total: z.number().int(),
   trafficReset: z.enum(['never', 'hourly', 'daily', 'weekly', 'monthly']),
   trafficResetDay: z.number().int().min(1).max(31),
+  trafficResetZone: z.string().max(64).optional(),
   up: z.number().int(),
 });
 export type Inbound = z.infer<typeof InboundSchema>;
@@ -1452,6 +1475,7 @@ export const NodeSchema = z.object({
   inboundCount: z.number().int(),
   inboundSyncMode: z.enum(['all', 'selected']),
   inboundTags: z.array(z.string()),
+  key: z.string().optional(),
   lastError: z.string(),
   lastHeartbeat: z.number().int(),
   latencyMs: z.number().int(),
@@ -1464,6 +1488,7 @@ export const NodeSchema = z.object({
   outboundTag: z.string(),
   panelVersion: z.string(),
   parentGuid: z.string().optional(),
+  parentKey: z.string().optional(),
   pinnedCertSha256: z.string(),
   port: z.number().int().min(1).max(65535),
   remark: z.string(),
@@ -1485,6 +1510,7 @@ export const NodeSchema = z.object({
 export type Node = z.infer<typeof NodeSchema>;
 
 export const NodeClientTrafficSchema = z.object({
+  counterEpoch: z.number().int().optional(),
   down: z.number().int(),
   email: z.string(),
   enable: z.boolean(),
@@ -1497,6 +1523,8 @@ export const NodeClientTrafficSchema = z.object({
   resetDay: z.number().int(),
   resetMax: z.number().int(),
   resetWeekday: z.number().int(),
+  switchedAt: z.number().int().optional(),
+  switchedOff: z.boolean().optional(),
   total: z.number().int(),
   up: z.number().int(),
 });
@@ -1514,6 +1542,7 @@ export const NodeFleetCountsSchema = z.object({
 export type NodeFleetCounts = z.infer<typeof NodeFleetCountsSchema>;
 
 export const NodeInboundTrafficSchema = z.object({
+  counterEpoch: z.number().int().optional(),
   down: z.number().int(),
   id: z.number().int(),
   up: z.number().int(),
@@ -1536,10 +1565,11 @@ export const NodeMutationRequestSchema = z.object({
   apiToken: z.string().nullable().optional(),
   basePath: z.string(),
   clearApiToken: z.boolean().optional(),
-  enable: z.boolean(),
+  enable: z.boolean().nullable().optional(),
   id: z.number().int(),
   inboundSyncMode: z.enum(['all', 'selected']),
   inboundTags: z.array(z.string()),
+  knownInboundTags: z.array(z.string()).optional(),
   name: z.string(),
   outboundTag: z.string(),
   pinnedCertSha256: z.string(),
@@ -1565,6 +1595,50 @@ export const NodeOverviewSchema = z.object({
   nodes: z.array(z.lazy(() => NodeViewSchema).nullable()),
 });
 export type NodeOverview = z.infer<typeof NodeOverviewSchema>;
+
+export const NodePendingDeleteItemSchema = z.object({
+  bindingStage: z.string(),
+  email: z.string(),
+  lastAttemptAt: z.number().int().nullable().optional(),
+  nextRetryAfterAt: z.number().int().nullable().optional(),
+  queuedAt: z.number().int().nullable().optional(),
+  reason: z.string(),
+});
+export type NodePendingDeleteItem = z.infer<typeof NodePendingDeleteItemSchema>;
+
+export const NodePendingDeleteReasonCountsSchema = z.object({
+  boundPeerRequired: z.number().int(),
+  ordinary: z.number().int(),
+  originalIdentityUnavailable: z.number().int(),
+  other: z.number().int(),
+  receiverIdentityMismatch: z.number().int(),
+});
+export type NodePendingDeleteReasonCounts = z.infer<typeof NodePendingDeleteReasonCountsSchema>;
+
+export const NodePendingDeletesPageSchema = z.object({
+  hasMore: z.boolean(),
+  items: z.array(z.lazy(() => NodePendingDeleteItemSchema)),
+  nextCursor: z.string(),
+  nodeId: z.number().int(),
+  summary: z.lazy(() => NodePendingDeletesSummarySchema).nullable().optional(),
+});
+export type NodePendingDeletesPage = z.infer<typeof NodePendingDeletesPageSchema>;
+
+export const NodePendingDeletesRequestSchema = z.object({
+  afterEmail: z.string().optional(),
+  includeSummary: z.boolean().nullable().optional(),
+  limit: z.number().int().nullable().optional(),
+});
+export type NodePendingDeletesRequest = z.infer<typeof NodePendingDeletesRequestSchema>;
+
+export const NodePendingDeletesSummarySchema = z.object({
+  countsByReason: z.lazy(() => NodePendingDeleteReasonCountsSchema),
+  nextRetryAfterAt: z.number().int().nullable().optional(),
+  oldestQueuedAt: z.number().int().nullable().optional(),
+  quarantined: z.number().int(),
+  totalPending: z.number().int(),
+});
+export type NodePendingDeletesSummary = z.infer<typeof NodePendingDeletesSummarySchema>;
 
 export const NodeSnapshotAttachmentSchema = z.object({
   email: z.string(),
@@ -1609,6 +1683,8 @@ export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 export const NodeTrafficSnapshotV1Schema = z.object({
   activeInboundTree: z.record(z.string(), z.array(z.string())),
   clients: z.array(z.lazy(() => NodeClientTrafficSchema)),
+  configRun: z.string().optional(),
+  configSequence: z.number().int().optional(),
   inboundTraffic: z.array(z.lazy(() => NodeInboundTrafficSchema)),
   lastOnlineMap: z.record(z.string(), z.number().int()),
   onlineEmails: z.array(z.string()),
@@ -1640,6 +1716,7 @@ export const NodeViewSchema = z.object({
   inboundCount: z.number().int(),
   inboundSyncMode: z.string(),
   inboundTags: z.array(z.string()),
+  key: z.string().optional(),
   lastError: z.string(),
   lastHeartbeat: z.number().int(),
   latencyMs: z.number().int(),
@@ -1653,6 +1730,7 @@ export const NodeViewSchema = z.object({
   outboundTag: z.string(),
   panelVersion: z.string(),
   parentGuid: z.string().optional(),
+  parentKey: z.string().optional(),
   pinnedCertSha256: z.string(),
   port: z.number().int(),
   remark: z.string(),
@@ -1808,6 +1886,7 @@ export type RealityWatchStatus = z.infer<typeof RealityWatchStatusSchema>;
 export const RemoteInboundOptionSchema = z.object({
   id: z.number().int(),
   listen: z.string(),
+  originNodeGuid: z.string().optional(),
   port: z.number().int(),
   protocol: z.lazy(() => ProtocolSchema),
   remark: z.string(),

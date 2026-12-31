@@ -7,6 +7,7 @@ import { useFormContext, useWatch } from 'react-hook-form';
 import { JsonEditor } from '@/components/form';
 import { selectTagRender } from '@/components/form/SelectTag';
 import { FormField } from '@/components/form/rhf';
+import { useExternalRevision } from '@/hooks/useExternalRevision';
 import { XDriveServiceSchema } from '@/schemas/protocols/stream/xdrive';
 
 import { XmuxSection } from './XmuxFields';
@@ -46,16 +47,44 @@ const S3_SECRETS = [
   ['sessionToken', false],
 ] as const;
 
-function TemplateEditor({
-  value,
-  onChange,
-}: {
-  value?: Record<string, unknown>;
-  onChange?: (next: Record<string, unknown> | undefined) => void;
-}) {
+// Text that is no JSON object yet stays in the form as it is, where it keeps the form from saving.
+type Template = Record<string, unknown> | string | undefined;
+
+function readTemplate(text: string): Template {
+  if (text.trim() === '') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const isObject = !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);
+    return isObject ? (parsed as Record<string, unknown>) : text;
+  } catch {
+    return text;
+  }
+}
+
+interface TemplateEditorProps {
+  value?: Template;
+  onChange?: (next: Template) => void;
+}
+
+function TemplateEditor({ value, onChange }: TemplateEditorProps) {
+  const { revision, noteEmit } = useExternalRevision(value);
+  return (
+    <TemplateText
+      key={revision}
+      value={value}
+      onChange={(next) => {
+        noteEmit();
+        onChange?.(next);
+      }}
+    />
+  );
+}
+
+function TemplateText({ value, onChange }: TemplateEditorProps) {
   const { t } = useTranslation();
-  const [text, setText] = useState(() => (value ? JSON.stringify(value, null, 2) : ''));
-  const [invalid, setInvalid] = useState(false);
+  const [text, setText] = useState(() =>
+    typeof value === 'object' ? JSON.stringify(value, null, 2) : (value ?? ''),
+  );
   return (
     <>
       <JsonEditor
@@ -63,22 +92,10 @@ function TemplateEditor({
         minHeight="160px"
         onChange={(next) => {
           setText(next);
-          if (next.trim() === '') {
-            setInvalid(false);
-            onChange?.(undefined);
-            return;
-          }
-          try {
-            const parsed: unknown = JSON.parse(next);
-            const isObject = !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);
-            setInvalid(!isObject);
-            if (isObject) onChange?.(parsed as Record<string, unknown>);
-          } catch {
-            setInvalid(true);
-          }
+          onChange?.(readTemplate(next));
         }}
       />
-      {invalid && (
+      {typeof value === 'string' && (
         <Typography.Text type="danger">
           {t('pages.inbounds.form.xdrive.templateInvalid')}
         </Typography.Text>
@@ -89,7 +106,7 @@ function TemplateEditor({
 
 export default function XDriveForm() {
   const { t } = useTranslation();
-  const { control } = useFormContext();
+  const { control, getValues, setValue } = useFormContext();
   const service = useWatch({ control, name: `${BASE.join('.')}.service` }) as string | undefined;
   const serviceOptions = XDriveServiceSchema.options.map((value) => {
     const labelKey = SERVICE_LABEL_KEYS[value];
@@ -98,7 +115,14 @@ export default function XDriveForm() {
 
   return (
     <>
-      <FormField label={t('pages.inbounds.form.xdrive.service')} name={[...BASE, 'service']}>
+      <FormField
+        label={t('pages.inbounds.form.xdrive.service')}
+        name={[...BASE, 'service']}
+        onAfterChange={() => {
+          const template = `${BASE.join('.')}.template`;
+          if (typeof getValues(template) === 'string') setValue(template, undefined);
+        }}
+      >
         <NativeSelect options={serviceOptions} />
       </FormField>
       <FormField
@@ -178,6 +202,7 @@ export default function XDriveForm() {
             label={t('pages.inbounds.form.xdrive.template')}
             name={[...BASE, 'template']}
             required
+            rules={{ validate: (value) => typeof value !== 'string' }}
           >
             <TemplateEditor />
           </FormField>
