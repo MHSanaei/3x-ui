@@ -1,7 +1,7 @@
 import { Button, Input, Switch, Tooltip, Typography } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { Controller, useFieldArray, useFormContext } from 'react-hook-form';
+import { Controller, useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { DateTimePicker } from '@/components/form';
@@ -10,8 +10,21 @@ import { resolveExternalLinkExpiry } from '@/lib/clients/external-link';
 import {
   ExternalShareLinkValueSchema,
   ExternalSubscriptionValueSchema,
+  isCustomShareLinkScheme,
   type ExternalLinksFormValues,
 } from '@/schemas/external-link';
+
+function CustomSchemeWarning({ index }: { index: number }) {
+  const { t } = useTranslation();
+  const { control } = useFormContext<ExternalLinksFormValues>();
+  const value = useWatch({ control, name: `externalLinks.${index}.value` });
+  if (!value || !isCustomShareLinkScheme(value)) return null;
+  return (
+    <Typography.Text type="warning" role="status" className="external-link-fetch-status">
+      {t('pages.clients.externalLinkCustomSchemeWarning')}
+    </Typography.Text>
+  );
+}
 
 export default function ClientExternalLinksFields({
   clientExpiry = 0,
@@ -110,6 +123,7 @@ export default function ClientExternalLinksFields({
                         />
                       </Tooltip>
                     </div>
+                    {kind === 'link' && <CustomSchemeWarning index={index} />}
                     <div
                       className={`external-link-details ${kind === 'link' ? 'two-cols' : 'three-cols'}`}
                     >

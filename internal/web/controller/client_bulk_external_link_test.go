@@ -94,3 +94,72 @@ func TestBulkAdjustRejectsMixedAppendBeforeAnyChanges(t *testing.T) {
 		t.Fatalf("rejected request changed limitHwid/links = %d/%d, want 2/0", after.LimitHwid, count)
 	}
 }
+
+func TestBulkAdjustAppendsNativeAndCustomLinksAndRejectsInvalidBatchHTTP(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	clients := []model.ClientRecord{{Email: "alice"}, {Email: "bob"}}
+	if err := database.GetDB().Create(&clients).Error; err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	NewClientController(router.Group("/panel/api/clients"))
+
+	validBody := `{"emails":["alice","bob"],"externalLinks":[{"kind":"link","value":"vless://uuid@example.com:443","remark":"Native"},{"kind":"link","value":"dnst://payload?k=v","remark":"Custom DNS"}]}`
+	for attempt := range 2 {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/panel/api/clients/bulkAdjust", strings.NewReader(validBody))
+		r.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, r)
+		var response struct {
+			Success bool `json:"success"`
+			Obj     struct {
+				Adjusted      int `json:"adjusted"`
+				ExternalLinks struct {
+					Added   int `json:"added"`
+					Skipped int `json:"skipped"`
+					Errors  int `json:"errors"`
+				} `json:"externalLinks"`
+			} `json:"obj"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		wantAdded, wantSkipped, wantAdjusted := 4, 0, 2
+		if attempt == 1 {
+			wantAdded, wantSkipped, wantAdjusted = 0, 4, 0
+		}
+		if w.Code != http.StatusOK || !response.Success || response.Obj.Adjusted != wantAdjusted || response.Obj.ExternalLinks.Added != wantAdded || response.Obj.ExternalLinks.Skipped != wantSkipped || response.Obj.ExternalLinks.Errors != 0 {
+			t.Fatalf("attempt %d: response = %s, want adjusted=%d added=%d skipped=%d errors=0", attempt, w.Body.String(), wantAdjusted, wantAdded, wantSkipped)
+		}
+	}
+
+	for _, invalidBody := range []string{
+		`{"emails":["alice","bob"],"externalLinks":[{"kind":"link","value":"trojan://pw@example.com:443"},{"kind":"link","value":"javascript://alert(1)"}]}`,
+		`{"emails":["alice","bob"],"externalLinks":[{"kind":"link","value":"trojan://pw@example.com:443"},{"kind":"link","value":"VLESS://id@example.com:443"}]}`,
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/panel/api/clients/bulkAdjust", strings.NewReader(invalidBody))
+		r.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, r)
+		var response struct {
+			Success bool `json:"success"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Success {
+			t.Fatalf("invalid batch unexpectedly succeeded: %s", w.Body.String())
+		}
+	}
+
+	var rows []model.ClientExternalLink
+	if err := database.GetDB().Order("client_id, sort_index").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("persisted links = %d, want 4 unchanged rows: %+v", len(rows), rows)
+	}
+	if rows[1].Value != "dnst://payload?k=v" || rows[1].Remark != "Custom DNS" {
+		t.Fatalf("custom row = %+v, want dnst://payload?k=v with remark Custom DNS", rows[1])
+	}
+}
