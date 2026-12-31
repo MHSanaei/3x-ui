@@ -57,6 +57,8 @@ run_menu_func() {
     LOGI() { printf "INFO: %s\n" "$*"; }
     LOGE() { printf "ERR: %s\n" "$*" >&2; }
     confirm() { [[ "'"$answer"'" == "y" ]]; }
+    t() { printf '%s' "${1:-}"; }
+    tf() { local _f="${1:-}"; shift; printf "$_f" "$@"; }
     xui_folder="'"$stub_dir"'"
     source "'"$func_file"'"
     # Override EUID check cleanly only when test runs unprivileged.

@@ -13,6 +13,13 @@ import (
 	"time"
 )
 
+// i18nStub provides the menu translation helpers for extracted functions.
+// English is the default language, so t/tf return the source string,
+// matching what the extracted function prints on an unconfigured install.
+const i18nStub = "t() { printf '%s' \"${1:-}\"; }\n" +
+	"tf() { local _f=\"${1:-}\"; shift; printf \"$_f\" \"$@\"; }\n" +
+	"translate_setting_output() { cat; }\n"
+
 func scriptFunction(t *testing.T, script, name string) string {
 	t.Helper()
 	source, err := os.ReadFile(script)
@@ -27,7 +34,7 @@ func scriptFunction(t *testing.T, script, name string) string {
 	if !ok {
 		t.Fatalf("%s: missing closing brace for %s", script, name)
 	}
-	return name + "() {\n" + body + "\n}\n"
+	return i18nStub + name + "() {\n" + body + "\n}\n"
 }
 
 const settingsCLIMock = `#!/bin/bash
