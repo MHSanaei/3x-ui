@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 
@@ -73,10 +74,13 @@ func answerNames(t *testing.T, answers ...[]string) {
 	t.Cleanup(func() { net.DefaultResolver = previous })
 }
 
-// bridgeTo is the core's loopback SOCKS inbound; whatever it is asked for, it connects to target.
+// bridgeTo is the core's loopback SOCKS inbound. As the core does, it reports success first; then it drops the
+// connection to a dead address, leaves one to a silent address open, and connects any other to target.
 type bridgeTo struct {
 	target string
 	port   int
+	dead   []string
+	silent []string
 	mu     sync.Mutex
 	asked  []string
 }
@@ -131,12 +135,19 @@ func (b *bridgeTo) serve(conn net.Conn) {
 	b.mu.Lock()
 	b.asked = append(b.asked, net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(address[length:])))))
 	b.mu.Unlock()
+	_, _ = conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+	if slices.Contains(b.dead, host) {
+		return
+	}
+	if slices.Contains(b.silent, host) {
+		_, _ = io.Copy(io.Discard, conn)
+		return
+	}
 	upstream, err := net.Dial("tcp", b.target)
 	if err != nil {
 		return
 	}
 	defer upstream.Close()
-	_, _ = conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
 	go func() { _, _ = io.Copy(upstream, conn) }()
 	_, _ = io.Copy(conn, upstream)
 }
@@ -183,50 +194,104 @@ func runPinnedCore(t *testing.T, bridge *bridgeTo, outbounds, balancers string) 
 	}
 }
 
+// overrideBalancer leaves the record that OverrideBalancer makes once the core has taken the target.
+func overrideBalancer(t *testing.T, tag, target string) {
+	t.Helper()
+	lock.Lock()
+	defer lock.Unlock()
+	previous := balancerOverrides
+	balancerOverrides = balancerOverrideSet{process: XrayProcess(), targets: map[string]string{tag: target}}
+	t.Cleanup(func() {
+		lock.Lock()
+		defer lock.Unlock()
+		balancerOverrides = previous
+	})
+}
+
+// throughBridge is a subscription fetch through a pinned core; asked and host are what the core and the provider saw.
+type throughBridge struct {
+	outbounds, balancers, override string
+	answers                        [][]string
+	dead                           []string
+	asked                          []string
+	host                           string
+}
+
+func (f *throughBridge) refresh(t *testing.T, allowPrivate bool) error {
+	t.Helper()
+	initDisabledOutboundsDB(t)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.host = r.Host
+		_, _ = io.WriteString(w, "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#B")
+	}))
+	t.Cleanup(provider.Close)
+	bridge := startBridge(t, provider.Listener.Addr().String())
+	bridge.dead = f.dead
+	runPinnedCore(t, bridge, f.outbounds, f.balancers)
+	overrideBalancer(t, "exit", f.override)
+	answerNames(t, f.answers...)
+	sub := &model.OutboundSubscription{Url: "http://sub.example.com/list", AllowPrivate: allowPrivate, TagPrefix: "p-"}
+	if err := database.GetDB().Create(sub).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&OutboundSubscriptionService{}).Refresh(sub.Id)
+	f.asked = bridge.drain()
+	return err
+}
+
 func TestSubscriptionFetchThroughThePanelOutbound(t *testing.T) {
 	const (
 		here     = `{"protocol":"Freedom","tag":"%s"}`
 		far      = `{"protocol":"vless","tag":"%s","settings":{"address":"8.8.4.4","port":443,"id":"00000000-0000-4000-8000-000000000000","encryption":"none"}}`
 		balancer = `{"tag":"exit","selector":["pool-"],"fallbackTag":"%s"}`
+		rules    = `{"protocol":"Freedom","tag":"%s","settings":{%s}}`
+		via      = `{"protocol":"freedom","tag":"exit","streamSettings":{"sockopt":{"dialerProxy":"%s"}}}`
+		again    = `{"protocol":"loopback","tag":"exit","settings":{"inboundTag":"again"}}`
+		template = `"finalRules":[{"action":"block","ip":["geoip:private"]},{"action":"allow"}]`
 		name     = "sub.example.com:80"
+		address  = "8.8.8.8:80"
 	)
 	public, private := []string{"8.8.8.8"}, []string{"10.0.0.7"}
 	for _, c := range []struct {
 		title        string
 		outbounds    string
 		balancers    string
+		override     string
 		allowPrivate bool
 		answers      [][]string
 		asked        []string
 	}{
-		{"dialed here", fmt.Sprintf(here, "exit"), "", false, [][]string{public}, []string{"8.8.8.8:80"}},
-		{"dialed here, two answers", fmt.Sprintf(here, "exit"), "", false, [][]string{{"10.0.0.7", "8.8.8.8"}}, []string{"8.8.8.8:80"}},
-		{"dialed here, another answer", fmt.Sprintf(here, "exit"), "", false, [][]string{public, private}, nil},
-		{"dialed here, private allowed", fmt.Sprintf(here, "exit"), "", true, [][]string{private}, []string{name}},
-		{"dialed by a server", fmt.Sprintf(far, "exit"), "", false, [][]string{public}, []string{name}},
-		{"balancer of servers", fmt.Sprintf(far, "pool-1") + "," + fmt.Sprintf(here, "direct"), fmt.Sprintf(balancer, ""), false, [][]string{public}, []string{name}},
-		{"balancer that may dial here", fmt.Sprintf(far, "pool-1") + "," + fmt.Sprintf(here, "pool-2"), fmt.Sprintf(balancer, ""), false, [][]string{public}, []string{"8.8.8.8:80"}},
-		{"balancer that falls back here", fmt.Sprintf(far, "pool-1") + "," + fmt.Sprintf(here, "direct"), fmt.Sprintf(balancer, "direct"), false, [][]string{public}, []string{"8.8.8.8:80"}},
+		{"dialed here", fmt.Sprintf(here, "exit"), "", "", false, [][]string{public}, []string{"8.8.8.8:80"}},
+		{"dialed here, two answers", fmt.Sprintf(here, "exit"), "", "", false, [][]string{{"10.0.0.7", "8.8.8.8"}}, []string{"8.8.8.8:80"}},
+		{"dialed here, another answer", fmt.Sprintf(here, "exit"), "", "", false, [][]string{public, private}, nil},
+		{"dialed here, private allowed", fmt.Sprintf(here, "exit"), "", "", true, [][]string{private}, []string{name}},
+		{"dialed here, private allowed, name unknown to this host", fmt.Sprintf(here, "exit"), "", "", true, [][]string{nil}, []string{name}},
+		{"dialed by a server", fmt.Sprintf(far, "exit"), "", "", false, [][]string{public}, []string{name}},
+		{"balancer of servers", fmt.Sprintf(far, "pool-1") + "," + fmt.Sprintf(here, "direct"), fmt.Sprintf(balancer, ""), "", false, [][]string{public}, []string{name}},
+		{"balancer that may dial here", fmt.Sprintf(far, "pool-1") + "," + fmt.Sprintf(here, "pool-2"), fmt.Sprintf(balancer, ""), "", false, [][]string{public}, []string{"8.8.8.8:80"}},
+		{"balancer that falls back here", fmt.Sprintf(far, "pool-1") + "," + fmt.Sprintf(here, "direct"), fmt.Sprintf(balancer, "direct"), "", false, [][]string{public}, []string{"8.8.8.8:80"}},
+		{"balancer without a fallback, first outbound dials here", fmt.Sprintf(here, "direct") + "," + fmt.Sprintf(far, "pool-1"), fmt.Sprintf(balancer, ""), "", false, [][]string{public}, []string{address}},
+		{"balancer without a fallback, first outbound has the rule", fmt.Sprintf(rules, "direct", template) + "," + fmt.Sprintf(far, "pool-1"), fmt.Sprintf(balancer, ""), "", false, [][]string{public}, []string{name}},
+		{"balancer sent here", fmt.Sprintf(far, "pool-1") + "," + fmt.Sprintf(here, "direct"), fmt.Sprintf(balancer, ""), "direct", false, [][]string{public}, []string{address}},
+		{"balancer sent to a server", fmt.Sprintf(far, "far") + "," + fmt.Sprintf(here, "pool-1"), fmt.Sprintf(balancer, ""), "far", false, [][]string{public}, []string{name}},
+		{"own rule", fmt.Sprintf(rules, "exit", template), "", "", false, [][]string{public}, []string{name}},
+		{"own rule under the newer key", fmt.Sprintf(rules, "exit", `"firewall":[{"action":"block","network":"udp"},{"action":"Block","network":"tcp,udp","ip":"geoip:private"}]`), "", "", false, [][]string{public}, []string{name}},
+		{"newer key without a rule", fmt.Sprintf(rules, "exit", `"firewall":[],`+template), "", "", false, [][]string{public}, []string{address}},
+		{"own rule for udp", fmt.Sprintf(rules, "exit", `"finalRules":[{"action":"block","network":"udp","ip":["geoip:private"]}]`), "", "", false, [][]string{public}, []string{address}},
+		{"own rule for a port", fmt.Sprintf(rules, "exit", `"finalRules":[{"action":"block","port":"22","ip":["geoip:private"]}]`), "", "", false, [][]string{public}, []string{address}},
+		{"own rule for other addresses", fmt.Sprintf(rules, "exit", `"finalRules":[{"action":"block","ip":["geoip:ir"]}]`), "", "", false, [][]string{public}, []string{address}},
+		{"own rule after an exception", fmt.Sprintf(rules, "exit", `"finalRules":[{"action":"allow","ip":["10.0.0.0/8"]},{"action":"block","ip":["geoip:private"]}]`), "", "", false, [][]string{public}, []string{address}},
+		{"through a server", fmt.Sprintf(via, "far") + "," + fmt.Sprintf(far, "far"), "", "", false, [][]string{public}, []string{name}},
+		{"through one that dials here", fmt.Sprintf(via, "direct") + "," + fmt.Sprintf(here, "direct"), "", "", false, [][]string{public}, []string{address}},
+		{"through one that is missing", fmt.Sprintf(via, "gone"), "", "", false, [][]string{public}, []string{address}},
+		{"routed again, one dials here", again + "," + fmt.Sprintf(far, "far") + "," + fmt.Sprintf(here, "direct"), "", "", false, [][]string{public}, []string{address}},
+		{"routed again, none dials here", again + "," + fmt.Sprintf(far, "far") + `,{"protocol":"blackhole","tag":"blocked"}`, "", "", false, [][]string{public}, []string{name}},
 	} {
 		t.Run(c.title, func(t *testing.T) {
-			initDisabledOutboundsDB(t)
-			var host string
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				host = r.Host
-				_, _ = io.WriteString(w, "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#B")
-			}))
-			t.Cleanup(provider.Close)
-			bridge := startBridge(t, provider.Listener.Addr().String())
-			runPinnedCore(t, bridge, c.outbounds, c.balancers)
-			answerNames(t, c.answers...)
-			sub := &model.OutboundSubscription{Url: "http://sub.example.com/list", AllowPrivate: c.allowPrivate, TagPrefix: "p-"}
-			if err := database.GetDB().Create(sub).Error; err != nil {
-				t.Fatal(err)
-			}
-
-			_, err := (&OutboundSubscriptionService{}).Refresh(sub.Id)
-			if asked := bridge.drain(); !slices.Equal(asked, c.asked) {
-				t.Fatalf("the bridge was asked for %q, want %q (error: %v)", asked, c.asked, err)
+			fetch := throughBridge{outbounds: c.outbounds, balancers: c.balancers, override: c.override, answers: c.answers}
+			err := fetch.refresh(t, c.allowPrivate)
+			if !slices.Equal(fetch.asked, c.asked) {
+				t.Fatalf("the bridge was asked for %q, want %q (error: %v)", fetch.asked, c.asked, err)
 			}
 			if c.asked == nil {
 				if err == nil || !strings.Contains(err.Error(), "blocked private/internal address") {
@@ -234,8 +299,86 @@ func TestSubscriptionFetchThroughThePanelOutbound(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || host != "sub.example.com" {
-				t.Fatalf("Refresh = %v, provider asked as %q; want it asked by name", err, host)
+			if err != nil || fetch.host != "sub.example.com" {
+				t.Fatalf("Refresh = %v, provider asked as %q; want it asked by name", err, fetch.host)
+			}
+		})
+	}
+}
+
+func TestSubscriptionFetchTriesTheAddressesThatTheOutboundWould(t *testing.T) {
+	const (
+		v4, other, v6 = "8.8.8.8", "8.8.4.4", "2001:4860:4860::8888"
+		ask4, ask6    = v4 + ":80", "[" + v6 + "]:80"
+	)
+	for _, c := range []struct {
+		title   string
+		exit    string
+		answers []string
+		dead    []string
+		asked   []string
+		fails   string
+	}{
+		{"no strategy", ``, []string{v6, v4}, nil, []string{ask4}, ""},
+		{"one address is dead", ``, []string{v4, other}, []string{v4}, []string{ask4, other + ":80"}, ""},
+		{"one family is dead", ``, []string{v6, v4}, []string{v4}, []string{ask4, ask6}, ""},
+		{"all are dead", ``, []string{v4, other}, []string{v4, other}, []string{ask4, other + ":80"}, "Get sub.example.com"},
+		{"IPv6 in the settings", `,"settings":{"domainStrategy":"UseIPv6"}`, []string{v6, v4}, nil, []string{ask6}, ""},
+		{"IPv6 and no other", `,"settings":{"domainStrategy":"UseIPv6"}`, []string{v6, v4}, []string{v6}, []string{ask6}, "Get sub.example.com"},
+		{"IPv6 for a name without one", `,"settings":{"domainStrategy":"UseIPv6"}`, []string{v4}, nil, []string{ask4}, ""},
+		{"forced IPv6 for a name without one", `,"settings":{"domainStrategy":"ForceIPv6"}`, []string{v4}, nil, nil, "no usable address"},
+		{"IPv6 before IPv4 in the stream", `,"streamSettings":{"sockopt":{"domainStrategy":"ForceIPv6v4"}}`, []string{v6, v4}, []string{v6}, []string{ask6, ask4}, ""},
+		{"the outbound's strategy before the settings", `,"targetStrategy":"UseIPv6","settings":{"domainStrategy":"UseIPv4"}`, []string{v6, v4}, nil, []string{ask6}, ""},
+	} {
+		t.Run(c.title, func(t *testing.T) {
+			fetch := throughBridge{outbounds: `{"protocol":"freedom","tag":"exit"` + c.exit + `}`, answers: [][]string{c.answers}, dead: c.dead}
+			err := fetch.refresh(t, false)
+			if !slices.Equal(fetch.asked, c.asked) {
+				t.Fatalf("the bridge was asked for %q, want %q (error: %v)", fetch.asked, c.asked, err)
+			}
+			if c.fails == "" && err != nil || c.fails != "" && (err == nil || !strings.Contains(err.Error(), c.fails)) {
+				t.Fatalf("Refresh = %v, want %q", err, c.fails)
+			}
+		})
+	}
+}
+
+// Of 4.2 seconds the first of two addresses may take 2.1 to answer; the time that its body takes is not limited.
+func TestSubscriptionFetchSharesItsTimeBetweenAddresses(t *testing.T) {
+	for _, c := range []struct {
+		title  string
+		silent []string
+		pause  time.Duration
+		asked  []string
+	}{
+		{"the first never answers", []string{"8.8.8.8"}, 0, []string{"8.8.8.8:80", "8.8.4.4:80"}},
+		{"the first sends slowly", nil, 2300 * time.Millisecond, []string{"8.8.8.8:80"}},
+	} {
+		t.Run(c.title, func(t *testing.T) {
+			initDisabledOutboundsDB(t)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "a")
+				w.(http.Flusher).Flush()
+				time.Sleep(c.pause)
+				_, _ = io.WriteString(w, "b")
+			}))
+			t.Cleanup(provider.Close)
+			bridge := startBridge(t, provider.Listener.Addr().String())
+			bridge.silent = c.silent
+			runPinnedCore(t, bridge, `{"protocol":"freedom","tag":"exit"}`, "")
+			answerNames(t, []string{"8.8.8.8", "8.8.4.4"})
+
+			client := (&OutboundSubscriptionService{}).subscriptionFetchClient(4200*time.Millisecond, false)
+			response, err := client.Get("http://sub.example.com/list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if body, err := io.ReadAll(response.Body); err != nil || string(body) != "ab" {
+				t.Fatalf("body = %q, %v; want all of it", body, err)
+			}
+			if asked := bridge.drain(); !slices.Equal(asked, c.asked) {
+				t.Fatalf("the bridge was asked for %q, want %q", asked, c.asked)
 			}
 		})
 	}

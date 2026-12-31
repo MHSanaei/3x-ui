@@ -426,8 +426,8 @@ func (s *OutboundSubscriptionService) RefreshAllEnabled() (refreshed, changed in
 	return refreshed, changed, nil
 }
 
-// subscriptionFetchClient builds the HTTP client used to fetch a subscription. The panel looks the
-// name up, checks the address and connects to that one, unless a proxy server does the connecting.
+// subscriptionFetchClient builds the HTTP client used to fetch a subscription. The panel looks the name up, checks
+// the address and connects to that one, unless what connects through the panel outbound checks it by itself.
 func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Duration, allowInsecure bool) *http.Client {
 	bridge, err := s.settingService.PanelEgressProxyURL()
 	if err != nil {
@@ -441,20 +441,20 @@ func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Durat
 		if client, err = netproxy.NewHTTPClient(bridge, timeout); err != nil {
 			return &http.Client{Timeout: timeout, Transport: refusedTransport{err}}
 		}
-		if transport, ok := client.Transport.(*http.Transport); ok && bridgeDialsFromHere(PanelEgressInboundTag) {
-			// A proxy from the environment would be dialed in place of the checked address.
-			transport.Proxy = nil
-			transport.DialContext = netsafe.GuardProxyDial(transport.DialContext)
-		}
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		return client
 	}
 	if allowInsecure {
-		if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
-			cloned := tr.Clone()
-			if cloned.TLSClientConfig == nil {
-				cloned.TLSClientConfig = &tls.Config{}
-			}
-			cloned.TLSClientConfig.InsecureSkipVerify = true
-			client.Transport = cloned
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		}
+		transport.TLSClientConfig.InsecureSkipVerify = true
+	}
+	if bridge != "" {
+		if exit := uncheckedExit(PanelEgressInboundTag); exit != nil {
+			client.Transport = newCheckedAddressTransport(transport, exit)
 		}
 	}
 	return client

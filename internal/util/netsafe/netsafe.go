@@ -113,19 +113,37 @@ func SSRFGuardedDialContext(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
-	// One budget for the whole call, shared by the addresses as net.Dialer does: a name the
-	// peer controls may resolve to thousands of addresses that never answer.
 	ctx, cancel := context.WithTimeout(ctx, defaultDialer.Timeout)
 	defer cancel()
+	var conn net.Conn
+	err = EachCheckedAddress(ctx, host, slices.Clone, func(ip net.IPAddr, limit time.Duration) error {
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, limit)
+		defer attemptCancel()
+		var dialErr error
+		conn, dialErr = defaultDialer.DialContext(attemptCtx, network, net.JoinHostPort(ip.IP.String(), port))
+		return dialErr
+	})
+	return conn, err
+}
+
+// EachCheckedAddress calls try with the addresses of host that ctx permits, as order arranges them, until one works. They
+// share the time ctx has left, as net.Dialer does: a peer's name may have thousands of addresses that never answer.
+func EachCheckedAddress(ctx context.Context, host string, order func([]net.IPAddr) []net.IPAddr, try func(ip net.IPAddr, limit time.Duration) error) error {
 	allowPrivate := AllowPrivateFromContext(ctx)
-	ips, err := resolveHost(ctx, host)
-	if err != nil {
-		return nil, err
+	var ips []net.IPAddr
+	if ip := net.ParseIP(host); ip != nil {
+		ips = []net.IPAddr{{IP: ip}}
+	} else {
+		var err error
+		if ips, err = net.DefaultResolver.LookupIPAddr(ctx, host); err != nil {
+			return err
+		}
 	}
+	ips = order(ips)
 	var lastErr, blockedErr error
-	for i, ipAddr := range ips {
-		if !allowPrivate && IsBlockedIP(ipAddr.IP) {
-			blockedErr = fmt.Errorf("%w %s", ErrPrivateAddressBlocked, ipAddr.IP)
+	for i, ip := range ips {
+		if !allowPrivate && IsBlockedIP(ip.IP) {
+			blockedErr = fmt.Errorf("%w %s", ErrPrivateAddressBlocked, ip.IP)
 			continue
 		}
 		deadline, _ := ctx.Deadline()
@@ -133,76 +151,23 @@ func SSRFGuardedDialContext(ctx context.Context, network, addr string) (net.Conn
 		if remaining <= 0 {
 			break
 		}
-		attempt := max(remaining/time.Duration(len(ips)-i), min(minDialAttempt, remaining))
-		attemptCtx, attemptCancel := context.WithTimeout(ctx, attempt)
-		conn, derr := defaultDialer.DialContext(attemptCtx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-		attemptCancel()
-		if derr == nil {
-			return conn, nil
+		limit := max(remaining/time.Duration(len(ips)-i), min(minDialAttempt, remaining))
+		if lastErr = try(ip, limit); lastErr == nil {
+			return nil
 		}
-		lastErr = derr
 	}
 	// A dual-stack name can mix refused and merely unreachable addresses, so the
 	// refusal is reported alongside instead of being lost to the last failure.
 	if blockedErr != nil {
 		if lastErr != nil {
-			return nil, fmt.Errorf("%w; %w", blockedErr, lastErr)
+			return fmt.Errorf("%w; %w", blockedErr, lastErr)
 		}
-		return nil, blockedErr
+		return blockedErr
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no usable address for %s", host)
 	}
-	return nil, lastErr
-}
-
-func resolveHost(ctx context.Context, host string) ([]net.IPAddr, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return []net.IPAddr{{IP: ip}}, nil
-	}
-	return net.DefaultResolver.LookupIPAddr(ctx, host)
-}
-
-// GuardProxyDial holds a proxy that connects from this host to the rule of SSRFGuardedDialContext:
-// it is asked for an address checked here. With private addresses allowed it gets the name.
-func GuardProxyDial(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if AllowPrivateFromContext(ctx) {
-			return dial(ctx, network, addr)
-		}
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := resolveHost(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		allowed := slices.DeleteFunc(slices.Clone(ips), func(ip net.IPAddr) bool { return IsBlockedIP(ip.IP) })
-		if len(allowed) == 0 {
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("no usable address for %s", host)
-			}
-			return nil, fmt.Errorf("%w %s", ErrPrivateAddressBlocked, ips[0].IP)
-		}
-		return dial(ctx, network, net.JoinHostPort(proxiedAddress(ctx, allowed).String(), port))
-	}
-}
-
-// proxiedAddress picks the one address to ask for. A proxy reports success before it connects, so
-// no other can be tried, and a host's IPv6 is the one more often set up without working.
-func proxiedAddress(ctx context.Context, ips []net.IPAddr) net.IP {
-	for _, ip := range ips {
-		if ip.IP.To4() == nil {
-			continue
-		}
-		// Connecting a UDP socket sends nothing; it fails without a route.
-		if conn, err := defaultDialer.DialContext(ctx, "udp4", net.JoinHostPort(ip.IP.String(), "9")); err == nil {
-			_ = conn.Close()
-			return ip.IP
-		}
-	}
-	return ips[0].IP
+	return lastErr
 }
 
 var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
