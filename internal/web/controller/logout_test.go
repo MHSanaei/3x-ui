@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -172,7 +174,12 @@ func TestLogoutReportsARevocationThatFailed(t *testing.T) {
 	engine := newLogoutTestEngine(t)
 	copied := loginCookie(t, engine, "/test-login")
 	token, cookie := csrfTokenFor(t, engine, copied)
-	if err := database.GetDB().Exec("CREATE TRIGGER refuse_revocation BEFORE INSERT ON revoked_sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END").Error; err != nil {
+	err := database.GetDB().Callback().Create().Before("gorm:create").Register("refuse_revocation", func(tx *gorm.DB) {
+		if tx.Statement.Table == "revoked_sessions" {
+			_ = tx.AddError(errors.New("disk full"))
+		}
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if body := postLogout(t, engine, cookie, token); body != `{"success":false,"msg":"somethingWentWrong","obj":null}` {
