@@ -2,12 +2,14 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -39,6 +41,43 @@ func inboundCoreBuildError(inbound *model.Inbound) error {
 			return err
 		}
 	}
+	return coreStartError(inbound)
+}
+
+// storedInboundCoreError judges a stored row as the config build hands it to the core, repairs included.
+func storedInboundCoreError(inbound *model.Inbound) error {
+	if servedOutsideXray(inbound.Protocol) {
+		return nil
+	}
+	repaired := *inbound
+	repaired.StreamSettings = canonicalizeStream(inbound.StreamSettings, func(stream map[string]any) bool {
+		repairStreamForCore(stream)
+		return true
+	})
+	if err := normalizeVlessFallbacks(&repaired); err != nil {
+		return err
+	}
+	return coreStartError(&repaired)
+}
+
+// repairStreamForCore mends what a row stored past the save checks may carry and the core refuses or
+// crashes on, where it would take every other inbound down. It returns what the inbound loses by it.
+func repairStreamForCore(stream map[string]any) (losses []string) {
+	if crashing := stripRealityCrashingMasks(stream); len(crashing) > 0 {
+		losses = append(losses, fmt.Sprintf("dropping TCP finalmask %s, which crashes Xray-core under REALITY (XTLS/Xray-core#6453)", strings.Join(crashing, ", ")))
+	}
+	dropEmptyRandPackets(stream["finalmask"])
+	if dropped, reason := stripRefusedXmcMasks(stream); dropped > 0 {
+		losses = append(losses, fmt.Sprintf("dropping %d XMC finalmask mask(s) Xray-core refuses — reconfigure them to restore the obfuscation: %v", dropped, reason))
+	}
+	// An xdns shape older than 26.10.10, and the XHTTP session keys xray-core v26.6.22 (#6258) renamed.
+	maskcompat.UpgradeLegacyXdns(stream["finalmask"])
+	streamcompat.ReplaceRefusedValues(stream)
+	liftXhttpSessionIDKeys(stream)
+	return losses
+}
+
+func coreStartError(inbound *model.Inbound) error {
 	probe := *inbound
 	probe.Tag = ""
 	probe.Settings = settingsForCoreBuild(inbound.Protocol, inbound.Settings)
@@ -49,7 +88,11 @@ func inboundCoreBuildError(inbound *model.Inbound) error {
 	if err != nil {
 		return err
 	}
-	return xray.ValidateInboundConfig(raw, inbound.NodeID == nil)
+	bits := inboundTransports(inbound.Protocol, inbound.StreamSettings, inbound.Settings)
+	return xray.ValidateInboundStart(raw, inbound.NodeID == nil, xray.InboundSockets{
+		TCP: bits&transportTCP != 0, UDP: bits&transportUDP != 0,
+		UDPTransport: streamListener(inbound.StreamSettings) == transportUDP,
+	})
 }
 
 // templateInboundCoreBuildError judges a template inbound as GetXrayConfig emits it.
@@ -58,6 +101,10 @@ func templateInboundCoreBuildError(inbound xray.InboundConfig) error {
 	raw, err := json.Marshal(inbound)
 	if err != nil {
 		return err
+	}
+	// A TUN listens on nothing, so its start needs no sockets to judge.
+	if strings.EqualFold(inbound.Protocol, "tun") {
+		return xray.ValidateInboundStart(raw, true, xray.InboundSockets{})
 	}
 	return xray.ValidateInboundConfig(raw, true)
 }

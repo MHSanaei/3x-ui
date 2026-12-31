@@ -48,7 +48,7 @@ func TestRestartToDropClients(t *testing.T) {
 		},
 		{
 			"unrelated change",
-			&xray.HotDiff{AddedInbounds: [][]byte{[]byte(`{}`)}},
+			&xray.HotDiff{AddedInbounds: []xray.InboundAddition{{Inbound: &xray.InboundConfig{}, JSON: []byte(`{}`)}}},
 			new(true), false,
 		},
 		{

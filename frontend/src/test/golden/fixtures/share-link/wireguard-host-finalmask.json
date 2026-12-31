@@ -1,0 +1,201 @@
+{
+  "inbound": {
+    "protocol": "wireguard",
+    "port": 51820,
+    "remark": "golden",
+    "settings": {
+      "mtu": 1420,
+      "secretKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=",
+      "clients": [
+        {
+          "email": "alice@example.test",
+          "privateKey": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+          "publicKey": "DGSYIcEKAUkA7HhzGSjxLZuV67BR3LeyU0BMLJzNVHQ=",
+          "allowedIPs": ["10.0.0.2/32"]
+        }
+      ]
+    },
+    "streamSettings": {
+      "externalProxy": [
+        {
+          "forceTls": "same",
+          "dest": "masks.example.test",
+          "port": 443,
+          "remark": "masks.example.test",
+          "finalMask": "{\"tcp\": [{\"type\": \"fragment\", \"settings\": {\"packets\": \"tlshello\", \"length\": \"10-20\", \"delay\": \"1-2\"}}], \"udp\": [{\"type\": \"noise\", \"settings\": {\"reset\": \"30\"}}, {\"type\": \"realm\", \"settings\": {\"url\": \"realm://token@realm.example.test/r\", \"tlsConfig\": {\"serverName\": \"realm.example.test\", \"allowInsecure\": true}}}], \"quicParams\": {\"congestion\": \"bbr\"}}"
+        },
+        {
+          "forceTls": "same",
+          "dest": "relay.example.test",
+          "port": 3478,
+          "remark": "relay.example.test",
+          "finalMask": "{\"udp\": [{\"type\": \"turn\", \"settings\": {\"servers\": [{\"server\": \"turn.example.test:3478\", \"username\": \"u\", \"password\": \"p\"}]}}, {\"type\": \"noise\", \"settings\": {\"reset\": \"30\"}}]}"
+        },
+        {
+          "forceTls": "same",
+          "dest": "plain.example.test",
+          "port": 51821,
+          "remark": "plain.example.test"
+        }
+      ],
+      "finalmask": {
+        "tcp": [],
+        "udp": [
+          {
+            "type": "salamander",
+            "settings": {
+              "password": "own"
+            }
+          }
+        ],
+        "quicParams": {
+          "congestion": "brutal",
+          "brutalUp": "50 mbps",
+          "brutalDown": "20 mbps",
+          "udpHop": {
+            "ports": "20000-30000"
+          }
+        }
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "wireguard",
+      "userinfo": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+      "host": "masks.example.test",
+      "port": 443,
+      "params": {
+        "address": "10.0.0.2/32",
+        "mtu": "1420",
+        "publickey": "Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+        "fm": {
+          "tcp": [
+            {
+              "type": "fragment",
+              "settings": {
+                "packets": "tlshello",
+                "length": "10-20",
+                "delay": "1-2"
+              }
+            }
+          ],
+          "udp": [
+            {
+              "type": "salamander",
+              "settings": {
+                "password": "own"
+              }
+            },
+            {
+              "type": "noise",
+              "settings": {
+                "reset": "30"
+              }
+            },
+            {
+              "type": "realm",
+              "settings": {
+                "url": "realm://token@realm.example.test/r",
+                "tlsConfig": {
+                  "serverName": "realm.example.test"
+                }
+              }
+            },
+            {
+              "type": "udphop",
+              "settings": {
+                "mode": "intervalRemote",
+                "remotePorts": "20000-30000"
+              }
+            }
+          ],
+          "quicParams": {
+            "congestion": "brutal",
+            "brutalUp": "20 mbps",
+            "brutalDown": "50 mbps"
+          }
+        }
+      }
+    },
+    {
+      "scheme": "wireguard",
+      "userinfo": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+      "host": "relay.example.test",
+      "port": 3478,
+      "params": {
+        "address": "10.0.0.2/32",
+        "mtu": "1420",
+        "publickey": "Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+        "fm": {
+          "udp": [
+            {
+              "type": "salamander",
+              "settings": {
+                "password": "own"
+              }
+            },
+            {
+              "type": "noise",
+              "settings": {
+                "reset": "30"
+              }
+            },
+            {
+              "type": "turn",
+              "settings": {
+                "servers": [
+                  {
+                    "server": "turn.example.test:3478",
+                    "username": "u",
+                    "password": "p"
+                  }
+                ]
+              }
+            }
+          ],
+          "quicParams": {
+            "congestion": "brutal",
+            "brutalUp": "20 mbps",
+            "brutalDown": "50 mbps"
+          }
+        }
+      }
+    },
+    {
+      "scheme": "wireguard",
+      "userinfo": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+      "host": "plain.example.test",
+      "port": 51821,
+      "params": {
+        "address": "10.0.0.2/32",
+        "mtu": "1420",
+        "publickey": "Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+        "fm": {
+          "udp": [
+            {
+              "type": "salamander",
+              "settings": {
+                "password": "own"
+              }
+            },
+            {
+              "type": "udphop",
+              "settings": {
+                "mode": "intervalRemote",
+                "remotePorts": "20000-30000"
+              }
+            }
+          ],
+          "quicParams": {
+            "congestion": "brutal",
+            "brutalUp": "20 mbps",
+            "brutalDown": "50 mbps"
+          }
+        }
+      }
+    }
+  ]
+}

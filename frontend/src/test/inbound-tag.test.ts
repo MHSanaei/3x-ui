@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 
-import { composeInboundTag, isAutoInboundTag, type InboundTagInput } from '@/lib/xray/inbound-tag';
+import {
+  composeInboundTag,
+  isAutoInboundTag,
+  isFormerAutoInboundTag,
+  type InboundTagInput,
+} from '@/lib/xray/inbound-tag';
 
 // Parity with web/service/port_conflict.go TestInboundTransports: the L4 suffix
 // the tag encodes must match the Go service so the form preview agrees with the
@@ -18,6 +23,20 @@ describe('composeInboundTag transport suffix parity', () => {
     ['vless ws (still tcp)', base({ streamSettings: { network: 'ws' } }), 'in-443-tcp'],
     ['vless kcp is udp', base({ streamSettings: { network: 'kcp' } }), 'in-443-udp'],
     ['vless quic is udp', base({ streamSettings: { network: 'quic' } }), 'in-443-udp'],
+    [
+      'xhttp h3 alone is udp',
+      base({
+        streamSettings: { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h3'] } },
+      }),
+      'in-443-udp',
+    ],
+    [
+      'xhttp h3 beside h2 is tcp',
+      base({
+        streamSettings: { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h3', 'h2'] } },
+      }),
+      'in-443-tcp',
+    ],
     ['vless empty stream defaults tcp', base({}), 'in-443-tcp'],
     ['vmess tcp', base({ protocol: 'vmess', streamSettings: { network: 'tcp' } }), 'in-443-tcp'],
     [
@@ -73,6 +92,15 @@ describe('composeInboundTag transport suffix parity', () => {
       'in-443-tcp',
     ],
     [
+      'shadowsocks tcp over kcp is udp',
+      base({
+        protocol: 'shadowsocks',
+        streamSettings: { network: 'kcp' },
+        settings: { network: 'tcp' },
+      }),
+      'in-443-udp',
+    ],
+    [
       'mixed udp on',
       base({ protocol: 'mixed', streamSettings: { network: 'tcp' }, settings: { udp: true } }),
       'in-443-tcpudp',
@@ -123,5 +151,23 @@ describe('isAutoInboundTag', () => {
     expect(isAutoInboundTag('in-8443-tcp', input)).toBe(false);
     expect(isAutoInboundTag('in-443-tcp-x', input)).toBe(false);
     expect(isAutoInboundTag('in-443-tcp-', input)).toBe(false);
+  });
+});
+
+// Parity with TestUpdateInbound_TagOfTheFormerTransportRule.
+describe('isFormerAutoInboundTag', () => {
+  const h3 = { network: 'xhttp', security: 'tls', tlsSettings: { alpn: ['h3'] } };
+  const kcp = { network: 'kcp' };
+
+  it.each([
+    ['in-443-tcp', 'vless', h3, {}, true],
+    ['in-443-tcp-2', 'vless', h3, {}, true],
+    ['in-443-tcpudp', 'shadowsocks', kcp, { network: 'tcp,udp' }, true],
+    ['in-443-tcp', 'tunnel', kcp, { allowedNetwork: 'tcp' }, true],
+    ['in-443-tcp', 'vless', kcp, {}, false],
+    ['in-8443-tcp', 'vless', h3, {}, false],
+  ])('%s on %s over %j with %j: %s', (tag, protocol, streamSettings, settings, want) => {
+    const input = { port: 443, nodeId: null, protocol, streamSettings, settings };
+    expect(isFormerAutoInboundTag(tag, input)).toBe(want);
   });
 });

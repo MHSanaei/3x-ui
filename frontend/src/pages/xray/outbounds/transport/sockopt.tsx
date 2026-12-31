@@ -6,7 +6,7 @@ import { useFormContext, useWatch } from 'react-hook-form';
 import { FormField } from '@/components/form/rhf';
 import { SockoptCustomField } from '@/lib/xray/forms/fields';
 import { DOMAIN_STRATEGY_OPTION, TCP_CONGESTION_OPTION } from '@/schemas/primitives';
-import { HappyEyeballsSchema, newSockoptSettings } from '@/schemas/protocols/stream/sockopt';
+import { newHappyEyeballs, newSockoptSettings } from '@/schemas/protocols/stream/sockopt';
 
 import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import { ADDRESS_PORT_STRATEGY_OPTIONS } from '../outbound-form-constants';
@@ -19,11 +19,11 @@ interface SockoptFormProps {
   dialerProxyHint?: string;
   // Only valid where outboundTags is the set the dial actually resolves against.
   warnMissingDialerProxy?: boolean;
-  showDomainStrategy?: boolean;
+  forFreedom?: boolean;
 }
 
-// Freedom's own card writes the strategy into this same sockopt key, so it hides
-// this field rather than letting two controls fight over one value.
+// Freedom's own card writes the domain strategy into this same sockopt, and the core refuses
+// a freedom outbound with an address and port strategy, so neither is offered there.
 export default function SockoptForm({
   outboundTags,
   disabledTags,
@@ -31,7 +31,7 @@ export default function SockoptForm({
   dialerProxyPlaceholder,
   dialerProxyHint,
   warnMissingDialerProxy = false,
-  showDomainStrategy = true,
+  forFreedom = false,
 }: SockoptFormProps) {
   const { t } = useTranslation();
   const uid = useId();
@@ -90,7 +90,7 @@ export default function SockoptForm({
               />
             )}
           </FormField>
-          {showDomainStrategy && (
+          {!forFreedom && (
             <FormField
               label={t('pages.xray.wireguard.domainStrategy')}
               name={['streamSettings', 'sockopt', 'domainStrategy']}
@@ -103,12 +103,14 @@ export default function SockoptForm({
               />
             </FormField>
           )}
-          <FormField
-            label={t('pages.inbounds.form.addressPortStrategy')}
-            name={['streamSettings', 'sockopt', 'addressPortStrategy']}
-          >
-            <Select options={ADDRESS_PORT_STRATEGY_OPTIONS} />
-          </FormField>
+          {!forFreedom && (
+            <FormField
+              label={t('pages.inbounds.form.addressPortStrategy')}
+              name={['streamSettings', 'sockopt', 'addressPortStrategy']}
+            >
+              <Select options={ADDRESS_PORT_STRATEGY_OPTIONS} />
+            </FormField>
+          )}
           <FormField
             label={t('pages.xray.outboundForm.keepAliveInterval')}
             name={['streamSettings', 'sockopt', 'tcpKeepAliveInterval']}
@@ -199,7 +201,7 @@ export default function SockoptForm({
               onChange={(v) => {
                 setValue(
                   'streamSettings.sockopt.happyEyeballs',
-                  v ? HappyEyeballsSchema.parse({}) : undefined,
+                  v ? newHappyEyeballs() : undefined,
                 );
               }}
             />

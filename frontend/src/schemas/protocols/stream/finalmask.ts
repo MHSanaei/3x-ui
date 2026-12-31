@@ -1,14 +1,9 @@
 import { z } from 'zod';
 
-// FinalMask is xray-core's late-layer obfuscation wrapper applied AFTER
-// the network/security layers. It models per-type masks on TCP and UDP
-// plus optional QUIC tuning. The `settings` sub-object is polymorphic on
-// `type`; we model the wire-faithful shape with a permissive
-// record-of-unknown for `settings` and leave per-type tightening to
-// Step 6 — there are 8 UDP mask types plus 4 TCP mask types, each with
-// distinct setting fields, and modeling them all as discriminated unions
-// here would dwarf the rest of the stream module without buying anything
-// the safety net doesn't already cover.
+import { coreEnum } from '@/schemas/primitives/core-enum';
+
+// xray-core's obfuscation layer under the transport. `settings` depends on `type` and stays an
+// open record here; FinalMaskForm knows each type's fields.
 
 // The share-link generators drop an inbound's own 'filter' (xray-core 26.10.21) and
 // 'proxy-protocol' (26.12.22, #7281): they face whatever connects to the listener.
@@ -51,10 +46,11 @@ export const UdpMaskSchema = z.object({
 });
 export type UdpMask = z.infer<typeof UdpMaskSchema>;
 
-export const QuicCongestionSchema = z.enum(['reno', 'bbr', 'brutal', 'force-brutal']);
+// Absent or empty lets the carrier pick: Hysteria negotiates a rate, the others run BBR.
+export const QuicCongestionSchema = coreEnum(['', 'reno', 'bbr', 'brutal', 'force-brutal'], '');
 export type QuicCongestion = z.infer<typeof QuicCongestionSchema>;
 
-export const BbrProfileSchema = z.enum(['conservative', 'standard', 'aggressive']);
+export const BbrProfileSchema = coreEnum(['', 'conservative', 'standard', 'aggressive'], '');
 export type BbrProfile = z.infer<typeof BbrProfileSchema>;
 
 // udpHop declares the hop range advertised to clients as `mport`. xray-core
@@ -73,9 +69,8 @@ export type QuicUdpHop = z.infer<typeof QuicUdpHopSchema>;
 const zeroOr = (range: z.ZodNumber) => z.union([z.literal(0), range]).optional();
 
 export const QuicParamsSchema = z.object({
-  // Absent or empty lets the carrier pick: Hysteria negotiates a rate, the others run BBR.
-  congestion: z.union([QuicCongestionSchema, z.literal('')]).optional(),
-  bbrProfile: z.union([BbrProfileSchema, z.literal('')]).optional(),
+  congestion: QuicCongestionSchema.optional(),
+  bbrProfile: BbrProfileSchema.optional(),
   debug: z.boolean().optional(),
   brutalUp: z.string().optional(),
   brutalDown: z.string().optional(),

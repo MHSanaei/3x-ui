@@ -3236,6 +3236,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "staff",
         "type": "string"
       },
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
       "inboundIds": {
         "example": [
           3,
@@ -3304,6 +3308,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "email",
       "enable",
       "expiryTime",
+      "id",
       "inboundIds",
       "limitHwid",
       "limitIp",
@@ -3880,6 +3885,11 @@ export const SCHEMAS: Record<string, unknown> = {
   "GeoFile": {
     "description": "GeoFile describes one .dat database found in the asset directory.",
     "properties": {
+      "caseInsensitive": {
+        "description": "CaseInsensitive reports that the host opens the file whatever letter case its name is typed in.",
+        "example": false,
+        "type": "boolean"
+      },
       "categories": {
         "example": 1043,
         "type": "integer"

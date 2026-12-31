@@ -902,9 +902,7 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 			// over from a transport Vision supported produces an outbound
 			// xray refuses to start.
 			newNetwork, _ := newStream["network"].(string)
-			if vc.Flow != "" && !vlessFlowAllowed(newNetwork, security, subReq.linkSettings(inbound)) {
-				vc.Flow = ""
-			}
+			vc.Flow = linkFlow(inbound, client.Flow, newNetwork, security, subReq.linkSettings(inbound))
 			vlessMux := jsonMux(mux, hostMux)
 			if newNetwork == "xdrive" {
 				vlessMux = muxWithoutQUICBypass(vlessMux)

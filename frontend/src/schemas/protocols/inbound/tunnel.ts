@@ -21,7 +21,7 @@ export const TunnelInboundSettingsSchema = z.object({
     .transform((v) => v || undefined)
     .optional(),
   portMap: z.record(z.string(), z.string()).default({}),
-  allowedNetwork: TunnelNetworkSchema.default('tcp,udp'),
+  allowedNetwork: TunnelNetworkSchema.default('tcp'),
   followRedirect: z.boolean().default(false),
   userLevel: OptionalUserLevelSchema,
 });

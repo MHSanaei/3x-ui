@@ -65,24 +65,40 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	// garbage the next read can't recover from without this same call.
 	newXraySettings = UnwrapXrayTemplateConfig(newXraySettings)
 	var sections struct {
-		Routing json.RawMessage `json:"routing"`
+		Routing   json.RawMessage `json:"routing"`
+		Outbounds json.RawMessage `json:"outbounds"`
 	}
 	if err := json.Unmarshal([]byte(newXraySettings), &sections); err == nil {
 		if err := xray.ValidateRouting(sections.Routing); err != nil {
 			return common.NewError("xray template", err)
 		}
+		if tag := duplicateOutboundTag(sections.Outbounds); tag != "" {
+			return common.NewErrorf("xray template: two enabled outbounds share the tag %q, and Xray does not start with that", tag)
+		}
 	}
 	return s.saveEditedTemplate(newXraySettings)
+}
+
+// duplicateOutboundTag returns a tag that more than one outbound of the generated config would carry.
+func duplicateOutboundTag(outbounds []byte) string {
+	seen := map[string]bool{}
+	for _, outbound := range readOutboundTargets(outbounds) {
+		if outbound.Tag == "" || outbound.switchedOff() {
+			continue
+		}
+		if seen[outbound.Tag] {
+			return outbound.Tag
+		}
+		seen[outbound.Tag] = true
+	}
+	return ""
 }
 
 // saveEditedTemplate stores a stored template after the panel's own edit of it. It lets a broken
 // routing rule through: that rule is not part of the edit, and refusing would lose the edit.
 func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
-	newXraySettings, _ = outboundcompat.UpgradeTemplate(newXraySettings, outboundcompat.Upgrade)
-	if err := s.CheckXrayConfig(newXraySettings); err != nil {
-		return err
-	}
-	if err := checkOutboundChange(database.GetDB(), newXraySettings); err != nil {
+	newXraySettings, err := s.checkEditedTemplate(newXraySettings)
+	if err != nil {
 		return err
 	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
@@ -95,6 +111,15 @@ func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
 		newXraySettings = spelled
 	}
 	return s.saveSetting("xrayTemplateConfig", newXraySettings)
+}
+
+// checkEditedTemplate returns the template in today's spelling, or why it cannot be stored.
+func (s *XraySettingService) checkEditedTemplate(template string) (string, error) {
+	template, _ = outboundcompat.UpgradeTemplate(template, outboundcompat.Upgrade)
+	if err := s.CheckXrayConfig(template); err != nil {
+		return "", err
+	}
+	return template, checkOutboundChange(database.GetDB(), template)
 }
 
 func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
@@ -359,6 +384,16 @@ func parseXrayCoreVersionParts(version string) ([3]int, bool) {
 		result[i] = n
 	}
 	return result, true
+}
+
+// CheckWarpXraySetting reports why UpdateWarpXraySetting could not store a new WARP key now.
+func (s *XraySettingService) CheckWarpXraySetting() error {
+	template, err := s.GetXrayConfigTemplate()
+	if err != nil || !templateOutboundTags(template)["warp"] {
+		return err
+	}
+	_, err = s.checkEditedTemplate(template)
+	return err
 }
 
 func (s *XraySettingService) UpdateWarpXraySetting(warpData map[string]string, warpConfig map[string]any) error {

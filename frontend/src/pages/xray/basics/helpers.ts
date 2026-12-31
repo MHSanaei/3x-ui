@@ -1,5 +1,12 @@
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
-import { isDefaultOutbound, type ExternalOutbounds } from '@/lib/xray/outbound-availability';
+import {
+  dialerProxyRefs,
+  externalOutboundTags,
+  isDefaultOutbound,
+  isOutboundDisabled,
+  selectorMatches,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { freedomDomainStrategyFromWire } from '@/lib/xray/outbound-form-adapter';
 import { toMatcherEntries } from '../routing/helpers';
 import { blockedSettings, directSettings } from './constants';
@@ -135,35 +142,61 @@ export function setDefaultOutboundTag(t: XraySettingsValue, tag: string): void {
   }
 }
 
+// A selector is a tag prefix: it stays while it matches something, and the renamed outbound joins
+// under its new tag when the prefix no longer reaches it.
+function renameInSelector(
+  selector: string[],
+  oldTag: string,
+  newTag: string,
+  otherTags: string[],
+): string[] {
+  const next = selector.flatMap((entry) => {
+    if (!oldTag.startsWith(entry)) return [entry];
+    const reachesNew = newTag.startsWith(entry);
+    if (selectorMatches(otherTags, entry)) return reachesNew ? [entry] : [entry, newTag];
+    return reachesNew && entry !== oldTag ? [entry] : [newTag];
+  });
+  return [...new Set(next)];
+}
+
+/** Repoints what named an outbound; call it once the outbound itself carries the new tag. */
 export function propagateOutboundTagRename(
   t: XraySettingsValue,
   oldTag: string,
   newTag: string,
+  external: ExternalOutbounds = {},
 ): void {
   if (!oldTag || !newTag || oldTag === newTag) return;
 
-  const rules = t.routing?.rules;
-  if (Array.isArray(rules)) {
-    for (const rule of rules) {
-      if (rule?.outboundTag === oldTag) rule.outboundTag = newTag;
-    }
+  const externalTags = externalOutboundTags(external);
+  const outbounds = (Array.isArray(t.outbounds) ? t.outbounds : []) as (Outbound | null)[];
+  const stillRuns = (o: Outbound | null) => o?.tag === oldTag && !isOutboundDisabled(o);
+  if (externalTags.includes(oldTag) || outbounds.some(stillRuns)) return;
+
+  for (const rule of Array.isArray(t.routing?.rules) ? t.routing.rules : []) {
+    if (rule?.outboundTag === oldTag) rule.outboundTag = newTag;
   }
 
-  const balancers = t.routing?.balancers;
-  if (Array.isArray(balancers)) {
-    for (const balancer of balancers) {
-      if (balancer?.fallbackTag === oldTag) balancer.fallbackTag = newTag;
-      if (Array.isArray(balancer?.selector)) {
-        balancer.selector = balancer.selector.map((sel) => (sel === oldTag ? newTag : sel));
-      }
-    }
+  const ownTags = outbounds.map((o) => o?.tag);
+  const otherTags = [...externalTags, ...ownTags].filter(
+    (tag): tag is string => typeof tag === 'string' && tag !== '' && tag !== newTag,
+  );
+  const repoint = (holder: unknown, key: 'selector' | 'subjectSelector') => {
+    const list = (holder as Outbound | null | undefined)?.[key];
+    if (!Array.isArray(list)) return;
+    (holder as Outbound)[key] = renameInSelector(list, oldTag, newTag, otherTags);
+  };
+  for (const balancer of Array.isArray(t.routing?.balancers) ? t.routing.balancers : []) {
+    if (balancer?.fallbackTag === oldTag) balancer.fallbackTag = newTag;
+    repoint(balancer, 'selector');
+  }
+  repoint(t.observatory, 'subjectSelector');
+  repoint(t.burstObservatory, 'subjectSelector');
+
+  for (const ref of outbounds.flatMap(dialerProxyRefs)) {
+    if (ref.tag === oldTag) ref.set(newTag);
   }
 
-  if (Array.isArray(t.outbounds)) {
-    for (const outbound of t.outbounds) {
-      const sockopt = (outbound as { streamSettings?: { sockopt?: { dialerProxy?: string } } })
-        ?.streamSettings?.sockopt;
-      if (sockopt?.dialerProxy === oldTag) sockopt.dialerProxy = newTag;
-    }
-  }
+  const geodata = t.geodata as Outbound | null | undefined;
+  if (geodata?.outbound === oldTag) geodata.outbound = newTag;
 }

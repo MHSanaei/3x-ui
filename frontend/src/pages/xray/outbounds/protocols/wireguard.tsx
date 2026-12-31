@@ -6,23 +6,19 @@ import { useFieldArray, useFormContext } from 'react-hook-form';
 import { Wireguard } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { InputAddon } from '@/components/ui';
-import { FormField } from '@/components/form/rhf';
+import { FormField, useStringRows } from '@/components/form/rhf';
 
 function AllowedIPsList({ peerIndex }: { peerIndex: number }) {
   const { t } = useTranslation();
-  const { control } = useFormContext();
-  const { fields, append, remove } = useFieldArray({
-    control,
-    name: `settings.peers.${peerIndex}.allowedIPs`,
-  });
+  const { count, append, remove } = useStringRows(`settings.peers.${peerIndex}.allowedIPs`);
   return (
     <>
-      {fields.map((field, ipIdx) => (
-        <Space.Compact key={field.id} block style={{ marginBottom: 4 }}>
+      {Array.from({ length: count }, (_, ipIdx) => (
+        <Space.Compact key={ipIdx} block style={{ marginBottom: 4 }}>
           <FormField noStyle name={['settings', 'peers', peerIndex, 'allowedIPs', ipIdx]}>
             <Input aria-label={t('pages.xray.wireguard.allowedIPs')} />
           </FormField>
-          {fields.length > 1 && (
+          {count > 1 && (
             <InputAddon ariaLabel={t('remove')} onClick={() => remove(ipIdx)}>
               <MinusOutlined aria-hidden />
             </InputAddon>
@@ -33,7 +29,7 @@ function AllowedIPsList({ peerIndex }: { peerIndex: number }) {
         size="small"
         icon={<PlusOutlined aria-hidden />}
         aria-label={t('add')}
-        onClick={() => append('')}
+        onClick={append}
       />
     </>
   );
