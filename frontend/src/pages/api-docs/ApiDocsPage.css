@@ -71,9 +71,10 @@
 }
 
 /* ──────────────────────────────────────────────────────────────────
-   Dark mode — Swagger UI does not ship a dark theme, so every visual
-   surface needs an explicit override. Method-color chips (GET / POST /
-   …) are left untouched because they carry meaning at a glance.
+   Dark mode — Swagger UI's own dark theme (html.dark-mode) tints every
+   block by method, so the panel keeps its neutral look with overrides.
+   Method-color chips (GET / POST / …) are left untouched because they
+   carry meaning at a glance. Icons take their colour from `color`.
    ────────────────────────────────────────────────────────────────── */
 
 .api-docs-page.is-dark .swagger-ui,
@@ -170,6 +171,11 @@
   color: rgba(255, 255, 255, 0.92);
 }
 
+/* Swagger sets this background inline. */
+.api-docs-page.is-dark .swagger-ui pre.microlight {
+  background: var(--sw-bg-code) !important;
+}
+
 .api-docs-page.is-dark .swagger-ui .highlight-code .copy-to-clipboard {
   background: rgba(255, 255, 255, 0.06);
 }
@@ -219,10 +225,6 @@
   border-color: var(--sw-border-strong);
 }
 
-.api-docs-page.is-dark .swagger-ui .auth-wrapper .authorize svg {
-  fill: var(--sw-text);
-}
-
 .api-docs-page.is-dark .swagger-ui .model-box,
 .api-docs-page.is-dark .swagger-ui section.models {
   background: var(--sw-bg-soft);
@@ -245,6 +247,13 @@
 .api-docs-page.is-dark .swagger-ui .prop-type,
 .api-docs-page.is-dark .swagger-ui .prop-format {
   color: var(--sw-accent);
+}
+
+.api-docs-page.is-dark .swagger-ui table.model tr.property-row .star,
+.api-docs-page.is-dark .swagger-ui .parameter__name.required span,
+.api-docs-page.is-dark .swagger-ui .parameter__name.required::after,
+.api-docs-page.is-dark .swagger-ui .parameter__deprecated {
+  color: #ff7875;
 }
 
 .api-docs-page.is-dark .swagger-ui .property.primitive {
@@ -302,14 +311,19 @@
 }
 
 .api-docs-page.is-dark .swagger-ui .btn.authorize svg {
-  fill: #52c41a;
+  color: #52c41a;
 }
 
 .api-docs-page.is-dark .swagger-ui .authorization__btn svg,
 .api-docs-page.is-dark .swagger-ui .expand-operation svg,
 .api-docs-page.is-dark .swagger-ui .opblock-control-arrow svg {
-  fill: var(--sw-text);
+  color: var(--sw-text);
   opacity: 1;
+}
+
+/* This arrow is a black background image, out of reach of any colour. */
+.api-docs-page.is-dark .swagger-ui .model-toggle::after {
+  filter: invert(1);
 }
 
 .api-docs-page.is-dark .swagger-ui .authorization__btn .locked,
@@ -354,11 +368,6 @@
 
 .api-docs-page.is-dark .swagger-ui .dialog-ux .modal-ux-content {
   color: var(--sw-text);
-}
-
-.api-docs-page.is-dark .swagger-ui .arrow,
-.api-docs-page.is-dark .swagger-ui svg.arrow {
-  fill: var(--sw-text-muted);
 }
 
 .api-docs-page.is-dark .swagger-ui .opblock-summary-control:focus {

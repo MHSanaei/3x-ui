@@ -239,7 +239,7 @@ func testNodeRefusedFirstAdoptionKeepsNodeSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	nodeCalls.Store(0)
-	pushed, err := remote.ReconcileInbound(t.Context(), payload, true)
+	pushed, err := remote.ReconcileInbound(t.Context(), payload, &runtime.RemoteInboundOption{Id: 7, Tag: payload.Tag})
 	if err != nil || pushed || nodeCalls.Load() != 0 {
 		t.Errorf("reconcile of the refused inbound pushed=%t err=%v after %d node calls, want nothing sent", pushed, err, nodeCalls.Load())
 	}

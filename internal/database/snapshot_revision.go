@@ -48,9 +48,12 @@ type snapshotRevisionEntry struct {
 
 func inboundSnapshotRevisionEntry() snapshotRevisionEntry {
 	return snapshotRevisionEntry{
-		value:       &model.Inbound{},
-		table:       "inbounds",
-		ignore:      map[string]bool{"up": true, "down": true},
+		value: &model.Inbound{},
+		table: "inbounds",
+		ignore: map[string]bool{
+			"up": true, "down": true, "node_delivered_fp": true, "counter_epoch": true,
+			"node_counter_up": true, "node_counter_down": true, "node_counter_epoch": true,
+		},
 		scopeUpdate: true,
 	}
 }
@@ -76,6 +79,7 @@ func installSnapshotRevisionTrigger(tx *gorm.DB, entry snapshotRevisionEntry) er
 	}
 	table := entry.table
 	name := "snapshot_revision_" + table
+	advance := advanceConfigSequence(tx.Name())
 	var commands []string
 	if tx.Name() == DialectPostgres {
 		// Scope inbounds updates to structural columns + snapshot_revision so counter-only
@@ -86,7 +90,7 @@ func installSnapshotRevisionTrigger(tx *gorm.DB, entry snapshotRevisionEntry) er
 			updateEvent = "UPDATE OF " + strings.Join(triggerCols, ", ")
 		}
 		commands = []string{
-			fmt.Sprintf(`CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF TG_OP = 'INSERT' THEN NEW.snapshot_revision := md5(random()::text || clock_timestamp()::text); ELSIF OLD.snapshot_revision = '' OR %s THEN NEW.snapshot_revision := md5(random()::text || clock_timestamp()::text); ELSE NEW.snapshot_revision := OLD.snapshot_revision; END IF; RETURN NEW; END $$`, name, strings.Join(comparisons, " OR ")),
+			fmt.Sprintf(`CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF TG_OP = 'INSERT' THEN NEW.snapshot_revision := md5(random()::text || clock_timestamp()::text); %s; ELSIF OLD.snapshot_revision = '' OR %s THEN NEW.snapshot_revision := md5(random()::text || clock_timestamp()::text); %s; ELSE NEW.snapshot_revision := OLD.snapshot_revision; END IF; RETURN NEW; END $$`, name, advance, strings.Join(comparisons, " OR "), advance),
 			fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON %s`, name, table),
 			fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT OR %s ON %s FOR EACH ROW EXECUTE FUNCTION %s()`, name, updateEvent, table, name),
 		}
@@ -97,8 +101,8 @@ func installSnapshotRevisionTrigger(tx *gorm.DB, entry snapshotRevisionEntry) er
 		}
 		commands = []string{
 			fmt.Sprintf(`DROP TRIGGER IF EXISTS %s_insert`, name), fmt.Sprintf(`DROP TRIGGER IF EXISTS %s_update`, name),
-			fmt.Sprintf(`CREATE TRIGGER %s_insert AFTER INSERT ON %s BEGIN UPDATE %s SET snapshot_revision = lower(hex(randomblob(16))) WHERE id = NEW.id; END`, name, table, table),
-			fmt.Sprintf(`CREATE TRIGGER %s_update AFTER %s ON %s WHEN %s BEGIN UPDATE %s SET snapshot_revision = lower(hex(randomblob(16))) WHERE id = NEW.id; END`, name, updateEvent, table, strings.Join(comparisons, " OR "), table),
+			fmt.Sprintf(`CREATE TRIGGER %s_insert AFTER INSERT ON %s BEGIN UPDATE %s SET snapshot_revision = lower(hex(randomblob(16))) WHERE id = NEW.id; %s; END`, name, table, table, advance),
+			fmt.Sprintf(`CREATE TRIGGER %s_update AFTER %s ON %s WHEN %s BEGIN UPDATE %s SET snapshot_revision = lower(hex(randomblob(16))) WHERE id = NEW.id; %s; END`, name, updateEvent, table, strings.Join(comparisons, " OR "), table, advance),
 		}
 	}
 	for _, sql := range commands {
@@ -142,6 +146,9 @@ func WithInboundSnapshotRevisionTriggerSuspended(db *gorm.DB, fn func(*gorm.DB) 
 // Database triggers cover direct SQL and background lifecycle edits, not just service writes.
 func migrateSnapshotRevisions(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
+		if err := migrateConfigSequence(tx); err != nil {
+			return err
+		}
 		entries := []snapshotRevisionEntry{
 			inboundSnapshotRevisionEntry(),
 			{&model.ClientRecord{}, "clients", map[string]bool{"updated_at": true}, false},

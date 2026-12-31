@@ -39,8 +39,17 @@ const (
 	CapsHeader = "X-3x-Node-Caps"
 	// MasterPushHeader marks a request as a master's push, whatever its token scope.
 	MasterPushHeader = "X-3x-Master-Push"
+	// ConfigSequenceHeader tells with the inbound catalog how far the node's config has moved on.
+	ConfigSequenceHeader = "X-3x-Config-Sequence"
+	// ConfigRunHeader completes it: which data the node counts from, and since when.
+	ConfigRunHeader = "X-3x-Config-Run"
 	// MasterGuidHeader identifies the pushing master panel's stable panelGuid.
 	MasterGuidHeader = "X-3x-Master-Guid"
+	// NamesSwitchesHeader marks the push of a panel that says which switches made by hand on the node it knows of.
+	NamesSwitchesHeader = "X-3x-Names-Switches"
+	// ScheduledResetHeader marks a traffic reset as the one of the reset cycle, which every server below the
+	// node makes by itself too.
+	ScheduledResetHeader = "X-3x-Scheduled-Reset"
 	// EncodingZstd is the Content-Encoding value for a zstd-compressed body.
 	EncodingZstd = "zstd"
 	// MediaTypeProtobuf is the Content-Type / Accept value for negotiated Protobuf bodies.
@@ -68,8 +77,13 @@ const (
 	CapScopedInboundRemark           = "scoped-inbound-remark-v1"
 	// CapMasterRouting: the node takes a master's routing rules at xray/masterRouting.
 	CapMasterRouting = "master-routing-v1"
+	// CapResetZone marks a node that runs a pushed reset schedule in the time zone pushed with it.
+	CapResetZone = "reset-zone-v1"
+	// InstanceHeader names the panel process that answered. A cloned server repeats its original's
+	// GUID, so only this tells a second address of one panel from a clone.
+	InstanceHeader = "X-Panel-Instance"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapTrafficSnapshotStructureParts + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapMasterRouting + "," + CapProtobuf
+	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapTrafficSnapshotStructureParts + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapMasterRouting + "," + CapResetZone + "," + CapProtobuf
 
 	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
 	MaxDeleteFenceEmails = 64

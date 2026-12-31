@@ -47,7 +47,7 @@ func TestRemoteResetInboundTrafficUsesNodeInboundID(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
-	r.cacheSet("n1-in-443", 7)
+	r.noteHeld("n1-in-443", 7)
 	ib := &model.Inbound{Id: 42, Tag: "n1-in-443"}
 	if err := r.ResetInboundTraffic(context.Background(), ib); err != nil {
 		t.Fatalf("ResetInboundTraffic: %v", err)

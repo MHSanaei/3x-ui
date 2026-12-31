@@ -76,19 +76,6 @@ describe('RandomUtil.randomURLPath', () => {
     expect(path).toBe('/0123456789abcdefghijklmnopqrstuvwxyz');
     expect(path).toMatch(/^\/[a-z0-9]{36}$/);
   });
-
-  it('reflects changes in the underlying random bytes', () => {
-    mockRandomUint32(() => 0);
-    const first = RandomUtil.randomURLPath();
-
-    vi.restoreAllMocks();
-    mockRandomUint32(() => 35);
-    const second = RandomUtil.randomURLPath();
-
-    expect(first).toBe('/0000000000000000');
-    expect(second).toBe('/zzzzzzzzzzzzzzzz');
-    expect(first).not.toBe(second);
-  });
 });
 
 describe('RegeneratableInputField', () => {

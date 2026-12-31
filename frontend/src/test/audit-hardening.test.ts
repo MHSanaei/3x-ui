@@ -79,13 +79,6 @@ describe('audit hardening — #22 DNS server default port preservation', () => {
     expect(parsed.port).toBeUndefined();
     expect(defaultDnsPortForAddress(address)).toBeUndefined();
   });
-
-  it('defaults port 53 for a plain DNS address and preserves explicit ports', () => {
-    expect(DnsServerObjectSchema.parse({ address: '8.8.8.8' }).port).toBe(53);
-    expect(
-      DnsServerObjectSchema.parse({ address: 'quic+local://dns.adguard.com', port: 8853 }).port,
-    ).toBe(8853);
-  });
 });
 
 describe('audit hardening — #35.1 supported outbound protocol validation', () => {

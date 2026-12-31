@@ -13,6 +13,7 @@ import (
 type clientDeleteTarget struct {
 	id       int
 	identity string
+	rows     *nodeDeleteIdentities
 }
 
 var (

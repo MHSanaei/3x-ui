@@ -46,7 +46,7 @@ func (s *Subscriber) HandleEvent(e eventbus.Event) {
 	if !ok {
 		return
 	}
-	if e.Type != eventbus.EventLoginAttempt {
+	if e.Type != eventbus.EventLoginAttempt && !eventbus.IsHealth(e.Type) {
 		if !s.limiter.Allow(e.Type, e.Source) {
 			return
 		}
@@ -220,8 +220,8 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 		case eventbus.NodeHealthData:
 			data = &d
 		}
-		if data != nil && data.XrayError != "" {
-			fields = append(fields, cleanField(tr("discord.fields.error"), data.XrayError, false))
+		if data != nil && data.DownReason() != "" {
+			fields = append(fields, cleanField(tr("discord.fields.error"), data.DownReason(), false))
 		}
 		return Embed{
 			Title:     tr("discord.alerts.nodeDown"),
@@ -338,6 +338,33 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 			Color:     ColorOrange,
 			Timestamp: ts,
 			Fields:    []EmbedField{cleanField(tr("clients"), strings.Join(lines, "\n"), false)},
+			Footer:    footer,
+		}, true
+
+	case eventbus.EventSubLeakDetected:
+		data, ok := e.Data.(*eventbus.SubLeakData)
+		if !ok || len(data.Subscriptions) == 0 {
+			return Embed{}, false
+		}
+		fields := make([]EmbedField, 0, len(data.Subscriptions))
+		for _, sub := range data.Subscriptions {
+			detail := "🔖 " + eventbus.CleanSubLeakLabel(sub.Label)
+			if clients := sub.Clients(); clients != "" {
+				detail += "\n👤 " + clients
+			}
+			if addresses := sub.Addresses(); addresses != "" {
+				detail += "\n🌐 " + addresses
+			}
+			fields = append(fields, cleanField(tr("tgbot.messages.subLeakDetected",
+				"Count=="+sub.DistinctIPsLabel(),
+				"Limit=="+strconv.Itoa(data.LimitIPs),
+				"Hours=="+strconv.Itoa(data.WindowHours)), detail, false))
+		}
+		return Embed{
+			Title:     tr("pages.settings.eventSubLeakDetected"),
+			Color:     ColorRed,
+			Timestamp: ts,
+			Fields:    fields,
 			Footer:    footer,
 		}, true
 

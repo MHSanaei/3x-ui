@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Descriptions, Form, Modal, Progress, Space } from 'antd';
+import { Alert, Button, Descriptions, Form, Modal, Popconfirm, Progress, Space } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { NativeSelect } from '@/components/form/NativeSelect';
 import type { DBInbound } from '@/models/dbinbound';
+import { NODE_ELIGIBLE_PROTOCOLS } from '@/lib/xray/node-protocols';
 import { HttpUtil } from '@/utils';
 import type { InboundMovePreview, InboundMoveStatus } from '@/generated/types';
 
@@ -23,6 +24,7 @@ const steps = [
 ];
 
 const route = '/panel/api/inbounds/move';
+const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } } as const;
 
 interface Props {
   record: DBInbound;
@@ -40,6 +42,8 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Kept apart: a status that could not be read says nothing about the move.
+  const [statusError, setStatusError] = useState('');
   const [ignoredOperation, setIgnoredOperation] = useState<string>();
   const terminal = status?.phase === 'completed' || status?.phase === 'cancelled';
   const running = status?.phase === 'executing' || status?.phase === 'cleanup_pending';
@@ -53,6 +57,13 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
         'stage_destination',
         'validate_destination',
       ].includes(status.step));
+
+  // A cancelled reservation asks both servers first when the panel restarted since.
+  const stuck =
+    status?.phase === 'recovery_required' ||
+    status?.phase === 'aborting' ||
+    (status?.phase === 'reserved' && !!error);
+  const changedHosts = !!status && steps.indexOf(status.step) > steps.indexOf('finalize_ownership');
 
   useEffect(() => {
     // Do not let a status response issued before a mutation overwrite its
@@ -69,10 +80,11 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
       if (disposed) return;
       setLoading(false);
       if (!reply.success) {
-        setError(reply.msg);
+        setStatusError(reply.msg);
         timer = setTimeout(() => void readStatus(), 2000);
         return;
       }
+      setStatusError('');
       const phase = reply.obj?.phase;
       if (ignoredOperation && reply.obj?.operationId === ignoredOperation) {
         timer = setTimeout(() => void readStatus(), 2000);
@@ -95,7 +107,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
   const destinations = [
     { value: 0, label: t('pages.inbounds.move.master') },
     ...nodes
-      .filter((node) => node.enable)
+      .filter((node) => node.enable && record.protocol in NODE_ELIGIBLE_PROTOCOLS)
       .map((node) => ({ value: node.id, label: node.name ?? String(node.id) })),
   ].filter((option) => option.value !== sourceID);
   const nodeName = (id: number) =>
@@ -113,15 +125,19 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
         const result = await HttpUtil.post<InboundMoveStatus>(
           `${route}/${record.id}/reserve`,
           data,
-          { silent: true },
+          { ...JSON_HEADERS, silent: true },
         );
-        if (result.success) setStatus(result.obj);
-        else setError(result.msg);
+        if (result.success) {
+          setStatus(result.obj);
+        } else {
+          setError(result.msg);
+          setPreview(null);
+        }
       } else {
         const result = await HttpUtil.post<InboundMovePreview>(
           `${route}/${record.id}/preview`,
           data,
-          { silent: true },
+          { ...JSON_HEADERS, silent: true },
         );
         if (result.success) setPreview(result.obj);
         else setError(result.msg);
@@ -131,7 +147,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
     }
   }
 
-  async function change(action: 'start' | 'cancel' | 'recover') {
+  async function change(action: 'start' | 'cancel' | 'recover' | 'abandon') {
     if (!status || busy) return;
     setBusy(true);
     setError('');
@@ -144,6 +160,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
       if (!result.success) setError(result.msg);
       else if (action === 'start') setStatus({ ...status, phase: 'executing' });
       else if (action === 'cancel') setStatus({ ...status, phase: 'cancelled', step: '' });
+      else if (action === 'abandon') await onMoved();
     } finally {
       setBusy(false);
     }
@@ -211,6 +228,22 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
               {t('pages.inbounds.move.safeAbort')}
             </Button>
           )}
+          {stuck && (
+            <Popconfirm
+              title={t('pages.inbounds.move.abandon')}
+              description={t('pages.inbounds.move.abandonConfirm', {
+                name: nodeName(changedHosts ? status.targetNodeId : status.sourceNodeId),
+              })}
+              styles={{ root: { maxWidth: 360 } }}
+              okText={t('pages.inbounds.move.abandon')}
+              cancelText={t('cancel')}
+              onConfirm={() => void change('abandon')}
+            >
+              <Button danger disabled={busy}>
+                {t('pages.inbounds.move.abandon')}
+              </Button>
+            </Popconfirm>
+          )}
           {status?.phase === 'recovery_required' && (
             <Button loading={busy} onClick={() => void change('recover')}>
               {t('pages.inbounds.move.recover')}
@@ -221,7 +254,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
     >
       <Space vertical size="middle" style={{ width: '100%' }}>
         <Alert type="info" title={t('pages.inbounds.move.policy')} />
-        {error && <Alert showIcon type="error" title={error} />}
+        {(error || statusError) && <Alert showIcon type="error" title={error || statusError} />}
         {!status && (
           <Form layout="vertical">
             <Form.Item label={t('pages.inbounds.move.destination')} htmlFor="inbound-move-target">

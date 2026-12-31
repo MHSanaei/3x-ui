@@ -62,14 +62,58 @@ func TestPostgresClientsBloatJobHonorsStartupJitterWeeklyPeriodAndCancellation(t
 	}
 }
 
+// A check that could not look, for a lock or a restore in progress, must not wait a week.
+func TestPostgresClientsBloatJobRetriesACheckThatCouldNotLook(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	job := newPostgresClientsBloatJob(context.Background(), func() time.Time { return now }, func() time.Duration { return 0 })
+	var warnings []string
+	job.logWarning = func(line string) { warnings = append(warnings, line) }
+	results := []service.PostgresClientsBloatResult{
+		{Outcome: service.PostgresClientsBloatSkipped, Reason: "lock_timeout"},
+		{Outcome: service.PostgresClientsBloatSkipped, Reason: "lock_timeout"},
+		{Outcome: service.PostgresClientsBloatUnverified, Reason: "pgstattuple_not_installed"},
+	}
+	calls := 0
+	job.run = func(context.Context) service.PostgresClientsBloatResult {
+		calls++
+		return results[calls-1]
+	}
+
+	for _, step := range []struct {
+		wait      time.Duration
+		wantCalls int
+	}{
+		{0, 1},
+		{postgresClientsBloatRetry - time.Second, 1},
+		{time.Second, 2},
+		{postgresClientsBloatRetry, 3},
+		{PostgresClientsBloatPeriod - time.Second, 3},
+		{time.Second, 4},
+	} {
+		now = now.Add(step.wait)
+		if step.wantCalls == 4 {
+			results = append(results, service.PostgresClientsBloatResult{Outcome: service.PostgresClientsBloatHealthy})
+		}
+		job.Run()
+		if calls != step.wantCalls {
+			t.Fatalf("after %v more: %d checks, want %d", step.wait, calls, step.wantCalls)
+		}
+	}
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "reason=lock_timeout") || !strings.Contains(warnings[1], "reason=pgstattuple_not_installed") {
+		t.Fatalf("warnings = %q, want the repeated lock timeout once and the verdict once", warnings)
+	}
+}
+
 func TestPostgresClientsBloatJobRateLimitsAndSuppressesNoise(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	job := newPostgresClientsBloatJob(context.Background(), func() time.Time { return now }, func() time.Duration { return 0 })
 	var warnings []string
 	job.logWarning = func(line string) { warnings = append(warnings, line) }
 
-	// SQLite no-op and healthy checks stay silent.
+	// SQLite no-op, a panel going down and healthy checks stay silent.
 	job.logResult(service.PostgresClientsBloatResult{Outcome: service.PostgresClientsBloatSkipped, Reason: "postgres_required"})
+	job.logResult(service.PostgresClientsBloatResult{Outcome: service.PostgresClientsBloatSkipped, Reason: "panel_shutdown"})
+	job.logResult(service.PostgresClientsBloatResult{Outcome: service.PostgresClientsBloatSkipped, Reason: "canceled"})
 	job.logResult(service.PostgresClientsBloatResult{Outcome: service.PostgresClientsBloatHealthy, Reason: "below_relation_size_threshold", RelationBytes: 16 << 20})
 	if len(warnings) != 0 {
 		t.Fatalf("silent results logged warnings: %v", warnings)

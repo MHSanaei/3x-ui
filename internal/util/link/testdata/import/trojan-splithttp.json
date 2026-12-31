@@ -1,0 +1,31 @@
+{
+  "link": "trojan://pw@example.com:443?type=splithttp&sni=example.com&host=xh.example.com&path=%2Fxh&mode=stream-up#trojan-splithttp",
+  "outbound": {
+    "protocol": "trojan",
+    "tag": "trojan-splithttp",
+    "settings": {
+      "address": "example.com",
+      "password": "pw",
+      "port": 443
+    },
+    "streamSettings": {
+      "network": "xhttp",
+      "security": "tls",
+      "tlsSettings": {
+        "alpn": [],
+        "echConfigList": "",
+        "fingerprint": "",
+        "pinnedPeerCertSha256": "",
+        "serverName": "example.com",
+        "verifyPeerCertByName": ""
+      },
+      "xhttpSettings": {
+        "headers": {},
+        "host": "xh.example.com",
+        "mode": "stream-up",
+        "path": "/xh",
+        "xPaddingBytes": "100-1000"
+      }
+    }
+  }
+}

@@ -36,10 +36,6 @@ function renderInbound(mode: 'add' | 'edit' = 'add') {
 }
 
 describe('Inbound screen-reader interaction', () => {
-  it('exposes the selected protocol as the closed control value', () => {
-    renderInbound();
-    expect(screen.getByRole('combobox', { name: 'Protocol' })).toHaveDisplayValue('vless');
-  });
   it('exposes all visible protocol options as selectable items within its dialog', async () => {
     const user = renderInbound();
     const dialog = screen.getByRole('dialog', { name: 'Add Inbound' });

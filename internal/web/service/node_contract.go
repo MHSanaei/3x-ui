@@ -58,6 +58,8 @@ type NodeView struct {
 	DepletedCount       int                  `json:"depletedCount" example:"1"`
 	ParentGuid          string               `json:"parentGuid,omitempty" example:""`
 	Transitive          bool                 `json:"transitive,omitempty" example:"false"`
+	Key                 string               `json:"key,omitempty" example:"node-guid"`
+	ParentKey           string               `json:"parentKey,omitempty" example:""`
 	CreatedAt           int64                `json:"createdAt" example:"1700000000"`
 	UpdatedAt           int64                `json:"updatedAt" example:"1700003600"`
 
@@ -114,6 +116,8 @@ func toNodeView(n *model.Node) *NodeView {
 		DepletedCount:       n.DepletedCount,
 		ParentGuid:          n.ParentGuid,
 		Transitive:          n.Transitive,
+		Key:                 n.Key,
+		ParentKey:           n.ParentKey,
 		CreatedAt:           n.CreatedAt,
 		UpdatedAt:           n.UpdatedAt,
 
@@ -133,22 +137,26 @@ func toNodeViews(nodes []*model.Node) []*NodeView {
 // only as input. On update, nil means keep the stored token; replacement and
 // clearing are explicit and mutually exclusive.
 type NodeMutationRequest struct {
-	Id                  int      `json:"id" form:"id"`
-	Name                string   `json:"name" form:"name" validate:"required"`
-	Remark              string   `json:"remark" form:"remark"`
-	Scheme              string   `json:"scheme" form:"scheme" validate:"omitempty,oneof=http https"`
-	Address             string   `json:"address" form:"address" validate:"required"`
-	Port                int      `json:"port" form:"port" validate:"gte=1,lte=65535"`
-	BasePath            string   `json:"basePath" form:"basePath"`
-	ApiToken            *string  `json:"apiToken,omitempty" form:"apiToken"`
-	ClearApiToken       bool     `json:"clearApiToken,omitempty" form:"clearApiToken"`
-	Enable              bool     `json:"enable" form:"enable"`
+	Id            int     `json:"id" form:"id"`
+	Name          string  `json:"name" form:"name" validate:"required"`
+	Remark        string  `json:"remark" form:"remark"`
+	Scheme        string  `json:"scheme" form:"scheme" validate:"omitempty,oneof=http https"`
+	Address       string  `json:"address" form:"address" validate:"required"`
+	Port          int     `json:"port" form:"port" validate:"gte=1,lte=65535"`
+	BasePath      string  `json:"basePath" form:"basePath"`
+	ApiToken      *string `json:"apiToken,omitempty" form:"apiToken"`
+	ClearApiToken bool    `json:"clearApiToken,omitempty" form:"clearApiToken"`
+	// Enable left out means true for a new node and no change for a saved one.
+	Enable              *bool    `json:"enable,omitempty" form:"enable" example:"true"`
 	AllowPrivateAddress bool     `json:"allowPrivateAddress" form:"allowPrivateAddress"`
 	TlsVerifyMode       string   `json:"tlsVerifyMode" form:"tlsVerifyMode" validate:"omitempty,oneof=verify skip pin mtls"`
 	PinnedCertSha256    string   `json:"pinnedCertSha256" form:"pinnedCertSha256"`
 	InboundSyncMode     string   `json:"inboundSyncMode" form:"inboundSyncMode" validate:"omitempty,oneof=all selected"`
 	InboundTags         []string `json:"inboundTags" form:"inboundTags"`
-	OutboundTag         string   `json:"outboundTag" form:"outboundTag"`
+	// KnownInboundTags is the inboundTags an edit started from. What the panel itself selected or dropped since then
+	// stays that way; without it, inboundTags replaces the whole selection.
+	KnownInboundTags []string `json:"knownInboundTags,omitempty" form:"knownInboundTags"`
+	OutboundTag      string   `json:"outboundTag" form:"outboundTag"`
 }
 
 func (r *NodeMutationRequest) validateCredentials(create bool) error {
@@ -175,13 +183,21 @@ func (r *NodeMutationRequest) validateCredentials(create bool) error {
 			return common.NewError("apiToken is required unless mtls is enabled")
 		}
 	}
-	if r.ClearApiToken && r.Enable && r.TlsVerifyMode != "mtls" {
+	if r.ClearApiToken && r.enabled(false) && r.TlsVerifyMode != "mtls" {
 		return common.NewError("disable the node or enable mtls before clearing its apiToken")
 	}
 	return nil
 }
 
-func (r *NodeMutationRequest) toNode() *model.Node {
+func (r *NodeMutationRequest) enabled(otherwise bool) bool {
+	if r.Enable == nil {
+		return otherwise
+	}
+	return *r.Enable
+}
+
+// toNode builds the node r describes; stored is the saved one, or nil when r adds a node.
+func (r *NodeMutationRequest) toNode(stored *model.Node) *model.Node {
 	n := &model.Node{
 		Id:                  r.Id,
 		Name:                r.Name,
@@ -190,7 +206,7 @@ func (r *NodeMutationRequest) toNode() *model.Node {
 		Address:             r.Address,
 		Port:                r.Port,
 		BasePath:            r.BasePath,
-		Enable:              r.Enable,
+		Enable:              r.enabled(stored == nil || stored.Enable),
 		AllowPrivateAddress: r.AllowPrivateAddress,
 		TlsVerifyMode:       r.TlsVerifyMode,
 		PinnedCertSha256:    r.PinnedCertSha256,

@@ -3,6 +3,7 @@ package xray
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 func newOnlineTestProcess() *Process {
@@ -197,4 +198,17 @@ func TestOnlineAPISupportTriState(t *testing.T) {
 	if got := p.OnlineAPISupport(); got != OnlineAPIUnsupported {
 		t.Fatalf("expected OnlineAPIUnsupported, got %v", got)
 	}
+}
+
+// Someone who left within the grace does not make the clients that are still there old.
+func TestSidecarClientsStayOnlineWhenOneOfThemLeaves(t *testing.T) {
+	p := newOnlineTestProcess()
+	at := func(seconds int64) int64 { return time.Unix(1_700_000_000+seconds, 0).UnixMilli() }
+	p.RefreshLocalOnline([]string{"stays", "leaves"}, []string{"mtproto"}, at(0), 20_000)
+	p.RefreshLocalOnline([]string{"stays"}, []string{"mtproto"}, at(10), 20_000)
+	host, ok := p.NodeOnlineReport("own", time.UnixMilli(at(16)), 20_000).Hosts["own"]
+	if !ok || host.AgeMs != 6_000 {
+		t.Fatalf("report = %+v (found %t), want one that is 6 s old", host, ok)
+	}
+	assertSameSet(t, "emails", host.Emails, []string{"stays", "leaves"})
 }

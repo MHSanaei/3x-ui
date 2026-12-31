@@ -1,4 +1,4 @@
-import { useMemo, useState, type HTMLAttributes, type ReactElement } from 'react';
+import { useMemo, useState, type HTMLAttributes } from 'react';
 import { useTranslation } from 'react-i18next';
 import { onlineStatusLabel } from './onlineStatusLabel';
 import { Pagination, Popover, Tag, Tooltip, type TableColumnType } from 'antd';
@@ -13,21 +13,15 @@ import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
+import { canMoveInbound } from '@/lib/xray/node-protocols';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
 import type { InboundSortState } from './sortState';
 import { isActiveSpeed } from './InboundSpeedTag';
-import type { InboundColumnKey } from './useInboundColumnWidths';
-import {
-  readStreamHints,
-  networkLabel,
-  networkL4,
-  shadowsocksNetworkLabel,
-  tunnelNetworkLabel,
-  mixedNetworkLabel,
-  formatHostRemarksLabel,
-} from './helpers';
+import { INBOUND_COLUMN_SIZING, type InboundColumnKey } from './useInboundColumnWidths';
+import { formatHostRemarksLabel } from './helpers';
+import { ProtocolTags } from './ProtocolTags';
 import type {
   ClientBadgeCategory,
   ClientCountEntry,
@@ -176,8 +170,8 @@ interface UseInboundColumnsParams {
   expireDiff: number;
   trafficDiff: number;
   sortState: InboundSortState | null;
-  widthFor: (key: InboundColumnKey) => number | undefined;
-  headerCellFor: (key: InboundColumnKey, label: string) => () => HTMLAttributes<HTMLElement>;
+  widthFor?: (key: InboundColumnKey) => number | undefined;
+  headerCellFor?: (key: InboundColumnKey, label: string) => () => HTMLAttributes<HTMLElement>;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
   onSwitchEnable: (dbInbound: DBInboundRecord, next: boolean) => void;
 }
@@ -205,6 +199,10 @@ export function useInboundColumns({
   const formatSpeed = useSpeedFormatter();
 
   return useMemo(() => {
+    const resolveWidth = (key: InboundColumnKey) =>
+      widthFor ? widthFor(key) : INBOUND_COLUMN_SIZING[key].defaultWidth;
+    const resolveHeaderCell = (key: InboundColumnKey, label: string) =>
+      headerCellFor ? headerCellFor(key, label) : undefined;
     const compareText = (a: string | undefined | null, b: string | undefined | null) =>
       (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
 
@@ -265,8 +263,8 @@ export function useInboundColumns({
         dataIndex: 'id',
         key: 'id',
         align: 'left',
-        width: widthFor('id'),
-        onHeaderCell: headerCellFor('id', 'ID'),
+        width: resolveWidth('id'),
+        onHeaderCell: resolveHeaderCell('id', 'ID'),
         sorter: (a, b) => a.id - b.id,
       },
     ];
@@ -278,8 +276,8 @@ export function useInboundColumns({
         key: 'subSortIndex',
         align: 'left',
         className: 'inbound-wrap-header',
-        width: widthFor('subSortIndex'),
-        onHeaderCell: headerCellFor('subSortIndex', subOrderLabel),
+        width: resolveWidth('subSortIndex'),
+        onHeaderCell: resolveHeaderCell('subSortIndex', subOrderLabel),
         sorter: (a, b) => (a.subSortIndex ?? 1) - (b.subSortIndex ?? 1),
       });
     }
@@ -288,13 +286,13 @@ export function useInboundColumns({
       title: actionsLabel,
       key: 'action',
       align: 'center',
-      width: widthFor('action'),
-      onHeaderCell: headerCellFor('action', actionsLabel),
+      width: resolveWidth('action'),
+      onHeaderCell: resolveHeaderCell('action', actionsLabel),
       render: (_, record) => (
         <RowActionsCell
           record={record}
           subEnable={subEnable}
-          canMove={nodesById.size > 0}
+          canMove={canMoveInbound(record, nodesById.size > 0)}
           hasClients={(clientCount[record.id]?.clients || 0) > 0}
           onClick={(key) => onRowAction({ key, dbInbound: record })}
           onToggleEnable={(next) => onSwitchEnable(record, next)}
@@ -307,8 +305,8 @@ export function useInboundColumns({
         title: nodeLabel,
         key: 'node',
         align: 'left',
-        width: widthFor('node'),
-        onHeaderCell: headerCellFor('node', nodeLabel),
+        width: resolveWidth('node'),
+        onHeaderCell: resolveHeaderCell('node', nodeLabel),
         sorter: (a, b) => compareText(nodeName(a), nodeName(b)),
         render: (_, record) => {
           if (record.nodeId == null) {
@@ -347,8 +345,8 @@ export function useInboundColumns({
         dataIndex: 'remark',
         key: 'remark',
         align: 'left',
-        width: widthFor('remark'),
-        onHeaderCell: headerCellFor('remark', remarkLabel),
+        width: resolveWidth('remark'),
+        onHeaderCell: resolveHeaderCell('remark', remarkLabel),
         sorter: (a, b) => compareText(a.remark, b.remark),
         render: (_, record) => {
           const hostRemarks = hostRemarksByInboundId.get(record.id) ?? [];
@@ -379,90 +377,22 @@ export function useInboundColumns({
         title: protocolLabel,
         key: 'protocol',
         align: 'left',
-        width: widthFor('protocol'),
-        onHeaderCell: headerCellFor('protocol', protocolLabel),
+        width: resolveWidth('protocol'),
+        onHeaderCell: resolveHeaderCell('protocol', protocolLabel),
         sorter: (a, b) => compareText(a.protocol, b.protocol),
-        render: (_, record) => {
-          const tags: ReactElement[] = [
-            <Tag key="p" color="purple">
-              {record.protocol}
-            </Tag>,
-          ];
-          if (record.isWireguard || record.isAmneziawg || record.isHysteria || record.isTuic) {
-            tags.push(
-              <Tag key="n" color="green">
-                UDP
-              </Tag>,
-            );
-          } else if (record.isSS) {
-            const stream = readStreamHints(record.streamSettings);
-            tags.push(
-              <Tag key="n" color="green">
-                {shadowsocksNetworkLabel(record.settings)}
-              </Tag>,
-            );
-            if (stream.isTls)
-              tags.push(
-                <Tag key="tls" color="blue">
-                  TLS
-                </Tag>,
-              );
-          } else if (record.isTunnel) {
-            tags.push(
-              <Tag key="n" color="green">
-                {tunnelNetworkLabel(record.settings)}
-              </Tag>,
-            );
-          } else if (record.isMixed || record.isHTTP) {
-            if (record.isMixed)
-              tags.push(
-                <Tag key="n" color="green">
-                  {mixedNetworkLabel(record.settings)}
-                </Tag>,
-              );
-            if (readStreamHints(record.streamSettings).isTls)
-              tags.push(
-                <Tag key="tls" color="blue">
-                  TLS
-                </Tag>,
-              );
-          } else if (record.isVMess || record.isVLess || record.isTrojan) {
-            const stream = readStreamHints(record.streamSettings);
-            tags.push(
-              <Tag key="n" color="green">
-                {networkLabel(stream.network)}
-              </Tag>,
-            );
-            const l4 = networkL4(stream.network);
-            if (l4)
-              tags.push(
-                <Tag key="l4" color="green">
-                  {l4}
-                </Tag>,
-              );
-            if (stream.isTls)
-              tags.push(
-                <Tag key="tls" color="blue">
-                  TLS
-                </Tag>,
-              );
-            if (stream.isReality)
-              tags.push(
-                <Tag key="reality" color="blue">
-                  Reality
-                </Tag>,
-              );
-          }
-          return <div className="protocol-tags">{tags}</div>;
-        },
+        render: (_, record) => (
+          <div className="protocol-tags">
+            <ProtocolTags record={record} />
+          </div>
+        ),
       },
       {
         title: portLabel,
         dataIndex: 'port',
         key: 'port',
         align: 'left',
-        width: widthFor('port'),
-        onHeaderCell: headerCellFor('port', portLabel),
+        width: resolveWidth('port'),
+        onHeaderCell: resolveHeaderCell('port', portLabel),
         sorter: (a, b) => a.port - b.port,
         render: (port: number) => <span className="inbound-port-badge">{port}</span>,
       },
@@ -470,8 +400,8 @@ export function useInboundColumns({
         title: clientsLabel,
         key: 'clients',
         align: 'left',
-        width: widthFor('clients'),
-        onHeaderCell: headerCellFor('clients', clientsLabel),
+        width: resolveWidth('clients'),
+        onHeaderCell: resolveHeaderCell('clients', clientsLabel),
         sorter: (a, b) => clientTotal(a) - clientTotal(b),
         render: (_, record) => {
           if (clientCountsPending) return t('loading');
@@ -545,8 +475,8 @@ export function useInboundColumns({
         title: trafficLabel,
         key: 'traffic',
         align: 'left',
-        width: widthFor('traffic'),
-        onHeaderCell: headerCellFor('traffic', trafficLabel),
+        width: resolveWidth('traffic'),
+        onHeaderCell: resolveHeaderCell('traffic', trafficLabel),
         sorter: (a, b) => a.up + a.down - (b.up + b.down),
         render: (_, record) => (
           <Popover
@@ -581,8 +511,8 @@ export function useInboundColumns({
         title: speedLabel,
         key: 'speed',
         align: 'right',
-        width: widthFor('speed'),
-        onHeaderCell: headerCellFor('speed', speedLabel),
+        width: resolveWidth('speed'),
+        onHeaderCell: resolveHeaderCell('speed', speedLabel),
         sorter: (a, b) => speedTotal(a) - speedTotal(b),
         render: (_, record) => {
           const speed = inboundSpeed[record.id];
@@ -614,8 +544,8 @@ export function useInboundColumns({
         title: expiresLabel,
         key: 'expiryTime',
         align: 'center',
-        width: widthFor('expiryTime'),
-        onHeaderCell: headerCellFor('expiryTime', expiresLabel),
+        width: resolveWidth('expiryTime'),
+        onHeaderCell: resolveHeaderCell('expiryTime', expiresLabel),
         className: 'inbound-nowrap-col',
         sorter: (a, b) => expirySortValue(a) - expirySortValue(b),
         render: (_, record) => {

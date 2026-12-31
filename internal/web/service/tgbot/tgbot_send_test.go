@@ -153,9 +153,14 @@ func TestCallbackAnswerIsPlainText(t *testing.T) {
 	tb := &Tgbot{}
 	tb.sendCallbackAnswerTgBot("q1", tb.I18nBot("tgbot.answers.canceled", "Email==a&b<c>"))
 
+	tb.sendCallbackAnswerTgBot("q2", strings.Repeat("x", 250))
+
 	mu.Lock()
 	defer mu.Unlock()
-	if len(texts) != 1 || texts[0] != "❌ a&b<c>: Operation canceled." {
+	if len(texts) != 2 || texts[0] != "❌ a&b<c>: Operation canceled." {
 		t.Errorf("answerCallbackQuery texts = %q, want the e-mail shown verbatim", texts)
+	}
+	if len([]rune(texts[1])) != 200 || !strings.HasSuffix(texts[1], "…") {
+		t.Errorf("long answer length = %d (suffix %q), want 200 runes ending in ellipsis", len([]rune(texts[1])), texts[1][len(texts[1])-3:])
 	}
 }

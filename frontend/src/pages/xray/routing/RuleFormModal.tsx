@@ -1,3 +1,5 @@
+import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
+import type { OutboundAvailability } from '@/lib/xray/outbound-availability';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -68,6 +70,7 @@ interface RuleFormModalProps {
   inboundTags: string[];
   outboundTags: string[];
   balancerTags: string[];
+  availability?: OutboundAvailability;
   // A rule shared with nodes: no inbound tags, and targets are typed because they live on the nodes.
   shared?: boolean;
   // Tags of the other rules: the core refuses a config in which two rules share one.
@@ -212,6 +215,7 @@ export default function RuleFormModal({
   rule,
   inboundTags,
   outboundTags,
+  availability,
   balancerTags,
   shared,
   takenRuleTags = [],
@@ -440,7 +444,12 @@ export default function RuleFormModal({
       onCancel={onClose}
     >
       <FormProvider {...methods}>
-        <Form colon={false} labelCol={{ md: { span: 8 } }} wrapperCol={{ md: { span: 14 } }}>
+        <Form
+          className="compact-form"
+          colon={false}
+          labelCol={{ md: { span: 8 } }}
+          wrapperCol={{ md: { span: 14 } }}
+        >
           <FormField name="enabled" label={t('enable')} valueProp="checked">
             <Switch disabled={isApiRule(rule ?? {})} />
           </FormField>
@@ -501,41 +510,43 @@ export default function RuleFormModal({
               onClick={() => setAttrs([...attrs, ['', ''] as [string, string]])}
             />
           </Form.Item>
-          <Form.Item wrapperCol={{ span: 24 }}>
-            {attrs.map((attr, idx) => (
-              <Space.Compact key={idx} block className="mb-8">
-                <InputAddon>{`${idx + 1}`}</InputAddon>
-                <Input
-                  value={attr[0]}
-                  aria-label={t('pages.nodes.name')}
-                  placeholder={t('pages.nodes.name')}
-                  onChange={(e) => {
-                    const next = attrs.map((a, i) =>
-                      i === idx ? ([e.target.value, a[1]] as [string, string]) : a,
-                    );
-                    setAttrs(next);
-                  }}
-                />
-                <GoRegexInput
-                  value={attr[1]}
-                  ariaLabel={t('pages.xray.ruleForm.value')}
-                  placeholder={t('pages.xray.ruleForm.value')}
-                  externalError={attrErrors[idx] || undefined}
-                  onChange={(pattern) => {
-                    const next = attrs.map((a, i) =>
-                      i === idx ? ([a[0], pattern] as [string, string]) : a,
-                    );
-                    setAttrs(next);
-                  }}
-                />
-                <Button
-                  aria-label={t('remove')}
-                  icon={<MinusOutlined aria-hidden />}
-                  onClick={() => setAttrs(attrs.filter((_, i) => i !== idx))}
-                />
-              </Space.Compact>
-            ))}
-          </Form.Item>
+          {attrs.length > 0 && (
+            <Form.Item wrapperCol={{ span: 24 }}>
+              {attrs.map((attr, idx) => (
+                <Space.Compact key={idx} block className="mb-8">
+                  <InputAddon>{`${idx + 1}`}</InputAddon>
+                  <Input
+                    value={attr[0]}
+                    aria-label={t('pages.nodes.name')}
+                    placeholder={t('pages.nodes.name')}
+                    onChange={(e) => {
+                      const next = attrs.map((a, i) =>
+                        i === idx ? ([e.target.value, a[1]] as [string, string]) : a,
+                      );
+                      setAttrs(next);
+                    }}
+                  />
+                  <GoRegexInput
+                    value={attr[1]}
+                    ariaLabel={t('pages.xray.ruleForm.value')}
+                    placeholder={t('pages.xray.ruleForm.value')}
+                    externalError={attrErrors[idx] || undefined}
+                    onChange={(pattern) => {
+                      const next = attrs.map((a, i) =>
+                        i === idx ? ([a[0], pattern] as [string, string]) : a,
+                      );
+                      setAttrs(next);
+                    }}
+                  />
+                  <Button
+                    aria-label={t('remove')}
+                    icon={<MinusOutlined aria-hidden />}
+                    onClick={() => setAttrs(attrs.filter((_, i) => i !== idx))}
+                  />
+                </Space.Compact>
+              ))}
+            </Form.Item>
+          )}
 
           <FormField name="ip" label="IP" tooltip={t('pages.xray.rules.useComma')}>
             <GeoTokenInput kind="ip" placeholder="0.0.0.0/8, fc00::/7, geoip:ir" />
@@ -615,7 +626,14 @@ export default function RuleFormModal({
               <AutoComplete options={outboundTags.map((tag) => ({ value: tag }))} />
             ) : (
               <Select
-                options={outboundTags.map((tag) => ({ value: tag, label: tag || '(none)' }))}
+                options={[
+                  { value: '', label: '(none)' },
+                  ...outboundTagOptions(
+                    outboundTags.filter(Boolean),
+                    availability?.outbounds,
+                    t('disabled'),
+                  ),
+                ]}
               />
             )}
           </FormField>
@@ -629,7 +647,14 @@ export default function RuleFormModal({
               <AutoComplete options={balancerTags.map((tag) => ({ value: tag }))} />
             ) : (
               <Select
-                options={balancerTags.map((tag) => ({ value: tag, label: tag || '(none)' }))}
+                options={[
+                  { value: '', label: '(none)' },
+                  ...outboundTagOptions(
+                    balancerTags.filter(Boolean),
+                    availability?.balancers,
+                    t('disabled'),
+                  ),
+                ]}
               />
             )}
           </FormField>

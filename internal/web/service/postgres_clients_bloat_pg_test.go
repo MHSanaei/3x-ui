@@ -133,10 +133,16 @@ func openDisposablePostgresBloatDB(t *testing.T, adminCfg *pgx.ConnConfig, plain
 	return gdb, adminDB, roleName
 }
 
-// seedBloatedPublicClients creates real migrated public.clients rows, deletes most,
-// and runs VACUUM (not FULL) so n_dead_tup drops to 0 while empty heap pages remain.
 func seedBloatedPublicClients(t *testing.T, db *gorm.DB, adminDB *pgx.Conn, totalRows int) {
 	t.Helper()
+	seedBloatedClients(t, db, adminDB, "public", totalRows)
+}
+
+// seedBloatedClients creates real migrated clients rows in the schema db resolves to, deletes
+// most, and runs VACUUM (not FULL) so n_dead_tup drops to 0 while empty heap pages remain.
+func seedBloatedClients(t *testing.T, db *gorm.DB, adminDB *pgx.Conn, schema string, totalRows int) {
+	t.Helper()
+	table := pgx.Identifier{schema, "clients"}.Sanitize()
 	if err := db.AutoMigrate(&model.ClientRecord{}); err != nil {
 		t.Fatalf("automigrate clients: %v", err)
 	}
@@ -156,11 +162,75 @@ func seedBloatedPublicClients(t *testing.T, db *gorm.DB, adminDB *pgx.Conn, tota
 	}
 	// Delete 95% of rows so retained free space exceeds 70% while keeping live rows at the end.
 	cutoff := (totalRows * 95) / 100
-	if err := db.Exec("DELETE FROM public.clients WHERE id <= ?", rows[cutoff-1].Id).Error; err != nil {
+	if err := db.Exec("DELETE FROM "+table+" WHERE id <= ?", rows[cutoff-1].Id).Error; err != nil {
 		t.Fatalf("delete clients for bloat: %v", err)
 	}
-	if _, err := adminDB.Exec(t.Context(), "VACUUM (ANALYZE) public.clients"); err != nil {
-		t.Fatalf("vacuum public.clients: %v", err)
+	if _, err := adminDB.Exec(t.Context(), "VACUUM (ANALYZE) "+table); err != nil {
+		t.Fatalf("vacuum %s: %v", table, err)
+	}
+}
+
+// A failed check used to log its reason alone, which names the step and not what went wrong.
+func TestPostgresClientsBloatFailureNamesItsCause(t *testing.T) {
+	db, _, _ := openDisposablePostgresBloatDB(t, pgBloatAdminConfig(t), false)
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatalf("db pool: %v", err)
+	}
+	if err := pool.Close(); err != nil {
+		t.Fatalf("close pool: %v", err)
+	}
+	res := newTestBloatDetector(db, 128<<10, 64<<10).run(t.Context())
+	if res.Outcome != PostgresClientsBloatFailed || res.Reason != "transaction_start_failed" {
+		t.Fatalf("closed pool = %+v, want failed/transaction_start_failed", res)
+	}
+	if line := res.Diagnostic(); !strings.Contains(line, `error="sql: database is closed"`) {
+		t.Fatalf("diagnostic %q does not carry the database error", line)
+	}
+}
+
+// A panel whose DSN names another schema keeps its tables there, and that is the one to inspect.
+func TestPostgresClientsBloatFollowsThePanelSearchPath(t *testing.T) {
+	adminCfg := pgBloatAdminConfig(t)
+	publicDB, adminDB, _ := openDisposablePostgresBloatDB(t, adminCfg, false)
+	var dbname string
+	if err := publicDB.Raw("SELECT current_database()").Scan(&dbname).Error; err != nil {
+		t.Fatalf("current_database: %v", err)
+	}
+	if _, err := adminDB.Exec(t.Context(), "CREATE SCHEMA panel"); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	panelDB, err := gorm.Open(postgres.Open(pgBloatDSNFromConfig(adminCfg, dbname, "", "")+"&search_path=panel"),
+		&gorm.Config{Logger: gormlogger.Discard})
+	if err != nil {
+		t.Fatalf("open the panel schema: %v", err)
+	}
+	if pool, err := panelDB.DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
+	}
+	seedBloatedClients(t, panelDB, adminDB, "panel", 1500)
+	d := newTestBloatDetector(panelDB, 128<<10, 64<<10)
+
+	for _, decoy := range []bool{false, true} {
+		if decoy {
+			if _, err := adminDB.Exec(t.Context(), "CREATE TABLE public.clients (id int)"); err != nil {
+				t.Fatalf("create the decoy: %v", err)
+			}
+		}
+		res := d.run(t.Context())
+		if res.Outcome != PostgresClientsBloatUnverified || res.Reason != "pgstattuple_not_installed" || res.RelationBytes < 128<<10 {
+			t.Fatalf("decoy in public=%t: %+v, want the panel's own bloated table, unverified/pgstattuple_not_installed", decoy, res)
+		}
+		if line := res.Diagnostic(); !strings.Contains(line, "table=panel.clients ") {
+			t.Fatalf("decoy in public=%t: diagnostic %q does not name panel.clients", decoy, line)
+		}
+	}
+
+	if _, err := adminDB.Exec(t.Context(), "CREATE EXTENSION pgstattuple"); err != nil {
+		t.Fatalf("create pgstattuple: %v", err)
+	}
+	if res := d.run(t.Context()); res.Outcome != PostgresClientsBloatDetected || !res.ApproxVerified {
+		t.Fatalf("with pgstattuple: %+v, want the bloat of panel.clients measured", res)
 	}
 }
 

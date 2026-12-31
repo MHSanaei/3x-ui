@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 
 import react from '@vitejs/plugin-react';
@@ -6,6 +7,12 @@ import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
 
 const dirname = import.meta.dirname;
+
+// The fork pool and the Chromium story pool each take maxWorkers slots, so half the cores fills the CPU.
+const cpuBoundWorkers = Math.floor(os.availableParallelism() / 2);
+// One slot of each peaks near 1.7 GB together; 3 GB per slot leaves the rest of the machine room.
+const memoryBoundWorkers = Math.floor(os.totalmem() / 1024 ** 3 / 3);
+const maxWorkers = Math.max(2, Math.min(cpuBoundWorkers, memoryBoundWorkers));
 
 export default defineConfig({
   plugins: [react()],
@@ -16,8 +23,7 @@ export default defineConfig({
   },
   test: {
     globals: false,
-    // Keep jsdom-heavy form tests within the memory budget of local and CI runners.
-    maxWorkers: 2,
+    maxWorkers,
     projects: [
       {
         extends: true,

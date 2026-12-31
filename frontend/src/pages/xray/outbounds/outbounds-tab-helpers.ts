@@ -55,7 +55,7 @@ export function outboundAddresses(o: OutboundRow): string[] {
 }
 
 export function isUntestable(o: OutboundRow): boolean {
-  if (!o) return true;
+  if (!o || o.lostVia !== undefined) return true;
   if (
     isOutboundProtocol(o, Protocols.Blackhole) ||
     isOutboundProtocol(o, Protocols.Loopback) ||

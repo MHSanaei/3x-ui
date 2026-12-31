@@ -1,0 +1,145 @@
+{
+  "inbound": {
+    "protocol": "wireguard",
+    "port": 51820,
+    "remark": "golden",
+    "settings": {
+      "mtu": 1420,
+      "secretKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=",
+      "clients": [
+        {
+          "email": "alice@example.test",
+          "privateKey": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+          "publicKey": "DGSYIcEKAUkA7HhzGSjxLZuV67BR3LeyU0BMLJzNVHQ=",
+          "allowedIPs": ["10.0.0.2/32"]
+        }
+      ]
+    },
+    "streamSettings": {
+      "finalmask": {
+        "tcp": [
+          {
+            "type": "proxy-protocol"
+          },
+          {
+            "type": "fragment",
+            "settings": {
+              "packets": "tlshello",
+              "lengths": ["10-20", "30-40"],
+              "delays": ["1-2"]
+            }
+          },
+          {
+            "type": "xmc",
+            "settings": {
+              "yggdrasil": {
+                "api": "https://skin.example.test/api",
+                "username": "alice",
+                "allow": [
+                  {
+                    "uuid": "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+                    "name": "Notch"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "udp": [
+          {
+            "type": "Filter",
+            "settings": {
+              "allow": ["203.0.113.0/24"]
+            }
+          },
+          {
+            "type": "retired",
+            "settings": {
+              "a": 1
+            }
+          },
+          {
+            "type": "salamander",
+            "settings": {
+              "password": "own"
+            }
+          },
+          {
+            "type": "noise",
+            "settings": {}
+          }
+        ],
+        "quicParams": {
+          "congestion": "force-brutal",
+          "brutalUp": "100 mbps",
+          "maxIdleTimeout": 30,
+          "udpHop": {
+            "ports": "20000-30000",
+            "interval": "5-10"
+          }
+        }
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "wireguard",
+      "userinfo": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+      "host": "example.test",
+      "port": 51820,
+      "params": {
+        "address": "10.0.0.2/32",
+        "mtu": "1420",
+        "publickey": "Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+        "fm": {
+          "tcp": [
+            {
+              "type": "fragment",
+              "settings": {
+                "packets": "tlshello",
+                "lengths": ["10-20", "30-40"],
+                "delays": ["1-2"],
+                "length": "30-40",
+                "delay": "1-2"
+              }
+            },
+            {
+              "type": "xmc",
+              "settings": {
+                "yggdrasil": {
+                  "api": "https://skin.example.test/api",
+                  "username": "alice"
+                }
+              }
+            }
+          ],
+          "udp": [
+            {
+              "type": "salamander",
+              "settings": {
+                "password": "own"
+              }
+            },
+            {
+              "type": "noise"
+            },
+            {
+              "type": "udphop",
+              "settings": {
+                "mode": "intervalRemote",
+                "remotePorts": "20000-30000",
+                "interval": "5-10"
+              }
+            }
+          ],
+          "quicParams": {
+            "brutalDown": "100 mbps",
+            "maxIdleTimeout": 30
+          }
+        }
+      }
+    }
+  ]
+}

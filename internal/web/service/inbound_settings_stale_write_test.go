@@ -262,7 +262,7 @@ func TestNodeClientOpsMidRenewalStillReconcileRenewal(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetInbound: %v", err)
 			}
-			pushed, err := remote.ReconcileInbound(context.Background(), saved, true)
+			pushed, err := remote.ReconcileInbound(context.Background(), saved, &runtime.RemoteInboundOption{Id: 7, Tag: saved.Tag})
 			if err != nil {
 				t.Fatalf("ReconcileInbound: %v", err)
 			}

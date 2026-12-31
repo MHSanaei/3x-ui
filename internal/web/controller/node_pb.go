@@ -31,7 +31,7 @@ func isProtobufRequest(c *gin.Context) bool {
 }
 
 func writeProtoEnvelope(c *gin.Context, status int, env *nodepb.Envelope) {
-	wire, err := proto.Marshal(env)
+	wire, err := wirecodec.MarshalProtobuf(env)
 	if err != nil {
 		_ = c.Error(err)
 		c.AbortWithStatus(http.StatusInternalServerError)

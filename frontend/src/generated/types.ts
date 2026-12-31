@@ -11,6 +11,7 @@ export type ProcessState = string;
 export type Protocol = string;
 export type ReplicaRetireConflict = string;
 export type Row = InboundSummaryRow;
+export type subscriptionFormat = string;
 
 export interface AllSetting {
   clientTrafficAlertMB: number;
@@ -63,6 +64,8 @@ export interface AllSetting {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -116,6 +119,7 @@ export interface AllSetting {
   subHappPerAppMode: string;
   subHappPingType: string;
   subHappProviderId: string;
+  subHappProxyPingMode: string;
   subHappSubExpire: boolean;
   subHappSubExpireButtonLink: string;
   subHappSubInfoButtonLink: string;
@@ -162,6 +166,7 @@ export interface AllSetting {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -172,7 +177,11 @@ export interface AllSetting {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
+  subPageEnable?: boolean | null;
   subPath: string;
   subPort: number;
   subProfileMode: string;
@@ -283,6 +292,9 @@ export interface AllSettingView {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceStatus: string;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -336,6 +348,7 @@ export interface AllSettingView {
   subHappPerAppMode: string;
   subHappPingType: string;
   subHappProviderId: string;
+  subHappProxyPingMode: string;
   subHappSubExpire: boolean;
   subHappSubExpireButtonLink: string;
   subHappSubInfoButtonLink: string;
@@ -382,6 +395,7 @@ export interface AllSettingView {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -392,7 +406,11 @@ export interface AllSettingView {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
+  subPageEnable?: boolean | null;
   subPath: string;
   subPort: number;
   subProfileMode: string;
@@ -936,6 +954,15 @@ export interface HappLinkResult {
   encryptedLink: string;
 }
 
+export interface HeldInbound {
+  inboundId: number;
+  operationId: string;
+  remark: string;
+  role: string;
+  since: number;
+  tag: string;
+}
+
 export interface HistoryOfSeeders {
   id: number;
   seederName: string;
@@ -1007,6 +1034,7 @@ export interface HostGroup {
   port: number;
   randomCount: number;
   remark: string;
+  rows?: HostRowRef[];
   security: string;
   serverDescription: string;
   shuffleHost: boolean;
@@ -1018,6 +1046,12 @@ export interface HostGroup {
   tags: string[];
   verifyPeerCertByName: string;
   vlessRoute: string;
+}
+
+export interface HostRowRef {
+  host: string;
+  id: number;
+  inboundId: number;
 }
 
 export interface HwidSlotStatus {
@@ -1055,6 +1089,7 @@ export interface Inbound {
   total: number;
   trafficReset: string;
   trafficResetDay: number;
+  trafficResetZone?: string;
   up: number;
 }
 
@@ -1161,15 +1196,23 @@ export interface InboundSummaryFallback {
   path: string;
 }
 
+export interface InboundSummaryFallbackDefaults {
+  alpn: string;
+  name: string;
+  path: string;
+}
+
 export interface InboundSummaryRow {
   counts: InboundSummaryCounts;
   down: number;
   enable: boolean;
   excludeFromSub: boolean;
   expiryTime: number;
+  fallbackDefaults?: InboundSummaryFallbackDefaults | null;
   fallbackParent?: InboundSummaryFallback | null;
   id: number;
   lastTrafficResetTime: number;
+  legacyFallbackMasterId?: number;
   listen: string;
   network: string;
   nextRefreshAt?: number;
@@ -1311,6 +1354,7 @@ export interface Node {
   inboundCount: number;
   inboundSyncMode: string;
   inboundTags: string[];
+  key?: string;
   lastError: string;
   lastHeartbeat: number;
   latencyMs: number;
@@ -1323,6 +1367,7 @@ export interface Node {
   outboundTag: string;
   panelVersion: string;
   parentGuid?: string;
+  parentKey?: string;
   pinnedCertSha256: string;
   port: number;
   remark: string;
@@ -1343,6 +1388,7 @@ export interface Node {
 }
 
 export interface NodeClientTraffic {
+  counterEpoch?: number;
   down: number;
   email: string;
   enable: boolean;
@@ -1355,6 +1401,8 @@ export interface NodeClientTraffic {
   resetDay: number;
   resetMax: number;
   resetWeekday: number;
+  switchedAt?: number;
+  switchedOff?: boolean;
   total: number;
   up: number;
 }
@@ -1370,6 +1418,7 @@ export interface NodeFleetCounts {
 }
 
 export interface NodeInboundTraffic {
+  counterEpoch?: number;
   down: number;
   id: number;
   up: number;
@@ -1390,10 +1439,11 @@ export interface NodeMutationRequest {
   apiToken?: string | null;
   basePath: string;
   clearApiToken?: boolean;
-  enable: boolean;
+  enable?: boolean | null;
   id: number;
   inboundSyncMode: string;
   inboundTags: string[];
+  knownInboundTags?: string[];
   name: string;
   outboundTag: string;
   pinnedCertSha256: string;
@@ -1415,6 +1465,45 @@ export interface NodeOverview {
   fleet: NodeFleetCounts;
   master: NodeMasterView;
   nodes: NodeView | null[];
+}
+
+export interface NodePendingDeleteItem {
+  bindingStage: string;
+  email: string;
+  lastAttemptAt?: number | null;
+  nextRetryAfterAt?: number | null;
+  queuedAt?: number | null;
+  reason: string;
+}
+
+export interface NodePendingDeleteReasonCounts {
+  boundPeerRequired: number;
+  ordinary: number;
+  originalIdentityUnavailable: number;
+  other: number;
+  receiverIdentityMismatch: number;
+}
+
+export interface NodePendingDeletesPage {
+  hasMore: boolean;
+  items: NodePendingDeleteItem[];
+  nextCursor: string;
+  nodeId: number;
+  summary?: NodePendingDeletesSummary | null;
+}
+
+export interface NodePendingDeletesRequest {
+  afterEmail?: string;
+  includeSummary?: boolean | null;
+  limit?: number | null;
+}
+
+export interface NodePendingDeletesSummary {
+  countsByReason: NodePendingDeleteReasonCounts;
+  nextRetryAfterAt?: number | null;
+  oldestQueuedAt?: number | null;
+  quarantined: number;
+  totalPending: number;
 }
 
 export interface NodeSnapshotAttachment {
@@ -1456,6 +1545,8 @@ export interface NodeTelemetry {
 export interface NodeTrafficSnapshotV1 {
   activeInboundTree: Record<string, string[]>;
   clients: NodeClientTraffic[];
+  configRun?: string;
+  configSequence?: number;
   inboundTraffic: NodeInboundTraffic[];
   lastOnlineMap: Record<string, number>;
   onlineEmails: string[];
@@ -1486,6 +1577,7 @@ export interface NodeView {
   inboundCount: number;
   inboundSyncMode: string;
   inboundTags: string[];
+  key?: string;
   lastError: string;
   lastHeartbeat: number;
   latencyMs: number;
@@ -1499,6 +1591,7 @@ export interface NodeView {
   outboundTag: string;
   panelVersion: string;
   parentGuid?: string;
+  parentKey?: string;
   pinnedCertSha256: string;
   port: number;
   remark: string;
@@ -1641,6 +1734,7 @@ export interface RealityWatchStatus {
 export interface RemoteInboundOption {
   id: number;
   listen: string;
+  originNodeGuid?: string;
   port: number;
   protocol: Protocol;
   remark: string;
@@ -1835,5 +1929,9 @@ export interface WireguardDevice {
   preSharedKey?: string;
   privateKey: string;
   publicKey: string;
+}
+
+export interface subscriptionPayload {
+  content: string;
 }
 

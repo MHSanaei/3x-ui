@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
@@ -27,6 +28,8 @@ func TestReconcileNodeKeepsStagedMoveDestination(t *testing.T) {
 	db := initNodeSnapshotDB(t, t.TempDir()+"/move-reconcile.db")
 	ts, deleted := fakeNodePanel(t, map[string]int{"move-target": 101, "orphan": 102})
 	node := reconcileTestNode(t, ts, "destination", "all", nil)
+	owePanelDelete(t, node.Id, 101, "move-target")
+	owePanelDelete(t, node.Id, 102, "orphan")
 	seedInboundConflictNode(t, "move-target", "", 4443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, nil)
 	var inbound model.Inbound
 	if err := db.Where("tag = ?", "move-target").First(&inbound).Error; err != nil {
@@ -235,8 +238,8 @@ func TestInboundMoveFenceProtectsNodeAdministration(t *testing.T) {
 		t.Fatalf("disable source while reserved = %v", err)
 	}
 	edit := destination
-	edit.Address = "192.0.2.4"
-	if err := svc.Update(destination.Id, &edit); !errors.Is(err, inboundmove.ErrReserved) {
+	edit.Address, edit.ApiToken = "192.0.2.4", "t"
+	if err := saveNode(destination.Id, &edit); !errors.Is(err, inboundmove.ErrReserved) {
 		t.Fatalf("edit destination transport while reserved = %v", err)
 	}
 	if err := svc.Delete(unrelated.Id); err != nil {
@@ -258,8 +261,8 @@ func TestInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T) {
 func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed bool) {
 	db := initNodeSnapshotDB(t, t.TempDir()+"/move-delete-reconcile.db")
 	const movingTag, siblingTag, email = "moving", "sibling", "moving@example.test"
-	remarks := make(chan string, 4)
-	caps := wirecodec.CapScopedInboundRemark + "," + wirecodec.CapBoundClientDelete
+	pushes := make(chan string, 4)
+	caps := wirecodec.CapBoundClientDelete
 	if typed {
 		caps += "," + wirecodec.CapProtobuf
 	}
@@ -278,32 +281,10 @@ func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed boo
 			if wantProto {
 				reply.Obj = &nodepb.Envelope_InboundCatalog{InboundCatalog: runtime.RemoteInboundOptionsToProto(options)}
 			}
-		case "/panel/api/inbounds/101/guardedRemark", "/panel/api/inbounds/102/guardedRemark":
-			var tag string
-			var fenceEmails []string
-			if typed {
-				if !wantProto || !wirecodec.IsProtobufMediaType(r.Header.Get("Content-Type")) {
-					t.Error("guarded remark did not negotiate Protobuf")
-				}
-				raw, err := io.ReadAll(r.Body)
-				var request nodepb.GuardedRemarkRequest
-				if err != nil || proto.Unmarshal(raw, &request) != nil {
-					t.Error("invalid typed guarded remark request")
-				}
-				tag, fenceEmails = request.Tag, request.DeleteFenceEmails
-				reply.Obj = &nodepb.Envelope_GuardedRemark{GuardedRemark: &nodepb.GuardedRemarkResult{}}
-			} else {
-				if err := r.ParseForm(); err != nil || wantProto {
-					t.Error("invalid legacy guarded remark request")
-				}
-				tag, fenceEmails = r.PostFormValue("tag"), r.PostForm["deleteFenceEmail"]
-			}
-			if !slices.Contains(fenceEmails, email) {
-				t.Error("guarded remark lost the pending delete identity")
-			}
-			remarks <- tag
+		case "/panel/api/inbounds/update/102":
+			pushes <- siblingTag
 		default:
-			t.Errorf("reconcile sent an unsafe request while the queue was pending: %s %s", r.Method, r.URL.Path)
+			t.Errorf("reconcile reached the moving inbound or a fenced deletion: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected route", http.StatusBadRequest)
 			return
 		}
@@ -322,7 +303,7 @@ func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed boo
 	t.Cleanup(peer.Close)
 	node := reconcileTestNode(t, peer, "destination", "all", nil)
 	moving := model.Inbound{Tag: movingTag, Port: 4443, Protocol: model.VLESS, NodeID: &node.Id, Remark: "moving desired"}
-	sibling := model.Inbound{Tag: siblingTag, Port: 4444, Protocol: model.VLESS, NodeID: &node.Id, Remark: "sibling desired"}
+	sibling := model.Inbound{Tag: siblingTag, Port: 4444, Protocol: model.VLESS, NodeID: &node.Id, OriginNodeGuid: "reported-by-node", Remark: "sibling desired", Settings: `{"clients":[]}`}
 	client := model.ClientRecord{Email: email, UUID: uuid.NewString()}
 	destination := model.Node{Name: "other-node", Address: "192.0.2.2", Port: 2053, Enable: true}
 	receiver := model.Inbound{UserId: 42, Tag: "receiver-participant", Port: 4445, Protocol: model.VLESS, Settings: `{"clients":[]}`}
@@ -353,8 +334,8 @@ func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed boo
 		!errors.Is(err, ErrNodeClientDeleteCoolingDown) {
 		t.Fatalf("reconcile lost the reservation or queue retry: %v", err)
 	}
-	if len(remarks) != 1 || <-remarks != siblingTag {
-		t.Fatal("only the unrelated inbound should receive guarded remark repair")
+	if len(pushes) != 1 || <-pushes != siblingTag {
+		t.Fatal("only the inbound that is not moving should be pushed")
 	}
 	var untouched []model.NodePendingClientDelete
 	if err := db.Order("email").Find(&untouched).Error; err != nil || !slices.Equal(untouched, []model.NodePendingClientDelete{queued[1], queued[0]}) {
@@ -375,5 +356,106 @@ func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed boo
 	}
 	if err := svc.ReconcileInboundRemark(receiver.UserId, receiver.Id, receiver.Tag, "allowed", []string{"unrelated@example.test"}); err != nil {
 		t.Fatalf("remark stayed fenced after cancellation: %v", err)
+	}
+}
+
+// The copy of an inbound that is being moved was taken already: an edit after that would be on neither side.
+func TestInboundMoveFenceProtectsClientEdits(t *testing.T) {
+	cs := &ClientService{}
+	free := func(result any, err error) string { return fmt.Sprint(result, err) }
+	for _, tc := range []struct {
+		name string
+		// do edits ann on the reserved inbound, and with a bulk action bob on the free one, and returns what was said.
+		do func(svc *InboundService, reserved, open, ann int) string
+		// wantOpen is what the free inbound holds afterwards: its clients, with ! before one that is off.
+		wantOpen string
+	}{
+		{"update", func(svc *InboundService, _, _, ann int) string {
+			return free(cs.Update(svc, ann, model.Client{Email: "ann", ID: oursUUID, Enable: true, TotalGB: 5}, 0))
+		}, "bob"},
+		{"attach", func(svc *InboundService, reserved, open, _ int) string {
+			bob, err := cs.GetRecordByEmail(nil, "bob")
+			if err != nil {
+				return err.Error()
+			}
+			return free(cs.Attach(svc, bob.Id, []int{reserved}))
+		}, "bob"},
+		{"bulk attach", func(svc *InboundService, reserved, open, _ int) string {
+			result, _, err := cs.BulkAttach(svc, []string{"ann", "bob"}, []int{reserved, open})
+			return free(result.Errors, err)
+		}, "bob ann"},
+		{"bulk create", func(svc *InboundService, reserved, open, _ int) string {
+			result, _, err := cs.BulkCreate(svc, []ClientCreatePayload{
+				{Client: model.Client{Email: "new1", Enable: true}, InboundIds: []int{reserved}},
+				{Client: model.Client{Email: "new2", Enable: true}, InboundIds: []int{open}},
+			})
+			return free(result.Skipped, err)
+		}, "bob new2"},
+		{"bulk disable", func(svc *InboundService, _, _, _ int) string {
+			result, _, err := cs.BulkSetEnable(svc, []string{"ann", "bob"}, false)
+			return free(result.Skipped, err)
+		}, "!bob"},
+		{"subscription order", func(svc *InboundService, reserved, _, _ int) string {
+			return fmt.Sprint(svc.SetInboundSubSortIndex(reserved, 7))
+		}, "bob"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			db, svc := database.GetDB(), &InboundService{}
+			reserved, open := identityInbound("in-443-tcp", 443, "ann", oursUUID, 0), identityInbound("in-444-tcp", 444, "bob", heldUUID, 0)
+			for _, row := range []*model.Inbound{&reserved, &open} {
+				row.UserId = 1
+				if _, _, err := svc.AddInbound(row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			node := model.Node{Name: "destination", Address: "192.0.2.1", Port: 2053, Enable: true}
+			if err := db.Create(&node).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := inboundmove.Reserve(t.Context(), db, inboundmove.Plan{
+				OperationID: uuid.NewString(), InboundID: reserved.Id, DestinationNodeID: node.Id,
+				SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ann, err := cs.GetRecordByEmail(nil, "ann")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := svc.GetInbound(reserved.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if said := tc.do(svc, reserved.Id, open.Id, ann.Id); !strings.Contains(said, inboundmove.ErrReserved.Error()) {
+				t.Errorf("said %q, want it to name the move", said)
+			}
+			after, err := svc.GetInbound(reserved.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Settings != before.Settings || after.SubSortIndex != before.SubSortIndex {
+				t.Errorf("the reserved inbound became %d %s", after.SubSortIndex, after.Settings)
+			}
+			var record model.ClientRecord
+			if err := db.Take(&record, ann.Id).Error; err != nil || record.TotalGB != ann.TotalGB || record.Enable != ann.Enable {
+				t.Errorf("ann's record has limit %d, enabled %t (%v), want it as it was", record.TotalGB, record.Enable, err)
+			}
+			freed, err := svc.GetInbound(open.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clients, err := svc.GetClients(freed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var holds []string
+			for _, client := range clients {
+				holds = append(holds, map[bool]string{false: "!"}[client.Enable]+client.Email)
+			}
+			if got := strings.Join(holds, " "); got != tc.wantOpen {
+				t.Errorf("the free inbound holds %q, want %q", got, tc.wantOpen)
+			}
+		})
 	}
 }

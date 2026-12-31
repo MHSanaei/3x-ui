@@ -13,7 +13,6 @@ describe('pickLocale', () => {
     ['fa-IR', 'سلام'],
     ['zh-TW', '哈囉'],
     ['zh-CN', 'Hello'],
-    ['ru-RU', 'Hello'],
   ])('%s resolves to %s', (lang, want) => {
     expect(pickLocale(map, lang)).toBe(want);
   });

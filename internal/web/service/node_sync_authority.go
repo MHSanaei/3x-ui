@@ -24,11 +24,18 @@ var ErrNodeReconcileSuperseded = errors.New("node configuration changed during r
 type NodeConfigFence struct {
 	phase  atomic.Pointer[nodeConfigPhase]
 	legacy *legacyCounterObservation // guarded by nodeSnapshotMergeMu
+	lifts  nodeLifts                 // guarded by nodeSnapshotMergeMu
 }
 
 type nodeConfigPhase struct {
 	applying            bool
 	awaitingObservation bool
+	hold                *nodeConfigHold
+}
+
+// pending reports config the node still has to receive beyond what the phase holds.
+func (p *nodeConfigPhase) pending(row model.Node) bool {
+	return row.ConfigDirty && (p == nil || !p.hold.covers(row))
 }
 
 type NodeSnapshotAuthority struct {
@@ -77,7 +84,7 @@ func (f *NodeConfigFence) Capture(ctx context.Context, node *model.Node) (NodeSn
 		reset: reset, resetEpoch: reset.epoch.Load(),
 	}
 	row, err := loadCurrentNodeScope(ctx, node)
-	a.dirty, a.dirtyAt, a.adoptedAt = row.ConfigDirty, row.ConfigDirtyAt, row.InboundsAdoptedAt
+	a.dirty, a.dirtyAt, a.adoptedAt = a.phase.pending(row), row.ConfigDirtyAt, row.InboundsAdoptedAt
 	return a, err
 }
 
@@ -97,7 +104,7 @@ func (f *NodeConfigFence) IsObservedClean() bool {
 
 func (a *NodeSnapshotAuthority) matchesCleanPhase(row model.Node) bool {
 	return a.generation == database.ConnectionGeneration() &&
-		!a.dirty && !row.ConfigDirty && row.ConfigDirtyAt == a.dirtyAt &&
+		!a.dirty && !a.phase.pending(row) && row.ConfigDirtyAt == a.dirtyAt &&
 		row.InboundsAdoptedAt == a.adoptedAt && a.phase == a.fence.phase.Load() &&
 		(a.phase == nil || !a.phase.applying)
 }
@@ -110,7 +117,7 @@ func (a *NodeSnapshotAuthority) observedFresh(row model.Node) {
 	// Even a full snapshot on a legacy node is not an acknowledgment. As
 	// before, the first clean observation after an apply has no authority.
 	if a.phase != nil && a.phase.awaitingObservation && a.matchesCleanPhase(row) {
-		a.fence.phase.Store(&nodeConfigPhase{})
+		a.fence.phase.Store(&nodeConfigPhase{hold: a.phase.hold})
 	}
 }
 
@@ -189,6 +196,9 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 	if !turn.wait(ctx) {
 		return false, 0, ctx.Err()
 	}
+	if turn.generation != database.ConnectionGeneration() {
+		return false, 0, ErrNodeReconcileSuperseded
+	}
 	// Client mutations that folded into this turn may have advanced dirtyAt.
 	node, err := loadCurrentNodeScope(ctx, sampled)
 	if err != nil {
@@ -207,6 +217,9 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 		return false, dirtyAt, err
 	}
 	recheck := func() error {
+		if turn.generation != database.ConnectionGeneration() {
+			return ErrNodeReconcileSuperseded
+		}
 		current, err := loadCurrentNodeScope(ctx, &node)
 		if err != nil {
 			return err
@@ -223,7 +236,10 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 		}
 		return nil
 	}
-	active := &nodeConfigPhase{applying: true}
+	active, settled := &nodeConfigPhase{applying: true}, &nodeConfigPhase{awaitingObservation: true}
+	if before := fence.phase.Load(); before != nil {
+		active.hold = before.hold
+	}
 	if err := submitTrafficWriteContext(ctx, func() error {
 		nodeSnapshotMergeMu.Lock()
 		defer nodeSnapshotMergeMu.Unlock()
@@ -235,8 +251,12 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 	}, true); err != nil {
 		return false, dirtyAt, err
 	}
-	defer fence.phase.CompareAndSwap(active, &nodeConfigPhase{awaitingObservation: true})
-	if err := s.reconcileNode(ctx, rt, &node, recheck); err != nil {
+	defer func() { fence.phase.CompareAndSwap(active, settled) }()
+	if err := s.reconcileNode(ctx, rt, &node, turn.generation, recheck); err != nil {
+		var held *nodeConfigHeldError
+		if errors.As(err, &held) {
+			settled.hold = held.hold
+		}
 		return false, dirtyAt, err
 	}
 	if err := recheck(); err != nil {

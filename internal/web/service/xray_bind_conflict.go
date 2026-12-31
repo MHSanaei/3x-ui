@@ -9,7 +9,6 @@ import (
 	"net"
 	"slices"
 	"strconv"
-	"syscall"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -38,42 +37,29 @@ func (c bindConflict) String() string {
 }
 
 // unbindableSockets reports sockets newCfg adds that the kernel will not give the core.
-// Sockets the running config serves are the core's own and are never probed.
+// A bind probe skips address coverage already attributed to the running config.
 func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 	if newCfg == nil {
 		return nil
 	}
+	probes := v6OnlyProbes{}
 	var conflicts []bindConflict
 	for i := range newCfg.InboundConfigs {
 		ib := &newCfg.InboundConfigs[i]
 		if isNonListeningHandler(ib.Protocol) || isNonListeningStream(string(ib.StreamSettings)) {
 			continue
 		}
-		bind := bindAddr{listen: configListen(ib.Listen), v6only: streamV6Only(string(ib.StreamSettings))}
+		conflict := bindConflict{tagA: ib.Tag, listen: configListen(ib.Listen), port: ib.Port}
 		wanted := configTransports(ib)
-		if runningCfg != nil {
-			for j := range runningCfg.InboundConfigs {
-				running := &runningCfg.InboundConfigs[j]
-				if running.Port != ib.Port {
-					continue
-				}
-				if isNonListeningHandler(running.Protocol) || isNonListeningStream(string(running.StreamSettings)) {
-					continue
-				}
-				runningBind := bindAddr{listen: configListen(running.Listen), v6only: streamV6Only(string(running.StreamSettings))}
-				if listenOverlaps(bind, runningBind) {
-					wanted &^= configTransports(running)
-				}
-			}
-		}
-		conflict := bindConflict{tagA: ib.Tag, listen: bind.listen, port: ib.Port}
 		for _, transport := range []transportBits{transportTCP, transportUDP} {
 			if wanted&transport == 0 {
 				continue
 			}
-			if refusal := bindRefusal(bind, ib.Port, transport, xray.InboundUsesTproxy(ib)); refusal != "" {
+			if refusal := bindRefusal(ib, transport, runningCfg, probes); refusal != "" {
 				conflict.shared |= transport
-				conflict.refusal = refusal
+				if conflict.refusal == "" {
+					conflict.refusal = refusal
+				}
 			}
 		}
 		if conflict.refusal != "" {
@@ -86,38 +72,89 @@ func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 	return conflicts
 }
 
-// bindRefusal binds the socket the way the core will and lets it go again. It names the
-// failures the core, as the panel's child, is sure to share; any other is the core's to report.
-func bindRefusal(bind bindAddr, port int, transport transportBits, transparent bool) string {
-	host := bind.listen
-	if host == "" {
-		host = "0.0.0.0"
+// bindRefusal probes a new socket or the extra IPv4 coverage a wildcard gains
+// compared with the running config.
+func bindRefusal(ib *xray.InboundConfig, transport transportBits, runningCfg *xray.Config, probes v6OnlyProbes) string {
+	bind := configBind(ib)
+	served, coversIPv4Wildcard := false, false
+	if runningCfg != nil {
+		for i := range runningCfg.InboundConfigs {
+			running := &runningCfg.InboundConfigs[i]
+			if running.Port != ib.Port || configTransports(running)&transport == 0 ||
+				isNonListeningHandler(running.Protocol) || isNonListeningStream(string(running.StreamSettings)) {
+				continue
+			}
+			runningBind := probes.reprobedBind(running, transport)
+			families, wildcard, _ := bindFamilies(runningBind)
+			served = served || listenOverlaps(bind, runningBind)
+			coversIPv4Wildcard = coversIPv4Wildcard || wildcard && families&familyIPv4 != 0
+		}
 	}
-	suffix := ""
-	if bind.v6only {
-		suffix = "6"
+	wantsV6Only := bind.v6only && isAnyListen(bind.listen)
+	if !served {
+		var err error
+		if wantsV6Only {
+			err = probes.probe(ib, ib.Port, transport)
+		} else {
+			host := bind.listen
+			if host == "" {
+				host = "0.0.0.0"
+			}
+			err = probeBind("", host, ib.Port, transport)
+		}
+		if refusal := bindErrorRefusal(err, xray.InboundUsesTproxy(ib)); refusal != "" || !wantsV6Only {
+			return refusal
+		}
 	}
-	address := net.JoinHostPort(host, strconv.Itoa(port))
+	if wantsV6Only {
+		err := probes.effective(ib, transport)
+		if err == nil {
+			return ""
+		}
+		if buildErr, ok := errors.AsType[sockoptBuildError](err); ok {
+			return buildErr.Error()
+		}
+	}
+	// Reuse-port can let a probe coexist with departing concrete listeners, but
+	// the kernel's decision can depend on the other sockets still present.
+	if coversIPv4Wildcard || !isAnyListen(bind.listen) {
+		return ""
+	}
+	refusal := bindErrorRefusal(probeBind("4", "0.0.0.0", ib.Port, transport), false)
+	if refusal != "" && wantsV6Only {
+		return errV6OnlyNotEffective.Error() + ": " + refusal
+	}
+	return refusal
+}
+
+// probeBind binds a socket the way the core will and lets it go again.
+func probeBind(family, host string, port int, transport transportBits) error {
 	listen := net.ListenConfig{Control: coreListenControl}
-	var err error
+	address := net.JoinHostPort(host, strconv.Itoa(port))
 	if transport == transportUDP {
-		var conn net.PacketConn
-		if conn, err = listen.ListenPacket(context.Background(), "udp"+suffix, address); err == nil {
-			_ = conn.Close()
+		conn, err := listen.ListenPacket(context.Background(), "udp"+family, address)
+		if err != nil {
+			return err
 		}
-	} else {
-		var listener net.Listener
-		if listener, err = listen.Listen(context.Background(), "tcp"+suffix, address); err == nil {
-			_ = listener.Close()
-		}
+		return conn.Close()
 	}
+	listener, err := listen.Listen(context.Background(), "tcp"+family, address)
+	if err != nil {
+		return err
+	}
+	return listener.Close()
+}
+
+// bindErrorRefusal names the failures the core, as the panel's child, is sure to share;
+// any other is the core's to report.
+func bindErrorRefusal(err error, transparent bool) string {
 	switch {
-	case errors.Is(err, syscall.EADDRINUSE):
+	case errors.Is(err, bindAddrInUse):
 		return "another process holds it"
 	// IP_TRANSPARENT lets a tproxy inbound bind an address the host does not hold.
-	case errors.Is(err, syscall.EADDRNOTAVAIL) && !transparent:
+	case errors.Is(err, bindAddrNotAvail) && !transparent:
 		return "this host has no such address"
-	case errors.Is(err, syscall.EACCES):
+	case errors.Is(err, bindDenied):
 		return "the panel may not bind it"
 	}
 	return ""
@@ -143,20 +180,30 @@ func bindConflicts(newCfg, runningCfg *xray.Config) []bindConflict {
 	return kept
 }
 
-// rawBindConflicts groups inbounds by port first: only a port two inbounds share
-// is worth parsing transports for, which keeps the probe free on clean configs.
-func rawBindConflicts(cfg *xray.Config) []bindConflict {
+func configBind(ib *xray.InboundConfig) bindAddr {
+	return bindAddr{listen: configListen(ib.Listen), v6only: streamV6Only(string(ib.StreamSettings))}
+}
+
+// listeningInboundsByPort groups listening inbounds by port; shared by bind checks.
+func listeningInboundsByPort(cfg *xray.Config) map[int][]*xray.InboundConfig {
 	if cfg == nil {
 		return nil
 	}
 	byPort := make(map[int][]*xray.InboundConfig, len(cfg.InboundConfigs))
 	for i := range cfg.InboundConfigs {
 		ib := &cfg.InboundConfigs[i]
-		if ib.Port > 0 {
-			byPort[ib.Port] = append(byPort[ib.Port], ib)
+		if ib.Port <= 0 || isNonListeningHandler(ib.Protocol) || isNonListeningStream(string(ib.StreamSettings)) {
+			continue
 		}
+		byPort[ib.Port] = append(byPort[ib.Port], ib)
 	}
+	return byPort
+}
 
+// rawBindConflicts groups inbounds by port first: only a port two inbounds share
+// is worth parsing transports for, which keeps the probe free on clean configs.
+func rawBindConflicts(cfg *xray.Config) []bindConflict {
+	byPort := listeningInboundsByPort(cfg)
 	var conflicts []bindConflict
 	for port, group := range byPort {
 		if len(group) < 2 {
@@ -164,14 +211,8 @@ func rawBindConflicts(cfg *xray.Config) []bindConflict {
 		}
 		for i := range group {
 			left := group[i]
-			if isNonListeningHandler(left.Protocol) || isNonListeningStream(string(left.StreamSettings)) {
-				continue
-			}
 			for j := i + 1; j < len(group); j++ {
 				right := group[j]
-				if isNonListeningHandler(right.Protocol) || isNonListeningStream(string(right.StreamSettings)) {
-					continue
-				}
 				listenLeft, listenRight := configListen(left.Listen), configListen(right.Listen)
 				bindLeft := bindAddr{listen: listenLeft, v6only: streamV6Only(string(left.StreamSettings))}
 				bindRight := bindAddr{listen: listenRight, v6only: streamV6Only(string(right.StreamSettings))}

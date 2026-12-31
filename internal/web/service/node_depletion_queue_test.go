@@ -354,7 +354,7 @@ func TestDepletionPageBatchesGenerationsAndSkipsDisabledNodes(t *testing.T) {
 		const activeEmail = "active-node-client@example.test"
 
 		var activeCutoffs, disabledCutoffs atomic.Int32
-		newReceiver := func(guid string, counter *atomic.Int32) int {
+		newReceiver := func(counter *atomic.Int32) int {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set(wirecodec.CapsHeader, wirecodec.CapDepletionCutoff)
 				if r.URL.Path == "/panel/api/server/dropDepletedSessions" {
@@ -366,8 +366,8 @@ func TestDepletionPageBatchesGenerationsAndSkipsDisabledNodes(t *testing.T) {
 			return srv.Listener.Addr().(*net.TCPAddr).Port
 		}
 
-		disabledPort := newReceiver("disabled-guid-0", &disabledCutoffs)
-		activePort := newReceiver("active-guid", &activeCutoffs)
+		disabledPort := newReceiver(&disabledCutoffs)
+		activePort := newReceiver(&activeCutoffs)
 
 		// Seed 128 disabled nodes with older due rows ahead of the enabled node.
 		var firstDisabledID int

@@ -18,6 +18,7 @@ on:
       - "x-ui.service.debian"
       - "x-ui.service.arch"
       - "x-ui.service.rhel"
+      - "deploy/postgres-maintenance/**"
       - ".github/workflows/release.yml"
 
 jobs:
@@ -110,6 +111,10 @@ jobs:
           cp x-ui.service.arch x-ui/
           cp x-ui.service.rhel x-ui/
           cp x-ui.sh x-ui/
+          mkdir -p x-ui/deploy/postgres-maintenance x-ui/scripts
+          cp deploy/postgres-maintenance/3x-ui-pg-maintenance.service x-ui/deploy/postgres-maintenance/
+          cp deploy/postgres-maintenance/3x-ui-pg-maintenance.timer x-ui/deploy/postgres-maintenance/
+          cp scripts/install-postgres-maintenance.sh x-ui/scripts/
           mv x-ui/xui-release x-ui/x-ui
           mkdir x-ui/bin
           cd x-ui/bin

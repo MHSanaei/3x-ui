@@ -80,12 +80,12 @@ func liveBot() *telego.Bot {
 	return bot
 }
 
-// clientDraft is one chat's add-client wizard state. Per-protocol secrets are
-// filled per-inbound on submit, so only the universal fields live here.
+// clientDraft is one chat's add-client wizard state: universal fields plus the
+// chosen Flow, with per-protocol secrets filled per inbound on submit.
 type clientDraft struct {
 	sync.Mutex
-	receiverInboundID  int
 	receiverInboundIDs []int
+	flow               string
 	email              string
 	limitIP            int
 	totalGB            int64
@@ -143,6 +143,12 @@ func (s *clientDrafts) reset(actor chatUser) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.drafts, actor)
+}
+
+func (s *clientDrafts) isCurrent(actor chatUser, draft *clientDraft) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.drafts[actor] == draft
 }
 
 // isAddClientStep reports whether callback data belongs to the add-client
@@ -427,7 +433,7 @@ func isSupportedBotProxyScheme(proxyUrl string) bool {
 }
 
 // createRobustFastHTTPClient creates a fasthttp.Client with proper connection handling
-func (t *Tgbot) createRobustFastHTTPClient(proxyUrl string, panelEgress func() string) *fasthttp.Client {
+func (t *Tgbot) createRobustFastHTTPClient(proxyUrl string, panelEgress func() (string, error)) *fasthttp.Client {
 	client := &fasthttp.Client{
 		// Connection timeouts
 		ReadTimeout:                   30 * time.Second,
@@ -463,9 +469,13 @@ func (t *Tgbot) createRobustFastHTTPClient(proxyUrl string, panelEgress func() s
 
 // panelEgressDial resolves the panel egress bridge per connection, so a bridge
 // that comes up after bot start (Xray started later) is used without a restart.
-func panelEgressDial(resolve func() string) fasthttp.DialFunc {
+func panelEgressDial(resolve func() (string, error)) fasthttp.DialFunc {
 	return func(addr string) (net.Conn, error) {
-		if bridge := resolve(); bridge != "" {
+		bridge, err := resolve()
+		if err != nil {
+			return nil, err
+		}
+		if bridge != "" {
 			return fasthttpproxy.FasthttpSocksDialer(bridge)(addr)
 		}
 		return fasthttp.Dial(addr)

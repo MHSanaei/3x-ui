@@ -7,8 +7,7 @@ export type TunnelNetwork = z.infer<typeof TunnelNetworkSchema>;
 
 // Tunnel inbound (Xray's `dokodemo-door`-style transparent forwarder).
 // `portMap` is persisted as Record<string, string> on the wire — the panel
-// flattens an internal array-of-{name,value} into that map via toV2Headers
-// with arr=false.
+// flattens an internal array-of-{name,value} into that map.
 export const TunnelInboundSettingsSchema = z.object({
   rewriteAddress: z.string().optional(),
   // A cleared field is null (#5516); like 0, it keeps the original port. The trailing .optional()
@@ -22,7 +21,7 @@ export const TunnelInboundSettingsSchema = z.object({
     .transform((v) => v || undefined)
     .optional(),
   portMap: z.record(z.string(), z.string()).default({}),
-  allowedNetwork: TunnelNetworkSchema.default('tcp,udp'),
+  allowedNetwork: TunnelNetworkSchema.default('tcp'),
   followRedirect: z.boolean().default(false),
   userLevel: OptionalUserLevelSchema,
 });

@@ -13,6 +13,7 @@ interface FallbacksCardProps {
   canAdd?: boolean;
   fallbacks: FallbackRow[];
   fallbackChildOptions: { label: string; value: number }[];
+  fallbackOptionsFor: (row: FallbackRow) => { label: string; value: number }[];
   addFallback: () => void;
   updateFallback: (rowKey: string, patch: Partial<FallbackRow>) => void;
   removeFallback: (idx: number) => void;
@@ -24,6 +25,7 @@ export default function FallbacksCard({
   canAdd = true,
   fallbacks,
   fallbackChildOptions,
+  fallbackOptionsFor,
   addFallback,
   updateFallback,
   removeFallback,
@@ -86,7 +88,7 @@ export default function FallbacksCard({
               <Select
                 aria-label={t('pages.inbounds.fallbacks.pickInbound')}
                 value={record.childId}
-                options={fallbackChildOptions}
+                options={fallbackOptionsFor(record)}
                 placeholder={t('pages.inbounds.fallbacks.pickInbound') || 'Pick an inbound'}
                 allowClear
                 showSearch={{

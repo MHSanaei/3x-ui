@@ -322,6 +322,14 @@ export const sections: readonly Section[] = [
         responseSchema: 'InboundMoveStatus',
       },
       {
+        method: 'GET',
+        path: '/panel/api/inbounds/move/held',
+        summary:
+          'List the inbounds of this panel that a move of another panel has kept from being changed for more than two minutes. inboundId is 0 while the move has not sent the inbound yet.',
+        responseSchema: 'HeldInbound',
+        responseSchemaArray: true,
+      },
+      {
         method: 'POST',
         path: '/panel/api/inbounds/move/operation/:operation/start',
         summary: 'Queue a reserved move. The resulting inbound remains disabled.',
@@ -336,6 +344,12 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/move/operation/:operation/recover',
         summary:
           'Check the bound participant evidence and resume a move when the uncertain step is verified.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/abandon',
+        summary:
+          'Give up on a paused move without asking its nodes, for one that is gone. The inbound stays on the host this panel has for it and a node that comes back drops the copy it should not have. For a move of another panel, listed by /move/held, it frees the inbound of this panel as it is.',
       },
       {
         method: 'POST',
@@ -782,6 +796,8 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/import',
         summary:
           'Bulk-import an inbound from a JSON blob (e.g. one exported via the UI). The body uses form encoding with a single "data" field. VLESS fallback validation is identical to /add.',
+        description:
+          'An inbound of a node is made on the node here that has the same server (originNodeGuid), whatever its id is on the exporting panel, or on this panel when there is none.',
         params: [
           {
             name: 'data',
@@ -807,10 +823,16 @@ export const sections: readonly Section[] = [
             name: 'traffics',
             in: 'body (json)',
             type: 'object[]',
-            desc: 'Client traffic rows; only email/up/down are read.',
+            desc: 'Client traffic rows; only email/up/down are read, and resetCount with judgesByEpoch.',
+          },
+          {
+            name: 'judgesByEpoch',
+            in: 'body (json)',
+            type: 'boolean',
+            desc: 'The master tells a renewal the node made itself by counterEpoch. Only then does the node take over a higher resetCount of a prepaid plan.',
           },
         ],
-        body: '{\n  "masterGuid": "9f6c2d-…",\n  "traffics": [\n    { "email": "alice", "up": 1048576, "down": 2097152 }\n  ]\n}',
+        body: '{\n  "masterGuid": "9f6c2d-…",\n  "traffics": [\n    { "email": "alice", "up": 1048576, "down": 2097152, "resetCount": 2 }\n  ],\n  "judgesByEpoch": true\n}',
         response: '{\n  "success": true\n}',
       },
       {
@@ -833,7 +855,7 @@ export const sections: readonly Section[] = [
             name: 'fallbacks',
             in: 'body (json)',
             type: 'object[]',
-            desc: 'Array of {childId, name, alpn, path, dest, xver, sortOrder} entries. Leave dest empty to auto-resolve from the child inbound\'s listen+port; set it (e.g. "8443", "127.0.0.1:8443", "/dev/shm/x.sock") to override.',
+            desc: 'Array of {childId, name, alpn, path, dest, xver, sortOrder} entries. Leave dest empty to auto-resolve from the child inbound\'s listen+port, which needs a child on the same server; set it (e.g. "8443", "127.0.0.1:8443", "/dev/shm/x.sock") to override.',
           },
         ],
         body: '{\n  "fallbacks": [\n    { "childId": 11, "path": "/vlws", "xver": 2 },\n    { "childId": 12, "alpn": "h2", "dest": "8443" }\n  ]\n}',
@@ -987,7 +1009,17 @@ export const sections: readonly Section[] = [
       {
         method: 'GET',
         path: '/panel/api/server/getPanelUpdateInfo',
-        summary: 'Check whether a newer 3x-ui release is available on GitHub.',
+        summary:
+          'Check whether a newer 3x-ui release is available on GitHub. Optional query parameter channel ("stable" or "dev") requests release metadata for that specific track without changing this panel’s own setting.',
+        params: [
+          {
+            name: 'channel',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Optional channel selector: "stable" or "dev". Omit to use this panel’s configured channel.',
+          },
+        ],
       },
       {
         method: 'GET',
@@ -2596,6 +2628,8 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/updateTraffic/:email',
         summary:
           'Manually adjust a client’s upload + download counters. Useful for migrations from external accounting systems.',
+        description:
+          'The new usage holds on every server of the client: a node that counted more starts from zero again. A client its quota had switched off comes back when the new usage is below the quota.',
         params: [{ name: 'email', in: 'path', type: 'string', desc: 'Client email.' }],
         body: '{\n  "upload": 1073741824,\n  "download": 5368709120\n}',
       },
@@ -2712,7 +2746,7 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/clients/usageHistory/:email',
         summary:
-          "Usage and change history for one client, behind the edit modal's history button. lifetimeUp/lifetimeDown are every archived window plus the client's live counters; currentUp/currentDown are the still-open window. windows lists the closed cycles, newest first (reason: reset | renew | earlier): one is archived whenever a traffic reset or an auto-renewal zeroes the client's counters, the newest 100 are kept and older ones are folded into a single earlier row, so the lifetime total does not change. nodes is the per-node upload/download accumulated since the last reset. changes is the metadata change log, newest first, capped at the newest 200 rows: one row per changed field (subId, expiry, dataLimit, enable, limitIp, limitHwid, adTag, group, renewalPlan) and a name row for a rename; source is panel | tgbot | auto-renew. A renamed client keeps its history under the new email. The history belongs to the client: once the client is deleted, its history is removed within five minutes. Requires an admin token or a panel login session.",
+          "Usage and change history for one client, behind the edit modal's history button. lifetimeUp/lifetimeDown are every archived window plus the client's live counters; currentUp/currentDown are the still-open window. windows lists the closed cycles, newest first (reason: reset | renew | earlier): one is archived whenever a traffic reset or an auto-renewal zeroes the client's counters, the newest 100 are kept and older ones are folded into a single earlier row, so the lifetime total does not change. nodes is the per-node upload/download accumulated since the last reset. changes is the metadata change log, newest first, capped at the newest 200 rows: one row per changed field (subId, expiry, dataLimit, enable, limitIp, limitHwid, adTag, group, renewalPlan) and a name row for a rename; source is panel | tgbot | auto-renew | node (renamed on a node or by another master of it). A renamed client keeps its history under the new email. The history belongs to the client: once the client is deleted, its history is removed within five minutes. Requires an admin token or a panel login session.",
         params: [
           {
             name: 'email',
@@ -2738,6 +2772,30 @@ export const sections: readonly Section[] = [
         ],
         response:
           '{\n  "success": true,\n  "obj": [\n    "vless://uuid@host:443?security=reality&...#user1",\n    "vmess://eyJ2IjoyLC..."\n  ]\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/subscription/download/:subId',
+        summary:
+          'Render a client subscription payload through the panel origin using the active subscription server so browser downloads avoid cross-origin and mixed-content blocking; the format selector chooses the raw subscription, JSON, or Clash payload.',
+        params: [
+          {
+            name: 'subId',
+            in: 'path',
+            type: 'string',
+            desc: 'Subscription ID (client subId), used as one path segment at the configured subscription endpoint.',
+          },
+          {
+            name: 'format',
+            in: 'query',
+            type: 'string',
+            enum: ['standard', 'json', 'clash'],
+            defaultValue: 'standard',
+            optional: true,
+            desc: 'Payload format: standard raw subscription (base64 when subEncrypt is on), JSON, or Clash/Mihomo YAML.',
+          },
+        ],
+        responseSchema: 'subscriptionPayload',
       },
       {
         method: 'POST',
@@ -2791,6 +2849,14 @@ export const sections: readonly Section[] = [
           '{\n  "success": true,\n  "obj": {\n    "caCert": "-----BEGIN CERTIFICATE-----\\n...\\n-----END CERTIFICATE-----\\n"\n  }\n}',
       },
       {
+        method: 'GET',
+        path: '/panel/api/nodes/mtls/trustCA',
+        summary:
+          'The stored CA certificate bundle this panel trusts for incoming node-API client certificates. caCert is empty while none is trusted.',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "caCert": "-----BEGIN CERTIFICATE-----\\n...\\n-----END CERTIFICATE-----\\n"\n  }\n}',
+      },
+      {
         method: 'POST',
         path: '/panel/api/nodes/mtls/trustCA',
         summary:
@@ -2821,30 +2887,56 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/nodes/certHash/:id',
+        summary:
+          "Compute the hex SHA-256 of a certificate file on the node (proxied to the node) for pinning (pinnedPeerCertSha256). The node reads only files its own inbounds or web settings reference. Used by the inbound form's certificate pin for a node-assigned inbound.",
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Node ID.' },
+          {
+            name: 'certFile',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Path to a certificate file on the node.',
+            pattern: '.*\\S.*',
+          },
+        ],
+        body: 'certFile=/root/cert.crt',
+        response: '{\n  "success": true,\n  "obj": [\n    "e8e2d3..."\n  ]\n}',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/nodes/add',
         summary:
           'Register a new remote node. Provide its URL, write-only apiToken, and optional remark / allowPrivateAddress flag. Responses expose hasApiToken only.',
-        body: '{\n  "name": "de-fra-1",\n  "remark": "",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef...",\n  "clearApiToken": false,\n  "enable": true,\n  "allowPrivateAddress": false\n}',
+        description:
+          'An enabled node is asked first, and refused when it does not answer, is this panel, or is already in use here, directly or below another node. A node saved with "enable": false need not answer yet.',
+        body: '{\n  "name": "de-fra-1",\n  "remark": "",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef...",\n  "clearApiToken": false,\n  "enable": true,\n  "allowPrivateAddress": false,\n  "tlsVerifyMode": "verify",\n  "pinnedCertSha256": "",\n  "inboundSyncMode": "all",\n  "inboundTags": [],\n  "outboundTag": ""\n}',
         responseSchema: 'NodeView',
       },
       {
         method: 'POST',
         path: '/panel/api/nodes/update/:id',
         summary:
-          'Replace a node\u2019s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it.',
+          'Replace a node\u2019s connection details. apiToken is write-only: omit it or send an empty string to keep the stored token; set clearApiToken=true to clear it. The stored token goes only to the server it was entered for: a request that names another address or port, pins another certificate, or checks the certificate less strictly than before, has to bring the token. A certificate that stays pinned proves the server at any address. Where no certificate is checked, the address and port alone stand for the server, whichever outbound leads there. With mtls the token may stay away, and the stored one is dropped then. enable also keeps its value when omitted. Every other field left out is reset to its default, tlsVerifyMode, pinnedCertSha256, inboundSyncMode, inboundTags and outboundTag included, so send back what nodes/get returned. The panel selects and drops inbound tags of its own; with the inboundTags you had read in knownInboundTags only your changes to them are applied, without it inboundTags replaces the whole selection.',
+        description:
+          'When the connection changes, or the node is switched on, the server is asked first and refused for the same reasons as in nodes/add; any other change is saved while the node is offline.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
-        body: '{\n  "name": "de-fra-1",\n  "remark": "",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "",\n  "clearApiToken": false,\n  "enable": true,\n  "allowPrivateAddress": false\n}',
+        body: '{\n  "name": "de-fra-1",\n  "remark": "",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "",\n  "clearApiToken": false,\n  "enable": true,\n  "allowPrivateAddress": false,\n  "tlsVerifyMode": "verify",\n  "pinnedCertSha256": "",\n  "inboundSyncMode": "selected",\n  "inboundTags": ["in-443-tcp"],\n  "knownInboundTags": ["in-443-tcp"],\n  "outboundTag": ""\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/nodes/del/:id',
-        summary: 'Delete a node. Inbounds bound to it are not auto-migrated.',
+        summary: 'Delete a node.',
+        description:
+          'Refused while inbounds are assigned to it: delete or move them first. The shared routing rules of this panel are taken off the node if it can be reached.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
       },
       {
         method: 'POST',
         path: '/panel/api/nodes/setEnable/:id',
-        summary: 'Pause or resume traffic sync with this node.',
+        summary: 'Switch a node on or off.',
+        description:
+          'While it is off, this panel sends it nothing and reads neither its state nor its traffic; its server keeps running. A node that does not answer can be switched on, one whose server is already in use here cannot.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
         body: '{\n  "enable": true\n}',
       },
@@ -2852,8 +2944,8 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/test',
         summary:
-          'Probe a node without saving it. Uses the body as connection details and returns the same heartbeat snapshot a registered node would have.',
-        body: '{\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef..."\n}',
+          'Probe a node without saving it. Uses the body as connection details and returns the same heartbeat snapshot a registered node would have. With the id of a saved node and no apiToken the stored token is used, under the rule of nodes/update.',
+        body: '{\n  "name": "de-fra-1",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef..."\n}',
         responseSchema: 'ProbeResultUI',
       },
       {
@@ -2861,23 +2953,24 @@ export const sections: readonly Section[] = [
         path: '/panel/api/nodes/certFingerprint',
         summary:
           "Connect to the node over HTTPS without verifying its certificate and return the leaf certificate's SHA-256 (base64). Used by the Add/Edit Node dialog to fetch and pin a self-signed certificate. Uses the same body as /test.",
-        body: '{\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/"\n}',
+        body: '{\n  "name": "de-fra-1",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/"\n}',
         response: '{\n  "success": true,\n  "obj": "k3b1...base64-sha256...="\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/nodes/inbounds',
         summary:
-          'Use unsaved node connection details to list the remote inbounds available for selective import.',
+          'Use unsaved node connection details to list the remote inbounds available for selective import. A saved node is asked with its stored token under the rule of nodes/update.',
         body: '{\n  "name": "de-fra-1",\n  "scheme": "https",\n  "address": "node1.example.com",\n  "port": 2053,\n  "basePath": "/",\n  "apiToken": "abcdef..."\n}',
-        response:
-          '{\n  "success": true,\n  "obj": [\n    { "tag": "inbound-443", "remark": "VLESS", "protocol": "vless", "port": 443 }\n  ]\n}',
+        responseSchema: 'RemoteInboundOption',
+        responseSchemaArray: true,
       },
       {
         method: 'POST',
         path: '/panel/api/nodes/probe/:id',
         summary: 'Probe an existing node, updating its cached health state.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
+        responseSchema: 'ProbeResultUI',
       },
       {
         method: 'POST',
@@ -2897,8 +2990,8 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/updatePanel',
         summary:
-          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set "dev": true to move the nodes to the rolling per-commit dev channel instead of the latest stable release. Returns a per-node result list.',
-        body: '{\n  "ids": [1, 2, 3],\n  "dev": false\n}',
+          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Prefer "channel": "preserve" (keep each node’s live installed track, stable or dev), "stable" (explicit stable override for this run), or "dev" (explicit dev-latest override for this run); "channel" cannot be combined with "dev" and requires panel v3.4.1+ or a dev+<commit> build on the target. For legacy callers that omit "channel", omitting "dev" or passing "dev": false/null preserves omission (each node follows its own saved setting), while "dev": true requests the dev channel. Returns a per-node result list.',
+        body: '{\n  "ids": [1, 2, 3],\n  "channel": "preserve"\n}',
         response:
           '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "de-1", "ok": true },\n    { "id": 2, "name": "fr-1", "ok": false, "error": "node is offline" }\n  ]\n}',
       },
@@ -2913,7 +3006,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/routing',
         summary:
-          'Replace the shared routing rules and the set of nodes that must hold them. The node sync job delivers the enabled rules to every selected node, retries nodes that are offline or refuse them, and removes the rules from nodes that left the set. On a node the rules run right after its stats rule and before its own rules. A rule cannot use inboundTag, and its outboundTag or balancerTag must exist on each selected node. Delivery needs an admin or node-admin token on the node. Each node reports the outcome in routingHash and routingError.',
+          'Replace the shared routing rules and the set of nodes that must hold them. The node sync job delivers the enabled rules to every selected node, retries nodes that are offline or refuse them, and removes the rules from nodes that left the set. On a node the rules run right after its stats rule and before its own rules. A rule cannot use inboundTag, and its outboundTag or balancerTag must exist on each selected node. Delivery needs an admin or node-admin token on the node; mTLS requires an explicit node-admin bearer token. Each node reports the outcome in routingHash and routingError.',
         body: '{\n  "rules": [\n    {\n      "type": "field",\n      "comment": "Block ads",\n      "domain": ["geosite:category-ads-all"],\n      "outboundTag": "blocked"\n    }\n  ],\n  "nodeIds": [1, 2]\n}',
         params: [
           {
@@ -2946,6 +3039,39 @@ export const sections: readonly Section[] = [
             desc: 'Bucket size in seconds. Allowed: 2, 5, 30, 60, 180, 360, 720, 1440, 2880, 10080.',
           },
         ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/nodes/pendingDeletes/:id',
+        summary:
+          'Read-only, keyset-paginated diagnostics for pending and quarantined client deletions on one directly enrolled node.',
+        description:
+          'Read-only POST using a JSON body so sensitive client email cursors stay out of URLs and HTTP request logs, and stored cursors of any length round-trip within the existing 10 MiB global request body limit. Admin session (with normal CSRF protection) or admin API token only (Cache-Control: no-store). Reads only the local pending-delete queue without triggering node RPCs, Xray inventory probes, or queue mutations. Deployment-controlled reverse proxies must not log request bodies for this route.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Directly enrolled node ID.' }],
+        requestSchema: {
+          type: 'object',
+          properties: {
+            afterEmail: {
+              type: 'string',
+              description:
+                'Exclusive exact-email keyset cursor returned by the previous page (nextCursor).',
+            },
+            limit: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 100,
+              default: 50,
+              description: 'Maximum rows per page (1-100, default 50).',
+            },
+            includeSummary: {
+              type: 'boolean',
+              description:
+                'Include aggregate counts by reason, oldest known queue timestamp, and earliest nominal retry eligibility (defaults to true on the first page and false on subsequent pages).',
+            },
+          },
+        },
+        body: JSON.stringify({ limit: 50, includeSummary: true }, null, 2),
+        responseSchema: 'NodePendingDeletesPage',
       },
     ],
   },
@@ -3736,7 +3862,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/xray/masterRouting',
         summary:
-          'Internal node protocol. Make this panel hold exactly the given routing rules for one master; an empty list removes them. The rules are stored only when every outboundTag or balancerTag exists here and the installed Xray accepts them; otherwise success is false and msg is the reason. Repeating the same rules changes nothing. Requires an admin or node-admin token.',
+          'Internal node protocol. Make this panel hold exactly the given routing rules for one master; an empty list removes them. The rules are stored only when every outboundTag or balancerTag exists here and the installed Xray accepts them; otherwise success is false and msg is the reason. Repeating the same rules changes nothing. Requires an admin or node-admin token; over mTLS only node-admin counts.',
         body: '{\n  "masterGuid": "6f0c2f0e-8a52-4b0e-9d5e-3f1c2a7b9e10",\n  "rules": [\n    {\n      "type": "field",\n      "domain": ["geosite:category-ads-all"],\n      "outboundTag": "blocked"\n    }\n  ]\n}',
         params: [
           {

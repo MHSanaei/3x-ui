@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Popover, Switch, Tag, Tooltip } from 'antd';
@@ -112,15 +112,14 @@ export const ClientRowActions = memo(function ClientRowActions({
         </Tooltip>
       </div>
       {onToggleEnable && (
-        <Tooltip title={t('pages.clients.enabled')}>
-          <Switch
-            checked={enabled}
-            size="small"
-            loading={toggling}
-            aria-label={t('pages.clients.enabled')}
-            onChange={(next) => onToggleEnable(email, next)}
-          />
-        </Tooltip>
+        <Switch
+          checked={enabled}
+          size="small"
+          loading={toggling}
+          title={t('pages.clients.enabled')}
+          aria-label={t('pages.clients.enabled')}
+          onChange={(next) => onToggleEnable(email, next)}
+        />
       )}
     </div>
   );
@@ -192,13 +191,28 @@ export const ClientInboundChips = memo(function ClientInboundChips({
   );
 });
 
-interface ClientStatusSpeedCellProps {
-  statusBadge: ReactNode;
-  speed?: ClientSpeedEntry;
+export interface ClientSpeedStore {
+  subscribe: (listener: () => void) => () => void;
+  getSpeed: (email: string) => ClientSpeedEntry | undefined;
 }
 
-export function ClientStatusSpeedCell({ statusBadge, speed }: ClientStatusSpeedCellProps) {
+interface ClientStatusSpeedCellProps {
+  email: string;
+  statusBadge: ReactNode;
+  speedStore: ClientSpeedStore;
+}
+
+export const ClientStatusSpeedCell = memo(function ClientStatusSpeedCell({
+  email,
+  statusBadge,
+  speedStore,
+}: ClientStatusSpeedCellProps) {
   const formatSpeed = useSpeedFormatter();
+  const speed = useSyncExternalStore(
+    speedStore.subscribe,
+    () => speedStore.getSpeed(email),
+    () => speedStore.getSpeed(email),
+  );
   const active = isActiveSpeed(speed);
 
   return (
@@ -216,4 +230,4 @@ export function ClientStatusSpeedCell({ statusBadge, speed }: ClientStatusSpeedC
       )}
     </div>
   );
-}
+});

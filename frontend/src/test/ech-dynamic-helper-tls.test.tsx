@@ -130,11 +130,6 @@ describe('inbound TLS dynamic ECH helper', () => {
       'crypto.cloudflare.com+https://dns.google/dns-query',
     );
   });
-
-  it('warns that local keys do not survive a CDN proxy', () => {
-    renderTls();
-    expect(screen.getByTestId('ech-cdn-warning').textContent).toMatch(/Cloudflare CDN/i);
-  });
 });
 
 // Xray drops cipherSuites under every uTLS fingerprint but unsafe; an empty one

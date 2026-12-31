@@ -14,9 +14,13 @@ const reported = '$t(pages.nodes.subNode)';
 
 function renderSubNode(fields: Partial<NodeRecord>) {
   const nodes: NodeRecord[] = [
-    { id: 1, name: 'parent', guid: 'p1', enable: true, status: 'online' },
+    { id: 1, name: 'parent', guid: 'p1', key: 'p1', enable: true, status: 'online' },
     // parentGuid is its own GUID: the sub-node tries to put its name into the parent tooltip.
-    { id: 0, name: 'child', guid: 'c1', parentGuid: 'c1', transitive: true, ...fields },
+    {
+      ...{ id: 0, name: 'child', guid: 'c1', key: 'c1', parentGuid: 'c1', parentKey: 'p1' },
+      transitive: true,
+      ...fields,
+    },
   ];
   renderWithProviders(
     <NodeList
@@ -53,7 +57,7 @@ describe('NodeList sub-node rows', () => {
 
     expect(translate).toHaveBeenCalledWith(
       'pages.nodes.subNodeTip',
-      expect.objectContaining({ parent: '-' }),
+      expect.objectContaining({ parent: 'parent' }),
     );
     expect(JSON.stringify(translate.mock.calls)).not.toContain(reported);
   });

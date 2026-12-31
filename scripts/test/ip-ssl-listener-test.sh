@@ -16,7 +16,7 @@ printf 'PASS: IPv4-only and incompatible acme.sh behavior\n'
 [[ "${IP_SSL_LINUX_TEST:-0}" == 1 ]] || exit 0
 command -v socat > /dev/null || fail 'Linux listener test requires socat'
 VERSION=3.1.5
-port=$((20000+RANDOM))
+port=$((20000+RANDOM%12000))
 ip_ssl_prepare_listener acme_version "$port" '2001:4860::1'
 [[ "${IP_SSL_LISTEN_ARGS[*]}" == '--listen-v4 --listen-v6' ]] || fail 'dual-stack flags missing'
 if curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 2 "http://127.0.0.1:$port" > /dev/null; then fail 'probe left its IPv4 listener running'; fi

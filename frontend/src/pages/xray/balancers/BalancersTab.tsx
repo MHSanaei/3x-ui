@@ -38,6 +38,11 @@ import {
 } from './balancer-loopback';
 import { planBalancerDeletion, applyBalancerDeletion } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
+import {
+  resolveOutboundAvailability,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
+import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import ObservatorySettingsTab from './ObservatorySettingsTab';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
 import { HttpUtil } from '@/utils';
@@ -62,6 +67,7 @@ interface BalancersTabProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
   clientReverseTags: string[];
+  externalOutbounds?: ExternalOutbounds;
   subscriptionOutboundTags?: string[];
   isMobile: boolean;
 }
@@ -89,6 +95,7 @@ export default function BalancersTab({
   templateSettings,
   setTemplateSettings,
   clientReverseTags,
+  externalOutbounds,
   subscriptionOutboundTags,
   isMobile,
 }: BalancersTabProps) {
@@ -131,6 +138,11 @@ export default function BalancersTab({
     return [...tags];
   }, [templateSettings?.outbounds, clientReverseTags, subscriptionOutboundTags]);
 
+  const availability = useMemo(
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
+  );
+
   const otherTags = useMemo(() => {
     if (editingIndex == null) return rows.map((b) => b.tag).filter(Boolean);
     return rows
@@ -144,8 +156,8 @@ export default function BalancersTab({
   }, [otherTags]);
 
   const overrideOptions: Array<{ value: string; label: React.ReactNode }> = useMemo(() => {
-    return outboundTags.map((tag) => ({ value: tag, label: tag }));
-  }, [outboundTags]);
+    return outboundTagOptions(outboundTags, availability.outbounds, t('disabled'));
+  }, [outboundTags, availability, t]);
 
   const mutate = useCallback(
     (mutator: (next: XraySettingsValue) => void) => {
@@ -548,6 +560,7 @@ export default function BalancersTab({
         open={modalOpen}
         balancer={editingBalancer}
         outboundTags={outboundTags}
+        availability={availability}
         balancerTags={balancerTags}
         balancers={balancerObjects}
         templateSettings={templateSettings}

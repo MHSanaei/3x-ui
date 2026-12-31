@@ -15,6 +15,7 @@ const XraySettingsInnerSchema = z
         z
           .object({
             tag: z.string().optional(),
+            enabled: z.boolean().optional(),
             protocol: z.string().optional(),
             settings: z.unknown().optional(),
             streamSettings: z.unknown().optional(),
@@ -68,6 +69,8 @@ export const XrayConfigPayloadSchema = z
     xraySetting: XraySettingsValueSchema,
     inboundTags: z.array(z.string()).optional(),
     clientReverseTags: z.array(z.string()).optional(),
+    // The part of clientReverseTags this panel's own core serves.
+    runningReverseTags: z.array(z.string()).optional(),
     outboundTestUrl: z.string().optional(),
     openvpnEnabled: z.boolean().optional(),
     openvpnStatuses: OpenVPNStatusMapSchema.optional(),
@@ -76,6 +79,8 @@ export const XrayConfigPayloadSchema = z
     // balancers / routing rules.
     subscriptionOutbounds: z.array(z.unknown()).optional(),
     subscriptionOutboundTags: z.array(z.string()).optional(),
+    // How many of subscriptionOutbounds the core places before the template's outbounds.
+    subscriptionPrependCount: z.number().optional(),
     geodataSources: z.array(z.object({ url: z.string(), file: z.string() })).optional(),
   })
   .loose();

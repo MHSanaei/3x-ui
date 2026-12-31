@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
@@ -99,19 +101,49 @@ func CountXMCMasks(raw []byte) int {
 
 // walkStreams visits stream and the download streams nested in its xhttp settings, with the
 // xhttp settings the core builds: xhttpSettings over splithttpSettings, "extra" over both.
+// CheckXhttpH2Params decodes an inbound's h2Params the way its listener does. The listener does
+// so only on start, where a failure takes every inbound down; an h3-only one never reads them.
+func CheckXhttpH2Params(raw []byte) error {
+	stream := new(conf.StreamConfig)
+	if len(raw) == 0 || json.Unmarshal(raw, stream) != nil || stream.Network == nil {
+		return nil
+	}
+	if network := strings.ToLower(string(*stream.Network)); network != "xhttp" && network != "splithttp" {
+		return nil
+	}
+	xhttp := effectiveXhttp(stream)
+	if xhttp == nil || len(xhttp.H2Params) == 0 {
+		return nil
+	}
+	if tls := stream.TLSSettings; strings.EqualFold(stream.Security, "tls") && tls != nil &&
+		tls.ALPN != nil && slices.Equal(*tls.ALPN, conf.StringList{"h3"}) {
+		return nil
+	}
+	if err := json.Unmarshal(xhttp.H2Params, new(http.HTTP2Config)); err != nil {
+		return common.NewErrorf("xhttp h2Params: %v", err)
+	}
+	return nil
+}
+
+// effectiveXhttp is the XHTTP block the core runs: "extra", when present, replaces the rest.
+func effectiveXhttp(stream *conf.StreamConfig) *conf.SplitHTTPConfig {
+	xhttp := stream.XHTTPSettings
+	if xhttp == nil {
+		xhttp = stream.SplitHTTPSettings
+	}
+	if xhttp != nil && xhttp.Extra != nil {
+		extra := new(conf.SplitHTTPConfig)
+		if json.Unmarshal(xhttp.Extra, extra) != nil {
+			return nil
+		}
+		return extra
+	}
+	return xhttp
+}
+
 func walkStreams(stream *conf.StreamConfig, visit func(*conf.StreamConfig, *conf.SplitHTTPConfig) error) error {
 	for stream != nil {
-		xhttp := stream.XHTTPSettings
-		if xhttp == nil {
-			xhttp = stream.SplitHTTPSettings
-		}
-		if xhttp != nil && xhttp.Extra != nil {
-			extra := new(conf.SplitHTTPConfig)
-			if json.Unmarshal(xhttp.Extra, extra) != nil {
-				extra = nil
-			}
-			xhttp = extra
-		}
+		xhttp := effectiveXhttp(stream)
 		if err := visit(stream, xhttp); err != nil {
 			return err
 		}

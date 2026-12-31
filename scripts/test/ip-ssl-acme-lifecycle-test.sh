@@ -97,7 +97,7 @@ cp "$SSL_CERT_FILE" "$entry/ca.cer"
 printf "Le_Domain='%s'\nLe_CertCreateTime='1'\nLe_NextRenewTime='4000000000'\n" "$domain" > "$entry/$domain.conf"
 WRAPPER
     chmod +x "$wrapper"
-    ip_ssl_issue_and_install "$wrapper" "$ipv4" "$ipv6" "$((20000+RANDOM))" "$managed" true
+    ip_ssl_issue_and_install "$wrapper" "$ipv4" "$ipv6" "$((20000+RANDOM%12000))" "$managed" true
     cmp "$temp/good.fullchain" "$managed/fullchain.pem"
     cmp "$temp/good.key" "$managed/privkey.pem"
     cmp "$temp/account.conf" "$acme_home/account.conf"

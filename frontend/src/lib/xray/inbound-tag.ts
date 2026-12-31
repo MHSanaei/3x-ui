@@ -1,6 +1,8 @@
 // Client-side mirror of the backend inbound-tag derivation
 // (web/service/port_conflict.go). Keep in sync; inbound-tag.test.ts guards parity.
 
+import { transportListensOnUdp } from './protocol-capabilities';
+
 type TransportBits = number;
 const TCP: TransportBits = 1;
 const UDP: TransportBits = 2;
@@ -9,10 +11,33 @@ function asString(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
-function inboundTransports(
+export function tlsAlpn(streamSettings: Record<string, unknown> | undefined): string[] {
+  const tls = streamSettings?.tlsSettings as { alpn?: unknown } | undefined;
+  return Array.isArray(tls?.alpn) ? (tls.alpn as string[]) : [];
+}
+
+function inboundTransports({ protocol, streamSettings, settings }: InboundTagInput): TransportBits {
+  const stream = transportListensOnUdp(streamSettings, tlsAlpn(streamSettings)) ? UDP : TCP;
+  return transportsOver(protocol, streamSettings, settings, stream, stream);
+}
+
+// Up to v3.13.5 XHTTP was TCP whatever its ALPN, and a listed "tcp" was TCP over any transport.
+function formerTagTransports({
+  protocol,
+  streamSettings,
+  settings,
+}: InboundTagInput): TransportBits {
+  const stream = transportListensOnUdp(streamSettings, []) ? UDP : TCP;
+  return transportsOver(protocol, streamSettings, settings, stream, TCP);
+}
+
+// Takes the socket the transport opens, and the one it opens for a "tcp" listed in the settings.
+function transportsOver(
   protocol: string,
   streamSettings: Record<string, unknown> | undefined,
   settings: Record<string, unknown> | undefined,
+  stream: TransportBits,
+  listedTcp: TransportBits,
 ): TransportBits {
   if (
     protocol === 'hysteria' ||
@@ -23,10 +48,7 @@ function inboundTransports(
     return UDP;
   if (protocol === 'masque') return masqueTransports(streamSettings);
 
-  let bits: TransportBits = 0;
-  const network = asString(streamSettings?.network);
-  if (network === 'kcp' || network === 'quic') bits |= UDP;
-  else bits |= TCP;
+  let bits: TransportBits = stream;
 
   if (settings) {
     if (protocol === 'shadowsocks' || protocol === 'tunnel') {
@@ -36,7 +58,7 @@ function inboundTransports(
         bits = 0;
         for (const part of n.split(',')) {
           const p = part.trim();
-          if (p === 'tcp') bits |= TCP;
+          if (p === 'tcp') bits |= listedTcp;
           else if (p === 'udp') bits |= UDP;
         }
       }
@@ -52,8 +74,7 @@ function inboundTransports(
 // MASQUE listens HTTP/2 on TCP when the ALPN offers h2, HTTP/3 on UDP when it offers
 // h3 or does not offer h2.
 function masqueTransports(streamSettings: Record<string, unknown> | undefined): TransportBits {
-  const tls = streamSettings?.tlsSettings as { alpn?: unknown } | undefined;
-  const alpn = Array.isArray(tls?.alpn) ? (tls.alpn as unknown[]) : [];
+  const alpn = tlsAlpn(streamSettings);
   const h2 = alpn.includes('h2');
   let bits: TransportBits = 0;
   if (h2) bits |= TCP;
@@ -84,19 +105,26 @@ export interface InboundTagInput {
   settings?: Record<string, unknown>;
 }
 
-export function composeInboundTag(input: InboundTagInput): string {
-  const bits = inboundTransports(input.protocol, input.streamSettings, input.settings);
+function tagFor(input: InboundTagInput, bits: TransportBits): string {
   return (
     nodeTagPrefix(input.nodeId) + baseInboundTag(input.port ?? 0) + '-' + transportTagSuffix(bits)
   );
 }
 
-export function isAutoInboundTag(tag: string, input: InboundTagInput): boolean {
-  if (tag === '') return true;
-  const base = composeInboundTag(input);
+function isNumberedTag(tag: string, base: string): boolean {
   if (tag === base) return true;
   const prefix = `${base}-`;
-  if (!tag.startsWith(prefix)) return false;
-  const suffix = tag.slice(prefix.length);
-  return suffix !== '' && /^[0-9]+$/.test(suffix);
+  return tag.startsWith(prefix) && /^[0-9]+$/.test(tag.slice(prefix.length));
+}
+
+export function composeInboundTag(input: InboundTagInput): string {
+  return tagFor(input, inboundTransports(input));
+}
+
+export function isAutoInboundTag(tag: string, input: InboundTagInput): boolean {
+  return tag === '' || isNumberedTag(tag, composeInboundTag(input));
+}
+
+export function isFormerAutoInboundTag(tag: string, input: InboundTagInput): boolean {
+  return isNumberedTag(tag, tagFor(input, formerTagTransports(input)));
 }

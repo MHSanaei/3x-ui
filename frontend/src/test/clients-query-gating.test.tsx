@@ -57,6 +57,45 @@ function wrapperFor() {
   );
 }
 
+// The desktop table is memoised on these: a new identity re-renders every row.
+describe('useClients keeps what the table is memoised on', () => {
+  it('across a live speed update, also for a list reply without groups', async () => {
+    const { groups: _groups, ...withoutGroups } = emptyPage;
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/clients/list/paged')) return new Msg(true, '', withoutGroups);
+      if (url.includes('/inbounds/options')) return new Msg(true, '', []);
+      return new Msg(true, '', null);
+    });
+    vi.spyOn(HttpUtil, 'post').mockImplementation(async (url: string) => {
+      if (url.includes('/setting/defaultSettings')) return new Msg(true, '', { pageSize: 25 });
+      return new Msg(true, '', url.includes('/clients/onlines') ? [] : null);
+    });
+    const { result } = renderHook(() => useClients(), { wrapper: wrapperFor() });
+    act(() => {
+      result.current.setQuery({ page: 1, pageSize: 25, sort: 'createdAt', order: 'ascend' });
+    });
+    await waitFor(() => expect(result.current.fetched).toBe(true));
+
+    const held = [
+      'clients',
+      'allGroups',
+      'inbounds',
+      'remove',
+      'resetTraffic',
+      'setEnable',
+    ] as const;
+    const before = held.map((key) => result.current[key]);
+    const speedBefore = result.current.clientSpeed;
+    act(() => {
+      result.current.applyTrafficEvent({
+        clientTraffics: [{ email: 'live@example.test', up: 1024, down: 2048 }],
+      });
+    });
+    expect(result.current.clientSpeed).not.toBe(speedBefore);
+    held.forEach((key, i) => expect(result.current[key], key).toBe(before[i]));
+  });
+});
+
 describe('useClients query gating', () => {
   it.each([
     ['missing', {}, false],

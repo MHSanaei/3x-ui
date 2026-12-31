@@ -1,0 +1,60 @@
+{
+  "inbound": {
+    "protocol": "amneziawg",
+    "port": 51821,
+    "remark": "golden",
+    "settings": {
+      "server": {
+        "mtu": 99999,
+        "privateKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=",
+        "publicKey": "Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+        "primaryDns": "1.1.1.1",
+        "secondaryDns": "9.9.9.9",
+        "jc": 4,
+        "jmin": 40,
+        "jmax": 100,
+        "s1": 30,
+        "s2": 90
+      },
+      "clients": [
+        {
+          "email": "alice@example.test",
+          "privateKey": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+          "allowedIPs": ["10.8.1.2/32"],
+          "preSharedKey": "FpCyhws9cxwWoV4xELtfJvjJN+zQVRPISllRWgeopVE=",
+          "keepAlive": 25
+        }
+      ]
+    },
+    "streamSettings": {}
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "vpn",
+      "conf": [
+        "[Interface]",
+        "PrivateKey = QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+        "Address = 10.8.1.2/32",
+        "DNS = 1.1.1.1, 9.9.9.9",
+        "MTU = 65535",
+        "Jc = 4",
+        "Jmin = 40",
+        "Jmax = 100",
+        "S1 = 30",
+        "S2 = 90",
+        "H1 = 1",
+        "H2 = 2",
+        "H3 = 3",
+        "H4 = 4",
+        "[Peer]",
+        "PublicKey = Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+        "PresharedKey = FpCyhws9cxwWoV4xELtfJvjJN+zQVRPISllRWgeopVE=",
+        "AllowedIPs = 0.0.0.0/0, ::/0",
+        "Endpoint = example.test:51821",
+        "PersistentKeepalive = 25"
+      ]
+    }
+  ]
+}

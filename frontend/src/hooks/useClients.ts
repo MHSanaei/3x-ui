@@ -160,6 +160,10 @@ export interface UseClientsOptions {
   list?: boolean;
 }
 
+// One empty list each: a fresh [] per render is a new identity, which re-renders every table row.
+const NO_CLIENTS: ClientPageResponse['items'] = [];
+const NO_GROUPS: NonNullable<ClientPageResponse['groups']> = [];
+
 export function useClients(options: UseClientsOptions = {}) {
   const withList = options.list ?? true;
   const queryClient = useQueryClient();
@@ -231,10 +235,10 @@ export function useClients(options: UseClientsOptions = {}) {
     staleTime: Infinity,
   });
 
-  const clients = listQuery.data?.items ?? [];
+  const clients = listQuery.data?.items ?? NO_CLIENTS;
   const total = listQuery.data?.total ?? 0;
   const filtered = listQuery.data?.filtered ?? 0;
-  const allGroups = listQuery.data?.groups ?? [];
+  const allGroups = listQuery.data?.groups ?? NO_GROUPS;
   const fetched = listQuery.data !== undefined || listQuery.isError;
   const fetchError = listQuery.error ? (listQuery.error as Error).message : '';
   // isFetching is deliberately NOT read here. Touching it makes it a tracked
@@ -246,7 +250,7 @@ export function useClients(options: UseClientsOptions = {}) {
   // table overlay so the 5s background poll doesn't flash it.
   const transitioning = listQuery.isPlaceholderData;
 
-  const inbounds = inboundOptionsQuery.data ?? [];
+  const inbounds = useMemo(() => inboundOptionsQuery.data ?? [], [inboundOptionsQuery.data]);
   const onlines = useMemo(() => onlinesQuery.data ?? [], [onlinesQuery.data]);
 
   const defaults = defaultsQuery.data ?? {};
@@ -553,20 +557,26 @@ export function useClients(options: UseClientsOptions = {}) {
     },
   });
 
+  // Key row-action callbacks on stable mutateAsync functions rather than the
+  // mutation result object (which useMutation spreads fresh on every render).
+  const updateMutate = updateMut.mutateAsync;
+  const removeMutate = removeMut.mutateAsync;
+  const resetTrafficMutate = resetTrafficMut.mutateAsync;
+
   const create = useCallback((payload: unknown) => createMut.mutateAsync(payload), [createMut]);
   const update = useCallback(
     (email: string, client: unknown) => {
       if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return updateMut.mutateAsync({ email, client });
+      return updateMutate({ email, client });
     },
-    [updateMut],
+    [updateMutate],
   );
   const remove = useCallback(
     (email: string, keepTraffic = false) => {
       if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return removeMut.mutateAsync({ email, keepTraffic });
+      return removeMutate({ email, keepTraffic });
     },
-    [removeMut],
+    [removeMutate],
   );
   const bulkDelete = useCallback(
     (scope: string[] | GroupBulkScope, keepTraffic = false) => {
@@ -687,9 +697,9 @@ export function useClients(options: UseClientsOptions = {}) {
   const resetTraffic = useCallback(
     (client: ClientRecord) => {
       if (!client?.email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return resetTrafficMut.mutateAsync(client.email);
+      return resetTrafficMutate(client.email);
     },
-    [resetTrafficMut],
+    [resetTrafficMutate],
   );
   const resetAllTraffics = useCallback(
     () => resetAllTrafficsMut.mutateAsync(),

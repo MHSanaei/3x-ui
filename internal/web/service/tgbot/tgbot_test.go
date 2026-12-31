@@ -1,6 +1,7 @@
 package tgbot
 
 import (
+	"errors"
 	"io"
 	"net"
 	"reflect"
@@ -100,7 +101,7 @@ func TestTgbotPanelEgressBridgeAppearingAfterStartIsUsed(t *testing.T) {
 	addr, got := recordingDialTarget(t, 1)
 	bridge := ""
 	tg := &Tgbot{}
-	client := tg.createRobustFastHTTPClient("", func() string { return bridge })
+	client := tg.createRobustFastHTTPClient("", func() (string, error) { return bridge, nil })
 	bridge = "socks5://" + addr
 	go func() { _, _ = client.Dial("example.com:443") }()
 	select {
@@ -113,10 +114,23 @@ func TestTgbotPanelEgressBridgeAppearingAfterStartIsUsed(t *testing.T) {
 	}
 }
 
+func TestTgbotPanelEgressRefusalIsNotDialedDirectly(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	refused := errors.New("outbound is disabled")
+	client := (&Tgbot{}).createRobustFastHTTPClient("", func() (string, error) { return "", refused })
+	if conn, err := client.Dial(listener.Addr().String()); !errors.Is(err, refused) {
+		t.Fatalf("dial = %v, %v, want the refusal", conn, err)
+	}
+}
+
 func TestTgbotPanelEgressDialsDirectWithoutBridge(t *testing.T) {
 	addr, got := recordingDialTarget(t, 1)
 	tg := &Tgbot{}
-	client := tg.createRobustFastHTTPClient("", func() string { return "" })
+	client := tg.createRobustFastHTTPClient("", func() (string, error) { return "", nil })
 	conn, err := client.Dial(addr)
 	if err != nil {
 		t.Fatalf("direct dial: %v", err)

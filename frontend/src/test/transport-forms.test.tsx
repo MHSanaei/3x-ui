@@ -126,6 +126,21 @@ describe('outbound XHTTP form', () => {
   });
 });
 
+describe('a stored HTTP/2 frame size outside the range', () => {
+  // The core falls back to its default for it, so tabbing through must not turn it into a real size.
+  it.each(sides)('is still refused on the %s form after a blur', async (_side, form) => {
+    const { onSave, submit } = renderForm(form, {
+      xhttpSettings: { mode: 'auto', h2Params: { MaxReadFrameSize: 16383 } },
+    });
+    const input = screen.getByLabelText('HTTP/2 Max Frame Size');
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    submit();
+    await waitFor(() => expect(input.getAttribute('aria-invalid')).toBe('true'));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
 describe('XMUX on the other transports', () => {
   it('seeds MASQUE with the core default and lets one connection limit replace the other', async () => {
     const { save } = renderForm(<MasqueForm />, { masqueSettings: { path: '/' } });

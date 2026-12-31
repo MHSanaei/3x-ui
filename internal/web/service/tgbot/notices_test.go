@@ -2,12 +2,14 @@ package tgbot
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 )
@@ -88,6 +90,30 @@ func TestDifferentEventKindsKeepSeparateCards(t *testing.T) {
 	}
 }
 
+func TestNoticeStoreBoundsAndExpiresItsCards(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	store := &noticeStore{notices: map[noticeKey]noticeState{}, now: func() time.Time { return now }}
+	for i := 0; i < noticeStoreMaxEntries+50; i++ {
+		store.put(noticeKey{chatID: int64(i%7 + 1), kind: fmt.Sprintf("login.attempt:ip%04d", i)}, noticeState{
+			msgID: i + 1, body: "login", count: 1, at: now.Add(time.Duration(i) * time.Millisecond),
+		})
+	}
+	if got := len(store.notices); got != noticeStoreMaxEntries {
+		t.Fatalf("notice store = %d entries, want the cap %d", got, noticeStoreMaxEntries)
+	}
+	if _, ok := store.notices[noticeKey{chatID: 1, kind: "login.attempt:ip0000"}]; ok {
+		t.Fatal("the oldest card survived the cap")
+	}
+	now = now.Add(noticeStoreTTL + time.Minute)
+	store.put(noticeKey{chatID: 1, kind: "node.down:fresh"}, noticeState{msgID: 50000, body: "down", count: 1, at: now})
+	if got := len(store.notices); got != 1 {
+		t.Fatalf("expired notices retained: %d entries", got)
+	}
+	if _, ok := store.get(noticeKey{chatID: 2, kind: "login.attempt:ip0057"}); ok {
+		t.Fatal("expired notice still returned by get")
+	}
+}
+
 // The backup must arrive as one message: the file carries the summary.
 func TestBackupArrivesAsOneMessageWithACaption(t *testing.T) {
 	srv, calls := noticeServer(t)
@@ -154,3 +180,67 @@ func max(a, b int) int {
 }
 
 var _ = io.Discard
+
+// An edit notifies nobody: a node that went down again after a return changed the card of its first outage,
+// above the message that it was back.
+func TestASecondOutagePostsItsOwnCard(t *testing.T) {
+	srv, calls := noticeServer(t)
+	swapTestBot(t, srv.URL)
+	defer srv.Close()
+	setTestAdmins(t, 1)
+	tb := initReportDB(t)
+	for _, tc := range []struct {
+		events         string
+		posted, edited int
+	}{
+		{"node.down,node.up", 3, 1},
+		{"node.down", 2, 1},
+	} {
+		notices.reset()
+		if err := tb.settingService.SetTgEnabledEvents(tc.events); err != nil {
+			t.Fatal(err)
+		}
+		before := calls()
+		for _, kind := range []eventbus.EventType{eventbus.EventNodeDown, eventbus.EventNodeUp, eventbus.EventNodeDown, eventbus.EventNodeDown} {
+			tb.HandleEvent(eventbus.Event{Type: kind, Source: "nl"})
+		}
+		got := calls()[len(before):]
+		if posted, edited := countMethod(got, "sendMessage"), countMethod(got, "editMessageText"); posted != tc.posted || edited != tc.edited {
+			t.Errorf("%s: down, up, down and a repeat posted %d and edited %d, want %d and %d", tc.events, posted, edited, tc.posted, tc.edited)
+		}
+	}
+}
+
+// Nodes told of together return one by one: the next joint outage must not edit the card of the last one.
+func TestASecondOutageOfManyNodesPostsItsOwnCard(t *testing.T) {
+	srv, calls := noticeServer(t)
+	swapTestBot(t, srv.URL)
+	defer srv.Close()
+	setTestAdmins(t, 1)
+	tb := initReportDB(t)
+	if err := tb.settingService.SetTgEnabledEvents("node.down,node.up"); err != nil {
+		t.Fatal(err)
+	}
+	notices.reset()
+	joint := eventbus.Event{Type: eventbus.EventNodeDown, Source: "n1, n2 (+4)", Sources: []string{"n1", "n2", "n3", "n4", "n5", "n6"}}
+	one := func(kind eventbus.EventType, name string) eventbus.Event {
+		return eventbus.Event{Type: kind, Source: name}
+	}
+	for i, step := range []struct {
+		event  eventbus.Event
+		method string
+	}{
+		{joint, "sendMessage"},
+		{joint, "editMessageText"},
+		{one(eventbus.EventNodeUp, "n6"), "sendMessage"},
+		{joint, "sendMessage"},
+		{one(eventbus.EventNodeUp, "elsewhere"), "sendMessage"},
+		{joint, "editMessageText"},
+	} {
+		before := len(calls())
+		tb.HandleEvent(step.event)
+		if got := calls()[before:]; countMethod(got, step.method) != 1 {
+			t.Errorf("step %d, %s %s: calls %v, want one %s", i, step.event.Type, step.event.Source, got, step.method)
+		}
+	}
+}

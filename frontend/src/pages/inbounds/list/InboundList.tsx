@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type HTMLAttributes, type Key } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Button,
   Card,
@@ -26,8 +27,10 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 
+import { invalidateInboundQueries } from '@/api/inboundInvalidation';
 import { HttpUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
+import { canMoveInbound } from '@/lib/xray/node-protocols';
 
 import ResizableHeaderCell from '@/pages/clients/ResizableHeaderCell';
 import { buildRowActionsMenu } from './RowActions';
@@ -58,7 +61,6 @@ export default function InboundList({
   dbInbounds,
   clientCount,
   clientCountsPending,
-  lastOnlineMap: _lastOnlineMap,
   inboundSpeed,
   expireDiff,
   trafficDiff,
@@ -74,8 +76,9 @@ export default function InboundList({
   onBulkDelete,
 }: InboundListProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [statsRecord, setStatsRecord] = useState<DBInboundRecord | null>(null);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
+  const [pickedRowKeys, setPickedRowKeys] = useState<number[]>([]);
   const [sortState, setSortState] = useState<InboundSortState | null>(readInboundSort);
   // Node filter (#4997): 'all' shows everything, 0 is the local-panel
   // sentinel (inbounds without a nodeId), otherwise a node id. Session-only.
@@ -124,18 +127,21 @@ export default function InboundList({
     });
   }, [dbInbounds, nodeFilter, searchKey, hostRemarksByInboundId]);
 
-  const onSwitchEnable = useCallback(async (dbInbound: DBInboundRecord, next: boolean) => {
-    const previous = dbInbound.enable;
-    dbInbound.enable = next;
-    try {
+  // A picked row can be filtered out or deleted elsewhere; bulk actions reach only what is shown.
+  const selectedRowKeys = useMemo(() => {
+    const visible = new Set(visibleInbounds.map((ib) => ib.id));
+    return pickedRowKeys.filter((id) => visible.has(id));
+  }, [pickedRowKeys, visibleInbounds]);
+
+  const onSwitchEnable = useCallback(
+    async (dbInbound: DBInboundRecord, next: boolean) => {
       const formData = new FormData();
       formData.append('enable', String(next));
       const msg = await HttpUtil.post(`/panel/api/inbounds/setEnable/${dbInbound.id}`, formData);
-      if (!msg?.success) dbInbound.enable = previous;
-    } catch {
-      dbInbound.enable = previous;
-    }
-  }, []);
+      if (msg?.success) await invalidateInboundQueries(queryClient);
+    },
+    [queryClient],
+  );
 
   const hasAnyRemark = useMemo(
     () =>
@@ -150,7 +156,7 @@ export default function InboundList({
   );
 
   const toggleSelect = useCallback((id: number, checked: boolean) => {
-    setSelectedRowKeys((prev) => {
+    setPickedRowKeys((prev) => {
       const next = new Set(prev);
       if (checked) next.add(id);
       else next.delete(id);
@@ -160,7 +166,7 @@ export default function InboundList({
 
   const selectAll = useCallback(
     (checked: boolean) => {
-      setSelectedRowKeys(checked ? visibleInbounds.map((i) => i.id) : []);
+      setPickedRowKeys(checked ? visibleInbounds.map((i) => i.id) : []);
     },
     [visibleInbounds],
   );
@@ -172,7 +178,7 @@ export default function InboundList({
 
   const handleBulkDelete = useCallback(async () => {
     const ok = await onBulkDelete(selectedRowKeys);
-    if (ok) setSelectedRowKeys([]);
+    if (ok) setPickedRowKeys([]);
   }, [onBulkDelete, selectedRowKeys]);
 
   const resetSort = useCallback(() => {
@@ -180,15 +186,8 @@ export default function InboundList({
     writeInboundSort(null);
   }, []);
 
-  const {
-    hasCustomWidths,
-    widthFor,
-    previewColumnWidth,
-    commitColumnWidth,
-    discardColumnPreview,
-    resetColumnWidth,
-    resetAllWidths,
-  } = useInboundColumnWidths(hasAnyRemark);
+  const { hasCustomWidths, widthFor, commitColumnWidth, resetColumnWidth, resetAllWidths } =
+    useInboundColumnWidths(hasAnyRemark);
 
   const headerCellFor = useCallback(
     (key: InboundColumnKey, columnLabel: string) => () =>
@@ -197,12 +196,10 @@ export default function InboundList({
         resizeLabel: t('pages.clients.resizeColumn', { column: columnLabel }),
         minWidth: INBOUND_COLUMN_SIZING[key].minWidth,
         maxWidth: MAX_INBOUND_COLUMN_WIDTH,
-        onResize: (width: number) => previewColumnWidth(key, width),
         onResizeEnd: (width: number) => commitColumnWidth(key, width),
-        onResizeCancel: discardColumnPreview,
         onResetWidth: () => resetColumnWidth(key),
       }) as HTMLAttributes<HTMLElement>,
-    [t, previewColumnWidth, commitColumnWidth, discardColumnPreview, resetColumnWidth],
+    [t, commitColumnWidth, resetColumnWidth],
   );
 
   const tableComponents = useMemo(() => ({ header: { cell: ResizableHeaderCell } }), []);
@@ -338,7 +335,7 @@ export default function InboundList({
               <Tag
                 color="blue"
                 closable
-                onClose={() => setSelectedRowKeys([])}
+                onClose={() => setPickedRowKeys([])}
                 style={{ marginInlineEnd: 0 }}
               >
                 {t('pages.inbounds.selectedCount', { count: selectedRowKeys.length })}
@@ -418,7 +415,7 @@ export default function InboundList({
                             subEnable,
                             t,
                             isMobile: true,
-                            canMove: nodesById.size > 0,
+                            canMove: canMoveInbound(record, nodesById.size > 0),
                             hasClients: (clientCount[record.id]?.clients || 0) > 0,
                           }),
                           onClick: ({ key }) =>
@@ -448,7 +445,7 @@ export default function InboundList({
           rowKey={(r) => r.id}
           rowSelection={{
             selectedRowKeys,
-            onChange: (keys: Key[]) => setSelectedRowKeys(keys as number[]),
+            onChange: (keys: Key[]) => setPickedRowKeys(keys as number[]),
           }}
           onChange={(_pagination, _filters, sorter, extra) => {
             if (extra.action !== 'sort') return;

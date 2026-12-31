@@ -36,6 +36,9 @@ type snapshotInboundVersion struct {
 	SnapshotRevision string
 	Up               int64
 	Down             int64
+	NodeCounterUp    int64
+	NodeCounterDown  int64
+	NodeCounterEpoch int64
 }
 
 type snapshotMembershipVersion struct {
@@ -48,10 +51,6 @@ type nodeSnapshotOptions struct {
 	knownStructureRevision string
 	omitLastOnline         bool
 	structureMode          string
-}
-
-func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int, knownRevision, knownStructureRevision string, omitLastOnline bool) (*runtime.NodeTrafficSnapshotV1, error) {
-	return s.GetNodeTrafficSnapshotWithMode(ctx, userID, knownRevision, knownStructureRevision, omitLastOnline, "")
 }
 
 func (s *InboundService) GetNodeTrafficSnapshotWithMode(ctx context.Context, userID int, knownRevision, knownStructureRevision string, omitLastOnline bool, structureMode string) (*runtime.NodeTrafficSnapshotV1, error) {
@@ -123,8 +122,8 @@ func nodeTrafficSnapshotPart(db *gorm.DB, dbGen uint64, guid string, userID, inb
 		if subtle.ConstantTimeCompare([]byte(expected), []byte(partToken)) != 1 {
 			return ErrSnapshotPartStale
 		}
-		normalizeSnapshotInbound(&ib, guid)
-		return nil
+		stripSnapshotCounters(&ib)
+		return nameInboundServers(tx, guid, &ib)
 	})
 	if diagnostic != nil {
 		if entered.IsZero() {
@@ -176,13 +175,10 @@ func snapshotInboundPartToken(dbGen uint64, guid string, userID, inboundID int, 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func normalizeSnapshotInbound(ib *model.Inbound, guid string) {
+func stripSnapshotCounters(ib *model.Inbound) {
 	ib.Up = 0
 	ib.Down = 0
 	ib.ClientStats = nil
-	if ib.OriginNodeGuid == "" && ib.NodeID == nil {
-		ib.OriginNodeGuid = guid
-	}
 }
 
 func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, options ...nodeSnapshotOptions) (*runtime.NodeTrafficSnapshotV1, error) {
@@ -214,10 +210,11 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			ID                 int
 			SnapshotRevision   string
 			Up, Down           int64
+			CounterEpoch       int64
 			MembershipRevision string
 		}
 		if err := tx.Table("inbounds ib").
-			Select("ib.id, ib.snapshot_revision, ib.up, ib.down, COALESCE(m.revision, '') AS membership_revision").
+			Select("ib.id, ib.snapshot_revision, ib.up, ib.down, ib.counter_epoch, COALESCE(m.revision, '') AS membership_revision").
 			Joins("LEFT JOIN inbound_membership_revisions m ON m.inbound_id = ib.id").
 			Where("ib.user_id = ?", userID).Order("ib.id").Scan(&inboundRows).Error; err != nil {
 			return err
@@ -230,12 +227,17 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 		if err != nil {
 			return err
 		}
+		mark, err := database.ConfigMark(tx)
+		if err != nil {
+			return err
+		}
+		result.ConfigSequence, result.ConfigRun = mark.Sequence, mark.Run
 		owned := tx.Table("inbounds").Select("id").Where("user_id = ?", userID)
 		attached := tx.Table("clients c").Select("c.email").Where(
 			"c.email <> ? AND EXISTS (SELECT 1 FROM client_inbounds ci JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ? AND ci.client_id = c.id)",
 			"", userID,
 		)
-		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, last_online").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
+		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, counter_epoch, last_online, switched_at, switched_off").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
 			return err
 		}
 		var hashStarted time.Time
@@ -250,7 +252,7 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			}
 		}
 		for _, v := range inboundRows {
-			result.InboundTraffic = append(result.InboundTraffic, runtime.NodeInboundTraffic{ID: v.ID, Up: v.Up, Down: v.Down})
+			result.InboundTraffic = append(result.InboundTraffic, runtime.NodeInboundTraffic{ID: v.ID, Up: v.Up, Down: v.Down, CounterEpoch: v.CounterEpoch})
 			if err := encoder.Encode(snapshotInboundVersion{ID: v.ID, SnapshotRevision: v.SnapshotRevision}); err != nil {
 				return err
 			}
@@ -275,13 +277,16 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			}
 			for _, value := range [...]int64{
 				int64(cs.ID), int64(cs.InboundID), cs.Total, cs.ExpiryTime, int64(cs.Reset),
-				int64(cs.ResetDay), int64(cs.ResetWeekday), int64(cs.ResetMax), int64(cs.ResetCount),
+				int64(cs.ResetDay), int64(cs.ResetWeekday), int64(cs.ResetMax), int64(cs.ResetCount), cs.SwitchedAt,
 			} {
 				encoded = binary.AppendVarint(encoded, value)
 			}
 			enabled := byte(0)
 			if cs.Enable {
 				enabled = 1
+			}
+			if cs.SwitchedOff {
+				enabled |= 2
 			}
 			encoded = append(encoded, enabled)
 			encoded = binary.AppendUvarint(encoded, uint64(len(cs.Email)))
@@ -315,7 +320,10 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 					return err
 				}
 				for _, ib := range structure.Inbounds {
-					normalizeSnapshotInbound(ib, guid)
+					stripSnapshotCounters(ib)
+				}
+				if err := nameInboundServers(tx, guid, structure.Inbounds...); err != nil {
+					return err
 				}
 			}
 			if err := tx.Table("client_inbounds ci").Select("ci.inbound_id, c.email").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ?", userID).Order("ci.inbound_id, ci.client_id").Scan(&structure.Attachments).Error; err != nil {

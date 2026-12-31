@@ -65,3 +65,6 @@ func attachChildLifetime(cmd *exec.Cmd) {
 		logger.Warning("xray: AssignProcessToJobObject failed:", err)
 	}
 }
+
+// stopLeftoverCores has nothing to do: the kill-on-exit job ends the core with the panel.
+func stopLeftoverCores() {}

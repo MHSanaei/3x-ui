@@ -29,6 +29,7 @@ func TestClientHeaderSaysWhatIsLeft(t *testing.T) {
 		{"overspent never goes negative", 150 * gb, 100 * gb, expiry, []string{"📊 0.00B"}, []string{"📊 -"}},
 		{"no limits", 5 * gb, 0, 0, []string{tb.I18nBot("tgbot.unlimited")}, []string{"0.00B", "1970"}},
 		{"counts from first use", 0, 0, -30 * 86400000, []string{"30 " + tb.I18nBot("tgbot.days")}, []string{"1969"}},
+		{"counts part of a day from first use", 0, 0, -6 * 3600000, []string{"0.25 " + tb.I18nBot("tgbot.days")}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

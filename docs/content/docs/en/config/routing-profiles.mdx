@@ -171,9 +171,15 @@ For clients that read the config from the body of a JSON subscription, the
 profile is **baked into** the `dns` and `routing` sections:
 
 - group order comes from `RouteOrder`, default `block`, `direct`, `proxy`;
-- empty lists are skipped and a final "everything else → `proxy`" rule is
-  always appended;
-- `DomainStrategy` defaults to `IPIfNonMatch`;
+- empty lists are skipped;
+- `DomainStrategy` defaults to `IPIfNonMatch`. Under it the router resolves a
+  domain only when no rule matched, so the document ends without a catch-all:
+  whatever no rule names, and any domain that fails to resolve, leaves through
+  the proxy, which is the first outbound. That is what lets `DirectIp` and
+  `BlockIp` apply to a domain by the address it resolves to;
+- under `AsIs` and `IPOnDemand` a final "everything else → `proxy`" rule is
+  appended. Balancer documents always keep that rule and use `AsIs`, because
+  only a rule can select the balancer;
 - DNS: a domestic server (`DomesticDNS*`, default `https://77.88.8.8/dns-query`)
   is added for `DirectSites`, everything else uses `RemoteDNS*` (default
   `https://8.8.8.8/dns-query`); `DnsHosts` is copied to `dns.hosts`.

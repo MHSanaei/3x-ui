@@ -18,6 +18,14 @@
   justify-content: space-between;
 }
 
+.xray-page .outbound-lost :is(.tag-name, .address-pill, .traffic-up, .traffic-down) {
+  color: var(--ant-color-text-secondary);
+}
+
+.xray-page .outbound-lost .ant-tag:not(.outbound-state) {
+  filter: grayscale(1);
+}
+
 .card-identity {
   display: flex;
   flex-wrap: wrap;
@@ -36,6 +44,13 @@
   font-weight: 500;
   max-width: 200px;
   display: inline-block;
+}
+
+.tag-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .protocol-line {

@@ -3,7 +3,9 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -50,5 +52,225 @@ func TestCreateRepeatKeepsExistingUUID(t *testing.T) {
 	}
 	if !settingsHoldUUID(t, inboundSvc, ibB.Id, originalUUID) {
 		t.Fatalf("inbound B settings did not reuse the original UUID")
+	}
+}
+
+func TestReaddCreatedAtRulesAcrossCreateAndBulkCreate(t *testing.T) {
+	setupBulkDB(t)
+	svc := &ClientService{}
+	inboundSvc := &InboundService{}
+
+	ibA := mkInbound(t, 21011, model.VLESS, `{"clients":[]}`)
+	ibB := mkInbound(t, 21012, model.VLESS, `{"clients":[]}`)
+	ibC := mkInbound(t, 21013, model.Trojan, `{"clients":[]}`)
+	ibWG := mkInbound(t, 21014, model.WireGuard, `{"clients":[]}`)
+
+	const earlierTs = int64(1700000000000)
+	const historicalTs = int64(1600000000000)
+	const newerTs = int64(1800000000000)
+
+	// Seed client on ibA with known positive earlierTs.
+	const origUUID = "bbbbbbbb-1111-2222-3333-444444444444"
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: "ReuseCase@x", ID: origUUID, SubID: "sub-ts", Enable: true, CreatedAt: earlierTs},
+		InboundIds: []int{ibA.Id},
+	}); err != nil {
+		t.Fatalf("seed Create: %v", err)
+	}
+
+	// Re-add on ibB with omitted CreatedAt and explicit newerTs on ibC: both must reuse earlierTs.
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: "reusecase@x", SubID: "sub-ts", Enable: true},
+		InboundIds: []int{ibB.Id},
+	}); err != nil {
+		t.Fatalf("omitted re-add Create: %v", err)
+	}
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: "reusecase@x", SubID: "sub-ts", Enable: true, CreatedAt: newerTs},
+		InboundIds: []int{ibC.Id},
+	}); err != nil {
+		t.Fatalf("newer re-add Create: %v", err)
+	}
+	for _, ibID := range []int{ibA.Id, ibB.Id, ibC.Id} {
+		c, ok := settingsClient(t, ibID, "ReuseCase@x")
+		if !ok || c.CreatedAt != earlierTs {
+			t.Fatalf("inbound %d client = (%v, %d), want earlierTs=%d", ibID, ok, c.CreatedAt, earlierTs)
+		}
+	}
+
+	// Local BulkCreate (non-splice WireGuard) re-add with omitted CreatedAt reuses earlierTs.
+	if res, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{{
+		Client:     model.Client{Email: "reusecase@x", SubID: "sub-ts", Enable: false},
+		InboundIds: []int{ibWG.Id},
+	}}); err != nil || res.Created != 1 {
+		t.Fatalf("BulkCreate WireGuard re-add: created=%d skipped=%+v err=%v", res.Created, res.Skipped, err)
+	}
+	if c, ok := settingsClient(t, ibWG.Id, "ReuseCase@x"); !ok || c.CreatedAt != earlierTs || c.Enable {
+		t.Fatalf("WireGuard re-add = (%v, createdAt=%d, enable=%t), want earlierTs and disabled", ok, c.CreatedAt, c.Enable)
+	}
+	if rec := lookupClientRecord(t, "ReuseCase@x"); rec.CreatedAt != earlierTs || rec.UUID != origUUID {
+		t.Fatalf("canonical record drifted: createdAt=%d uuid=%q", rec.CreatedAt, rec.UUID)
+	}
+
+	// Explicitly earlier historical timestamp lowers CreatedAt as intended.
+	ibD := mkInbound(t, 21015, model.VLESS, `{"clients":[]}`)
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: "ReuseCase@x", SubID: "sub-ts", Enable: true, CreatedAt: historicalTs},
+		InboundIds: []int{ibD.Id},
+	}); err != nil {
+		t.Fatalf("historical re-add Create: %v", err)
+	}
+	if c, ok := settingsClient(t, ibD.Id, "ReuseCase@x"); !ok || c.CreatedAt != historicalTs {
+		t.Fatalf("historical inbound client = (%v, %d), want %d", ok, c.CreatedAt, historicalTs)
+	}
+	if rec := lookupClientRecord(t, "ReuseCase@x"); rec.CreatedAt != historicalTs {
+		t.Fatalf("canonical record after historical re-add = %d, want %d", rec.CreatedAt, historicalTs)
+	}
+
+	// Legacy record with CreatedAt==0 initializes once across all targets in one fan-out.
+	legacy := model.ClientRecord{Email: "legacy-zero@x", UUID: "cccccccc-1111-2222-3333-444444444444", SubID: "sub-legacy-zero"}
+	if err := database.GetDB().Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("id = ?", legacy.Id).UpdateColumn("created_at", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: "legacy-zero@x", SubID: "sub-legacy-zero", Enable: true},
+		InboundIds: []int{ibA.Id, ibB.Id},
+	}); err != nil {
+		t.Fatalf("legacy zero re-add: %v", err)
+	}
+	cA, okA := settingsClient(t, ibA.Id, "legacy-zero@x")
+	cB, okB := settingsClient(t, ibB.Id, "legacy-zero@x")
+	recLegacy := lookupClientRecord(t, "legacy-zero@x")
+	if !okA || !okB || cA.CreatedAt <= 0 || cA.CreatedAt != cB.CreatedAt || cA.CreatedAt != recLegacy.CreatedAt {
+		t.Fatalf("legacy zero fan-out diverged: ibA=%d ibB=%d rec=%d", cA.CreatedAt, cB.CreatedAt, recLegacy.CreatedAt)
+	}
+
+	// Future positive canonical timestamp (ahead of local wall clock) must be preserved
+	// on omitted Create, BulkCreate (splice & non-splice), and slow add without lowering.
+	futureTs := time.Now().Add(24 * time.Hour).UnixMilli()
+	const futureEmail = "FutureAhead@x"
+	const futureSub = "sub-future-ahead"
+	const futureUUID = "eeeeeeee-1111-2222-3333-444444444444"
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: futureEmail, ID: futureUUID, SubID: futureSub, Enable: true, CreatedAt: futureTs},
+		InboundIds: []int{ibA.Id},
+	}); err != nil {
+		t.Fatalf("seed future Create: %v", err)
+	}
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: strings.ToLower(futureEmail), SubID: futureSub, Enable: true},
+		InboundIds: []int{ibB.Id},
+	}); err != nil {
+		t.Fatalf("omitted Create against futureTs: %v", err)
+	}
+	if res, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{{
+		Client:     model.Client{Email: strings.ToLower(futureEmail), SubID: futureSub, Enable: true},
+		InboundIds: []int{ibC.Id, ibWG.Id},
+	}}); err != nil || res.Created != 1 {
+		t.Fatalf("omitted BulkCreate (splice+non-splice) against futureTs: created=%d skipped=%+v err=%v", res.Created, res.Skipped, err)
+	}
+	// Simulate concurrent preflight race: Settings carries preflight-defaulted now while rawCreated=0.
+	ibSlow := mkInbound(t, 21016, model.VLESS, `{"clients":[]}`)
+	preflightNow := time.Now().UnixMilli()
+	if _, err := svc.addInboundClientWithCreated(inboundSvc, &model.Inbound{
+		Id:       ibSlow.Id,
+		Settings: clientsSettings(t, []model.Client{{ID: futureUUID, Email: strings.ToLower(futureEmail), SubID: futureSub, Enable: true, CreatedAt: preflightNow}}),
+	}, false, nil, nil, []int64{0}, preflightNow); err != nil {
+		t.Fatalf("slow-add with omitted rawCreated against futureTs: %v", err)
+	}
+	for _, ibID := range []int{ibA.Id, ibB.Id, ibC.Id, ibWG.Id, ibSlow.Id} {
+		c, ok := settingsClient(t, ibID, futureEmail)
+		if !ok || c.CreatedAt != futureTs || c.Email != futureEmail {
+			t.Fatalf("inbound %d futureTs client = (%q, %d, ok=%t), want (%q, %d)", ibID, c.Email, c.CreatedAt, ok, futureEmail, futureTs)
+		}
+	}
+	if rec := lookupClientRecord(t, futureEmail); rec.CreatedAt != futureTs {
+		t.Fatalf("futureTs canonical record lowered to %d, want %d", rec.CreatedAt, futureTs)
+	}
+
+	// Explicit earlier positive timestamp against futureTs still lowers as intended.
+	ibExplicit := mkInbound(t, 21017, model.VLESS, `{"clients":[]}`)
+	explicitEarlier := time.Now().Add(-1 * time.Hour).UnixMilli()
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: futureEmail, SubID: futureSub, Enable: true, CreatedAt: explicitEarlier},
+		InboundIds: []int{ibExplicit.Id},
+	}); err != nil {
+		t.Fatalf("explicit earlier Create against futureTs: %v", err)
+	}
+	if c, ok := settingsClient(t, ibExplicit.Id, futureEmail); !ok || c.CreatedAt != explicitEarlier {
+		t.Fatalf("explicit earlier client = (%v, %d), want %d", ok, c.CreatedAt, explicitEarlier)
+	}
+	if rec := lookupClientRecord(t, futureEmail); rec.CreatedAt != explicitEarlier {
+		t.Fatalf("canonical record after explicit earlier = %d, want %d", rec.CreatedAt, explicitEarlier)
+	}
+}
+
+func TestNegativeCreatedAtLegacyCompatibilityAndFailClosedIdentity(t *testing.T) {
+	setupBulkDB(t)
+	svc := &ClientService{}
+	inboundSvc := &InboundService{}
+
+	// Helper must never convert a negative historical timestamp into a valid positive timestamp.
+	if got := reuseExistingClientCreatedAt(1700000000000, -5); got != -5 {
+		t.Fatalf("reuseExistingClientCreatedAt(positive, -5) = %d, want -5", got)
+	}
+
+	const negTs = int64(-12345)
+	const negEmail = "legacy-neg@x"
+	const negSub = "sub-legacy-neg"
+	const negUUID = "dddddddd-1111-2222-3333-444444444444"
+
+	ibLocal := mkInbound(t, 21021, model.VLESS, `{"clients":[]}`)
+	ibReceiver := mkInbound(t, 21022, model.VLESS, `{"clients":[]}`)
+
+	// Existing negative CreatedAt client must still allow creation, toggling, and updates.
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: negEmail, ID: negUUID, SubID: negSub, Enable: true, CreatedAt: negTs},
+		InboundIds: []int{ibLocal.Id},
+	}); err != nil {
+		t.Fatalf("Create negative historical CreatedAt: %v", err)
+	}
+	rec := lookupClientRecord(t, negEmail)
+	if rec.CreatedAt != negTs {
+		t.Fatalf("stored CreatedAt = %d, want %d", rec.CreatedAt, negTs)
+	}
+	if rec.ClientDeleteIdentity() != "" {
+		t.Fatalf("negative CreatedAt produced non-empty delete identity %q, want fail-closed empty", rec.ClientDeleteIdentity())
+	}
+
+	// Toggle enable and update quota/expiry by email (UpdateByEmailJSON -> updateInboundClient).
+	if _, err := svc.UpdateByEmailJSON(inboundSvc, negEmail, []byte(`{"enable":false,"totalGB":5000,"expiryTime":1900000000000}`)); err != nil {
+		t.Fatalf("UpdateByEmailJSON on negative CreatedAt client: %v", err)
+	}
+	// Direct UpdateInboundClient with stored negative created_at must also succeed.
+	if _, err := svc.UpdateInboundClient(inboundSvc, &model.Inbound{
+		Id:       ibLocal.Id,
+		Settings: `{"clients":[{"id":"` + negUUID + `","email":"` + negEmail + `","subId":"` + negSub + `","enable":true,"totalGB":6000,"created_at":-12345}]}`,
+	}, negEmail); err != nil {
+		t.Fatalf("UpdateInboundClient on negative CreatedAt client: %v", err)
+	}
+	if updated, ok := settingsClient(t, ibLocal.Id, negEmail); !ok || !updated.Enable || updated.TotalGB != 6000 || updated.CreatedAt != negTs {
+		t.Fatalf("updated negative client = (%+v, ok=%t), want enable=true total=6000 createdAt=%d", updated, ok, negTs)
+	}
+	if recAfter := lookupClientRecord(t, negEmail); recAfter.CreatedAt != negTs || recAfter.ClientDeleteIdentity() != "" {
+		t.Fatalf("record after update = (createdAt=%d, identity=%q), want (%d, empty)", recAfter.CreatedAt, recAfter.ClientDeleteIdentity(), negTs)
+	}
+
+	// Master push (FromNodeSync) for a negative CreatedAt client must succeed on receiver and stay fail-closed.
+	receiverSvc := &ClientService{FromNodeSync: true}
+	if _, err := receiverSvc.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: negEmail, ID: negUUID, SubID: negSub, Enable: true, CreatedAt: negTs},
+		InboundIds: []int{ibReceiver.Id},
+	}); err != nil {
+		t.Fatalf("FromNodeSync CreateWithContext negative CreatedAt: %v", err)
+	}
+	if cRecv, ok := settingsClient(t, ibReceiver.Id, negEmail); !ok || cRecv.CreatedAt != negTs {
+		t.Fatalf("receiver settings negative client = (%+v, ok=%t), want createdAt=%d", cRecv, ok, negTs)
+	}
+	if recRecv := lookupClientRecord(t, negEmail); recRecv.CreatedAt != negTs || recRecv.ClientDeleteIdentity() != "" {
+		t.Fatalf("receiver record = (createdAt=%d, identity=%q), want fail-closed", recRecv.CreatedAt, recRecv.ClientDeleteIdentity())
 	}
 }

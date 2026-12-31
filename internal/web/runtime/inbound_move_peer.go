@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
@@ -117,8 +118,7 @@ func (r *Remote) IdentifyInboundMovePeer(ctx context.Context) (InboundMovePeerId
 	}
 	env, err := r.doRequest(ctx, http.MethodGet, InboundMovePeerPath+"/identity", nil, true)
 	if err != nil {
-		var status *remoteHTTPError
-		if errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed) {
+		if NodeEndpointUnsupported(err) {
 			return peer, ErrInboundMovePeerUnsupported
 		}
 		return peer, err
@@ -159,6 +159,35 @@ func (r *Remote) ApplyInboundMovePeer(ctx context.Context, req InboundMovePeerRe
 	return r.inboundMovePeerStatus(ctx, "/apply", req)
 }
 
+// ReleaseInboundMovePeer has the participant let go of a move that was given up. A node from before the step
+// existed refuses it as an invalid request.
+func (r *Remote) ReleaseInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) error {
+	status, err := r.inboundMovePeerStatus(ctx, "/apply", req)
+	var refused *remoteHTTPError
+	if errors.As(err, &refused) && refused.code == http.StatusBadRequest {
+		return ErrInboundMovePeerUnsupported
+	}
+	if err == nil && (status.Active || status.EvidenceDigest != req.RequestDigest) {
+		return ErrInboundMovePeerConflict
+	}
+	return err
+}
+
+// InboundMovePeerRefused reports that the participant will not do what it was asked however often it is asked:
+// its build, its credential or the connection to it has to change first.
+func InboundMovePeerRefused(err error) bool {
+	for _, refusal := range []error{ErrInboundMovePeerUnsupported, ErrInboundMovePeerConflict, ErrInboundMovePeerTLS} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	var status *remoteHTTPError
+	if errors.As(err, &status) && slices.Contains([]int{http.StatusUnauthorized, http.StatusRequestTimeout, http.StatusTooManyRequests}, status.code) {
+		return false
+	}
+	return AnsweredByNode(err)
+}
+
 func (r *Remote) CheckInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) error {
 	_, err := r.inboundMovePeerStatus(ctx, "/preflight", req)
 	return err
@@ -174,21 +203,14 @@ func (r *Remote) ResolveInboundMoveSource(ctx context.Context, inbound *model.In
 	if err != nil {
 		return RemoteInboundOption{}, err
 	}
-	tag := stripNodeInboundTagPrefix(r.node.Id, inbound.Tag)
-	var match RemoteInboundOption
-	for _, option := range options {
-		if option.Tag != inbound.Tag && option.Tag != tag {
-			continue
-		}
-		if match.Id != 0 || option.Protocol != inbound.Protocol || option.Port != inbound.Port || option.Listen != inbound.Listen {
-			return RemoteInboundOption{}, ErrInboundMovePeerConflict
-		}
-		match = option
-	}
-	if match.Id <= 0 {
+	id, _ := r.InboundID(inbound)
+	at := slices.IndexFunc(options, func(option RemoteInboundOption) bool {
+		return option.Id == id && (option.Tag == inbound.Tag || option.Tag == r.node.TagThere(inbound.Tag))
+	})
+	if at < 0 || options[at].Protocol != inbound.Protocol || options[at].Port != inbound.Port || options[at].Listen != inbound.Listen {
 		return RemoteInboundOption{}, ErrInboundMovePeerConflict
 	}
-	return match, nil
+	return options[at], nil
 }
 
 func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {
@@ -206,8 +228,13 @@ func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req I
 	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+suffix, body, true)
 	if err != nil {
 		var statusErr *remoteHTTPError
-		if errors.As(err, &statusErr) && statusErr.code == http.StatusPreconditionFailed {
-			return status, inboundmove.ErrSourceStateChanged
+		if errors.As(err, &statusErr) {
+			switch statusErr.code {
+			case http.StatusPreconditionFailed:
+				return status, inboundmove.ErrSourceStateChanged
+			case http.StatusUnprocessableEntity:
+				return status, inboundmove.ErrHostBoundSetting
+			}
 		}
 		return status, err
 	}

@@ -2,7 +2,6 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "ignorePatterns": [
     ".next/**",
-    ".source/**",
     "out/**",
     "node_modules/**",
     "next-env.d.ts",

@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ const (
 	PostgresClientsBloatPeriod        = 7 * 24 * time.Hour
 	postgresClientsBloatJitter        = time.Hour
 	postgresClientsBloatLogInterval   = 24 * time.Hour
+	postgresClientsBloatRetry         = time.Hour
 )
 
 type PostgresClientsBloatJob struct {
@@ -63,12 +65,31 @@ func (j *PostgresClientsBloatJob) Run() {
 	if j.ctx != nil && j.ctx.Err() != nil {
 		return
 	}
-	j.logResult(j.run(j.ctx))
+	result := j.run(j.ctx)
+	if couldNotLook(result) {
+		j.mu.Lock()
+		j.nextDue = now.Add(postgresClientsBloatRetry)
+		j.mu.Unlock()
+	}
+	j.logResult(result)
+}
+
+// couldNotLook is a check stopped before it saw the table: a lock, a restore, a timeout.
+// It tries again within the hour; the log interval keeps a lasting cause to one line a day.
+func couldNotLook(result service.PostgresClientsBloatResult) bool {
+	switch result.Outcome {
+	case service.PostgresClientsBloatFailed:
+		return true
+	case service.PostgresClientsBloatSkipped:
+		return !slices.Contains([]string{"postgres_required", "table_missing", "not_ordinary_table"}, result.Reason)
+	}
+	return false
 }
 
 func (j *PostgresClientsBloatJob) logResult(result service.PostgresClientsBloatResult) {
 	if result.Outcome == service.PostgresClientsBloatHealthy ||
-		(result.Outcome == service.PostgresClientsBloatSkipped && result.Reason == "postgres_required") {
+		(result.Outcome == service.PostgresClientsBloatSkipped &&
+			slices.Contains([]string{"postgres_required", "panel_shutdown", "canceled"}, result.Reason)) {
 		return
 	}
 	key := result.Outcome + "\x00" + result.Reason

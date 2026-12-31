@@ -24,6 +24,7 @@ import { OutboundProtocols } from '@/schemas/primitives';
 import { isCertPinList } from '@/schemas/protocols/security/tls';
 import { TCP_MASK_PRESETS } from '@/lib/xray/finalmask-presets';
 import { upgradeLegacyUdpHop } from '@/lib/xray/udphop-mask';
+import { canonicalMasks } from '@/lib/xray/finalmask-aliases';
 import { upgradeLegacyXdnsMasks, XDNS_LEGACY_EDNS0 } from '@/lib/xray/xdns-mask';
 
 export interface FinalMaskFormProps {
@@ -244,35 +245,6 @@ export function migrateXmcSettings(settings: Record<string, unknown>): {
   return { next: out, changed };
 }
 
-// xray-core #6334 replaced a fragment mask's single `length`/`delay` ranges
-// with `lengths`/`delays` arrays (the singular keys remain in core only as a
-// fallback). Lift any legacy singular value into a one-element array so the
-// list UI shows it, and drop the singular key so we never emit both.
-function migrateFragmentSettings(settings: Record<string, unknown>): {
-  next: Record<string, unknown>;
-  changed: boolean;
-} {
-  const out: Record<string, unknown> = { ...settings };
-  let changed = false;
-  if (!Array.isArray(out.lengths) && typeof out.length === 'string' && out.length.trim() !== '') {
-    out.lengths = [out.length];
-    changed = true;
-  }
-  if ('length' in out) {
-    delete out.length;
-    changed = true;
-  }
-  if (!Array.isArray(out.delays) && typeof out.delay === 'string' && out.delay.trim() !== '') {
-    out.delays = [out.delay];
-    changed = true;
-  }
-  if ('delay' in out) {
-    delete out.delay;
-    changed = true;
-  }
-  return { next: out, changed };
-}
-
 function defaultUdpMaskSettings(type: string): Record<string, unknown> {
   switch (type) {
     case 'salamander':
@@ -361,25 +333,24 @@ export default function FinalMaskForm({
     migratedRef.current = true;
     const tcp = form.getFieldValue([...base, 'tcp']);
     if (Array.isArray(tcp)) {
-      let anyChanged = false;
-      const next = tcp.map((mask) => {
+      const { next, changed } = canonicalMasks(tcp);
+      let anyChanged = changed;
+      const migrated = next.map((mask) => {
         if (!mask || typeof mask !== 'object') return mask;
         const m = mask as Record<string, unknown>;
-        if (m.type !== 'fragment' && m.type !== 'xmc') return mask;
-        if (!m.settings || typeof m.settings !== 'object') return mask;
-        const settings = m.settings as Record<string, unknown>;
-        const { next: migrated, changed } =
-          m.type === 'fragment' ? migrateFragmentSettings(settings) : migrateXmcSettings(settings);
-        if (!changed) return mask;
+        if (m.type !== 'xmc' || !m.settings || typeof m.settings !== 'object') return mask;
+        const xmc = migrateXmcSettings(m.settings as Record<string, unknown>);
+        if (!xmc.changed) return mask;
         anyChanged = true;
-        return { ...m, settings: migrated };
+        return { ...m, settings: xmc.next };
       });
-      if (anyChanged) form.setFieldValue([...base, 'tcp'], next);
+      if (anyChanged) form.setFieldValue([...base, 'tcp'], migrated);
     }
     const udp = form.getFieldValue([...base, 'udp']);
     if (Array.isArray(udp)) {
-      const { next, changed } = upgradeLegacyXdnsMasks(udp);
-      if (changed) form.setFieldValue([...base, 'udp'], next);
+      const canonical = canonicalMasks(udp);
+      const { next, changed } = upgradeLegacyXdnsMasks(canonical.next);
+      if (changed || canonical.changed) form.setFieldValue([...base, 'udp'], next);
     }
     if (side === 'client') {
       const finalmask = form.getFieldValue(base) as Record<string, unknown> | undefined;
@@ -1382,21 +1353,32 @@ function HeaderCustomGroups({
                             onClick={() => addItem(defaultClientServerItem())}
                           />
                         </Form.Item>
-                        {items.map((item) => (
-                          <ItemEditor
-                            key={item.key}
-                            fieldName={item.name}
-                            form={form}
-                            absoluteItemPath={[
-                              ...absoluteSettingsPath,
-                              groupKey,
-                              group.name,
-                              item.name,
-                            ]}
-                            showDelay
-                            allowVariables
-                            onRemove={() => removeItem(item.name)}
-                          />
+                        {items.map((item, ii) => (
+                          <div key={item.key}>
+                            <Divider style={{ margin: 0 }}>
+                              Item {ii + 1}
+                              <DeleteOutlined
+                                className="danger-icon"
+                                role="button"
+                                tabIndex={0}
+                                aria-label={t('remove')}
+                                onClick={() => removeItem(item.name)}
+                                onKeyDown={activateOnKey(() => removeItem(item.name))}
+                              />
+                            </Divider>
+                            <ItemEditor
+                              fieldName={item.name}
+                              form={form}
+                              absoluteItemPath={[
+                                ...absoluteSettingsPath,
+                                groupKey,
+                                group.name,
+                                item.name,
+                              ]}
+                              showDelay
+                              allowVariables
+                            />
+                          </div>
                         ))}
                       </>
                     )}
@@ -1926,7 +1908,6 @@ function UdpHeaderCustom({
                     form={form}
                     absoluteItemPath={[...absoluteSettingsPath, groupKey, item.name]}
                     allowVariables
-                    onRemove={() => remove(item.name)}
                   />
                 </div>
               ))}
@@ -2364,7 +2345,6 @@ function NoiseItemList({
                   absoluteItemPath={[...absoluteSettingsPath, 'noise', item.name]}
                   showDelay
                   isNoise
-                  onRemove={() => remove(item.name)}
                 />
               </div>
             ))}
@@ -2453,7 +2433,6 @@ function ItemEditor({
   showDelay = false,
   isNoise = false,
   allowVariables = false,
-  onRemove: _onRemove,
 }: {
   fieldName: number;
   form: FormInstance;
@@ -2461,7 +2440,6 @@ function ItemEditor({
   showDelay?: boolean;
   isNoise?: boolean;
   allowVariables?: boolean;
-  onRemove?: () => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();

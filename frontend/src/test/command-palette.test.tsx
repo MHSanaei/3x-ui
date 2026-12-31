@@ -107,10 +107,15 @@ describe('CommandPalette component', () => {
       commandPaletteStore.open();
     });
 
+    const titles = () =>
+      Array.from(document.querySelectorAll('.command-palette-item')).map((el) => el.textContent);
+    expect(titles()).toContain('Inbounds');
+
     const input = screen.getByPlaceholderText(/Type a command or search/i);
     fireEvent.change(input, { target: { value: 'settings' } });
 
-    expect(screen.getAllByText(/Panel Settings/i).length).toBeGreaterThan(0);
+    expect(titles()).toContain('Panel Settings');
+    expect(titles().every((title) => title?.startsWith('Panel Settings'))).toBe(true);
   });
 
   it('resets query on close and does not persist query on reopen', async () => {

@@ -315,7 +315,7 @@ func TestGlobalTrafficHeartbeatQuotaAndLifecycle(t *testing.T) {
 	if len(settings.Clients) != 1 || settings.Clients[0].Email != "quota" || settings.Clients[0].Enable || readTraffic(t, db, "quota").Enable {
 		t.Fatalf("disabled settings=%s traffic=%+v", ib.Settings, readTraffic(t, db, "quota"))
 	}
-	if err := svc.ResetClientTrafficByEmail("quota"); err != nil {
+	if err := svc.resetUnhostedClientTraffic("quota"); err != nil {
 		t.Fatal(err)
 	}
 	assertRows := func(want int64) {

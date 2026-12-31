@@ -170,7 +170,7 @@ func TestFailedRestartStatusReportsHeldBackCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
-		Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(),
+		Status: "online", Guid: sampled.Guid, ProbedAt: time.Now().Unix(),
 		XrayState: string(status.Xray.State), XrayError: status.Xray.ErrorMsg,
 	})
 	if err != nil || !updated {

@@ -26,6 +26,11 @@ import { originalRuleIndex, toMatcherEntries, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
+import {
+  lostRuleTarget,
+  resolveOutboundAvailability,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { usePointerRowReorder } from '@/hooks/usePointerRowReorder';
 import './RoutingTab.css';
 
@@ -34,6 +39,7 @@ interface RoutingTabProps {
   setTemplateSettings: SetTemplate;
   inboundTags: string[];
   clientReverseTags: string[];
+  externalOutbounds?: ExternalOutbounds;
   subscriptionOutboundTags?: string[];
   isMobile: boolean;
 }
@@ -43,6 +49,7 @@ export default function RoutingTab({
   setTemplateSettings,
   inboundTags,
   clientReverseTags,
+  externalOutbounds,
   subscriptionOutboundTags,
   isMobile,
 }: RoutingTabProps) {
@@ -61,12 +68,22 @@ export default function RoutingTab({
   const rulesRef = useRef(rules);
   const rowsRef = useRef<RuleRow[]>([]);
 
+  const availability = useMemo(
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
+  );
+
   const rows: RuleRow[] = useMemo(
     () =>
-      rules.map(toRuleRow).filter((r) => {
-        return !toMatcherEntries(rules[r.key]?.inboundTag).some(isBalancerLoopbackTag);
-      }),
-    [rules],
+      rules
+        .map((rule, index) => ({
+          ...toRuleRow(rule, index),
+          lostTarget: lostRuleTarget(rule, availability) || undefined,
+        }))
+        .filter((r) => {
+          return !toMatcherEntries(rules[r.key]?.inboundTag).some(isBalancerLoopbackTag);
+        }),
+    [rules, availability],
   );
 
   useEffect(() => {
@@ -300,6 +317,7 @@ export default function RoutingTab({
               <RoutingBasic
                 templateSettings={templateSettings}
                 setTemplateSettings={setTemplateSettings}
+                externalOutbounds={externalOutbounds}
               />
             ),
           },
@@ -312,7 +330,7 @@ export default function RoutingTab({
             ),
             children: (
               <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-                <MasterRoutingNotice />
+                <MasterRoutingNotice availability={availability} />
                 <Space wrap>
                   <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAdd}>
                     {t('pages.xray.Routings')}
@@ -393,6 +411,7 @@ export default function RoutingTab({
         inboundTags={inboundTagOptions}
         outboundTags={outboundTagOptions}
         balancerTags={balancerTagOptions}
+        availability={availability}
         takenRuleTags={rules.flatMap((rule, i) =>
           rule.ruleTag && i !== editingIndex ? [rule.ruleTag] : [],
         )}

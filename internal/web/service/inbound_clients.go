@@ -165,20 +165,26 @@ func EmailSpellings(emails []string) []string {
 // emailUsedByOtherInbounds reports whether email lives in any inbound other than
 // exceptInboundId. Inside a transaction pass tx: a pool query there starves the pool.
 func (s *InboundService) emailUsedByOtherInbounds(db *gorm.DB, email string, exceptInboundId int) (bool, error) {
+	other, err := otherInboundOf(db, email, exceptInboundId)
+	return other != 0, err
+}
+
+// otherInboundOf is the first other inbound that holds the email, or 0 when none does.
+func otherInboundOf(db *gorm.DB, email string, exceptInboundId int) (int, error) {
 	spellings := EmailSpellings([]string{email})
 	if len(spellings) == 0 {
-		return false, nil
+		return 0, nil
 	}
-	var count int64
+	var ids []int
 	err := db.Table("client_inbounds").
 		Joins("JOIN clients ON clients.id = client_inbounds.client_id").
 		Where("client_inbounds.inbound_id != ? AND (LOWER(clients.email) IN ? OR clients.email IN ?)",
 			exceptInboundId, spellings, spellings).
-		Count(&count).Error
-	if err != nil {
-		return false, err
+		Order("client_inbounds.inbound_id").Limit(1).Pluck("client_inbounds.inbound_id", &ids).Error
+	if err != nil || len(ids) == 0 {
+		return 0, err
 	}
-	return count > 0, nil
+	return ids[0], nil
 }
 
 // emailsUsedByOtherInbounds is emailUsedByOtherInbounds for a batch; the result
@@ -477,6 +483,31 @@ func (s *InboundService) GetClientInboundByEmail(email string) (traffic *xray.Cl
 		}
 	}
 	return traffic, inbound, err
+}
+
+// InboundRemarksByEmail names an inbound of each client: the one its usage is counted on if it is still
+// attached there, else the first it is attached to.
+func (s *InboundService) InboundRemarksByEmail(emails []string) (map[string]string, error) {
+	remarks := make(map[string]string, len(emails))
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []struct{ Email, Remark string }
+		if err := database.GetDB().Table("clients").
+			Select("clients.email, inbounds.remark").
+			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Joins("LEFT JOIN client_traffics ON client_traffics.email = clients.email AND client_traffics.inbound_id = inbounds.id").
+			Where("clients.email IN ?", batch).
+			Order("CASE WHEN client_traffics.id IS NULL THEN 1 ELSE 0 END, inbounds.id").
+			Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if _, named := remarks[row.Email]; !named {
+				remarks[row.Email] = row.Remark
+			}
+		}
+	}
+	return remarks, nil
 }
 
 func (s *InboundService) inboundHasClientEmail(inbound *model.Inbound, email string) bool {

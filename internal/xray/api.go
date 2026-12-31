@@ -34,6 +34,7 @@ import (
 	"github.com/xtls/xray-core/common/platform/filesystem"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
 	hysteriaAccount "github.com/xtls/xray-core/proxy/hysteria/account"
 	"github.com/xtls/xray-core/proxy/masque"
@@ -216,9 +217,8 @@ func (x *XrayAPI) processBoundDialer(proc *Process, gen uint64) func(context.Con
 			return nil, err
 		}
 		if pid > 0 {
-			localTCP, _ := conn.LocalAddr().(*net.TCPAddr)
-			remoteTCP, _ := conn.RemoteAddr().(*net.TCPAddr)
-			if err := verifyConnectedPeerWithSettle(ctx, proc, pid, localTCP, remoteTCP); err != nil {
+			tcp, _ := conn.(*net.TCPConn)
+			if err := verifyConnectedPeerWithSettle(ctx, proc, pid, tcp); err != nil {
 				_ = conn.Close()
 				x.connMu.Lock()
 				if x.connGen == gen {
@@ -228,8 +228,13 @@ func (x *XrayAPI) processBoundDialer(proc *Process, gen uint64) func(context.Con
 				return nil, err
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		running := pid == 0 || proc.IsRunning()
 		x.connMu.Lock()
-		if x.closed || x.connGen != gen || proc.Retired() {
+		if x.closed || x.connGen != gen || proc.Retired() || !running {
 			if x.connGen == gen {
 				x.lastDialErr = ErrXrayNotRunning
 			}
@@ -245,32 +250,35 @@ func (x *XrayAPI) processBoundDialer(proc *Process, gen uint64) func(context.Con
 
 const maxPeerOwnershipSettle = 500 * time.Millisecond
 
-func verifyConnectedPeerWithSettle(ctx context.Context, proc *Process, pid int, localTCP, remoteTCP *net.TCPAddr) error {
-	deadline := time.Now().Add(maxPeerOwnershipSettle)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
+func verifyConnectedPeerWithSettle(ctx context.Context, proc *Process, pid int, tcp *net.TCPConn) error {
+	if tcp == nil {
+		return ErrXrayEndpointOwnership
 	}
+	local, _ := tcp.LocalAddr().(*net.TCPAddr)
+	remote, _ := tcp.RemoteAddr().(*net.TCPAddr)
+	settle, cancel := context.WithTimeout(ctx, maxPeerOwnershipSettle)
+	defer cancel()
+
+	verifier := connectedPeerVerifier{conn: tcp}
 	delay := 5 * time.Millisecond
-	var err error
+	var lastErr error
 	for {
 		if proc.Retired() || !proc.IsRunning() {
 			return ErrXrayNotRunning
 		}
+		if err := settle.Err(); err != nil {
+			return errors.Join(lastErr, err)
+		}
 		peerOwnershipScans.Add(1)
-		err = VerifyConnectedTCPPeer(pid, localTCP, remoteTCP)
-		if err == nil || errors.Is(err, ErrSocketOwnershipUnavailable) {
-			return err
+		lastErr = verifier.verify(settle, pid, local, remote)
+		if lastErr == nil || (errors.Is(lastErr, ErrSocketOwnershipUnavailable) && !errors.Is(lastErr, ErrXrayEndpointOwnership)) {
+			return lastErr
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return err
-		}
-		wait := min(delay, remaining)
-		timer := time.NewTimer(wait)
+		timer := time.NewTimer(delay)
 		select {
-		case <-ctx.Done():
+		case <-settle.Done():
 			timer.Stop()
-			return err
+			return errors.Join(lastErr, settle.Err())
 		case <-timer.C:
 		}
 		delay = min(delay*2, 50*time.Millisecond)
@@ -526,26 +534,31 @@ func ValidateOutboundConfig(outbound []byte) (err error) {
 // ValidateInboundConfig is ValidateOutboundConfig for an inbound JSON object. Files are not judged; hosted
 // tells whether this host is the one running the inbound.
 func ValidateInboundConfig(inbound []byte, hosted bool) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = common.NewErrorf("xray-core config loader panicked: %v", r)
-		}
-	}()
+	defer recoverLoaderPanic(&err)
+	_, err = buildInbound(inbound, hosted)
+	return err
+}
 
+func recoverLoaderPanic(err *error) {
+	if r := recover(); r != nil {
+		*err = common.NewErrorf("xray-core config loader panicked: %v", r)
+	}
+}
+
+func buildInbound(inbound []byte, hosted bool) (*core.InboundHandlerConfig, error) {
 	checked, err := inboundCheckInput(inbound, hosted)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	detour := new(conf.InboundDetourConfig)
 	if err := json.Unmarshal(checked, detour); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkUntrustedBuildInput(detour.StreamSetting, checked); err != nil {
-		return err
+		return nil, err
 	}
 	localizeNoiseScripts(detour.StreamSetting)
-	_, err = detour.Build()
-	return err
+	return detour.Build()
 }
 
 // ValidateXMCMask builds an "xmc" finalmask's settings through the vendored loader, which owns the
@@ -1251,7 +1264,7 @@ func buildUserAccount(protocolName string, user map[string]any) (*serial.TypedMe
 
 		vlessAccount := &vless.Account{
 			Id:   userID,
-			Flow: userFlow,
+			Flow: VLESSFlow(userFlow),
 		}
 		// RemoveUser also drops the account's reverse outbound handler, and
 		// GetReverse only rebuilds it from the tag a re-added account carries.
@@ -1717,7 +1730,12 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 
 // GetTrafficWithCoverage returns cumulative deltas and whether user and inbound families were observed.
 func (x *XrayAPI) GetTrafficWithCoverage() ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
-	return x.getTraffic(context.Background(), false, nil)
+	return x.GetTrafficWithCoverageContext(context.Background())
+}
+
+// GetTrafficWithCoverageContext is GetTrafficWithCoverage bounded by ctx.
+func (x *XrayAPI) GetTrafficWithCoverageContext(ctx context.Context) ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
+	return x.getTraffic(ctx, false, nil)
 }
 
 // GetCompleteTraffic verifies the sample before consuming any counter deltas.

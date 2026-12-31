@@ -39,8 +39,6 @@ function makeProps(overrides: Partial<InboundListProps> = {}): InboundListProps 
     dbInbounds: [sampleInbound(1), sampleInbound(2, { enable: false })],
     clientCount: {},
     clientCountsPending: false,
-    onlineClients: [],
-    lastOnlineMap: {},
     inboundSpeed: { 1: { up: 24576, down: 184320 } },
     expireDiff: 0,
     trafficDiff: 0,
@@ -164,22 +162,27 @@ describe('inbounds resizable column widths', () => {
     const view = renderList();
     mockHeaderWidths({ traffic: 136 });
 
+    const trafficTh = document.querySelector<HTMLTableCellElement>('th[data-col-key="traffic"]')!;
+    const trafficCol =
+      document.querySelectorAll<HTMLTableColElement>('colgroup col')[trafficTh.cellIndex]!;
+    const widthBefore = trafficCol.style.width;
     const trafficHandle = screen.getByRole('button', { name: 'Resize Traffic column' });
+
     fireEvent.pointerDown(trafficHandle, { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 560 });
     expect(document.body.classList.contains('is-col-resizing')).toBe(true);
-    expect(screen.getByTestId('inbound-reset-widths')).toBeTruthy();
+    expect(trafficCol.style.width).toBe('196px');
     fireEvent.pointerCancel(window, { pointerId: 1 });
     expect(document.body.classList.contains('is-col-resizing')).toBe(false);
-    expect(screen.queryByTestId('inbound-reset-widths')).toBeNull();
+    expect(trafficCol.style.width).toBe(widthBefore);
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
 
     fireEvent.pointerDown(trafficHandle, { button: 0, pointerId: 2, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 2, clientX: 560 });
-    expect(screen.getByTestId('inbound-reset-widths')).toBeTruthy();
+    expect(trafficCol.style.width).toBe('196px');
     fireEvent(window, new Event('blur'));
     expect(document.body.classList.contains('is-col-resizing')).toBe(false);
-    expect(screen.queryByTestId('inbound-reset-widths')).toBeNull();
+    expect(trafficCol.style.width).toBe(widthBefore);
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
 
     fireEvent.pointerDown(trafficHandle, { button: 0, pointerId: 3, clientX: 500 });

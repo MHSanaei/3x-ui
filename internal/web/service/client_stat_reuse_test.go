@@ -25,6 +25,8 @@ func TestAddClientStat_RefreshesStaleRowOnInboundDeleteThenReuse(t *testing.T) {
 	const subID = "sub-reused"
 
 	ibA := mkInbound(t, 22001, model.VLESS, `{"clients":[]}`)
+	// SQLite gives the id of the last inbound out again once that is deleted.
+	mkInbound(t, 22003, model.VLESS, `{"clients":[]}`)
 
 	// Create starts every client enabled (it forces Enable=true), so the
 	// depleted/disabled shape a client has by the time it's naturally deleted

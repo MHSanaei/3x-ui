@@ -5,6 +5,13 @@ import { z } from 'zod';
 import { HttpUtil, Msg } from '@/utils';
 import { parseMsg } from '@/utils/zodValidate';
 import { keys } from '@/api/queryKeys';
+import {
+  isOutboundDisabled,
+  externalOutboundsOf,
+  resolveOutboundAvailability,
+  runningOutbounds,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import {
   OutboundTrafficListSchema,
@@ -30,7 +37,7 @@ function normalizeOutboundTestUrl(url: string) {
 function hasActiveOpenVPNOutbound(outbounds: unknown): boolean {
   if (!Array.isArray(outbounds)) return false;
   return outbounds.some((outbound) => {
-    if (!isOutboundProtocol(outbound, 'openvpn')) return false;
+    if (!isOutboundProtocol(outbound, 'openvpn') || isOutboundDisabled(outbound)) return false;
     const settings = (outbound as { settings?: unknown }).settings;
     return !(
       settings != null &&
@@ -68,6 +75,17 @@ export type { OutboundTrafficRow, OutboundTestResult };
 
 export type XraySettingsValue = z.infer<typeof XraySettingsValueSchema>;
 
+// A probe through a disabled outbound would report a server the core does not run.
+function testableTemplateOutbounds(
+  settings: XraySettingsValue | null,
+  external: ExternalOutbounds,
+) {
+  return runningOutbounds(
+    settings?.outbounds ?? [],
+    resolveOutboundAvailability(settings, external),
+  );
+}
+
 export interface OutboundTestState {
   testing?: boolean;
   result?: OutboundTestResult | null;
@@ -97,6 +115,7 @@ export interface UseXraySettingResult {
   setOutboundTestUrl: (v: string) => void;
   inboundTags: string[];
   clientReverseTags: string[];
+  externalOutbounds: ExternalOutbounds;
   subscriptionOutbounds: unknown[];
   subscriptionOutboundTags: string[];
   openvpnEnabled: boolean;
@@ -189,6 +208,7 @@ export function useXraySetting(): UseXraySettingResult {
   const config = configQuery.data;
   const inboundTags = useMemo(() => config?.inboundTags || [], [config]);
   const clientReverseTags = useMemo(() => config?.clientReverseTags || [], [config]);
+  const externalOutbounds = useMemo(() => externalOutboundsOf(config), [config]);
   const subscriptionOutbounds = useMemo<unknown[]>(
     () => config?.subscriptionOutbounds || [],
     [config],
@@ -206,6 +226,7 @@ export function useXraySetting(): UseXraySettingResult {
   const savedOutboundTestUrlRef = useRef(savedOutboundTestUrl);
   const templateSettingsRef = useRef<XraySettingsValue | null>(null);
   const subscriptionOutboundsRef = useRef<unknown[]>([]);
+  const externalOutboundsRef = useRef<ExternalOutbounds>({});
 
   const [syncedConfig, setSyncedConfig] = useState<XrayConfigPayload | undefined>();
 
@@ -216,6 +237,7 @@ export function useXraySetting(): UseXraySettingResult {
     savedOutboundTestUrlRef.current = savedOutboundTestUrl;
     templateSettingsRef.current = templateSettings;
     subscriptionOutboundsRef.current = subscriptionOutbounds;
+    externalOutboundsRef.current = externalOutbounds;
   });
 
   // Adopt a fetched config during render, so the editor never paints one frame
@@ -350,7 +372,9 @@ export function useXraySetting(): UseXraySettingResult {
       try {
         const raw = await HttpUtil.post('/panel/api/xray/testOutbounds', {
           outbounds: JSON.stringify(outbounds),
-          allOutbounds: JSON.stringify(templateSettingsRef.current?.outbounds || []),
+          allOutbounds: JSON.stringify(
+            testableTemplateOutbounds(templateSettingsRef.current, externalOutboundsRef.current),
+          ),
           mode: effMode,
         });
         const msg = parseMsg(raw, OutboundTestResultListSchema, 'xray/testOutbounds');
@@ -384,11 +408,12 @@ export function useXraySetting(): UseXraySettingResult {
 
   const testAllOutbounds = useCallback(
     async (mode = 'tcp') => {
-      const templateList = templateSettingsRef.current?.outbounds || [];
-      const subList = (subscriptionOutboundsRef.current || []) as Array<{
-        tag?: unknown;
-        protocol?: unknown;
-      }>;
+      const external = externalOutboundsRef.current;
+      const templateList = testableTemplateOutbounds(templateSettingsRef.current, external);
+      const subList = runningOutbounds(
+        (subscriptionOutboundsRef.current || []) as Array<{ tag?: unknown; protocol?: unknown }>,
+        resolveOutboundAvailability(templateSettingsRef.current, external),
+      );
       if ((templateList.length === 0 && subList.length === 0) || testingAll) return;
       setTestingAll(true);
       try {
@@ -480,6 +505,7 @@ export function useXraySetting(): UseXraySettingResult {
       setOutboundTestUrl,
       inboundTags,
       clientReverseTags,
+      externalOutbounds,
       subscriptionOutbounds,
       subscriptionOutboundTags,
       openvpnEnabled: config?.openvpnEnabled ?? false,
@@ -513,6 +539,7 @@ export function useXraySetting(): UseXraySettingResult {
       setOutboundTestUrl,
       inboundTags,
       clientReverseTags,
+      externalOutbounds,
       subscriptionOutbounds,
       subscriptionOutboundTags,
       config,
