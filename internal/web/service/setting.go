@@ -159,6 +159,7 @@ var defaultValueMap = map[string]string{
 	"subHappAlwaysHwid":           "false",
 	"subHappTunMode":              "",
 	"subHappTunType":              "",
+	"subHappMobileXrayTun":        "",
 	"subHappExcludeRoutes":        "",
 	"subHappExcludeApns":          "false",
 	"subHappColorProfile":         "",
@@ -1397,6 +1398,10 @@ func (s *SettingService) GetSubHappTunMode() (string, error) {
 
 func (s *SettingService) GetSubHappTunType() (string, error) {
 	return s.getString("subHappTunType")
+}
+
+func (s *SettingService) GetSubHappMobileXrayTun() (string, error) {
+	return s.getString("subHappMobileXrayTun")
 }
 
 func (s *SettingService) GetSubHappExcludeRoutes() (string, error) {

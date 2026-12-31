@@ -2177,6 +2177,8 @@
       "subHappTunModeDesc": "Network stack used by TUN on desktop: system (OS stack) or gVisor (userspace stack).",
       "subHappTunType": "TUN Engine",
       "subHappTunTypeDesc": "Core used for the TUN connection on desktop: sing-box, tun2proxy, default (Happ TUN), or Xray.",
+      "subHappMobileXrayTun": "Xray TUN on Mobile",
+      "subHappMobileXrayTunDesc": "Use Xray TUN for the VPN connection on Android and iOS. Happ requires a Provider ID for this.",
       "subHappExcludeRoutes": "Exclude CIDR Routes",
       "subHappExcludeRoutesDesc": "Comma-separated IP CIDRs (e.g. 192.168.0.0/16, 10.0.0.0/8) to bypass the VPN tunnel.",
       "subHappExcludeApns": "Exclude Apple APNs",

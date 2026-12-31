@@ -2047,6 +2047,8 @@
       "subHappTunModeDesc": "Pila de red que usa TUN en escritorio: sistema (pila del SO) o gVisor (pila de espacio de usuario).",
       "subHappTunType": "Motor TUN",
       "subHappTunTypeDesc": "Núcleo usado para la conexión TUN en escritorio: sing-box, tun2proxy, predeterminado (Happ TUN) o Xray.",
+      "subHappMobileXrayTun": "Xray TUN en móviles",
+      "subHappMobileXrayTunDesc": "Usa Xray TUN para la conexión VPN en Android e iOS. Happ requiere un Provider ID para esto.",
       "subHappExcludeRoutes": "Excluir rutas CIDR",
       "subHappExcludeRoutesDesc": "CIDR de IP separados por comas (p. ej. 192.168.0.0/16, 10.0.0.0/8) que no pasan por el túnel VPN.",
       "subHappExcludeApns": "Excluir APNs de Apple",

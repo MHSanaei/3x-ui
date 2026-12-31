@@ -26,6 +26,7 @@ type HappConfig struct {
 	AlwaysHwid          bool
 	TunMode             string
 	TunType             string
+	MobileXrayTun       string
 	ExcludeRoutes       string
 	ExcludeApns         bool
 	ColorProfile        string
@@ -102,6 +103,9 @@ func ApplyHappHeaders(c *gin.Context, cfg HappConfig, isHapp bool) {
 	}
 	if cfg.TunType != "" {
 		c.Writer.Header().Set("Tun-Type", cfg.TunType)
+	}
+	if mode := strings.TrimSpace(cfg.MobileXrayTun); mode != "" {
+		c.Writer.Header().Set("Xray-Tun-Enable", mode)
 	}
 	if routes := strings.TrimSpace(cfg.ExcludeRoutes); routes != "" {
 		c.Writer.Header().Set("Exclude-Routes", routes)

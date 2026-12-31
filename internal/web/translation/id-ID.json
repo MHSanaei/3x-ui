@@ -2047,6 +2047,8 @@
       "subHappTunModeDesc": "Stack jaringan yang dipakai TUN di desktop: sistem (stack OS) atau gVisor (stack userspace).",
       "subHappTunType": "Mesin TUN",
       "subHappTunTypeDesc": "Inti yang dipakai untuk koneksi TUN di desktop: sing-box, tun2proxy, bawaan (Happ TUN), atau Xray.",
+      "subHappMobileXrayTun": "Xray TUN di Ponsel",
+      "subHappMobileXrayTunDesc": "Gunakan Xray TUN untuk koneksi VPN di Android dan iOS. Happ memerlukan Provider ID untuk ini.",
       "subHappExcludeRoutes": "Kecualikan Rute CIDR",
       "subHappExcludeRoutesDesc": "IP CIDR dipisahkan koma (mis. 192.168.0.0/16, 10.0.0.0/8) yang dikecualikan dari tunnel VPN.",
       "subHappExcludeApns": "Kecualikan Apple APNs",

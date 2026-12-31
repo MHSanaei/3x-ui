@@ -2047,6 +2047,8 @@
       "subHappTunModeDesc": "桌面版 TUN 使用的網路堆疊：系統（作業系統堆疊）或 gVisor（使用者空間堆疊）。",
       "subHappTunType": "TUN 引擎",
       "subHappTunTypeDesc": "桌面版 TUN 連線使用的核心：sing-box、tun2proxy、預設（Happ TUN）或 Xray。",
+      "subHappMobileXrayTun": "行動裝置 Xray TUN",
+      "subHappMobileXrayTunDesc": "在 Android 和 iOS 上使用 Xray TUN 建立 VPN 連線。Happ 要求為此設定提供者 ID。",
       "subHappExcludeRoutes": "排除 CIDR 路由",
       "subHappExcludeRoutesDesc": "以逗號分隔、要繞過 VPN 通道的 IP CIDR（例如 192.168.0.0/16, 10.0.0.0/8）。",
       "subHappExcludeApns": "排除 Apple APNs",

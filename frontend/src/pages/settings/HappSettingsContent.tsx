@@ -391,6 +391,23 @@ export default function HappSettingsContent({
 
                 <SettingListItem
                   paddings="small"
+                  title={t('pages.settings.subHappMobileXrayTun')}
+                  description={t('pages.settings.subHappMobileXrayTunDesc')}
+                >
+                  <Select
+                    value={allSetting.subHappMobileXrayTun}
+                    style={{ width: '100%' }}
+                    onChange={(v) => updateSetting({ subHappMobileXrayTun: v })}
+                    options={[
+                      { value: '', label: t('pages.settings.subHappLocalProxyAuthUnset') },
+                      { value: 'true', label: t('enabled') },
+                      { value: 'false', label: t('disabled') },
+                    ]}
+                  />
+                </SettingListItem>
+
+                <SettingListItem
+                  paddings="small"
                   title={t('pages.settings.subHappExcludeRoutes')}
                   description={t('pages.settings.subHappExcludeRoutesDesc')}
                 >
