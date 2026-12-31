@@ -228,8 +228,13 @@ func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req I
 	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+suffix, body, true)
 	if err != nil {
 		var statusErr *remoteHTTPError
-		if errors.As(err, &statusErr) && statusErr.code == http.StatusPreconditionFailed {
-			return status, inboundmove.ErrSourceStateChanged
+		if errors.As(err, &statusErr) {
+			switch statusErr.code {
+			case http.StatusPreconditionFailed:
+				return status, inboundmove.ErrSourceStateChanged
+			case http.StatusUnprocessableEntity:
+				return status, inboundmove.ErrHostBoundSetting
+			}
 		}
 		return status, err
 	}

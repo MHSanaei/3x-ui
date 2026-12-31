@@ -16,16 +16,22 @@ import {
   VlessClientSchema,
   VmessClientSchema,
   WireguardClientSchema,
-  foldUsersAlias,
+  foldSettingsAliases,
 } from '@/schemas/protocols/inbound';
 import type { StreamSettings } from '@/schemas/api/inbound';
-import type { Sniffing } from '@/schemas/primitives';
+import { TRAFFIC_RESETS, type Sniffing } from '@/schemas/primitives';
+import { coerceInboundJsonField } from '@/models/dbinbound';
 import type { z } from 'zod';
 import {
   dropEmptyFinalMask,
   normalizeStreamSettingsForWire,
 } from '@/lib/xray/stream-wire-normalize';
-import { canEnableSniffing, isProxyInbound } from '@/lib/xray/protocol-capabilities';
+import {
+  canEnableSniffing,
+  hasTransportChoice,
+  isProxyInbound,
+} from '@/lib/xray/protocol-capabilities';
+import { sniffingFromWire } from '@/lib/xray/sniffing-wire';
 import { tlsCertUsesFiles } from '@/schemas/protocols/security/tls';
 import { canonicalRealityValues } from '@/schemas/protocols/security/reality';
 import {
@@ -100,29 +106,10 @@ export interface WireInboundPayload {
   disableFlow: boolean;
 }
 
-function coerceJsonObject(value: unknown): Record<string, unknown> {
-  if (value == null) return {};
-  if (typeof value === 'object' && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  if (typeof value !== 'string') return {};
-  const trimmed = value.trim();
-  if (trimmed === '') return {};
-  try {
-    const parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-const TRAFFIC_RESETS: TrafficReset[] = ['never', 'hourly', 'daily', 'weekly', 'monthly'];
 const SHARE_ADDR_STRATEGIES: ShareAddrStrategy[] = ['node', 'listen', 'custom'];
 
 function coerceTrafficReset(v: unknown): TrafficReset {
-  return typeof v === 'string' && (TRAFFIC_RESETS as string[]).includes(v)
+  return typeof v === 'string' && (TRAFFIC_RESETS as readonly string[]).includes(v)
     ? (v as TrafficReset)
     : 'never';
 }
@@ -151,8 +138,9 @@ const NETWORK_SETTINGS_KEY: Record<string, string> = {
   masque: 'masqueSettings',
 };
 
-function healStreamNetworkKey(stream: Record<string, unknown>): void {
+function healStreamNetworkKey(stream: Record<string, unknown>, protocol: string): void {
   canonicalizeStreamNames(stream);
+  if (stream.network == null && hasTransportChoice(protocol)) stream.network = 'tcp';
   const network = typeof stream.network === 'string' ? stream.network : '';
   const key = NETWORK_SETTINGS_KEY[network];
   if (!key) return;
@@ -176,7 +164,7 @@ function stripTlsCertUseFile(stream: Record<string, unknown>): void {
 
 export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
   const protocol = (row.protocol || 'vless') as InboundSettings['protocol'];
-  const rawSettings = foldUsersAlias(protocol, coerceJsonObject(row.settings)) as Record<
+  const rawSettings = foldSettingsAliases(protocol, coerceInboundJsonField(row.settings)) as Record<
     string,
     unknown
   >;
@@ -185,14 +173,15 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
       ? { clients: rawSettings.clients, server: resolveTuicServerSettings(rawSettings) }
       : rawSettings
   ) as InboundSettings['settings'];
-  let rawStream = coerceJsonObject(row.streamSettings);
+  // The inbound list still holds this object, and everything below writes into it.
+  let rawStream = structuredClone(coerceInboundJsonField(row.streamSettings));
   // A plain HTTP or Mixed inbound is stored without a stream; its form still offers TLS over TCP.
   if (isProxyInbound(protocol) && Object.keys(rawStream).length === 0)
     rawStream = { network: 'tcp', security: 'none' };
   const streamSettings =
     Object.keys(rawStream).length > 0 ? (rawStream as StreamSettings) : undefined;
   if (streamSettings) {
-    healStreamNetworkKey(streamSettings as unknown as Record<string, unknown>);
+    healStreamNetworkKey(streamSettings as unknown as Record<string, unknown>, protocol);
     liftLegacyXDriveService(streamSettings as unknown as Record<string, unknown>);
     synthesizeTlsCertUseFile(streamSettings as unknown as Record<string, unknown>);
     const streamRecord = streamSettings as unknown as Record<string, unknown>;
@@ -220,7 +209,7 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
       }
     }
   }
-  const sniffing = coerceJsonObject(row.sniffing) as unknown as Sniffing;
+  const sniffing = sniffingFromWire(coerceInboundJsonField(row.sniffing));
 
   return {
     remark: row.remark ?? '',

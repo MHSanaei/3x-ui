@@ -59,9 +59,7 @@ export function createDefaultShadowsocksInboundSettings(
   };
 }
 
-// Hysteria v1 defaults still emit `version: 2` to match the legacy panel
-// constructor — the field discriminates v1 vs v2 inside the same settings
-// shape. Callers that explicitly want v1 pass `{ version: 1 }`.
+// The core refuses a Hysteria inbound that does not say version 2.
 export interface HysteriaInboundSeed {
   version?: 2;
 }

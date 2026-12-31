@@ -64,8 +64,25 @@ function SwitchingForm() {
   );
 }
 
+const openSection = () =>
+  fireEvent.click(screen.getByRole('button', { name: /Keep REALITY working/ }));
+
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+// Closed like Limit Fallback, the section would otherwise hide that the target is down.
+it('starts closed and still names a failing target', async () => {
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(
+    new Msg(true, '', { ...stored, checkedAt: 1767052800, fails: 2 }),
+  );
+  renderWithProviders(<Harness />);
+
+  expect(await screen.findByText('failing (2 of 3)')).toBeTruthy();
+  expect(screen.queryByRole('switch')).toBeNull();
+  openSection();
+  expect(screen.getByRole('switch')).toBeTruthy();
+  expect(screen.getByText('spare.example.com:443')).toBeTruthy();
 });
 
 // Saving over a status that never loaded replaced the stored spares with an empty list.
@@ -77,6 +94,7 @@ describe('REALITY watch on an existing inbound', () => {
       .mockResolvedValue(new Msg(true, '', stored));
     const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', stored));
     renderWithProviders(<Harness />);
+    openSection();
 
     await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('button', { name: 'Save spares' })).toBeNull();
@@ -102,9 +120,11 @@ describe('REALITY watch on an existing inbound', () => {
       .mockResolvedValueOnce(new Msg(true, '', stored))
       .mockResolvedValue(new Msg(false, 'panel is restarting'));
     renderWithProviders(<SwitchingForm />);
+    openSection();
     await screen.findByText('spare.example.com:443');
 
     fireEvent.click(screen.getByRole('button', { name: 'next inbound' }));
+    openSection();
     await waitFor(() => expect(HttpUtil.get).toHaveBeenCalledTimes(2));
     expect(screen.queryByText('spare.example.com:443')).toBeNull();
     expect(await screen.findByText('panel is restarting')).toBeTruthy();
@@ -113,6 +133,7 @@ describe('REALITY watch on an existing inbound', () => {
   it('shows no values while the status is still loading', () => {
     vi.spyOn(HttpUtil, 'get').mockReturnValue(new Promise(() => {}));
     renderWithProviders(<Harness />);
+    openSection();
 
     expect(screen.queryByRole('switch')).toBeNull();
     expect(screen.queryByText('No spares yet: add some with Find spares')).toBeNull();

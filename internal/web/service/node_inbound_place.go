@@ -9,6 +9,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -137,15 +138,18 @@ func (s *InboundService) setAside(ctx context.Context, rt *runtime.Remote, view 
 		if err := refusal(m); err != nil {
 			return fmt.Errorf("reconcile inbound %d: %w", member.Id, err)
 		}
-		built, err := view.prepare(member)
+		built, err := view.prepare(ctx, member, m.at)
 		if err != nil {
 			return fmt.Errorf("prepare inbound %d: %w", member.Id, err)
 		}
-		here := view.where(built, *m.at)
-		if err := loosenInboundBase(ctx, here, view.node.Id); err != nil {
-			return fmt.Errorf("record the push of inbound %d: %w", member.Id, err)
-		}
-		if err := rt.PlaceInbound(ctx, built, here, *m.at); err != nil {
+		built, _, err = view.pushFallbacks(ctx, built, m.at, func(sent *model.Inbound) error {
+			here := view.where(sent, *m.at)
+			if err := loosenInboundBase(ctx, here, view.node.Id); err != nil {
+				return fmt.Errorf("record the push: %w", err)
+			}
+			return rt.PlaceInbound(ctx, sent, here, *m.at)
+		})
+		if err != nil {
 			return fmt.Errorf("reconcile inbound %d: %w", member.Id, err)
 		}
 		if member == step.ib {
@@ -198,11 +202,56 @@ func (s *InboundService) pushWhereItIs(ctx context.Context, rt *runtime.Remote, 
 	if len(here.RemovedClients) == 0 && !runtime.InboundChangedSinceBase(here, view.node.Id) {
 		return nil
 	}
-	if err := rt.PlaceInbound(ctx, built, here, at); err != nil {
+	built, _, err := view.pushFallbacks(ctx, built, &at, func(sent *model.Inbound) error {
+		here = view.where(sent, at)
+		return rt.PlaceInbound(ctx, sent, here, at)
+	})
+	if err != nil {
 		return errors.Join(err, loosenInboundBase(ctx, here, view.node.Id))
 	}
 	guard := deliveredFingerprintGuard{inboundID: built.Id, nodeID: view.node.Id, generation: dbGen, remote: rt, rosterMark: built.RosterRemovalMark}
 	return persistInboundDeliveredFingerprint(ctx, guard, here)
+}
+
+// pushFallbacks sends built. A node that takes no fallback to what does not serve there gets it again without the
+// rules it refused, as they must not keep the rest back; withheld is then why those are still owed.
+func (v *nodeInboundView) pushFallbacks(ctx context.Context, built *model.Inbound, at *runtime.RemoteInboundOption,
+	send func(*model.Inbound) error,
+) (sent *model.Inbound, withheld, err error) {
+	refused := send(built)
+	if !errors.Is(refused, wirecodec.InboundFallbackInvalid) {
+		return built, nil, refused
+	}
+	dests, named := errors.AsType[wirecodec.RefusedFallbacks](refused)
+	if !named {
+		// A build that does not tell takes any rule to where the inbound has one already.
+		for _, rule := range settingsFallbacks(built.Settings) {
+			dests = append(dests, ruleDest(rule))
+		}
+		if dests, err = v.notThere(ctx, dests, at); err != nil {
+			return built, nil, errors.Join(refused, err)
+		}
+	}
+	reduced, err := withFallbacksWhere(built, func(rule map[string]any) bool { return !slices.Contains(dests, ruleDest(rule)) })
+	if err != nil || reduced == built {
+		return built, nil, errors.Join(refused, err)
+	}
+	return reduced, refused, send(reduced)
+}
+
+// notThere picks the dests that the node's copy has no fallback to.
+func (v *nodeInboundView) notThere(ctx context.Context, dests []string, at *runtime.RemoteInboundOption) ([]string, error) {
+	if len(dests) == 0 || at == nil {
+		return dests, nil
+	}
+	copied, err := v.content(ctx, at.Id)
+	if err != nil || copied == nil {
+		return dests, err
+	}
+	there := settingsFallbacks(copied.Settings)
+	return slices.DeleteFunc(slices.Clone(dests), func(dest string) bool {
+		return slices.ContainsFunc(there, func(rule map[string]any) bool { return ruleDest(rule) == dest })
+	}), nil
 }
 
 func (v *nodeInboundView) freePort() int {

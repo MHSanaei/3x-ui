@@ -388,7 +388,7 @@ function HostFormSession({
     const capturedScope = hostCertPinScopeKey(methods.getValues(), inboundOptionsRef.current);
     const targetSource = plan.needsDefaultSettings
       ? async () => {
-          const defaults = await queryClient.fetchQuery(defaultSettingsQuery);
+          const defaults = await queryClient.query(defaultSettingsQuery);
           const fallback = publicHostOf(defaults).trim();
           const address = fallback
             ? resolveShareHost(plan.inbound, plan.inbound.nodeAddress ?? '', fallback)
@@ -466,12 +466,12 @@ function HostFormSession({
       cancelText={t('cancel')}
       destroyOnHidden
       width={isMobile ? '95vw' : 760}
-      styles={{ body: { maxHeight: '70vh', overflowY: 'auto', overflowX: 'hidden' } }}
     >
       {messageContextHolder}
       {modalContextHolder}
       <FormProvider {...methods}>
         <Form
+          className="compact-form"
           colon={false}
           labelCol={{ sm: { span: 8 } }}
           wrapperCol={{ sm: { span: 14 } }}

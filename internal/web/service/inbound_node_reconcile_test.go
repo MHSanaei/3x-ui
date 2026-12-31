@@ -647,7 +647,7 @@ func TestNodeSaveQueuesPushUnlessItOnlySelectsMore(t *testing.T) {
 		{"a tag removed", 0, func(r *NodeMutationRequest) { r.InboundTags = []string{"keep", "third"} }, true},
 		{"no new tag", 0, func(r *NodeMutationRequest) { r.InboundTags = []string{"keep", "fresh"} }, true},
 		{"mode", 0, func(r *NodeMutationRequest) { r.InboundSyncMode = "all" }, true},
-		{"port", 0, func(r *NodeMutationRequest) { r.Port++ }, true},
+		{"port", 0, func(r *NodeMutationRequest) { r.Port, r.ApiToken = r.Port+1, new("tok") }, true},
 		{"token", 0, func(r *NodeMutationRequest) { r.ApiToken = &token }, true},
 		{"remark", 0, func(r *NodeMutationRequest) { r.Remark = "edited" }, true},
 		{"disabled", 0, func(r *NodeMutationRequest) { r.Enable = new(false) }, true},

@@ -219,6 +219,19 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 			if version.compact && full.Load() <= before {
 				t.Fatal("node edit did not refresh catalog")
 			}
+			var blocker inboundView
+			if payloadTarget != nil {
+				blockerPort := freePort(t)
+				if err := json.Unmarshal(node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("pending-cleanup", blockerPort, nil)), &blocker); err != nil {
+					t.Fatal(err)
+				}
+				// Adopted before the master restarts: otherwise it gets its reset zone at the next quarter hour, and
+				// that push has the node take the membership planted below for the client's own.
+				eventually(t, settleTimeout, "master adopts the inbound that will hold the legacy membership", func() (bool, string) {
+					_, adopted := master.inboundOnPort(blockerPort)
+					return adopted, ""
+				})
+			}
 			if version.compact {
 				before = full.Load()
 				node.stop()
@@ -228,6 +241,10 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				master.stop()
 				master.start()
 				eventually(t, settleTimeout, "master restart reacquires complete structure", func() (bool, string) { return full.Load() > before, fmt.Sprint(full.Load()) })
+				// The restart leaves the node a full push, and a client saved during one travels with it, not in a request of its own.
+				eventually(t, settleTimeout, "the push after the restart is done", func() (bool, string) {
+					return !readMatrixState(t, master).dirty, "the node is still dirty"
+				})
 			}
 			if version.master == current {
 				first, hasFirst := master.inboundOnPort(inboundPort)
@@ -274,17 +291,10 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				}
 			}
 			var verifyTraffic func(string)
-			var blocker inboundView
 			if payloadTarget != nil {
 				unaffectedPort := matrixUnaffectedNode(t, master, current, payloadTarget)
-				blockerPort := freePort(t)
-				if err := json.Unmarshal(node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("pending-cleanup", blockerPort, nil)), &blocker); err != nil {
-					t.Fatal(err)
-				}
-				// A sync removes node inbounds the master has not adopted, and a pending delete no longer postpones it.
-				eventually(t, settleTimeout, "master adopts the inbound that will hold the legacy membership", func() (bool, string) {
-					_, adopted := master.inboundOnPort(blockerPort)
-					return adopted, ""
+				eventually(t, settleTimeout, "nothing is left to push over the planted membership", func() (bool, string) {
+					return !readMatrixState(t, master).dirty, "the node is still dirty"
 				})
 				verifyTraffic = matrixTrafficOracle(t, master, node, inboundPort, unaffectedPort, payloadTarget, &interruptedSnapshot, &holdSnapshots, &holdDeleteReplay, &unchanged)
 				setFixtureInboundSettings(node, blocker.Id, `{"decryption":"none","clients":[{"email":"matrix-added","created_at":1,"enable":false}]}`)

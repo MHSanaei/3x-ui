@@ -5,7 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { httpRequest } from '@/api/http-init';
 import { useNodeMutations } from '@/api/queries/useNodeMutations';
 import NodeFormModal from '@/pages/nodes/NodeFormModal';
-import type { NodeRecord, ProbeResult } from '@/schemas/node';
+import { provesSameServer } from '@/schemas/node';
+import type { NodeRecord, NodeServer, ProbeResult } from '@/schemas/node';
 import { HttpUtil, Msg } from '@/utils';
 import { chooseSelectOption, renderWithProviders } from './test-utils';
 
@@ -198,6 +199,74 @@ it('requires an entered token for ordinary additions and allows mTLS additions w
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   expect(save.mock.calls[1]?.[0]).toMatchObject({ id: 0, tlsVerifyMode: 'mtls' });
   expect(save.mock.calls[1]?.[0]).not.toHaveProperty('apiToken');
+});
+
+it('asks for the token again when the form names another server', async () => {
+  const { probe, save } = setup();
+  const dialog = openForm('Edit primary');
+  const address = dialog.getByLabelText('Address');
+  const token = () => dialog.queryByLabelText<HTMLInputElement>('API Token', apiTokenLabel);
+  fireEvent.change(address, { target: { value: 'elsewhere.example.test' } });
+  expect(token()?.value).toBe('');
+  expect(dialog.queryByRole('checkbox', { name: 'Replace API Token' })).toBeNull();
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await screen.findByText('Name, address, port and API token are required');
+  expect(save).not.toHaveBeenCalled();
+
+  fireEvent.input(token()!, { target: { value: 'its-own' }, inputType: 'insertFromPaste' });
+  fireEvent.click(dialog.getByRole('button', { name: 'Test Connection' }));
+  await waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+  expect(probe.mock.calls[0]?.[0]).toMatchObject({ id: 11, apiToken: 'its-own' });
+
+  // Back at its own server the stored token counts again, and the one typed for the other is not sent there.
+  fireEvent.change(address, { target: { value: 'primary.example.test' } });
+  expect(token()).toBeNull();
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]?.[0]).not.toHaveProperty('apiToken');
+});
+
+it.each<{ edit: Partial<NodeServer>; from?: Partial<NodeServer>; stays: boolean }>([
+  { edit: {}, stays: true },
+  { edit: { address: ' PRIMARY.example.test ' }, stays: true },
+  { edit: { address: 'elsewhere.example.test' }, stays: false },
+  { edit: { port: 2054 }, stays: false },
+  { edit: { tlsVerifyMode: 'skip' }, stays: false },
+  { edit: { tlsVerifyMode: 'mtls' }, stays: true },
+  { edit: { tlsVerifyMode: 'pin', pinnedCertSha256: 'a' }, stays: false },
+  {
+    from: { tlsVerifyMode: 'skip' },
+    edit: { tlsVerifyMode: 'pin', pinnedCertSha256: 'a' },
+    stays: false,
+  },
+  { from: { scheme: 'http', tlsVerifyMode: 'skip' }, edit: { scheme: 'https' }, stays: true },
+  { edit: { scheme: 'http' }, stays: false },
+  {
+    from: { tlsVerifyMode: 'pin', pinnedCertSha256: 'a' },
+    edit: { address: 'elsewhere.example.test' },
+    stays: true,
+  },
+  // One certificate, as hex with colons and as the base64 that fetching it fills in.
+  {
+    from: { tlsVerifyMode: 'pin', pinnedCertSha256: Array(32).fill('AB').join(':') },
+    edit: { pinnedCertSha256: `${'q6ur'.repeat(10)}q6s=` },
+    stays: true,
+  },
+  {
+    from: { tlsVerifyMode: 'pin', pinnedCertSha256: 'a' },
+    edit: { pinnedCertSha256: 'b' },
+    stays: false,
+  },
+])('knows that the stored token stays: $stays for $edit from $from', ({ edit, from, stays }) => {
+  const server: NodeServer = {
+    scheme: 'https',
+    address: 'primary.example.test',
+    port: 2053,
+    tlsVerifyMode: 'verify',
+    pinnedCertSha256: '',
+    ...from,
+  };
+  expect(provesSameServer(server, { ...server, ...edit })).toBe(stays);
 });
 
 it('leaves it to the panel whether a node that does not answer is saved', async () => {

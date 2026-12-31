@@ -679,7 +679,7 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				continue
 			}
 			finalClient := clientWithInboundFlowIdx(clientForInbound, ib, idx)
-			if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+			if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
 				continue
 			}
@@ -1927,6 +1927,16 @@ func (s *ClientService) updateBatchedNonTunnel(
 			if err := validateClientRequiredCredentials(ib.Protocol, clientForInbound); err != nil {
 				return err
 			}
+			if clientForInbound.ID != oldClient.ID {
+				if err := checkNewClientID(ib.Protocol, clientForInbound); err != nil {
+					return err
+				}
+			}
+			if clientForInbound.Flow != oldClient.Flow && !s.FromNodeSync {
+				if err := checkNewClientFlow(ib.Protocol, clientForInbound); err != nil {
+					return err
+				}
+			}
 
 			preservedCreated, hasPreservedCreated := oldClientMap["created_at"]
 			if hasPreservedCreated {
@@ -2589,7 +2599,7 @@ func (s *ClientService) attachBatchedNonTunnel(inboundSvc *InboundService, clien
 				return fmt.Errorf("inbound %d: %w", ibId, err)
 			}
 			finalClient := clientWithInboundFlowIdx(clientForInbound, ib, idx)
-			if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+			if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
 				continue
 			}

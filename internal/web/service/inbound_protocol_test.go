@@ -1,6 +1,7 @@
 package service
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -148,5 +149,52 @@ func TestTunGuidTheCoreRefusesIsRefusedAtSave(t *testing.T) {
 		if err := template(guid); err != nil {
 			t.Errorf("CheckXrayConfig with guid %q = %v, want it accepted", guid, err)
 		}
+	}
+}
+
+// Each of these lists is read when the TUN starts, and a value it cannot parse stops Xray there.
+func TestTunAddressTheCoreRefusesIsRefusedAtSave(t *testing.T) {
+	setupBulkDB(t)
+	// Only the core for Windows reads the DNS list.
+	dnsName := ""
+	if runtime.GOOS == "windows" {
+		dnsName = `TUN dns: "dns.google"`
+	}
+	tests := []struct{ name, settings, want string }{
+		{"gateway without a prefix length", `{"gateway":["10.0.0.1/16","10.0.0.1"]}`, `TUN gateway: "10.0.0.1"`},
+		{"blank route", `{"autoSystemRoutingTable":[""]}`, `TUN autoSystemRoutingTable: ""`},
+		{"DNS name", `{"dns":["dns.google"]}`, dnsName},
+		{"both families", `{"gateway":["10.0.0.1/16","fc00::1/64"],"dns":["1.1.1.1","::1"],"autoSystemRoutingTable":["0.0.0.0/0","::/0"]}`, ""},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, added := (&InboundService{}).AddInbound(&model.Inbound{
+				Enable: true, Port: 18540 + i, Protocol: model.Protocol("tun"), Settings: tc.settings,
+			})
+			template := (&XraySettingService{}).CheckXrayConfig(`{"inbounds":[{"tag":"tun-in","protocol":"tun","settings":` + tc.settings + `}]}`)
+			for where, err := range map[string]error{"AddInbound": added, "CheckXrayConfig": template} {
+				if tc.want == "" && err != nil {
+					t.Errorf("%s = %v, want it saved", where, err)
+				}
+				if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+					t.Errorf("%s = %v, want one containing %q", where, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestATunStoredWithABadAddressStaysEditable(t *testing.T) {
+	const bad = `{"name":"xray9","gateway":["10.0.0.1"]}`
+	row := storeInboundWithClients(t, "tun", bad, "")
+	edit := func(remark, settings string) error {
+		_, _, err := (&InboundService{}).UpdateInbound(&model.Inbound{Id: row.Id, UserId: 1, Port: row.Port, Tag: row.Tag, Protocol: "tun", Remark: remark, Settings: settings})
+		return err
+	}
+	if err := edit("renamed", bad); err != nil {
+		t.Errorf("a new remark: %v", err)
+	}
+	if err := edit("renamed", `{"name":"xray9","gateway":["10.0.0.2"]}`); err == nil || !strings.Contains(err.Error(), `TUN gateway: "10.0.0.2"`) {
+		t.Errorf("another bad address: got %v", err)
 	}
 }

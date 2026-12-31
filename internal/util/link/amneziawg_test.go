@@ -197,3 +197,30 @@ func TestParseAmneziaVPNLinkRejects(t *testing.T) {
 		})
 	}
 }
+
+// The AmneziaVPN app shares its .conf with the DNS placeholders unfilled and the servers beside it.
+func TestParseAmneziaVPNKeyFillsDNSPlaceholders(t *testing.T) {
+	conf := strings.Replace(awgConf, "DNS = 1.1.1.1, 8.8.8.8", "DNS = $PRIMARY_DNS, $SECONDARY_DNS", 1)
+	last, _ := json.Marshal(map[string]string{"config": conf})
+	containers := []any{map[string]any{"container": "amnezia-awg", "awg": map[string]any{"last_config": string(last)}}}
+	for _, tc := range []struct {
+		name string
+		key  map[string]any
+		want any
+	}{
+		{"both servers", map[string]any{"dns1": "9.9.9.9", "dns2": "1.0.0.1"}, "9.9.9.9"},
+		{"only the second", map[string]any{"dns1": "", "dns2": "1.0.0.1"}, "1.0.0.1"},
+		{"no server", map[string]any{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.key["containers"] = containers
+			res, err := ParseLink(qCompressKey(t, tc.key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res.Outbound["settings"].(map[string]any)["dns"]; got != tc.want {
+				t.Fatalf("dns = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

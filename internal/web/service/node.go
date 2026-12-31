@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -480,21 +481,26 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	if err := db.Where("id = ?", id).First(existing).Error; err != nil {
 		return err
 	}
-	in, apiToken := req.toNode(existing), existing.ApiToken
+	in := req.toNode(existing)
+	if err := s.normalize(in); err != nil {
+		return err
+	}
+	apiToken := ""
 	switch {
 	case req.ClearApiToken:
-		apiToken = ""
 	case req.ApiToken != nil:
 		var err error
 		if apiToken, err = nodetoken.Encrypt(id, *req.ApiToken); err != nil {
 			return err
 		}
+	default:
+		var err error
+		if apiToken, err = keptNodeToken(existing, in); err != nil {
+			return err
+		}
 	}
 	if apiToken == "" && in.Enable && in.TlsVerifyMode != "mtls" {
 		return common.NewError("apiToken is required unless mtls is enabled")
-	}
-	if err := s.normalize(in); err != nil {
-		return err
 	}
 	updates := map[string]any{
 		"name":                  in.Name,
@@ -594,6 +600,35 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, knownT
 	return nothingToPush, nil
 }
 
+// keptNodeToken is the token that stored, saved as next, keeps. It was entered for one server and goes to no
+// other; mtls works without one.
+func keptNodeToken(stored, next *model.Node) (string, error) {
+	switch {
+	case stored.ApiToken == "" || provesSameServer(stored, next):
+		return stored.ApiToken, nil
+	case next.TlsVerifyMode == "mtls":
+		return "", nil
+	default:
+		return "", common.NewError("the stored API token belongs to the server it was entered for: enter the API token of this one")
+	}
+}
+
+// provesSameServer reports that whoever answers next is as surely the server of stored as before the edit. A pin
+// names its server at any address, so a new one is taken only along with the token.
+func provesSameServer(stored, next *model.Node) bool {
+	isPinned := func(n *model.Node) bool { return n.Scheme == "https" && n.TlsVerifyMode == "pin" }
+	if isPinned(next) {
+		pinned, err := runtime.DecodeCertPin(stored.PinnedCertSha256)
+		given, givenErr := runtime.DecodeCertPin(next.PinnedCertSha256)
+		return isPinned(stored) && err == nil && givenErr == nil && bytes.Equal(pinned, given)
+	}
+	if !strings.EqualFold(stored.Address, next.Address) || stored.Port != next.Port {
+		return false
+	}
+	unchecked := stored.Scheme != "https" || stored.TlsVerifyMode == "skip"
+	return unchecked || next.Scheme == "https" && (next.TlsVerifyMode == "verify" || next.TlsVerifyMode == "mtls")
+}
+
 func (s *NodeService) RuntimeNodeFromRequest(id int, req *NodeMutationRequest) (*model.Node, error) {
 	if err := req.validateCredentials(id == 0); err != nil {
 		return nil, err
@@ -607,14 +642,14 @@ func (s *NodeService) RuntimeNodeFromRequest(id int, req *NodeMutationRequest) (
 	}
 	n := req.toNode(stored)
 	n.Id = id
-	if stored != nil && req.ApiToken == nil {
-		n.ApiToken = stored.ApiToken
-	}
-	if req.ClearApiToken {
-		n.ApiToken = ""
-	}
 	if err := s.normalize(n); err != nil {
 		return nil, err
+	}
+	if stored != nil && req.ApiToken == nil && !req.ClearApiToken {
+		var err error
+		if n.ApiToken, err = keptNodeToken(stored, n); err != nil {
+			return nil, err
+		}
 	}
 	if n.ApiToken == "" && n.Enable && n.TlsVerifyMode != "mtls" {
 		return nil, common.NewError("apiToken is required unless mtls is enabled")
@@ -1097,6 +1132,21 @@ func (s *NodeService) GetWebCertFiles(id int) (*runtime.WebCertFiles, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return remote.GetWebCertFiles(ctx)
+}
+
+// GetCertHash asks a node for the pins of a certificate file its inbounds use.
+func (s *NodeService) GetCertHash(ctx context.Context, id int, certFile string) ([]string, error) {
+	node, mgr, err := s.enabledNodeTarget(id)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := mgr.RemoteFor(node)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return remote.GetCertHash(ctx, certFile)
 }
 
 // NodeUpdateResult reports the outcome of triggering a panel self-update on one

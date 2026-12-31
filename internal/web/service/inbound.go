@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -996,6 +998,9 @@ func (s *InboundService) normalizeStreamSettings(inbound *model.Inbound) {
 		return
 	}
 	inbound.StreamSettings = canonicalizeStreamNetworkKey(inbound.StreamSettings)
+	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, func(stream map[string]any) bool {
+		return nameDefaultTransport(inbound.Protocol, stream)
+	})
 	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, upgradeStreamLegacyXdns)
 	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, streamcompat.ReplaceRefusedValues)
 	inbound.StreamSettings = canonicalizeXDriveService(inbound.StreamSettings)
@@ -1626,6 +1631,51 @@ func parseRouteXrayPort(settings string) int {
 	return settingsRouteXrayPort(parsed)
 }
 
+// localInboundPorts is every port this server's inbounds use: inbound's own, and for each other one its
+// public port, its loopback one and its forwards. A disabled one listens on nothing yet: a bind cannot tell.
+func localInboundPorts(db *gorm.DB, inbound *model.Inbound) (map[int]bool, error) {
+	var others []model.Inbound
+	err := db.Select("id", "port", "protocol", "settings").
+		Where("node_id IS NULL AND id <> ?", inbound.Id).
+		Find(&others).Error
+	if err != nil {
+		return nil, err
+	}
+	ports := map[int]bool{inbound.Port: true}
+	for i := range others {
+		ports[others[i].Port] = true
+		switch others[i].Protocol {
+		case model.MTProto:
+			if mtprotoRoutesThroughXray(&others[i]) {
+				ports[parseRouteXrayPort(others[i].Settings)] = true
+			}
+		case model.TUIC:
+			ports[tuic.RelayPortForInbound(others[i].Id)] = true
+		case model.AmneziaWG:
+			if amneziawgKernelMode(&others[i]) {
+				continue
+			}
+			ports[amneziawgnet.SOCKSPortForInbound(others[i].Id)] = true
+			if instance, ok := amneziawg.InstanceFromInbound(&others[i]); ok {
+				for _, port := range amneziawgnet.ForwardedPorts(instance) {
+					ports[port] = true
+				}
+			}
+		}
+	}
+	return ports, nil
+}
+
+func freeUnreservedPort(reserved map[int]bool) (int, error) {
+	for range 100 {
+		port, err := mtproto.FreeLocalPort()
+		if err != nil || !reserved[port] {
+			return port, err
+		}
+	}
+	return 0, errors.New("every port the system offered belongs to an inbound")
+}
+
 // normalizeMtprotoXrayPort guarantees a routed mtproto inbound carries a stable
 // loopback egress port in its settings, so the generated Xray SOCKS bridge and
 // the mtg sidecar agree on where mtg dials out. The port is backend-owned: it is
@@ -1638,7 +1688,7 @@ func parseRouteXrayPort(settings string) int {
 // the caller refuses the save rather than storing a routed-but-portless inbound,
 // which would otherwise route no traffic and have its mtg metrics skipped (see
 // mtproto_job) — silently losing its accounting.
-func (s *InboundService) normalizeMtprotoXrayPort(inbound *model.Inbound, oldSettings string) error {
+func (s *InboundService) normalizeMtprotoXrayPort(db *gorm.DB, inbound *model.Inbound, oldSettings string) error {
 	if inbound.Protocol != model.MTProto {
 		return nil
 	}
@@ -1664,7 +1714,7 @@ func (s *InboundService) normalizeMtprotoXrayPort(inbound *model.Inbound, oldSet
 	}
 
 	// Prefer the already-stored port (carried across edits), then any value the
-	// client sent, then allocate a fresh one.
+	// client sent. One that another inbound uses is replaced by a fresh one.
 	port := parseRouteXrayPort(oldSettings)
 	if inbound.NodeID != nil {
 		// The port is free or taken on the node's host, not here: the node's own
@@ -1684,12 +1734,15 @@ func (s *InboundService) normalizeMtprotoXrayPort(inbound *model.Inbound, oldSet
 	if port <= 0 {
 		port = settingsRouteXrayPort(parsed)
 	}
-	if port <= 0 {
-		allocated, err := mtproto.FreeLocalPort()
+	reserved, err := localInboundPorts(db, inbound)
+	if err != nil {
+		return err
+	}
+	if port <= 0 || reserved[port] {
+		port, err = freeUnreservedPort(reserved)
 		if err != nil {
 			return common.NewError("mtproto: could not allocate an Xray egress port:", err)
 		}
-		port = allocated
 	}
 	if settingsRouteXrayPort(parsed) == port {
 		return nil
@@ -1719,7 +1772,10 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if s.FromNodeSync {
 		inbound.Settings, _ = model.SettingsForOtherPanel(inbound.Settings)
 	}
-	canonicalizeSettingsUsers(inbound)
+	canonicalizeSettingsNames(inbound)
+	if err := s.adoptWireguardPeers(inbound); err != nil {
+		return inbound, false, err
+	}
 	joined, err := s.takeJoinedClients(inbound, nil)
 	if err != nil {
 		return inbound, false, err
@@ -1735,7 +1791,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	// Normalize streamSettings based on protocol
 	s.normalizeStreamSettings(inbound)
 	if s.FromNodeSync {
-		if err := validatePushedInbound(inbound, nil); err != nil {
+		if err := validatePushedInbound(database.GetDB(), inbound, nil); err != nil {
 			return inbound, false, err
 		}
 	} else if err := setOwnResetZone(inbound); err != nil {
@@ -1778,9 +1834,6 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		return inbound, false, err
 	}
 	s.normalizeMtprotoSecret(inbound)
-	if err := s.normalizeMtprotoXrayPort(inbound, ""); err != nil {
-		return inbound, false, err
-	}
 	if err := s.normalizeAmneziaWGSettings(inbound, nil); err != nil {
 		return inbound, false, err
 	}
@@ -1791,6 +1844,12 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 	if err := validateInboundCoreBuild(inbound, nil); err != nil {
 		return inbound, false, err
+	}
+	// A master may be older than this check, or have stored the inbound before it.
+	if !s.FromNodeSync {
+		if err := validateSingleUDPListener(inbound, nil); err != nil {
+			return inbound, false, err
+		}
 	}
 	dropUnusableMixedIP(inbound)
 	if err := s.validateNodeTrafficReset(inbound, nil); err != nil {
@@ -1821,6 +1880,11 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	// The names the client API refuses; a master's push may carry a legacy one.
 	if !s.FromNodeSync {
 		if err := validateClientsNames(clients); err != nil {
+			return inbound, false, err
+		}
+	}
+	if inbound.Protocol == model.WireGuard {
+		if err := s.prepareWireguardPeers(clients); err != nil {
 			return inbound, false, err
 		}
 	}
@@ -1879,12 +1943,33 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	// the inbound method (e.g. an API caller supplied a wrong-size key).
 	if normalized, changed := normalizeShadowsocksClientKeys(inbound.Settings); changed {
 		inbound.Settings = normalized
+		if clients, err = s.GetClients(inbound); err != nil {
+			return inbound, false, err
+		}
 	}
 
 	// Secure client ID
+	ssMethod := shadowsocksMethodOf(inbound)
+	usesFlow := inboundCanEnableTlsFlow(string(inbound.Protocol), inbound.StreamSettings, inbound.Settings)
 	for _, client := range clients {
 		if err := validateClientProtocolCredentials(inbound.Protocol, client); err != nil {
 			return inbound, false, err
+		}
+		// The config leaves out a client that is off; a push the node refuses would hold back every later one.
+		if client.Enable && !s.FromNodeSync {
+			if err := checkNewClientID(inbound.Protocol, client); err != nil {
+				return inbound, false, err
+			}
+			if usesFlow {
+				if err := checkNewClientFlow(inbound.Protocol, client); err != nil {
+					return inbound, false, err
+				}
+			}
+			if inbound.Protocol == model.Shadowsocks {
+				if err := checkShadowsocksPassword(ssMethod, client); err != nil {
+					return inbound, false, err
+				}
+			}
 		}
 		if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
 			if _, err := normalizeWireguardAllowedIPs(client.AllowedIPs); err != nil {
@@ -1948,6 +2033,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			undone = switched.undone
 		}
 		clientEmails := clientEmailsFromClients(txClients)
+		if err := s.normalizeMtprotoXrayPort(tx, inbound, ""); err != nil {
+			return err
+		}
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -2497,8 +2585,21 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		if inbound.Enable == enable {
 			return nil
 		}
-		// A restored or hand-edited row may reach activation with unchecked ports.
+		update := map[string]any{"enable": enable}
+		if enable {
+			if err := storedInboundCoreError(inbound); err != nil {
+				return common.NewErrorf("Xray-core refuses this inbound: %v", err)
+			}
+		}
+		// A restored, cloned or hand-edited row may reach activation with unchecked ports.
 		if enable && inbound.NodeID == nil {
+			settings := inbound.Settings
+			if err := s.normalizeMtprotoXrayPort(tx, inbound, settings); err != nil {
+				return err
+			}
+			if inbound.Settings != settings {
+				update["settings"] = inbound.Settings
+			}
 			conflict, err := checkPortConflictTx(tx, inbound, id)
 			if err != nil {
 				return err
@@ -2507,8 +2608,7 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 				return common.NewError(conflict.String())
 			}
 		}
-		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
-			Update("enable", enable).Error; err != nil {
+		if err := tx.Model(model.Inbound{}).Where("id = ?", id).Updates(update).Error; err != nil {
 			return err
 		}
 		changed = true
@@ -2631,8 +2731,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	return needRestart, nil
 }
 
-// existing holds the stored clients, or none across a protocol switch.
-func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []model.Client) error {
+// existing holds the stored clients, or none across a protocol switch, where each needs the credential of
+// the new protocol.
+func validateUpdatedInboundClients(protocol model.Protocol, ssMethod string, clients, existing []model.Client, newProtocol bool) error {
 	if err := validateClientsRenewal(clients); err != nil {
 		return err
 	}
@@ -2640,6 +2741,16 @@ func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []
 		return err
 	}
 	for _, client := range clients {
+		if newProtocol {
+			if err := validateNewClientCredentials(protocol, client); err != nil {
+				return err
+			}
+			if protocol == model.Shadowsocks {
+				if err := checkShadowsocksPassword(ssMethod, client); err != nil {
+					return err
+				}
+			}
+		}
 		switch protocol {
 		case model.Hysteria, model.MASQUE, model.TUIC:
 			if err := validateClientProtocolCredentials(protocol, client); err != nil {
@@ -2683,7 +2794,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			return inbound, false, err
 		}
 	}
-	canonicalizeSettingsUsers(inbound)
+	canonicalizeSettingsNames(inbound)
 	joined, err := s.takeJoinedClients(inbound, oldInbound)
 	if err != nil {
 		return inbound, false, err
@@ -2746,7 +2857,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if s.FromNodeSync {
-		if err := validatePushedInbound(inbound, oldInbound); err != nil {
+		if err := validatePushedInbound(database.GetDB(), inbound, oldInbound); err != nil {
 			return inbound, false, err
 		}
 	}
@@ -2758,6 +2869,11 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	}
 	if err := validateInboundCoreBuild(inbound, oldInbound); err != nil {
 		return inbound, false, err
+	}
+	if !s.FromNodeSync {
+		if err := validateSingleUDPListener(inbound, oldInbound); err != nil {
+			return inbound, false, err
+		}
 	}
 	dropUnusableMixedIP(inbound)
 	// The node assignment is the stored one, so only a protocol change can
@@ -2776,13 +2892,15 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	// inbound keeps a stable egress port (reusing the one already stored).
 	oldProtocol := oldInbound.Protocol
 	oldRoutedMtproto := mtprotoRoutesThroughXray(oldInbound)
-	if err := s.normalizeMtprotoXrayPort(inbound, oldInbound.Settings); err != nil {
+	if err := s.normalizeMtprotoXrayPort(database.GetDB(), inbound, oldInbound.Settings); err != nil {
 		return inbound, false, err
 	}
 
 	tag := oldInbound.Tag
 	oldBits := inboundTransports(oldInbound.Protocol, oldInbound.StreamSettings, oldInbound.Settings)
-	oldTagWasAuto := isAutoGeneratedTag(tag, oldInbound.Port, oldInbound.NodeID, oldBits)
+	oldPort := oldInbound.Port
+	oldTagWasAuto := isAutoGeneratedTag(tag, oldPort, oldInbound.NodeID, oldBits)
+	oldTagWasFormerAuto := isAutoGeneratedTag(tag, oldPort, oldInbound.NodeID, formerTagTransports(oldInbound))
 
 	// Decode incoming payload off the serialized writer (#7652); skip it when
 	// an existing push receipt already matches this pushSum (#7674).
@@ -2935,7 +3053,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if inbound.Protocol == stored.Protocol {
 			sameProtocolClients = storedClients
 		}
-		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients); err != nil {
+		newProtocol := inbound.Protocol != stored.Protocol && !s.FromNodeSync
+		ssMethod, _ := fields["method"].(string)
+		if err := validateUpdatedInboundClients(inbound.Protocol, ssMethod, newClients, sameProtocolClients, newProtocol); err != nil {
 			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
 		clearFallbacks := s.ClearIncompatibleFallbacks && !s.FromNodeSync &&
@@ -3049,7 +3169,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				return err
 			}
 		}
-		if oldTagWasAuto && inbound.Tag == tag {
+		// A tag of the former rule stays until the edit moves the inbound; a push keeps its master's tag.
+		moved := inbound.Port != oldPort || inboundTransports(inbound.Protocol, inbound.StreamSettings, inbound.Settings) != oldBits
+		if !s.FromNodeSync && inbound.Tag == tag && (oldTagWasAuto || oldTagWasFormerAuto && moved) {
 			inbound.Tag = ""
 		}
 		resolvedTag, err := s.resolveInboundTag(inbound, inbound.Id)
@@ -3533,8 +3655,13 @@ func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool 
 	return true
 }
 
+// hostsManagedFallbacks reports that the fallback rules of inbound are rows of this panel.
+func hostsManagedFallbacks(inbound *model.Inbound) bool {
+	return inbound != nil && inbound.Id != 0 && (inbound.Protocol == model.VLESS || inbound.Protocol == model.Trojan)
+}
+
 func (s *InboundService) loadManagedFallbacksForBuild(tx *gorm.DB, inbound *model.Inbound) ([]map[string]any, error) {
-	if inbound == nil || inbound.Id == 0 || (inbound.Protocol != model.VLESS && inbound.Protocol != model.Trojan) {
+	if !hostsManagedFallbacks(inbound) {
 		return nil, nil
 	}
 	return s.fallbackService.BuildFallbacksJSON(tx, inbound.Id)
@@ -3562,32 +3689,115 @@ func attachFallbacksToSettings(settings map[string]any, fallbacks []map[string]a
 // A node mirrors this payload into its own DB, so every client must survive:
 // filtering one out makes the node delete it, and the master then mirrors that.
 func (s *InboundService) buildInboundForNodePush(tx *gorm.DB, inbound *model.Inbound) (*model.Inbound, error) {
+	built, _, err := s.prepareInboundForNode(tx, inbound)
+	return built, err
+}
+
+// prepareInboundForNode is buildInboundForNodePush. A rule to an inbound that is off leads nowhere there, but one the
+// node has stays: without it the host is set up anew. unsure are the dests of those the base does not tell about.
+func (s *InboundService) prepareInboundForNode(tx *gorm.DB, inbound *model.Inbound) (built *model.Inbound, unsure []string, err error) {
+	built, idle, err := s.buildInboundForNode(tx, inbound)
+	if err != nil || len(idle) == 0 {
+		return built, nil, err
+	}
+	nodeID := 0
+	if inbound.NodeID != nil {
+		nodeID = *inbound.NodeID
+	}
+	onNode := func(ib *model.Inbound) bool {
+		changed, _, named := runtime.InboundChanges(ib, nodeID)
+		return named && !slices.Contains(changed, runtime.InboundPartProtocol)
+	}
+	if onNode(built) {
+		return built, nil, nil
+	}
+	without, err := withFallbacksWhere(built, func(rule map[string]any) bool { return !slices.Contains(idle, ruleDest(rule)) })
+	if err != nil || onNode(without) {
+		return without, nil, err
+	}
+	return built, idle, nil
+}
+
+// buildInboundForNode is inbound with all of its fallback rules, and the dests of those that lead to an inbound that is off.
+func (s *InboundService) buildInboundForNode(tx *gorm.DB, inbound *model.Inbound) (built *model.Inbound, idle []string, err error) {
 	if inbound == nil {
-		return nil, fmt.Errorf("inbound is nil")
+		return nil, nil, fmt.Errorf("inbound is nil")
 	}
-	built := *inbound
-	if err := normalizeVlessFallbacks(&built); err != nil {
-		return nil, err
+	copied := *inbound
+	built = &copied
+	if err := normalizeVlessFallbacks(built); err != nil {
+		return nil, nil, err
 	}
-	fallbacks, err := s.loadManagedFallbacksForBuild(tx, &built)
+	if !hostsManagedFallbacks(built) {
+		return built, nil, nil
+	}
+	rules, idle, err := s.fallbackService.buildFallbacks(tx, built.Id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	activeFallbacks, err := resolveInboundFallbacksForBuild(&built, fallbacks)
-	if err != nil || len(activeFallbacks) == 0 {
-		return &built, err
+	rules, err = resolveInboundFallbacksForBuild(built, rules)
+	if err != nil || len(rules) == 0 {
+		return built, nil, err
 	}
+	built, err = withFallbacks(built, rules)
+	return built, idle, err
+}
+
+// withFallbacks is built with these fallback rules in place of its own.
+func withFallbacks(built *model.Inbound, rules []map[string]any) (*model.Inbound, error) {
+	changed := *built
 	settings := map[string]any{}
 	if err := json.Unmarshal([]byte(built.Settings), &settings); err != nil {
 		return nil, err
 	}
-	attachFallbacksToSettings(settings, activeFallbacks)
-	modifiedSettings, mErr := json.MarshalIndent(settings, "", "  ")
-	if mErr != nil {
-		return nil, mErr
+	delete(settings, "fallbacks")
+	if len(rules) > 0 {
+		attachFallbacksToSettings(settings, rules)
 	}
-	built.Settings = string(modifiedSettings)
-	return &built, nil
+	encoded, err := json.MarshalIndent(settings, "", "  ")
+	changed.Settings = string(encoded)
+	return &changed, err
+}
+
+// withFallbacksWhere is built with only those of its fallback rules that keep takes.
+func withFallbacksWhere(built *model.Inbound, keep func(rule map[string]any) bool) (*model.Inbound, error) {
+	rules := settingsFallbacks(built.Settings)
+	kept := slices.DeleteFunc(slices.Clone(rules), func(rule map[string]any) bool { return !keep(rule) })
+	if len(kept) == len(rules) {
+		return built, nil
+	}
+	return withFallbacks(built, kept)
+}
+
+// buildInboundAsHeld is the push of inbound as its node has it: a rule the node does not report is not there, and
+// stays a difference until it is.
+func (s *InboundService) buildInboundAsHeld(tx *gorm.DB, inbound *model.Inbound, reported string) (*model.Inbound, error) {
+	built, _, err := s.buildInboundForNode(tx, inbound)
+	if err != nil {
+		return nil, err
+	}
+	held := settingsFallbacks(reported)
+	return withFallbacksWhere(built, func(rule map[string]any) bool {
+		return slices.ContainsFunc(held, func(r map[string]any) bool { return reflect.DeepEqual(r, rule) })
+	})
+}
+
+// ruleDest is where rule leads, written as a node names it when it refuses the rule.
+func ruleDest(rule map[string]any) string {
+	for key, dest := range rule {
+		if foldKey(key) == "dest" {
+			return fmt.Sprint(dest)
+		}
+	}
+	return ""
+}
+
+func settingsFallbacks(settings string) []map[string]any {
+	var fields struct{ Fallbacks []map[string]any }
+	if json.Unmarshal([]byte(settings), &fields) != nil {
+		return nil
+	}
+	return fields.Fallbacks
 }
 
 // Strips disabled clients on top of the node payload. Safe only because the
@@ -3686,6 +3896,7 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 		disabled = snap.disabled
 		trafficIDs = snap.tuicTrafficIDs
 	}
+	ssMethod, _ := settings["method"].(string)
 	finalClients := make([]any, 0, len(clients))
 	for _, client := range clients {
 		c, ok := client.(map[string]any)
@@ -3698,6 +3909,15 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 		}
 		if manualEnable, ok := c["enable"].(bool); ok && !manualEnable {
 			continue
+		}
+		id, _ := c["id"].(string)
+		password, _ := c["password"].(string)
+		if err := clientCoreError(built.Protocol, ssMethod, id, password); err != nil {
+			warnClientLeftOut(built.Tag, email, err)
+			continue
+		}
+		if built.Protocol == model.VLESS {
+			keepReadableVlessFields(built.Tag, email, c)
 		}
 		if built.Protocol == model.TUIC {
 			delete(c, "traffic_id")

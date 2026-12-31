@@ -402,7 +402,10 @@ func TestInboundEnvelopeRejectedUpdateDoesNotAdvanceFingerprint(t *testing.T) {
 			original == "" || r.pushedFP[old.Tag].fingerprint != original {
 			t.Fatalf("attempt %d changed successful state or retried over the network: %v", i, err)
 		}
-		retry := r.inboundRetries[desired.Tag]
+		if len(r.inboundRetries[desired.Tag]) != 1 {
+			t.Fatalf("retries after a size rejection: %v, want one", r.inboundRetries[desired.Tag])
+		}
+		retry := r.inboundRetries[desired.Tag][0]
 		wantDelay := 15 * time.Second << i
 		if delay := retry.next.Sub(clock); retry.attempt != i+1 || delay < wantDelay || delay >= wantDelay+2*time.Second {
 			t.Fatalf("size rejection %s got retry %d after %s, want attempt %d and %s plus jitter", origin, retry.attempt, delay, i+1, wantDelay)

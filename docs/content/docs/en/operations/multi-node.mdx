@@ -33,6 +33,14 @@ it the master's own address. It cannot be reached while Xray is stopped on the
 master or has no such outbound. A short restart of Xray does not matter: only
 after a minute the node is shown as `offline`, with the reason.
 
+The master keeps the stored **API token** for the server it was entered for. When
+you change the address or port, pin a certificate, or no longer check the
+certificate as before, enter the token again, or create a new one on the node. A
+node whose certificate is pinned already can move to another address without it,
+as the pin still proves which server answers. Without a certificate check the
+address and port alone stand for the server, whichever outbound leads there, so
+prefer a check.
+
 The master verifies reachability when you add or test a node. It then sends a
 **heartbeat** every few seconds, updating the node's status (`online` / `offline`)
 and emitting `node.up` / `node.down` events (see the
@@ -61,6 +69,20 @@ API tokens. Panel restart requires `node-admin` or `admin`; mTLS connections mus
 also present an explicit `node-admin` bearer token. Update older nodes before
 using `node-admin` for panel restart. The master-side node actions retain the
 normal Nodes API permissions.
+
+### Fallbacks on a node
+
+A node takes a fallback from the master only if it leads to an inbound that runs on that node, or to a public
+address. The inbound and its other rules do not wait for one that the node refuses:
+
+- A rule to an inbound that is switched off is sent once you switch that inbound on.
+- A rule to anything else on the node, such as a web server on `127.0.0.1:8080`, is refused, and the master shows
+  the configuration of the node as pending. Set the fallbacks of that inbound in the node's own panel instead,
+  and remove them on the master. Set all of them there: a node with fallbacks of its own for an inbound does not
+  use those of the master.
+
+Update the master before its nodes. A master of v3.13.0 or older holds back every change of an inbound with a new
+rule that the node does not take, and until a node is updated too, a new rule waits beside one that it refuses.
 
 ### Switch a client off on a node
 

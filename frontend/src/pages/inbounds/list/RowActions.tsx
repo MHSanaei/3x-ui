@@ -42,10 +42,11 @@ export function buildRowActionsMenu({
   canMove?: boolean;
 }): MenuProps['items'] {
   const items: MenuProps['items'] = [];
+  const multiUser = isInboundMultiUser(record);
   if (isMobile) {
     items.push({ key: 'edit', icon: <EditOutlined aria-hidden />, label: t('edit') });
   }
-  if (isInboundMultiUser(record)) {
+  if (multiUser) {
     items.push({
       key: 'export',
       icon: <ExportOutlined aria-hidden />,
@@ -58,7 +59,8 @@ export function buildRowActionsMenu({
         label: `${t('pages.inbounds.export')} — ${t('pages.settings.subSettings')}`,
       });
     }
-  } else {
+  }
+  if (!multiUser || record.isWireguard || record.isAmneziawg) {
     items.push({
       key: 'showInfo',
       icon: <InfoCircleOutlined aria-hidden />,
@@ -87,14 +89,14 @@ export function buildRowActionsMenu({
       label: t('pages.inbounds.move.title'),
     });
   }
-  if (isInboundMultiUser(record)) {
+  if (multiUser) {
     items.push({
       key: 'attachExisting',
       icon: <UsergroupAddOutlined aria-hidden />,
       label: t('pages.inbounds.attachExistingClients'),
     });
   }
-  if (isInboundMultiUser(record) && hasClients) {
+  if (multiUser && hasClients) {
     items.push({
       key: 'attachClients',
       icon: <UsergroupAddOutlined aria-hidden />,

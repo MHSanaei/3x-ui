@@ -79,7 +79,7 @@ func TestRepointedNodeSparesTheNewServersInbounds(t *testing.T) {
 
 	target := reconcileTestNode(t, newServer, "address-only", "all", nil)
 	req := nodeRequestFrom(node)
-	req.Address, req.Port = target.Address, target.Port
+	req.Address, req.Port, req.ApiToken = target.Address, target.Port, new(target.ApiToken)
 	svc := &NodeService{}
 	if err := svc.UpdateFromRequest(node.Id, req); err != nil {
 		t.Fatal(err)
@@ -129,7 +129,7 @@ func TestReaddressedNodeKeepsItsIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := nodeRequestFrom(node)
-	req.Address = "localhost"
+	req.Address, req.ApiToken = "localhost", new(node.ApiToken)
 	svc := &NodeService{}
 	if err := svc.UpdateFromRequest(node.Id, req); err != nil {
 		t.Fatal(err)

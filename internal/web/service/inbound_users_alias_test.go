@@ -58,3 +58,69 @@ func TestAddInbound_TakesUsersForAccountsAndClients(t *testing.T) {
 		})
 	}
 }
+
+// Upstream's older names for a Tunnel's target still work in the core, which prefers them. The form drops
+// them, so an edit lost the target, and the port check took a UDP listener for a TCP one.
+func TestTunnelTakesTheOldNamesOfItsTarget(t *testing.T) {
+	setupBulkDB(t)
+	useTestRuntimeManager(t).SetLocalRuntimeOverride(&fakeNodeRuntime{})
+	svc := &InboundService{}
+	old := `{"address":"10.0.0.1","port":53,"network":"udp","rewriteAddress":"10.0.0.2","portMap":{"80":"a:80"}}`
+	want := map[string]any{
+		"rewriteAddress": "10.0.0.1", "rewritePort": float64(53), "allowedNetwork": "udp",
+		"portMap": map[string]any{"80": "a:80"},
+	}
+	check := func(settings string) {
+		t.Helper()
+		var got map[string]any
+		if err := json.Unmarshal([]byte(settings), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("stored settings = %v, want %v", got, want)
+		}
+	}
+
+	if _, _, err := svc.AddInbound(&model.Inbound{
+		Tag: "tcp", Enable: true, Port: 31500, Protocol: model.Tunnel, Settings: `{"allowedNetwork":"tcp"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	added, _, err := svc.AddInbound(&model.Inbound{Tag: "udp", Enable: true, Port: 31500, Protocol: model.Tunnel, Settings: old})
+	if err != nil {
+		t.Fatalf("a UDP tunnel beside a TCP one on the same port: %v", err)
+	}
+	check(added.Settings)
+
+	edit := *added
+	edit.Settings = old
+	updated, _, err := svc.UpdateInbound(&edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(updated.Settings)
+}
+
+// The core takes these spellings, but the port check read a list as TCP alone, and a link carried a
+// method name that clients do not know.
+func TestSettingsValuesAreStoredInThePanelsSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		protocol model.Protocol
+		in, want string
+	}{
+		{model.Shadowsocks, `{"method":"AEAD_AES_256_GCM","network":"UDP,tcp"}`, `{"method":"aes-256-gcm","network":"tcp,udp"}`},
+		{model.Shadowsocks, `{"method":"2022-BLAKE3-aes-128-gcm"}`, `{"method":"2022-blake3-aes-128-gcm"}`},
+		{model.Tunnel, `{"network":["tcp","udp"]}`, `{"allowedNetwork":"tcp,udp"}`},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			inbound := &model.Inbound{Protocol: tc.protocol, Settings: tc.in}
+			canonicalizeSettingsNames(inbound)
+			var got, want any
+			_ = json.Unmarshal([]byte(inbound.Settings), &got)
+			_ = json.Unmarshal([]byte(tc.want), &want)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %v\nwant %v", got, want)
+			}
+		})
+	}
+}

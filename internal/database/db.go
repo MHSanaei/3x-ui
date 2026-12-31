@@ -802,7 +802,8 @@ func seedWireguardPeersToClients() error {
 	if err := db.Model(&model.HistoryOfSeeders{}).Pluck("seeder_name", &history).Error; err != nil {
 		return err
 	}
-	if slices.Contains(history, "WireguardPeersToClients") {
+	// The 2 runs it once more, for inbounds added before AddInbound converted peers itself.
+	if slices.Contains(history, "WireguardPeersToClients2") {
 		return nil
 	}
 
@@ -818,7 +819,7 @@ func seedWireguardPeersToClients() error {
 			return err
 		}
 		for _, e := range existingEmails {
-			usedEmails[e] = struct{}{}
+			usedEmails[strings.ToLower(e)] = struct{}{}
 		}
 
 		for _, inbound := range inbounds {
@@ -843,36 +844,15 @@ func seedWireguardPeersToClients() error {
 				continue
 			}
 
-			clientObjs := make([]any, 0, len(peers))
-			for i, raw := range peers {
-				obj, ok := raw.(map[string]any)
-				if !ok {
-					continue
-				}
-				email := wireguardPeerEmail(inbound.Remark, obj, i, usedEmails)
-				usedEmails[email] = struct{}{}
-				obj["email"] = email
-				if sub, _ := obj["subId"].(string); strings.TrimSpace(sub) == "" {
-					obj["subId"] = random.NumLower(16)
-				}
-				if _, ok := obj["enable"]; !ok {
-					obj["enable"] = true
-				}
-
-				blob, err := json.Marshal(obj)
-				if err != nil {
-					continue
-				}
-				var c model.Client
-				if err := json.Unmarshal(blob, &c); err != nil {
-					log.Printf("WireguardPeersToClients: skip peer in inbound %d: %v", inbound.Id, err)
-					continue
-				}
-				c.Email = email
-
-				incoming := c.ToRecord()
+			clientObjs, clients := model.WireguardPeersToClients(inbound.Remark, peers, usedEmails)
+			if skipped := len(peers) - len(clientObjs); skipped > 0 {
+				log.Printf("WireguardPeersToClients: skip %d unreadable peer(s) in inbound %d", skipped, inbound.Id)
+			}
+			for i := range clients {
+				email := clients[i].Email
+				incoming := clients[i].ToRecord()
 				var row model.ClientRecord
-				err = tx.Where("email = ?", email).First(&row).Error
+				err := tx.Where("email = ?", email).First(&row).Error
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					if err := tx.Create(incoming).Error; err != nil {
 						return err
@@ -892,8 +872,6 @@ func seedWireguardPeersToClients() error {
 					FirstOrCreate(&link).Error; err != nil {
 					return err
 				}
-
-				clientObjs = append(clientObjs, obj)
 			}
 
 			delete(settings, "peers")
@@ -907,27 +885,8 @@ func seedWireguardPeersToClients() error {
 				return err
 			}
 		}
-		return tx.Create(&model.HistoryOfSeeders{SeederName: "WireguardPeersToClients"}).Error
+		return tx.Create(&model.HistoryOfSeeders{SeederName: "WireguardPeersToClients2"}).Error
 	})
-}
-
-func wireguardPeerEmail(remark string, peer map[string]any, index int, used map[string]struct{}) string {
-	base := strings.TrimSpace(remark)
-	if base == "" {
-		base = "wg"
-	}
-	suffix := strconv.Itoa(index + 1)
-	if c, ok := peer["comment"].(string); ok && strings.TrimSpace(c) != "" {
-		suffix = strings.TrimSpace(c)
-	}
-	email := strings.ReplaceAll(base+"-"+suffix, " ", "-")
-	candidate := email
-	for n := 2; ; n++ {
-		if _, taken := used[candidate]; !taken {
-			return candidate
-		}
-		candidate = email + "-" + strconv.Itoa(n)
-	}
 }
 
 // seedMtprotoSecretsToClients converts each legacy single-secret mtproto inbound
@@ -1811,7 +1770,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved", "NodeSelectionOwnTags", "NodeFallbacksOutOfSettings"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients2", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved", "NodeSelectionOwnTags", "NodeFallbacksOutOfSettings"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -2874,7 +2833,10 @@ func migrateTunnelRenamedKeys() error {
 			return err
 		}
 		for _, inbound := range inbounds {
-			if updated, changed := upgradeJSONParts(inbound.Settings, wholeDocument, false, renameTunnelKeys); changed {
+			if updated, changed := upgradeJSONParts(inbound.Settings, wholeDocument, false, func(doc any) bool {
+				settings, _ := doc.(map[string]any)
+				return model.RenameTunnelKeys(settings)
+			}); changed {
 				if err := tx.Model(&model.Inbound{}).Where("id = ?", inbound.Id).
 					Update("settings", updated).Error; err != nil {
 					return err
@@ -2883,24 +2845,6 @@ func migrateTunnelRenamedKeys() error {
 		}
 		return tx.Create(&model.HistoryOfSeeders{SeederName: "TunnelRenamedKeysFix"}).Error
 	})
-}
-
-// renameTunnelKeys keeps the core's precedence: an old name that is set beats the new one.
-func renameTunnelKeys(doc any) bool {
-	settings, _ := doc.(map[string]any)
-	changed := false
-	for old, renamed := range map[string]string{"address": "rewriteAddress", "port": "rewritePort", "network": "allowedNetwork"} {
-		value, ok := settings[old]
-		if !ok {
-			continue
-		}
-		if value != nil && value != float64(0) {
-			settings[renamed] = value
-		}
-		delete(settings, old)
-		changed = true
-	}
-	return changed
 }
 
 // migrateUDPHopClientMasks moves the quicParams.udpHop xray-core 26.9.9 ignores into a

@@ -168,10 +168,17 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 	view := &nodeInboundView{
 		node:   n,
 		fences: fences,
-		prepare: func(ib *model.Inbound) (*model.Inbound, error) {
-			return s.buildInboundForNodePush(db.WithContext(ctx), ib)
-		},
-		fetch: rt.FetchInbounds,
+		fetch:  rt.FetchInbounds,
+	}
+	view.prepare = func(ctx context.Context, ib *model.Inbound, at *runtime.RemoteInboundOption) (*model.Inbound, error) {
+		built, unsure, err := s.prepareInboundForNode(db.WithContext(ctx), ib)
+		if err != nil || len(unsure) == 0 {
+			return built, err
+		}
+		if unsure, err = view.notThere(ctx, unsure, at); err != nil {
+			return nil, err
+		}
+		return withFallbacksWhere(built, func(rule map[string]any) bool { return !slices.Contains(unsure, ruleDest(rule)) })
 	}
 	joins := &nodeClientJoins{nodeID: nodeID, inbounds: func() ([]*model.Inbound, error) { return inbounds, nil }}
 	// One snapshot: a removal landing between the reads would be neither pushed nor kept.
@@ -242,7 +249,21 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		}
 		return pushCtx.Err() != nil
 	}
-	for _, step := range planNodeInbounds(slices.Concat(inbounds[start:], inbounds[:start]), matches) {
+	// Past the deadline every step below is put off anyway.
+	hosts, err := s.fallbackService.hostsOnNode(pushDB, nodeID)
+	if err != nil && pushCtx.Err() == nil {
+		return errors.Join(append(errs, err)...)
+	}
+	order := slices.Concat(inbounds[start:], inbounds[:start])
+	// The node takes a fallback only to what serves there already.
+	late := func(ib *model.Inbound) int {
+		if _, host := hosts[ib.Id]; host {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(order, func(a, b *model.Inbound) int { return late(a) - late(b) })
+	for _, step := range planNodeInbounds(order, matches) {
 		ib := step.ib
 		if fences.protectsInbound(ib) {
 			continue
@@ -285,7 +306,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		var runtimeIb *model.Inbound
 		var prepErr error
 		if pushCtx.Err() == nil {
-			runtimeIb, prepErr = s.buildInboundForNodePush(pushDB, ib)
+			runtimeIb, prepErr = view.prepare(pushCtx, ib, match.at)
 		}
 		// SQL observes pushCtx. JSON work on a single payload runs synchronously,
 		// so check the budget again before recording an alias or sending it.
@@ -323,17 +344,20 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			id, known := rt.InboundID(ib)
 			return known && id == at.Id
 		}
-		var pushed bool
-		switch {
-		case match.at != nil && view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at) &&
-			len(ib.RemovedClients) == 0 && !changed:
-			err = nil
-		case match.at == nil || view.links.renaming(ib) || !ib.KnownToNode() || view.links.sameTag(match.at.Tag, ib.Tag):
-			pushed, err = rt.ReconcileInbound(pushCtx, runtimeIb, match.at)
-		default:
-			logger.Debugf("inbound %q on node %s is %q here", match.at.Tag, n.Name, ib.Tag)
-			pushed, err = rt.ReconcileAlias(pushCtx, runtimeIb, *match.at)
+		pushed := false
+		push := func(sent *model.Inbound) (err error) {
+			switch {
+			case match.at != nil && view.links.sameTag(match.at.Tag, ib.Tag) && holds(match.at) &&
+				len(ib.RemovedClients) == 0 && (!changed || sent != runtimeIb && !runtime.InboundChangedSinceBase(sent, nodeID)):
+			case match.at == nil || view.links.renaming(ib) || !ib.KnownToNode() || view.links.sameTag(match.at.Tag, ib.Tag):
+				pushed, err = rt.ReconcileInbound(pushCtx, sent, match.at)
+			default:
+				logger.Debugf("inbound %q on node %s is %q here", match.at.Tag, n.Name, ib.Tag)
+				pushed, err = rt.ReconcileAlias(pushCtx, sent, *match.at)
+			}
+			return err
 		}
+		runtimeIb, withheld, err := view.pushFallbacks(pushCtx, runtimeIb, match.at, push)
 		if err != nil {
 			if err := loosenInboundBase(ctx, runtimeIb, nodeID); err != nil {
 				fail(ib, "record the attempt to push", err)
@@ -357,7 +381,11 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			}
 			continue
 		}
-		delivered[ib.Id], outcome[ib.Id] = struct{}{}, nil
+		if outcome[ib.Id] = nil; withheld != nil {
+			errs = append(errs, fmt.Errorf("reconcile the fallbacks of inbound %d: %w", ib.Id, withheld))
+		} else {
+			delivered[ib.Id] = struct{}{}
+		}
 		if pushed {
 			if stale := recheck(); stale != nil {
 				saveCursor(ib.Id)
@@ -2186,7 +2214,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
 				owesConfig = owesConfig || missesResetZone(c, snapIb, snap) || missesFlags(c, snapIb)
-				if fallbackTargetChanged(c, snapIb) {
+				// A rule to an inbound that was off may be missing there until now.
+				if fallbackTargetChanged(c, snapIb) || snapIb.Enable && !c.Enable {
 					linked, err := s.fallbackService.HasDerivedFallbackTo(tx, c.Id)
 					if err != nil {
 						return false, err
@@ -2877,7 +2906,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 				if adopt && !dirty && !justPushed && !rejoins && (isNew || c.NodeDeliveredFp == "" || wireChanged) {
 					wireIb := adoptedWireInboundForRow(c, snapIb, p.wireSettings, isNew)
-					if built, bErr := s.buildInboundForNodePush(tx, wireIb); bErr == nil {
+					if built, bErr := s.buildInboundAsHeld(tx, wireIb, reported); bErr == nil {
 						wireForMemory = built
 						fp := runtime.InboundWireFingerprint(built, nodeID)
 						if fp != "" && fp != c.NodeDeliveredFp {
@@ -2895,7 +2924,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				if source == baseSources[c.Id] {
 					return nil
 				}
-				pushed, err := s.buildInboundForNodePush(tx, adoptedWireInboundForRow(c, snapIb, adoptedSettings, isNew))
+				pushed, err := s.buildInboundAsHeld(tx, adoptedWireInboundForRow(c, snapIb, adoptedSettings, isNew), reported)
 				if err != nil {
 					return err
 				}

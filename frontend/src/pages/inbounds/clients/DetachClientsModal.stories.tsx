@@ -1,10 +1,16 @@
+import { useEffect } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { message } from 'antd';
 import { expect, waitFor, within } from 'storybook/test';
 import { DBInbound } from '@/models/dbinbound';
 import { HttpUtil, Msg } from '@/utils';
+import { setMessageInstance } from '@/utils/messageBus';
 import DetachClientsModal from './DetachClientsModal';
 
 function Fixture({ population }: { population: number }) {
+  // Mounted as on the page: antd's static fallback would carry this story's toast into the next one.
+  const [messages, holder] = message.useMessage();
+  useEffect(() => setMessageInstance(messages), [messages]);
   const source = new DBInbound({
     id: population,
     tag: 'large-inbound',
@@ -15,7 +21,12 @@ function Fixture({ population }: { population: number }) {
       })),
     }),
   });
-  return <DetachClientsModal open source={source} onClose={() => {}} />;
+  return (
+    <>
+      {holder}
+      <DetachClientsModal open source={source} onClose={() => {}} />
+    </>
+  );
 }
 
 const meta = { title: 'Inbounds/Detach Clients', component: Fixture } satisfies Meta<
@@ -118,6 +129,13 @@ function largeInbound(population: number): Story {
           selection: { mode: 'allMatching', scopeToken: 'fixture-scope', excludedClientIds: [101] },
         }),
       );
+      // The finished job re-enables the controls; a scan during their color transition reads a contrast in between.
+      await screen.findByText(/^Detached/);
+      const settling = () =>
+        canvasElement.ownerDocument
+          .getAnimations()
+          .filter((animation) => animation.effect?.getTiming().iterations !== Infinity);
+      await waitFor(() => expect(settling()).toHaveLength(0));
       console.info('Detach picker', {
         population,
         rendered,

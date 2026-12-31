@@ -119,6 +119,7 @@ export interface AllSetting {
   subHappPerAppMode: string;
   subHappPingType: string;
   subHappProviderId: string;
+  subHappProxyPingMode: string;
   subHappSubExpire: boolean;
   subHappSubExpireButtonLink: string;
   subHappSubInfoButtonLink: string;
@@ -347,6 +348,7 @@ export interface AllSettingView {
   subHappPerAppMode: string;
   subHappPingType: string;
   subHappProviderId: string;
+  subHappProxyPingMode: string;
   subHappSubExpire: boolean;
   subHappSubExpireButtonLink: string;
   subHappSubInfoButtonLink: string;
@@ -766,6 +768,7 @@ export interface ClientSlim {
   enable: boolean;
   expiryTime: number;
   group?: string;
+  id: number;
   inboundIds: number[];
   limitHwid: number;
   limitIp: number;
@@ -908,6 +911,7 @@ export interface GeoEntryPage {
 }
 
 export interface GeoFile {
+  caseInsensitive?: boolean;
   categories: number;
   error?: string;
   kind: GeoKind;

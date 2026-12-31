@@ -129,6 +129,41 @@ export const NodeFormSchema = z
     }
   });
 
+export type NodeServer = Pick<
+  z.infer<typeof NodeFormSchema>,
+  'scheme' | 'address' | 'port' | 'tlsVerifyMode' | 'pinnedCertSha256'
+>;
+
+// As DecodeCertPin in internal/web/runtime/tls_client.go: a pin is written as base64, or as hex with or without colons.
+function certPinHex(pin: string): string {
+  const written = pin.trim();
+  const hex = written.replaceAll(':', '').toLowerCase();
+  if (/^[0-9a-f]{64}$/.test(hex)) return hex;
+  try {
+    const bytes = atob(written.replaceAll('-', '+').replaceAll('_', '/'));
+    return Array.from(bytes, (b) => b.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+  } catch {
+    return written;
+  }
+}
+
+// As provesSameServer in internal/web/service/node.go: the panel sends a stored token to no other server.
+export function provesSameServer(stored: NodeServer, next: NodeServer): boolean {
+  const isPinned = (n: NodeServer) => n.scheme === 'https' && n.tlsVerifyMode === 'pin';
+  if (isPinned(next)) {
+    return (
+      isPinned(stored) && certPinHex(stored.pinnedCertSha256) === certPinHex(next.pinnedCertSha256)
+    );
+  }
+  const host = (n: NodeServer) => n.address.trim().toLowerCase();
+  if (host(stored) !== host(next) || stored.port !== next.port) return false;
+  const unchecked = stored.scheme !== 'https' || stored.tlsVerifyMode === 'skip';
+  return (
+    unchecked ||
+    (next.scheme === 'https' && (next.tlsVerifyMode === 'verify' || next.tlsVerifyMode === 'mtls'))
+  );
+}
+
 export type NodeRecord = z.infer<typeof NodeRecordSchema>;
 export type ProbeResult = z.infer<typeof ProbeResultSchema>;
 export type NodeFormValues = z.infer<typeof NodeFormSchema>;

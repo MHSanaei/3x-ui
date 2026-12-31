@@ -85,6 +85,7 @@ export function useInboundFallbacks(
 
   const saveFallbacks = async (masterId: number) => {
     if (!masterId) return true;
+    const seq = loadSeqRef.current;
     const payload = {
       fallbacks: fallbacks
         .filter((c) => c.childId || (c.dest ?? '').trim())
@@ -101,7 +102,10 @@ export function useInboundFallbacks(
     const msg = await HttpUtil.post(`/panel/api/inbounds/${masterId}/fallbacks`, payload, {
       headers: { 'Content-Type': 'application/json' },
     });
-    if (msg?.success) setHasStoredFallbacks(payload.fallbacks.length > 0);
+    // By now the list on screen may be the one of another inbound.
+    if (msg?.success && seq === loadSeqRef.current) {
+      setHasStoredFallbacks(payload.fallbacks.length > 0);
+    }
     return !!msg?.success;
   };
 

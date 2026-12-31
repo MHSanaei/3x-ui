@@ -14,7 +14,7 @@ type nodeIDInput struct {
 
 type nodeSaveInput struct {
 	ID   int            `json:"id,omitempty" jsonschema:"node id to update, e.g. 4; omit to add a new node"`
-	Node map[string]any `json:"node" jsonschema:"node object: name, address, port, apiToken, enable, tlsVerifyMode (verify|skip|pin|mtls), inboundSyncMode (all|selected), inboundTags...; omit apiToken on update to keep the stored one; on update put the inboundTags you read into knownInboundTags, so that tags selected since then stay"`
+	Node map[string]any `json:"node" jsonschema:"node object: name, address, port, apiToken, enable, tlsVerifyMode (verify|skip|pin|mtls), inboundSyncMode (all|selected), inboundTags...; omit apiToken on update to keep the stored one, which is refused for another address or port, a new pin or a weaker certificate check; on update put the inboundTags you read into knownInboundTags, so that tags selected since then stay"`
 }
 
 type hostListInput struct {

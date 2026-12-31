@@ -109,15 +109,20 @@ func writeInboundConfigFailure(c *gin.Context, fromNode bool, err error) {
 		return
 	}
 	reason := wirecodec.InboundConfigReason(err)
+	refused, named := errors.AsType[wirecodec.RefusedFallbacks](err)
 	if wantsProtobufResponse(c) {
-		writeProtoEnvelope(c, http.StatusOK, &nodepb.Envelope{
+		env := &nodepb.Envelope{
 			Success: false,
 			Msg:     reason.Error(),
 			Code:    string(reason),
-		})
+		}
+		if named {
+			env.Obj = &nodepb.Envelope_StringList{StringList: &nodepb.StringList{Values: refused}}
+		}
+		writeProtoEnvelope(c, http.StatusOK, env)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": false, "msg": reason.Error(), "obj": nil, "code": reason})
+	c.JSON(http.StatusOK, gin.H{"success": false, "msg": reason.Error(), "obj": refused, "code": reason})
 }
 
 func bindInboundConfig(c *gin.Context, inbound *model.Inbound, fromNode bool) bool {

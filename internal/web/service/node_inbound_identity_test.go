@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -27,6 +29,12 @@ type inboundNode struct {
 	log    []string
 	// refuse and lose fail a write: before the node stores it, or after, as when the answer is lost.
 	refuse, lose func(*model.Inbound) bool
+	// idle is a port nothing serves on: a fallback there is refused, unless the inbound has it already. With
+	// knowsServing so is one to a port that no inbound which is on has.
+	idle         string
+	knowsServing bool
+	// asV3130 refuses a fallback like v3.13.0, which says neither which one nor that it is one.
+	asV3130 bool
 	// guid is what the node calls itself in the inbounds it runs.
 	guid string
 	// oldCatalog leaves out which server an inbound runs on, as builds before that field do.
@@ -51,7 +59,14 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 		if err != nil {
 			msg = err.Error()
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": err == nil, "msg": msg, "obj": obj})
+		body := map[string]any{"success": err == nil, "msg": msg, "obj": obj}
+		if dests, named := errors.AsType[wirecodec.RefusedFallbacks](err); named {
+			body["obj"] = dests
+		}
+		if reason, typed := errors.AsType[wirecodec.InboundConfigRejection](err); typed {
+			body["code"] = reason
+		}
+		_ = json.NewEncoder(w).Encode(body)
 	}
 	store := func(r *http.Request, id int) (*model.Inbound, error) {
 		if err := r.ParseForm(); err != nil {
@@ -79,7 +94,27 @@ func startInboundNode(t *testing.T, rows ...model.Inbound) (*inboundNode, *httpt
 			next.ExcludeFromSub, next.DisableFlow = false, false
 		}
 		if n.refuse != nil && n.refuse(next) {
+			if n.asV3130 {
+				return nil, wirecodec.InboundValidationFailed
+			}
 			return nil, fmt.Errorf("refused %s", next.Tag)
+		}
+		var refused wirecodec.RefusedFallbacks
+		for _, rule := range settingsFallbacks(next.Settings) {
+			_, to, local := strings.Cut(fmt.Sprint(rule["dest"]), "127.0.0.1:")
+			stored := n.rows[id] != nil && slices.ContainsFunc(settingsFallbacks(n.rows[id].Settings), func(r map[string]any) bool { return r["dest"] == rule["dest"] })
+			serves := to != n.idle && (!n.knowsServing || slices.ContainsFunc(slices.Collect(maps.Values(n.rows)), func(ib *model.Inbound) bool {
+				return ib.Enable && strconv.Itoa(ib.Port) == to
+			}))
+			if local && !stored && !serves {
+				refused = append(refused, fmt.Sprint(rule["dest"]))
+			}
+		}
+		if len(refused) > 0 && n.asV3130 {
+			return nil, wirecodec.InboundValidationFailed
+		}
+		if len(refused) > 0 {
+			return nil, refused
 		}
 		for _, other := range n.rows {
 			sameHost := (other.NodeID == nil) == (n.rows[id] == nil || n.rows[id].NodeID == nil)
@@ -173,6 +208,16 @@ func (n *inboundNode) report(row *model.Inbound) *model.Inbound {
 		shown.OriginNodeGuid = cmp.Or(shown.OriginNodeGuid, n.guid)
 	}
 	return &shown
+}
+
+// writes forgets the requests until now, or lists those that wrote an inbound since.
+func (n *inboundNode) writes(forget bool) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if forget {
+		n.log = nil
+	}
+	return slices.DeleteFunc(slices.Clone(n.log), func(path string) bool { return !strings.HasPrefix(path, "update/") && path != "add" })
 }
 
 // state renders "id:tag:port:remark:up" per inbound, in id order, with ":off" behind a disabled one.

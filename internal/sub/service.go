@@ -1334,6 +1334,11 @@ func (s *SubService) genTuicLink(inbound *model.Inbound, email string) string {
 		params["udp_relay_mode"] = inst.UDPRelayMode
 	}
 	params["allow_insecure"] = "0"
+	if inst.ZeroRTTHandshake {
+		params["zero_rtt_handshake"] = "1"
+	} else {
+		params["zero_rtt_handshake"] = "0"
+	}
 
 	stream := unmarshalStreamSettings(inbound.StreamSettings)
 	externalProxies, _ := stream["externalProxy"].([]any)
@@ -1687,6 +1692,15 @@ func vlessFlowAllowed(network, security string, settings map[string]any) bool {
 	return vlessEncryptionEnabled(settings)
 }
 
+// linkFlow is the flow a VLESS client connects with: none where the server runs it without one, which
+// includes a stored name the core does not know.
+func linkFlow(inbound *model.Inbound, flow, network, security string, settings map[string]any) string {
+	if inbound.DisableFlow || xray.VLESSFlow(flow) == "" || !vlessFlowAllowed(network, security, settings) {
+		return ""
+	}
+	return flow
+}
+
 func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 	if inbound.Protocol != model.VLESS {
 		return ""
@@ -1720,8 +1734,8 @@ func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 	default:
 		params["security"] = "none"
 	}
-	if len(client.Flow) > 0 && !inbound.DisableFlow && vlessFlowAllowed(streamNetwork, security, settings) {
-		params["flow"] = client.Flow
+	if flow := linkFlow(inbound, client.Flow, streamNetwork, security, settings); flow != "" {
+		params["flow"] = flow
 	}
 
 	externalProxies, _ := stream["externalProxy"].([]any)

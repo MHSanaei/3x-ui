@@ -35,6 +35,7 @@ var (
 	ErrStaleEpoch         = errors.New("stale inbound move epoch")
 	ErrEpochSequence      = errors.New("invalid PostgreSQL inbound move epoch sequence")
 	ErrSourceStateChanged = errors.New("inbound move source no longer matches the coordinator preview")
+	ErrHostBoundSetting   = errors.New("the inbound uses something of the server it runs on")
 )
 
 // Plan binds an idempotency key to a logical inbound and a preview digest. Node ID zero denotes the master.
