@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -433,8 +434,13 @@ func TestHappHeadersFromSavedSettings(t *testing.T) {
 			if resp.Code != http.StatusOK {
 				t.Fatalf("status = %d; body=%s", resp.Code, resp.Body.String())
 			}
-			if got := resp.Header().Get(tc.header); got != tc.want {
-				t.Fatalf("%s = %q, want %q", tc.header, got, tc.want)
+			// Get reads a blank header as absent, so compare the sent values.
+			var want []string
+			if tc.want != "" {
+				want = []string{tc.want}
+			}
+			if got := resp.Header().Values(tc.header); !slices.Equal(got, want) {
+				t.Fatalf("%s = %q, want %q", tc.header, got, want)
 			}
 		})
 	}
