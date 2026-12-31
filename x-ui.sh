@@ -4418,13 +4418,12 @@ pg_create_panel_database() {
     sudo -u postgres psql -X -w -p 5432 -c "CREATE DATABASE \"xui\" OWNER \"$user\";" > /dev/null
 }
 
-# The panel exits without its database. systemd stops retrying after a few starts, and
-# OpenRC still counts the panel as started, so a plain start would do nothing there.
+# The panel exits when its database stays away for about a minute. OpenRC does not bring
+# it back and still counts it as started, so a plain start would do nothing.
 pg_offer_panel_start() {
     check_status
     [[ $? == 1 ]] || return 0
     confirm "The panel is not running. Start it now?" "y" || return 0
-    [[ "$release" == alpine ]] || systemctl reset-failed x-ui > /dev/null 2>&1
     restart 0
 }
 

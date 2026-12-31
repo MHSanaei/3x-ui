@@ -30,7 +30,7 @@ func TestPostgresMenuReinstall(t *testing.T) {
 		{"cancel", active, "", false},
 		{"stopped", active, "probe\nserver start\nprobe\n", false},
 		{"notInstalled", active, "probe\nserver start\nserver setup\nprobe\n", false},
-		{"panelDown", active, "probe\nserver start\nprobe\nconfirm start\nreset-failed\nrestart\n", false},
+		{"panelDown", active, "probe\nserver start\nprobe\nconfirm start\nrestart\n", false},
 		{"stale", active, "probe\nprobe\nconfirm repair\nalter\nprobe\n", false},
 		{"translated", active, "probe\nprobe\nconfirm repair\nalter\nprobe\n", false},
 		{"decline", active, "probe\nprobe\nconfirm repair\n", true},
@@ -113,10 +113,7 @@ pg_has_debian_cluster() { return 0; }
 pg_ensure_hba_password_auth() { [[ "$TEST_MODE" == fresh || "$TEST_MODE" == sqlite || "$TEST_MODE" == existingDB ]] || echo 'password rule' >> events; touch rule; }
 pg_ensure_client() { :; }
 sleep() { :; }
-systemctl() {
-    if [[ "$1" == reset-failed ]]; then echo reset-failed >> events; return 0; fi
-    echo 'server setup' >> events; touch started; [[ "$1" == enable ]]
-}
+systemctl() { echo 'server setup' >> events; touch started; [[ "$1" == enable ]]; }
 postgresql_start() {
     echo 'server start' >> events
     [[ "$TEST_MODE" == notInstalled || "$TEST_MODE" == unavailable ]] || touch started
