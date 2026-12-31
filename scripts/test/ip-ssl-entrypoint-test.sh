@@ -46,6 +46,19 @@ prompt_and_setup_ssl 2053 / 198.51.100.8 <<< $'\ny\nn\n' > "$TEMP/rejected" 2>&1
 [[ -z "$captured" ]] || fail 'interactive installer included a rejected address'
 printf 'PASS: installer consent, explicit configuration, no unattended prompts, and validation before service stop\n'
 
+# Invoked by the real cron helper loaded above.
+# shellcheck disable=SC2317,SC2329
+pgrep() { [[ "${CROND_RUNNING:-0}" == 1 ]]; }
+# shellcheck disable=SC2317,SC2329
+crond() { printf 'crond\n' >> "$TEMP/container-cron"; [[ "${CROND_FAILS:-0}" == 0 ]]; }
+CROND_RUNNING=1 ip_ssl_enable_openrc_cron alpine
+[[ ! -e "$TEMP/container-cron" ]] || fail 'a running crond was started twice'
+ip_ssl_enable_openrc_cron alpine || fail 'Alpine without OpenRC aborted IP certificate setup'
+[[ "$(cat "$TEMP/container-cron")" == crond ]] || fail 'Alpine without OpenRC did not start crond'
+if CROND_FAILS=1 ip_ssl_enable_openrc_cron alpine 2> "$TEMP/crond-failed"; then fail 'a crond that did not start was reported as running'; fi
+grep -q 'Could not start crond' "$TEMP/crond-failed" || fail 'a crond that did not start has no diagnostic'
+printf 'PASS: Alpine without OpenRC starts crond directly\n'
+
 setup_ip_certificate() { return 1; }
 systemctl() { :; }
 rc-service() {

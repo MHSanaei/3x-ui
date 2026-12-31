@@ -489,7 +489,7 @@ SERVICE
 chmod +x "$TEMP/panel/x-ui" "$TEMP/mockbin/systemctl" "$TEMP/mockbin/ss"
 export PATH="$TEMP/mockbin:$PATH"
 export MOCK_SS_BUSY_PORTS=""
-export xui_folder="$TEMP/panel" release=ubuntu
+export xui_folder="$TEMP/panel" release=ubuntu running_in_docker=false
 export red='' green='' yellow='' blue='' plain=''
 LOGI() { printf '%s\n' "$*"; }
 LOGE() { printf '%s\n' "$*" >&2; }
@@ -614,6 +614,32 @@ grep -Fq 'Port 80 is busy; cannot proceed with issuance.' "$TEMP/menu-output" ||
 printf 'y\ny\n\nabc\n' > "$TEMP/menu-input-invalid-alt"
 run_menu_abort 'invalid alternative port' "$TEMP/menu-invalid-alt" "$TEMP/menu-input-invalid-alt" '80'
 grep -Fq 'Invalid port provided.' "$TEMP/menu-output" || fail 'invalid alternative did not report validation failure'
+
+cat > "$TEMP/mockbin/x-ui" <<'PANEL'
+#!/usr/bin/env bash
+running_in_docker=true
+LOGI() { :; }
+LOGE() { :; }
+sleep() { :; }
+check_status() { :; }
+signal_xui() { printf 'signal %s\n' "$1" >> "$RELOAD_LOG"; [[ "${PANEL_GONE:-0}" == 0 ]]; }
+source /dev/stdin < <(awk '/^restart\(\) \{/,/^\}/' "$ROOT/x-ui.sh")
+"$@" 0
+PANEL
+chmod +x "$TEMP/mockbin/x-ui"
+apk() { :; }
+pgrep() { return 1; }
+crond() { :; }
+export ROOT release=alpine running_in_docker=true
+printf 'y\ny\n%s\ny\n' "$port" > "$TEMP/menu-input-docker"
+run_menu_success 'container issuance' "$TEMP/menu-docker" "$TEMP/menu-input-docker" ''
+assert_menu_success_state 'container issuance' "$TEMP/menu-docker" "$port"
+[[ "$(cat "$RELOAD_LOG")" == $'signal HUP\nsignal USR1' ]] || { cat "$RELOAD_LOG"; fail 'container issuance did not signal the panel'; }
+[[ ! -e "$TEMP/menu-docker/.xui-ip-ssl/current/reload-pending" ]] || fail 'container reload stayed pending after it succeeded'
+PANEL_GONE=1 run_menu_success 'container issuance without a panel' "$TEMP/menu-docker" "$TEMP/menu-input-docker" ''
+[[ -f "$TEMP/menu-docker/.xui-ip-ssl/current/reload-pending" ]] || fail 'a container reload that reached no panel was not kept for retry'
+export release=ubuntu running_in_docker=false
+printf 'PASS: container issuance reloads the panel by signal and retries when none is running\n'
 
 export MOCK_SS_BUSY_PORTS=""
 unset -f is_port_in_use

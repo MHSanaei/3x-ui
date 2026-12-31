@@ -282,6 +282,12 @@ ip_ssl_shell_quote() {
 
 ip_ssl_enable_openrc_cron() {
     [[ "$1" == alpine ]] || return 0
+    # The Docker image is Alpine without OpenRC, where crond has no service to enable.
+    if ! command -v rc-service >/dev/null; then
+        if pgrep -x crond >/dev/null || crond; then return 0; fi
+        printf 'Could not start crond for IP certificate renewal.\n' >&2
+        return 1
+    fi
     if rc-service crond status >/dev/null 2>&1; then return 0; fi
     if ! rc-update add dcron default || ! rc-service dcron start; then
         printf 'Could not enable the OpenRC cron service for IP certificate renewal.\n' >&2
