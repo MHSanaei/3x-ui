@@ -1511,7 +1511,7 @@ export const sections: readonly Section[] = [
             name: 'search',
             in: 'query',
             type: 'string',
-            desc: 'Match email and either comment (with a source) or group.',
+            desc: 'Match email or comment, and also group when there is no source.',
             optional: true,
           },
           {
