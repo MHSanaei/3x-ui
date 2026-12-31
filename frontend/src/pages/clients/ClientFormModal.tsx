@@ -38,6 +38,7 @@ import { useClientHwids } from '@/hooks/useClientHwids';
 import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
 import { parseOutboundLink } from '@/api/outboundLink';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
+import { ExpiryQuickButtons } from './ExpiryQuickButtons';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
 import ClientUsageHistoryModal from '@/components/clients/ClientUsageHistoryModal';
@@ -1184,6 +1185,15 @@ export default function ClientFormModal({
                                   methods.setValue('expiryDate', d ? d.valueOf() : 0)
                                 }
                               />
+                              {isEdit && (
+                                <ExpiryQuickButtons
+                                  value={expiryDayjs}
+                                  calendar={datepicker}
+                                  onChange={(d) =>
+                                    methods.setValue('expiryDate', d ? d.valueOf() : 0)
+                                  }
+                                />
+                              )}
                             </Form.Item>
                           )}
                         </Col>

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,11 +58,12 @@ func activeInboundClients(inboundID int) ([]model.TunnelClient, error) {
 		return nil, nil
 	}
 	rows := []struct {
-		Email    string
+		ID      int
+		Email   string
 		Password string
 	}{}
 	err := database.GetDB().Table("clients").
-		Select("clients.email AS email, clients.password AS password").
+		Select("clients.id AS id, clients.email AS email, clients.password AS password").
 		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 		Where("client_inbounds.inbound_id = ? AND clients.enable = ?", inboundID, true).
 		Order("clients.id").
@@ -72,10 +74,16 @@ func activeInboundClients(inboundID int) ([]model.TunnelClient, error) {
 	clients := make([]model.TunnelClient, 0, len(rows))
 	for _, row := range rows {
 		name := strings.TrimSpace(row.Email)
-		if name == "" || row.Password == "" {
+		// OpenVPN uses the credential as its client ID. A client row can have an
+		// empty email; fall back to its stable numeric ID so the daemon still gets
+		// a non-empty client ID instead of rejecting the whole inbound.
+		if name == "" {
+			name = strconv.Itoa(row.ID)
+		}
+		if row.Password == "" {
 			continue
 		}
-		if strings.ContainsAny(name+row.Password, "\r\n\t") {
+		if strings.ContainsAny(name+row.Password, "\r\n	") {
 			continue
 		}
 		clients = append(clients, model.TunnelClient{Email: name, Password: row.Password})

@@ -34,7 +34,7 @@ interface FilterDrawerProps {
   nodes: NodeRecord[];
 }
 
-const BUCKET_KEYS = ['active', 'expiring', 'depleted', 'deactive', 'online'] as const;
+const BUCKET_KEYS = ['active', 'deactive', 'depleted', 'expiring', 'online'] as const;
 
 export default function FilterDrawer({
   open,

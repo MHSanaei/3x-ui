@@ -9,13 +9,13 @@ export const MAX_COLUMN_WIDTH = 800;
 const SELECTION_COLUMN_WIDTH = 32;
 
 export const CLIENT_COLUMN_SIZING = {
-  actionsEnable: { defaultWidth: 148, minWidth: 120 },
+  actionsEnable: { defaultWidth: 220, minWidth: 200 },
   email: { defaultWidth: 156, minWidth: 156 },
   group: { defaultWidth: 96, minWidth: 72 },
   inboundIds: { defaultWidth: 196, minWidth: 110 },
   expiryTime: { defaultWidth: 116, minWidth: 84 },
   statusSpeed: { defaultWidth: 210, minWidth: 148 },
-  traffic: { defaultWidth: 244, minWidth: 244 },
+  traffic: { defaultWidth: 300, minWidth: 300 },
   remaining: { defaultWidth: 90, minWidth: 68 },
 } as const;
 

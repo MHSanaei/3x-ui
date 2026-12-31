@@ -314,6 +314,14 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
   expect(tableContent).not.toBeNull();
   const contentRect = tableContent!.getBoundingClientRect();
 
+  const summaryStat = canvasElement.querySelector<HTMLElement>('.summary-stat');
+  expect(summaryStat).not.toBeNull();
+  const summaryStyle = getComputedStyle(summaryStat!);
+  expect(summaryStyle.paddingTop).toBe('4px');
+  expect(summaryStyle.paddingRight).toBe('8px');
+  expect(summaryStyle.paddingBottom).toBe('4px');
+  expect(summaryStyle.paddingLeft).toBe('8px');
+
   // Allow 1px subpixel rounding tolerance across zoom/DPR levels.
   expect(tableContent!.scrollWidth).toBeLessThanOrEqual(tableContent!.clientWidth + 1);
 
@@ -342,6 +350,11 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
   const switchRect = enableSwitch!.getBoundingClientRect();
   expect(switchRect.left).toBeGreaterThanOrEqual(actionsCellRect.left - 1);
   expect(switchRect.right).toBeLessThanOrEqual(actionsCellRect.right + 1);
+
+  const actionTops = new Set(
+    actionButtons.map((btn) => Math.round(btn.getBoundingClientRect().top)),
+  );
+  expect(actionTops.size).toBe(1);
 
   for (const cell of Array.from(
     firstRow!.querySelectorAll<HTMLElement>(
@@ -372,6 +385,12 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
       expect(barRect.right).toBeLessThanOrEqual(limitRect.left + 1);
     }
   }
+
+  const trafficTd = firstRow!
+    .querySelector<HTMLElement>('.client-traffic-cell')
+    ?.closest<HTMLElement>('td');
+  expect(trafficTd).not.toBeNull();
+  expect(trafficTd!.getBoundingClientRect().width).toBeGreaterThanOrEqual(299);
 }
 
 export const DesktopLayoutFit: Story = {
@@ -382,6 +401,18 @@ export const DesktopLayoutFit: Story = {
     const canvas = within(canvasElement);
     await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
     await expect(canvas.getByText('+3')).toBeVisible();
+
+    const titles = Array.from(
+      canvasElement.querySelectorAll<HTMLElement>('.summary-stat .ant-statistic-title'),
+    ).map((el) => el.textContent?.trim());
+    expect(titles).toEqual([
+      'All clients',
+      'Active',
+      'Disabled',
+      'Depleted',
+      'Depleting soon',
+      'Online',
+    ]);
 
     // 1920px with pinned 220px sidebar fits all columns including Duration.
     await assertTableFitsWithoutOverflow(canvasElement);
@@ -608,13 +639,13 @@ export const DesktopStoredClientWidthLeavesOtherColumnsAlone: Story = {
     await within(canvasElement).findByText(WORST_CASE_CLIENTS[0]!.email);
     await waitFor(() =>
       expect(columnWidths(canvasElement)).toEqual({
-        actionsEnable: 148,
+        actionsEnable: 220,
         email: 300,
         group: 160,
         inboundIds: 196,
         expiryTime: 116,
         statusSpeed: 210,
-        traffic: 244,
+        traffic: 300,
         remaining: 90,
       }),
     );
@@ -743,7 +774,7 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
 
   await waitFor(() => {
     const saved = JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}');
-    expect(saved).toEqual({ actionsEnable: 120, traffic: 244 });
+    expect(saved).toEqual({ actionsEnable: 200, traffic: 300 });
   });
 
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
@@ -770,6 +801,16 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
   const switchRect = enableSwitch!.getBoundingClientRect();
   expect(switchRect.left).toBeGreaterThanOrEqual(actionsRect.left - 1);
   expect(switchRect.right).toBeLessThanOrEqual(actionsRect.right + 1);
+
+  const actionTops = new Set(
+    actionButtons.map((btn) => Math.round(btn.getBoundingClientRect().top)),
+  );
+  expect(actionTops.size).toBe(1);
+  const trafficTd = firstRow!
+    .querySelector<HTMLElement>('.client-traffic-cell')
+    ?.closest<HTMLElement>('td');
+  expect(trafficTd).not.toBeNull();
+  expect(trafficTd!.getBoundingClientRect().width).toBeGreaterThanOrEqual(299);
 
   const trafficInner = firstRow!.querySelector<HTMLElement>('.client-traffic-cell');
   const trafficCell = trafficInner?.closest<HTMLElement>('td') ?? null;
@@ -1240,6 +1281,14 @@ export const MobileCardClickOpensTheClickedClient: Story = {
     await expectOnlyDialog('Edit Client');
     await settle();
     await expect(dialogTitles()).toEqual(['Edit Client']);
+
+    const editModal = document.querySelector<HTMLElement>('.ant-modal');
+    expect(editModal).not.toBeNull();
+    const editModalRect = editModal!.getBoundingClientRect();
+    expect(editModalRect.width).toBeLessThanOrEqual(window.innerWidth + 1);
+    expect(editModalRect.left).toBeGreaterThanOrEqual(-1);
+    expect(editModalRect.right).toBeLessThanOrEqual(window.innerWidth + 1);
+
     await closeDialogs();
 
     const requestsBeforeDelete = detailEmails().length;

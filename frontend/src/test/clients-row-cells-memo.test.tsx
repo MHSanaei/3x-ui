@@ -127,7 +127,7 @@ describe('clients table row cells', () => {
 
     // Queried by position rather than label: the suite loads the real en-US
     // bundle, so the aria-labels are translated strings, not keys. Order is
-    // QR, info, clone (top row), reset traffic, edit, delete (bottom row).
+    // QR, info, clone, reset traffic, edit, delete, all in one row.
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(6);
     await userEvent.click(buttons[0]);

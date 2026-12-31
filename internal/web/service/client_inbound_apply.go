@@ -1069,6 +1069,15 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	if err != nil {
 		return false, err
 	}
+	// A virtual inbound keeps its clients in the normalized tables only; its
+	// settings JSON carries no clients array (every entry there is an orphan).
+	virtualInbound := virtualtunnel.IsVirtualInboundProtocol(oldInbound.Protocol)
+	if virtualInbound {
+		oldClients, err = inboundSvc.ListClientsForInbound(oldInbound.Id)
+		if err != nil {
+			return false, err
+		}
+	}
 	for i, client := range clients {
 		identityEmail := client.Email
 		if i == 0 {
@@ -1107,8 +1116,11 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		}
 	}
 
-	if newClientId == "" || clientIndex == -1 {
+	if oldInbound.Protocol != model.OpenVPN && newClientId == "" {
 		return false, common.NewError("empty client ID")
+	}
+	if clientIndex == -1 {
+		return false, common.NewError("client not found by email")
 	}
 	if strings.TrimSpace(clients[0].Email) == "" {
 		return false, common.NewError("client email is required")
@@ -1224,6 +1236,14 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			preservedSubID, _ = oldMap["subId"].(string)
 		}
 	}
+	// The normalized record is the only place a virtual inbound can preserve
+	// created_at/subId from — there is no matching entry in the settings blob.
+	if virtualInbound && clientIndex >= 0 && clientIndex < len(oldClients) {
+		if oldClients[clientIndex].CreatedAt > 0 {
+			preservedCreated = oldClients[clientIndex].CreatedAt
+		}
+		preservedSubID = oldClients[clientIndex].SubID
+	}
 	if oldInbound.Protocol == model.Shadowsocks {
 		applyShadowsocksClientMethod(interfaceClients, oldSettings)
 	}
@@ -1278,8 +1298,10 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			interfaceClients[0] = newMap
 		}
 	}
-	settingsClients[clientIndex] = interfaceClients[0]
-	oldSettings["clients"] = settingsClients
+	if !virtualInbound {
+		settingsClients[clientIndex] = interfaceClients[0]
+		oldSettings["clients"] = settingsClients
+	}
 
 	if oldInbound.Protocol == model.VLESS {
 		hasVisionFlow := false
@@ -1298,16 +1320,21 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		}
 	}
 
-	newSettings, err := json.MarshalIndent(oldSettings, "", "  ")
-	if err != nil {
-		return false, err
-	}
-
-	if string(newSettings) == oldInbound.Settings {
-		return false, nil
-	}
-
 	prevSettings := oldInbound.Settings
+	var newSettings []byte
+	if virtualInbound {
+		// Virtual inbound settings hold no client list, so the blob stays as it
+		// is and the normalized-table delta below is the entire write.
+		newSettings = []byte(prevSettings)
+	} else {
+		newSettings, err = json.MarshalIndent(oldSettings, "", "  ")
+		if err != nil {
+			return false, err
+		}
+		if string(newSettings) == oldInbound.Settings {
+			return false, nil
+		}
+	}
 	oldInbound.Settings = string(newSettings)
 
 	// From the stamped wire entry, not from clients[0]: created_at, the
@@ -1473,6 +1500,10 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 				inboundSvc.applyLocalAmneziaWG(oldInbound.Id)
 			} else if oldInbound.Protocol == model.TUIC {
 				inboundSvc.applyLocalTuic(oldInbound.Id)
+			} else if virtualInbound {
+				if err := virtualtunnel.ReconcileInbound(oldInbound.Id, oldEmail); err != nil {
+					logger.Warningf("virtual tunnel %d reconcile failed: %v", oldInbound.Id, err)
+				}
 			} else {
 				// Skip no-op RemoveUser + AddUser when no Xray-visible field changed and
 				// the client was already enabled in both settings and client_traffics.

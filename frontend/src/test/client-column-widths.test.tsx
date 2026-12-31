@@ -123,7 +123,7 @@ describe('clients resizable column widths', () => {
   it('persists only the dragged column, once, on pointerup', () => {
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
     render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
+    mockHeaderWidths({ actionsEnable: 220, inboundIds: 196 });
 
     fireEvent.pointerDown(inboundsHandle(), { button: 0, pointerId: 1, clientX: 500 });
     for (let dx = 10; dx <= 80; dx += 10) {
@@ -131,7 +131,7 @@ describe('clients resizable column widths', () => {
     }
     // The live drag moves the <col> only; state and storage change once, on completion.
     expect(dragged()).toBe('276px');
-    expect(widths()).toBe('148/196');
+    expect(widths()).toBe('220/196');
     expect(setItemSpy).not.toHaveBeenCalled();
 
     fireEvent.pointerUp(window, { pointerId: 1 });
@@ -149,8 +149,8 @@ describe('clients resizable column widths', () => {
       JSON.stringify({ email: 300, inboundIds: 250, unknownCol: 300 }),
     );
     render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 148, email: 300, inboundIds: 250 });
-    expect(widths()).toBe('148/250');
+    mockHeaderWidths({ actionsEnable: 220, email: 300, inboundIds: 250 });
+    expect(widths()).toBe('220/250');
 
     fireEvent.pointerDown(inboundsHandle(), { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 510 });
@@ -180,7 +180,7 @@ describe('clients resizable column widths', () => {
 
     localStorage.setItem('clientsColumnWidths', '{not-json');
     render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
+    mockHeaderWidths({ actionsEnable: 220, inboundIds: 196 });
 
     fireEvent.pointerDown(inboundsHandle(), { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 500 + MAX_COLUMN_WIDTH + 500 });
@@ -196,7 +196,7 @@ describe('clients resizable column widths', () => {
   it('ignores stray clicks, double-clicks on pristine table, second pointers, and cleans up on unmount or blur', () => {
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
     const view = render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
+    mockHeaderWidths({ actionsEnable: 220, inboundIds: 196 });
     const handle = inboundsHandle();
 
     // Stray click and double-click on pristine table never write to storage.
@@ -246,19 +246,19 @@ describe('clients resizable column widths', () => {
     });
 
     const ltr = render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
+    mockHeaderWidths({ actionsEnable: 220, inboundIds: 196 });
 
     fireEvent.keyDown(inboundsHandle(), { key: 'ArrowRight' });
-    expect(widths()).toBe('148/212');
+    expect(widths()).toBe('220/212');
 
     fireEvent.keyDown(inboundsHandle(), { key: 'Home' });
-    expect(widths()).toBe('148/196');
+    expect(widths()).toBe('220/196');
     ltr.unmount();
 
     render(<ResizableClientsTable rtl />);
-    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
+    mockHeaderWidths({ actionsEnable: 220, inboundIds: 196 });
     // In RTL, ArrowLeft widens the trailing edge.
     fireEvent.keyDown(inboundsHandle(), { key: 'ArrowLeft' });
-    expect(widths()).toBe('148/212');
+    expect(widths()).toBe('220/212');
   });
 });

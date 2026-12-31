@@ -531,13 +531,19 @@ export default function ClientsPage() {
     return pool.length ? pool.join(',') : '-1';
   }, [filters.nodeIds, filters.inboundIds, inbounds]);
 
+  // Deleting the last rows on the final page leaves the page number pointing
+  // at a page the server no longer has; clamp it during render instead of
+  // setting state from an effect.
+  const lastPage = tablePageSize > 0 ? Math.max(1, Math.ceil(filtered / tablePageSize)) : 1;
+  const effectivePage = Math.min(currentPage, lastPage);
+
   useEffect(() => {
     // With no remembered size and no settings yet, any query we build would be a
     // guess, and issuing it costs a full server round trip that is thrown away as
     // soon as the real size arrives.
     if (resolvedPageSize === null) return;
     setQuery({
-      page: currentPage,
+      page: effectivePage,
       pageSize: tablePageSize,
       search: debouncedSearch,
       filter: filters.buckets.join(','),
@@ -557,7 +563,7 @@ export default function ClientsPage() {
   }, [
     setQuery,
     resolvedPageSize,
-    currentPage,
+    effectivePage,
     tablePageSize,
     debouncedSearch,
     filters,
@@ -573,6 +579,7 @@ export default function ClientsPage() {
   // traffic push replaces the row object of every client whose counters moved,
   // so the memo would miss on exactly the rows that are busy. Reading through
   // the ref also means a modal opened mid-poll shows current usage.
+
   const clientsByEmail = useMemo(() => {
     const map = new Map<string, ClientRecord>();
     for (const c of clients) map.set(c.email, c);
@@ -1509,7 +1516,7 @@ export default function ClientsPage() {
 
   const tablePagination = useMemo(
     () => ({
-      current: currentPage,
+      current: effectivePage,
       pageSize: tablePageSize,
       total: filtered,
       showSizeChanger: filtered > 10 ? { showSearch: false } : false,
@@ -1517,7 +1524,7 @@ export default function ClientsPage() {
       hideOnSinglePage: filtered <= tablePageSize,
       showTotal: (n: number) => `${n}`,
     }),
-    [currentPage, tablePageSize, filtered],
+    [effectivePage, tablePageSize, filtered],
   );
 
   const rowSelection = useMemo(
@@ -1621,12 +1628,21 @@ export default function ClientsPage() {
                         </Col>
                         <Col xs={12} sm={8} md={4}>
                           <SummaryStat
-                            title={t('online')}
-                            value={summary.onlineCount}
-                            emails={summary.online}
-                            prefix={<span className="dot dot-blue" />}
-                            selected={isOnlyBucket('online')}
-                            onSelect={() => selectBucket('online')}
+                            title={t('subscription.active')}
+                            value={summary.active}
+                            prefix={<span className="dot dot-green" />}
+                            selected={isOnlyBucket('active')}
+                            onSelect={() => selectBucket('active')}
+                          />
+                        </Col>
+                        <Col xs={12} sm={8} md={4}>
+                          <SummaryStat
+                            title={t('disabled')}
+                            value={summary.deactiveCount}
+                            emails={summary.deactive}
+                            prefix={<span className="dot dot-gray" />}
+                            selected={isOnlyBucket('deactive')}
+                            onSelect={() => selectBucket('deactive')}
                           />
                         </Col>
                         <Col xs={12} sm={8} md={4}>
@@ -1651,21 +1667,12 @@ export default function ClientsPage() {
                         </Col>
                         <Col xs={12} sm={8} md={4}>
                           <SummaryStat
-                            title={t('disabled')}
-                            value={summary.deactiveCount}
-                            emails={summary.deactive}
-                            prefix={<span className="dot dot-gray" />}
-                            selected={isOnlyBucket('deactive')}
-                            onSelect={() => selectBucket('deactive')}
-                          />
-                        </Col>
-                        <Col xs={12} sm={8} md={4}>
-                          <SummaryStat
-                            title={t('subscription.active')}
-                            value={summary.active}
-                            prefix={<span className="dot dot-green" />}
-                            selected={isOnlyBucket('active')}
-                            onSelect={() => selectBucket('active')}
+                            title={t('online')}
+                            value={summary.onlineCount}
+                            emails={summary.online}
+                            prefix={<span className="dot dot-blue" />}
+                            selected={isOnlyBucket('online')}
+                            onSelect={() => selectBucket('online')}
                           />
                         </Col>
                       </Row>
@@ -2037,7 +2044,7 @@ export default function ClientsPage() {
                             {filteredClients.length > 0 && (
                               <div className="card-pagination">
                                 <Pagination
-                                  current={currentPage}
+                                  current={effectivePage}
                                   pageSize={tablePageSize}
                                   total={filtered}
                                   showSizeChanger={filtered > 10 ? { showSearch: false } : false}

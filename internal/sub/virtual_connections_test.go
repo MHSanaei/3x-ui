@@ -49,6 +49,37 @@ func TestVirtualOnlySubscriptionIsEnabledAndExposesCredentials(t *testing.T) {
 	}
 }
 
+func TestVirtualConnectionsUsesHostEndpointForOpenVPN(t *testing.T) {
+	initSubDB(t)
+	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+	const email, subID = "host@vpn.example", "sub-host"
+	ib := seedTunnelSubInbound(t, model.OpenVPN, "vpn-host", subID, email, `{"port":1194,"transport":"udp","ipv4PoolCidr":"10.66.0.0/16"}`, 1194)
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", email).Update("password", "pass").Error; err != nil {
+		t.Fatalf("set client password: %v", err)
+	}
+	if err := database.GetDB().Create(&model.Host{
+		InboundId: ib.Id,
+		GroupId:   "host",
+		Remark:    "host",
+		Address:   "host.example.test",
+		Port:      1195,
+	}).Error; err != nil {
+		t.Fatalf("create host: %v", err)
+	}
+
+	connections, err := NewSubService("").ForRequest("sub.example.com").virtualConnections(subID)
+	if err != nil {
+		t.Fatalf("virtualConnections: %v", err)
+	}
+	if len(connections) != 1 {
+		t.Fatalf("connections = %d, want 1", len(connections))
+	}
+	connection := connections[0]
+	if connection.Server != "host.example.test" || connection.Port != 1195 {
+		t.Fatalf("connection endpoint = %s:%d, want host.example.test:1195", connection.Server, connection.Port)
+	}
+}
+
 func TestVirtualConnectionsOmitDisabledClientsAndInbounds(t *testing.T) {
 	initSubDB(t)
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())

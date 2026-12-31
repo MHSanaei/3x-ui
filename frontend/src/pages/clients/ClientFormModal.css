@@ -9,6 +9,8 @@
 .client-form-body.ant-modal-body {
   padding-inline: 8px;
   padding-block: 4px 8px;
+  max-height: calc(100vh - 240px);
+  overflow-y: auto;
   scrollbar-gutter: stable;
   scroll-padding-block: 12px;
 }
@@ -117,6 +119,27 @@
   margin-inline-start: auto;
 }
 
+/* Quick expiry presets sit under the picker and use the calendar's quiet text style. */
+.client-expiry-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.client-expiry-quick-btn {
+  height: 24px;
+  padding: 0 10px;
+  color: var(--ant-color-text-secondary);
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+.client-expiry-quick-btn:hover {
+  color: var(--ant-color-text);
+  background: var(--ant-color-fill-tertiary);
+}
+
 @media (max-width: 767px) {
   .client-form-footer-extra.ant-btn {
     padding-inline: 0;
@@ -125,5 +148,18 @@
 
   .client-form-footer-extra.ant-btn > span:not(.ant-btn-icon) {
     display: none;
+  }
+}
+
+/* The edit/add modal is 720px on desktop, but that must never exceed a phone. */
+.client-form-modal .ant-modal {
+  width: min(720px, calc(100vw - 32px)) !important;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+}
+
+@media (max-width: 767px) {
+  .client-form-modal .ant-modal {
+    width: calc(100vw - 32px) !important;
   }
 }

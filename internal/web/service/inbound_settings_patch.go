@@ -1299,7 +1299,7 @@ func validateClientProtocolCredentials(protocol model.Protocol, client model.Cli
 			return common.NewError("VPN client email and password can not contain tabs or newlines")
 		}
 	default:
-		if client.ID == "" {
+		if protocol != model.OpenVPN && client.ID == "" {
 			return common.NewError("empty client ID")
 		}
 	}

@@ -64,8 +64,29 @@ func (s *SubService) virtualConnections(subId string) ([]virtualtunnel.ClientCon
 			return nil, err
 		}
 		for j := range inbounds {
-			server := s.resolveInboundAddress(&inbounds[j])
-			connection, connErr := virtualtunnel.ConnectionFor(&inbounds[j], *clients[i].ToClient(), server)
+			ib := inbounds[j]
+			// Other inbounds resolve a Host address before the inbound's own, so
+			// OpenVPN does the same: host, then inbound, then the server address.
+			server := virtualtunnel.ResolveServerAddress(&ib, "")
+			port := ib.Port
+			for _, h := range s.hostsForInbound(&ib) {
+				if h.IsDisabled {
+					continue
+				}
+				if addr := strings.TrimSpace(h.Address); addr != "" {
+					server = addr
+					if h.Port > 0 {
+						port = h.Port
+					}
+					break
+				}
+			}
+			if server == "" {
+				server = s.resolveInboundAddress(&ib)
+			}
+			target := ib
+			target.Port = port
+			connection, connErr := virtualtunnel.ConnectionFor(&target, *clients[i].ToClient(), server)
 			if connErr != nil {
 				logger.Warningf("subscription: virtual inbound %d connection details: %v", inbounds[j].Id, connErr)
 				continue

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"strings"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
@@ -24,8 +26,33 @@ func (s *ClientService) VirtualConnections(email, requestHost string) ([]virtual
 	}
 	connections := make([]virtualtunnel.ClientConnection, 0, len(inbounds))
 	for i := range inbounds {
-		server := virtualtunnel.ResolveServerAddress(&inbounds[i], requestHost)
-		connection, connErr := virtualtunnel.ConnectionFor(&inbounds[i], *record.ToClient(), server)
+		ib := inbounds[i]
+		// Host first, then the inbound's own address, then the request host —
+		// the same order every other inbound uses to pick its endpoint.
+		server := virtualtunnel.ResolveServerAddress(&ib, "")
+		port := ib.Port
+		var hosts []model.Host
+		if err := database.GetDB().
+			Where("inbound_id = ? AND is_disabled = ?", ib.Id, false).
+			Order("sort_order asc, id asc").
+			Find(&hosts).Error; err != nil {
+			return nil, err
+		}
+		for _, h := range hosts {
+			if addr := strings.TrimSpace(h.Address); addr != "" {
+				server = addr
+				if h.Port > 0 {
+					port = h.Port
+				}
+				break
+			}
+		}
+		if server == "" {
+			server = strings.TrimSpace(requestHost)
+		}
+		target := ib
+		target.Port = port
+		connection, connErr := virtualtunnel.ConnectionFor(&target, *record.ToClient(), server)
 		if connErr != nil {
 			return nil, connErr
 		}

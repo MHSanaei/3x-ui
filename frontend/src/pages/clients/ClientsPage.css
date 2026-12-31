@@ -10,7 +10,7 @@
 
 .client-actions-grid {
   display: grid;
-  grid-template-columns: repeat(3, 22px);
+  grid-template-columns: repeat(6, 22px);
   gap: 1px 2px;
   align-items: center;
   justify-items: center;
@@ -70,14 +70,6 @@
 @media (max-width: 768px) {
   /* Cover the reserved drawer strip above the sticky filter so scrolled cards
      neither show through nor take taps there; height mirrors the filter offset. */
-  .clients-page .content-area::before {
-    content: '';
-    position: fixed;
-    inset: 0 0 auto;
-    height: 60px;
-    z-index: 11;
-    background: var(--bg-page);
-  }
 }
 
 .filter-bar.mobile > * {
@@ -107,39 +99,10 @@
 
 .summary-stat {
   margin: -4px -8px;
-  padding: 8px 12px;
+  padding: 4px 8px;
   border-radius: 8px;
   cursor: pointer;
   transition: background-color 120ms ease;
-}
-
-.clients-page .summary-card .ant-statistic-title {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ant-color-text-secondary);
-  margin-bottom: 6px;
-}
-
-.clients-page .summary-card .ant-statistic-content {
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.2;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.clients-page .summary-card .ant-statistic-content-prefix {
-  margin-inline-end: 0;
-  display: inline-flex;
-  align-items: center;
-  font-size: 18px;
-}
-
-.clients-page .summary-card .dot {
-  width: 10px;
-  height: 10px;
-  margin-right: 0;
 }
 
 .summary-stat:hover,

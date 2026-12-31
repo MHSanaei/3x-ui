@@ -61,7 +61,10 @@ func (v *nodeInboundView) find(ib *model.Inbound, tag string) *runtime.RemoteInb
 	if !ok {
 		return nil
 	}
-	return &v.remote[slices.IndexFunc(v.remote, func(held runtime.RemoteInboundOption) bool { return held.Id == id })]
+	if idx := slices.IndexFunc(v.remote, func(held runtime.RemoteInboundOption) bool { return held.Id == id }); idx >= 0 {
+		return &v.remote[idx]
+	}
+	return nil
 }
 
 // recognises reports that held, found by a tag or a listener, is ib's copy. While no id was ever recorded,
