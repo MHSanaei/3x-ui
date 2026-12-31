@@ -260,6 +260,12 @@ func testAttachExistingSearchMatchesComment(t *testing.T) {
 		t.Fatalf("search found %v, want the comment match and the group match %v", found, want)
 	}
 
+	// The dialog hides the group when it opens from an inbound, so a group match must not be taken along.
+	sourced, err := svc.ListAttachCandidates(ctx, AttachCandidateParams{SourceID: source.Id, Targets: targets, Search: search})
+	if err != nil || len(sourced.Items) != 1 || sourced.Items[0].Email != email(0) {
+		t.Fatalf("search with a source = %+v, err=%v, want only the comment match", sourced, err)
+	}
+
 	all, err := svc.ListAttachCandidates(ctx, AttachCandidateParams{Targets: targets, Search: fmt.Sprintf("comment-%d", suffix), ScopeSearch: search})
 	if err != nil || len(all.Items) != 3 {
 		t.Fatalf("page under a frozen comment search = %+v, err=%v", all, err)
