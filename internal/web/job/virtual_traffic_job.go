@@ -52,7 +52,7 @@ func (j *VirtualTrafficJob) Run() {
 	now := time.Now()
 	interval := now.Sub(j.lastSpeedSample)
 	if j.lastSpeedSample.IsZero() || interval <= 0 {
-		interval = 10 * time.Second
+		interval = 5 * time.Second
 	}
 	j.lastSpeedSample = now
 	intervalMs := interval.Milliseconds()

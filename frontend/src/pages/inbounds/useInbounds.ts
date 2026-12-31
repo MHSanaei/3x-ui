@@ -690,10 +690,12 @@ export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
           return next;
         });
       };
-      if (Array.isArray(p.traffics)) applyTraffics(p.traffics, (ib) => ib.nodeId == null);
+      if (Array.isArray(p.traffics))
+        applyTraffics(p.traffics, (ib) => ib.nodeId == null && ib.protocol !== 'openvpn');
       if (Array.isArray(p.virtualTraffics))
         applyTraffics(p.virtualTraffics, (ib) => ib.protocol === 'openvpn');
-      if (Array.isArray(p.nodeTraffics)) applyTraffics(p.nodeTraffics, (ib) => ib.nodeId != null);
+      if (Array.isArray(p.nodeTraffics))
+        applyTraffics(p.nodeTraffics, (ib) => ib.nodeId != null && ib.protocol !== 'openvpn');
     },
     [summaryMode],
   );
