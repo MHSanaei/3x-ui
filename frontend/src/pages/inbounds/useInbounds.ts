@@ -637,6 +637,7 @@ export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
       if (!payload || typeof payload !== 'object') return;
       const p = payload as {
         traffics?: TrafficDelta[];
+        virtualTraffics?: TrafficDelta[];
         nodeTraffics?: TrafficDelta[];
         onlineClients?: string[];
         onlineByGuid?: Record<string, string[]>;
@@ -690,6 +691,8 @@ export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
         });
       };
       if (Array.isArray(p.traffics)) applyTraffics(p.traffics, (ib) => ib.nodeId == null);
+      if (Array.isArray(p.virtualTraffics))
+        applyTraffics(p.virtualTraffics, (ib) => ib.protocol === 'openvpn');
       if (Array.isArray(p.nodeTraffics)) applyTraffics(p.nodeTraffics, (ib) => ib.nodeId != null);
     },
     [summaryMode],

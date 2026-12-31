@@ -50,18 +50,30 @@ func (j *VirtualTrafficJob) Run() {
 		}
 	}
 	now := time.Now()
-	if len(clients) > 0 && !j.lastSpeedSample.IsZero() {
-		intervalMs := now.Sub(j.lastSpeedSample).Milliseconds()
-		if intervalMs < 1 {
-			intervalMs = 1
-		}
-		websocket.BroadcastTraffic(map[string]any{
-			"clientTraffics":          clients,
-			"clientTrafficSource":     "openvpn",
-			"clientTrafficIntervalMs": intervalMs,
-		})
+	interval := now.Sub(j.lastSpeedSample)
+	if j.lastSpeedSample.IsZero() || interval <= 0 {
+		interval = 10 * time.Second
 	}
 	j.lastSpeedSample = now
+	intervalMs := interval.Milliseconds()
+	if intervalMs < 1 {
+		intervalMs = 1
+	}
+	// The inbounds page divides local traffic by its 5s poll window, so scale
+	// the 10s OpenVPN deltas into that window before sending them.
+	virtualTraffics := make([]*xray.Traffic, 0, len(usages))
+	for _, usage := range usages {
+		virtualTraffics = append(virtualTraffics, &xray.Traffic{
+			IsInbound: true, Tag: usage.Tag,
+			Up: usage.Up * 5000 / intervalMs, Down: usage.Down * 5000 / intervalMs,
+		})
+	}
+	websocket.BroadcastTraffic(map[string]any{
+		"virtualTraffics":         virtualTraffics,
+		"clientTraffics":          clients,
+		"clientTrafficSource":     "openvpn",
+		"clientTrafficIntervalMs": intervalMs,
+	})
 	emails, tags, err := virtualtunnel.OpenVPNOnline()
 	if err != nil {
 		logger.Warning("OpenVPN online collection:", err)
