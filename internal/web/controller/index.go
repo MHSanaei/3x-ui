@@ -170,19 +170,24 @@ func loginFailureReason(err error) string {
 }
 
 func (a *IndexController) logout(c *gin.Context) {
+	var revokeErr error
 	user := session.GetLoginUser(c)
 	if user != nil {
 		logger.Infof("logged out successfully: username=%q", user.Username)
-		// Bump the epoch so every cookie issued before this logout stops validating;
-		// guarded here so an anonymous request cannot force-logout the admin.
-		if err := a.userService.BumpLoginEpoch(); err != nil {
-			logger.Warning("Unable to bump login epoch on logout:", err)
+		var revoked bool
+		if revoked, revokeErr = session.Revoke(c); revokeErr == nil && !revoked {
+			revokeErr = a.userService.BumpLoginEpoch()
 		}
 	}
 	if err := session.ClearSession(c); err != nil {
 		logger.Warning("Unable to clear session on logout:", err)
 	}
 	c.Header("Cache-Control", "no-store")
+	if revokeErr != nil {
+		logger.Warning("Unable to revoke the session on logout:", revokeErr)
+		pureJsonMsg(c, http.StatusOK, false, I18nWeb(c, "somethingWentWrong"))
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 

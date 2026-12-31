@@ -245,7 +245,8 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/logout',
-        summary: 'Clear the session cookie. Requires the CSRF header for browser sessions.',
+        summary:
+          'End this session: every copy of its cookie stops working, other logins stay signed in. Requires the CSRF header for browser sessions.',
         response: '{\n  "success": true\n}',
       },
       {

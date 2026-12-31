@@ -8,16 +8,22 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm/clause"
 )
 
 const (
 	loginUserKey      = "LOGIN_USER"
 	loginEpochKey     = "LOGIN_EPOCH"
+	sessionIDKey      = "SESSION_ID"
 	apiAuthUserKey    = "api_auth_user"
 	sessionCookieName = "3x-ui"
+
+	// signedCookieLifetime is how long the cookie store accepts a cookie after signing it.
+	signedCookieLifetime = 30 * 24 * time.Hour
 )
 
 func init() {
@@ -34,7 +40,36 @@ func SetLoginUser(c *gin.Context, user *model.User) error {
 	s.Clear()
 	s.Set(loginUserKey, user.Id)
 	s.Set(loginEpochKey, user.LoginEpoch)
+	s.Set(sessionIDKey, random.Seq(32))
 	return s.Save()
+}
+
+// Revoke ends the login of this request's cookie, and with it every copy of that cookie. It
+// reports false for a login from before sessions had an id, which only the epoch can end.
+func Revoke(c *gin.Context) (bool, error) {
+	id, _ := sessions.Default(c).Get(sessionIDKey).(string)
+	if id == "" {
+		return false, nil
+	}
+	db, now := database.GetDB(), time.Now()
+	if err := db.Where("expires_at < ?", now.UnixMilli()).Delete(&model.RevokedSession{}).Error; err != nil {
+		return false, err
+	}
+	record := &model.RevokedSession{Id: id, ExpiresAt: now.Add(signedCookieLifetime).UnixMilli()}
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(record).Error; err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func sessionRevoked(s sessions.Session) (bool, error) {
+	id, _ := s.Get(sessionIDKey).(string)
+	if id == "" {
+		return false, nil
+	}
+	var count int64
+	err := database.GetDB().Model(&model.RevokedSession{}).Where("id = ?", id).Count(&count).Error
+	return count > 0, err
 }
 
 func SetAPIAuthUser(c *gin.Context, user *model.User) {
@@ -85,6 +120,19 @@ func GetLoginUser(c *gin.Context) *model.User {
 		s.Delete(loginEpochKey)
 		if saveErr := s.Save(); saveErr != nil {
 			logger.Warning("session: failed to drop stale epoch:", saveErr)
+		}
+		return nil
+	}
+	revoked, err := sessionRevoked(s)
+	if err != nil {
+		logger.Warning("session: failed to check for a revocation:", err)
+		return nil
+	}
+	if revoked {
+		s.Delete(loginUserKey)
+		s.Delete(loginEpochKey)
+		if saveErr := s.Save(); saveErr != nil {
+			logger.Warning("session: failed to drop a revoked login:", saveErr)
 		}
 		return nil
 	}
