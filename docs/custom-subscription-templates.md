@@ -43,6 +43,9 @@ When rendering the template, the following variables are injected into the templ
 - `{{ .links }}`: A list (slice) of string configurations (VMess, VLESS, etc. URLs). You can loop through them using `{{ range .links }} ... {{ end }}`.
 - `{{ .emails }}`: A list (slice) of client emails, parallel to `links` — the email at index _i_ owns the link at index _i_. May contain duplicates when one client has several links. Under an HWID limit `links` is empty, or holds only the MTProto, WireGuard and AmneziaWG links when `subHwidManualImportOnPage` is on; `emails` still names the subscription's clients, and owners of the configs left out follow after the last listed link.
 - `{{ .announce }}`: The announcement text configured in the panel (Settings → Subscription → Announce). May be empty.
+- `{{ .comment }}`: Client comment. When several clients share one subscription, their unique non-empty comments are joined with `, `. May be empty.
+- `{{ .hwidLimit }}`: Effective HWID device limit for the subscription. `0` means unlimited.
+- `{{ .hwidCount }}`: Number of currently registered unblocked HWID devices.
 - `{{ .datepicker }}`: Current calendar format used by the panel (e.g. "gregorian" or "jalali").
 
 ## Live Status JSON (`?format=info`)

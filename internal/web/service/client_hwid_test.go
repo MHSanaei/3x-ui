@@ -330,6 +330,47 @@ func TestClientHwidGateHoldsWhileClientDisabled(t *testing.T) {
 	assertStillLimited("unlimited sibling enabled")
 }
 
+func TestSubscriptionTemplateMetadataForSubID(t *testing.T) {
+	initClientHwidTestDB(t)
+	svc := &ClientService{}
+	db := database.GetDB()
+	rec := seedHwidClient(t, 1)
+	if err := db.Model(rec).Update("comment", "Personal").Error; err != nil {
+		t.Fatalf("set first comment: %v", err)
+	}
+	if err := db.Create(&model.ClientRecord{
+		Email: "second@example.com", SubID: rec.SubID, UUID: "22222222-2222-4333-8444-555555555555",
+		Enable: true, LimitHwid: 5, Comment: "Business",
+	}).Error; err != nil {
+		t.Fatalf("seed second client: %v", err)
+	}
+	if err := db.Create(&model.ClientRecord{
+		Email: "third@example.com", SubID: rec.SubID, UUID: "33333333-2222-4333-8444-555555555555",
+		Enable: true, LimitHwid: 2, Comment: "Business",
+	}).Error; err != nil {
+		t.Fatalf("seed third client: %v", err)
+	}
+	for _, hwid := range []model.ClientHwid{
+		{SubID: rec.SubID, HwidHash: "hash-one", FirstSeen: 1, LastSeen: 1},
+		{SubID: rec.SubID, HwidHash: "hash-blocked", Blocked: true, FirstSeen: 1, LastSeen: 1},
+	} {
+		if err := db.Create(&hwid).Error; err != nil {
+			t.Fatalf("seed %s: %v", hwid.HwidHash, err)
+		}
+	}
+
+	meta, err := svc.SubscriptionTemplateMetadataForSubID(" " + rec.SubID + " ")
+	if err != nil {
+		t.Fatalf("load metadata: %v", err)
+	}
+	if want := (SubscriptionTemplateMetadata{Comment: "Personal, Business", HwidLimit: 5, HwidCount: 1}); meta != want {
+		t.Fatalf("metadata = %+v, want %+v", meta, want)
+	}
+	if meta, err := svc.SubscriptionTemplateMetadataForSubID(" "); err != nil || meta != (SubscriptionTemplateMetadata{}) {
+		t.Fatalf("empty subId = (%+v, %v), want zero metadata", meta, err)
+	}
+}
+
 func TestClientHwidSlotStatus(t *testing.T) {
 	initClientHwidTestDB(t)
 	svc := &ClientService{}

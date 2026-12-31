@@ -552,6 +552,14 @@ func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (Pag
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
+	clientMeta, err := a.clientService.SubscriptionTemplateMetadataForSubID(subId)
+	if err != nil {
+		writeSubError(c, err)
+		return PageData{}, false
+	}
+	page.Comment = clientMeta.Comment
+	page.HwidLimit = clientMeta.HwidLimit
+	page.HwidCount = clientMeta.HwidCount
 	if includeLinks {
 		// Decide again: a limit set while the page was built must not let its configs through.
 		final, err := a.clientService.ConfigAccessWithoutDevice(subId)
@@ -898,6 +906,9 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"subTitle":      page.SubTitle,
 		"subSupportUrl": page.SubSupportUrl,
 		"subUpdates":    updateHours,
+		"comment":       page.Comment,
+		"hwidLimit":     page.HwidLimit,
+		"hwidCount":     page.HwidCount,
 		"links":         page.Result,
 		"emails":        page.Emails,
 		"linkRemarks":   page.LinkRemarks,
