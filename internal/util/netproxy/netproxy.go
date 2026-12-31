@@ -50,6 +50,8 @@ func NewHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error)
 
 	switch strings.ToLower(parsed.Scheme) {
 	case "socks5", "socks5h":
+		// The clone still has the proxy of the environment, which would be asked for in place of the site.
+		transport.Proxy = nil
 		var auth *proxy.Auth
 		if parsed.User != nil {
 			password, _ := parsed.User.Password()

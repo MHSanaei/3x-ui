@@ -123,6 +123,55 @@ func TestUpdateInbound_KeepsCustomTagOnPortChange(t *testing.T) {
 	}
 }
 
+// Up to v3.13.5 a tag called XHTTP over HTTP/3 "tcp", and a listed "tcp" was "tcp" over mKCP too.
+func TestUpdateInbound_TagOfTheFormerTransportRule(t *testing.T) {
+	const (
+		h3     = `{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h3"]}}`
+		h3h2   = `{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h3","h2"]}}`
+		kcp    = `{"network":"kcp"}`
+		vless  = `{"decryption":"none","clients":[]}`
+		ss     = `{"method":"aes-256-gcm","password":"p","network":"tcp,udp","clients":[]}`
+		tunnel = `{"allowedNetwork":"tcp"}`
+	)
+	cases := []struct {
+		name             string
+		tag              string
+		protocol         model.Protocol
+		stream, settings string
+		edit             func(*model.Inbound)
+		push             bool
+		want             string
+	}{
+		{"h3 to another port", "in-443-tcp", model.VLESS, h3, vless, func(ib *model.Inbound) { ib.Port = 8443 }, false, "in-8443-udp"},
+		{"numbered h3 to another port", "in-443-tcp-2", model.VLESS, h3, vless, func(ib *model.Inbound) { ib.Port = 8443 }, false, "in-8443-udp"},
+		{"Shadowsocks over mKCP to another port", "in-443-tcpudp", model.Shadowsocks, kcp, ss, func(ib *model.Inbound) { ib.Port = 8443 }, false, "in-8443-udp"},
+		{"Tunnel over mKCP to another port", "in-443-tcp", model.Tunnel, kcp, tunnel, func(ib *model.Inbound) { ib.Port = 8443 }, false, "in-8443-udp"},
+		{"h3 with another remark", "in-443-tcp", model.VLESS, h3, vless, func(ib *model.Inbound) { ib.Remark = "renamed" }, false, "in-443-tcp"},
+		{"a push from a master with the former rule", "in-443-tcp", model.VLESS, h3h2, vless, func(ib *model.Inbound) { ib.StreamSettings = h3 }, true, "in-443-tcp"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			setupConflictDB(t)
+			stored := model.Inbound{UserId: 1, Tag: c.tag, Port: 443, Protocol: c.protocol, StreamSettings: c.stream, Settings: c.settings}
+			if err := database.GetDB().Create(&stored).Error; err != nil {
+				t.Fatal(err)
+			}
+			update := stored
+			c.edit(&update)
+			if _, _, err := (&InboundService{FromNodeSync: c.push}).UpdateInbound(&update); err != nil {
+				t.Fatal(err)
+			}
+			var got model.Inbound
+			if err := database.GetDB().First(&got, stored.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if got.Tag != c.want {
+				t.Errorf("tag = %q, want %q", got.Tag, c.want)
+			}
+		})
+	}
+}
+
 func TestUpdateInbound_PreservesShareAddressFieldsWhenOmitted(t *testing.T) {
 	setupConflictDB(t)
 

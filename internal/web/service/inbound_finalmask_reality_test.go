@@ -139,7 +139,7 @@ func TestAddInbound_AcceptsWireguardClientWithKey(t *testing.T) {
 	setupConflictDB(t)
 	svc := &InboundService{}
 
-	settings := `{"secretKey":"` + wgTestSecretKey() + `","mtu":1420,"clients":[{"email":"wgimp@x","enable":true,"privateKey":"keep-priv","publicKey":"keep-pub","allowedIPs":["10.0.0.50/32"]}]}`
+	settings := `{"secretKey":"` + wgTestSecretKey() + `","mtu":1420,"clients":[{"email":"wgimp@x","enable":true,"privateKey":"keep-priv","publicKey":"aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=","allowedIPs":["10.0.0.50/32"]}]}`
 	in := &model.Inbound{
 		Tag:      "in-45200-wg",
 		Enable:   true,
@@ -167,7 +167,7 @@ func TestAddInbound_RejectsWireguardClientAllowedIPsThatIsNotAPrefix(t *testing.
 	setupConflictDB(t)
 	svc := &InboundService{}
 
-	settings := `{"secretKey":"` + wgTestSecretKey() + `","mtu":1420,"clients":[{"email":"wgbad@x","enable":true,"privateKey":"keep-priv","publicKey":"keep-pub",` +
+	settings := `{"secretKey":"` + wgTestSecretKey() + `","mtu":1420,"clients":[{"email":"wgbad@x","enable":true,"privateKey":"keep-priv","publicKey":"aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=",` +
 		`"allowedIPs":["10.0.0.51/32\n[Interface]\nPostUp = touch /tmp/pwned"]}]}`
 	in := &model.Inbound{Tag: "in-45201-wg", Enable: true, Listen: "0.0.0.0", Port: 45201, Protocol: model.WireGuard, Settings: settings}
 	_, _, err := svc.AddInbound(in)

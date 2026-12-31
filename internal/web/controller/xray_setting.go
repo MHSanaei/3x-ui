@@ -144,11 +144,12 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 	// - let users pick them in balancers and routing rules
 	// These are not part of the editable template; they are injected at runtime.
 	if prepend, appendList, err := a.OutboundSubscriptionService.ActiveOutboundsSplit(); err == nil && len(prepend)+len(appendList) > 0 {
-		xrayResponse["subscriptionOutbounds"] = slices.Concat(prepend, appendList)
+		active := slices.Concat(prepend, appendList)
+		xrayResponse["subscriptionOutbounds"] = active
 		xrayResponse["subscriptionPrependCount"] = len(prepend)
-	}
-	if subTags, err := a.OutboundSubscriptionService.AllActiveOutboundTags(); err == nil && len(subTags) > 0 {
-		xrayResponse["subscriptionOutboundTags"] = subTags
+		if subTags := service.OutboundTags(active); len(subTags) > 0 {
+			xrayResponse["subscriptionOutboundTags"] = subTags
+		}
 	}
 	if reverseTags, err := a.InboundService.GetRunningReverseTags(); err == nil {
 		xrayResponse["runningReverseTags"] = reverseTags
@@ -195,14 +196,18 @@ func (a *XraySettingController) openVPNPreflight(c *gin.Context) {
 // the running core right away — through the gRPC API when only inbounds,
 // outbounds or routing rules changed, with a process restart otherwise.
 func (a *XraySettingController) updateSetting(c *gin.Context) {
-	xraySetting := c.PostForm("xraySetting")
-	if err := a.XraySettingService.SaveXraySetting(xraySetting); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
-		return
-	}
 	outboundTestUrl := c.PostForm("outboundTestUrl")
 	if outboundTestUrl == "" {
 		outboundTestUrl = "https://www.google.com/generate_204"
+	}
+	// Checked before anything is stored: a refused save must not leave half of itself behind.
+	if _, err := service.SanitizeHTTPURL(outboundTestUrl); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
+		return
+	}
+	if err := a.XraySettingService.SaveXraySetting(c.PostForm("xraySetting")); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
+		return
 	}
 	if err := a.SettingService.SetXrayOutboundTestUrl(outboundTestUrl); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
@@ -277,6 +282,8 @@ func (a *XraySettingController) warp(c *gin.Context) {
 			// otherwise the job would rotate on its next tick.
 			err = a.SettingService.SetWarpLastUpdate(time.Now().Unix())
 		}
+	default:
+		err = common.NewError("unknown action")
 	}
 
 	jsonObj(c, resp, err)
@@ -303,6 +310,8 @@ func (a *XraySettingController) nord(c *gin.Context) {
 		resp, err = a.NordService.GetNordData()
 	case "del":
 		err = a.NordService.DelNordData()
+	default:
+		err = common.NewError("unknown action")
 	}
 
 	jsonObj(c, resp, err)

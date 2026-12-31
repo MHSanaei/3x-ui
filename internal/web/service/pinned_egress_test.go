@@ -306,18 +306,22 @@ func TestPinnedEgressUsesLiveSharedTagBalancerOnARealCore(t *testing.T) {
 		t.Skip("set XRAY_E2E_BINARY to an xray built from go.mod's xray-core")
 	}
 	prepareV6OnlyE2E(t)
-	const selected = `{"protocol":"freedom","tag":"selected","sendThrough":"127.0.0.2",` + allowAll + `}`
+	answering := func(name string) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(name))
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	destination, member := answering("destination"), answering("selected")
+	selected := strings.Replace(`{"protocol":"freedom","tag":"selected",`+allowAll+`}`,
+		`"settings":{`, `"settings":{"redirect":"`+member.Listener.Addr().String()+`",`, 1)
 	const pool = `{"Tag":"proxy","Selector":["selected"]}`
 	const disabled = `{"protocol":"freedom","Tag":"proxy","enabled":false,` + allowAll + `}`
 	storeTemplateOnPort(t, freeLoopbackPort(t), directOut+","+selected+","+disabled, pool)
 	if err := (&SettingService{}).SetPanelOutbound("proxy"); err != nil {
 		t.Fatal(err)
 	}
-	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		_, _ = w.Write([]byte(host))
-	}))
-	t.Cleanup(destination.Close)
 	svc := &XrayService{}
 	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
 		t.Fatalf("start the pinned core: %v", err)
@@ -329,8 +333,8 @@ func TestPinnedEgressUsesLiveSharedTagBalancerOnARealCore(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	if err != nil || string(body) != "127.0.0.2" {
-		t.Fatalf("destination client address = %q, %v; want the balancer member's address", body, err)
+	if err != nil || string(body) != "selected" {
+		t.Fatalf("the request reached %q, %v; want what the balancer's member redirects to", body, err)
 	}
 }
 

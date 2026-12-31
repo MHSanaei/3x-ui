@@ -166,3 +166,33 @@ func TestChangeWarpIPKeepsLicenseWhenReapplyFails(t *testing.T) {
 		t.Errorf("license re-apply calls = %d, want 1", licCalls.Load())
 	}
 }
+
+// A template today's checks refuse cannot take the new key, so registering first left a new
+// Cloudflare device behind on every try, with the stored account and the outbound on different ones.
+func TestChangeWarpIPRegistersNothingWhenTheTemplateIsRefused(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	seedWarp(t, "")
+	const template = `{"outbounds":[
+		{"tag":"warp","protocol":"wireguard","settings":{"secretKey":"old-priv","address":["172.16.0.2/32"],"peers":[{"publicKey":"peer","endpoint":"engage.example:2408"}]}},
+		{"tag":"removed-transport","protocol":"vless","settings":{"address":"a.example","port":443,"id":"00000000-0000-4000-8000-000000000001","encryption":"none"},"streamSettings":{"network":"quic"}}]}`
+	if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: template}).Error; err != nil {
+		t.Fatalf("seed template: %v", err)
+	}
+	srv, regCalls, _ := mockWarpAPI(t, false)
+	withWarpAPIBase(t, srv.URL)
+
+	s := &WarpService{}
+	before, err := s.GetWarp()
+	if err != nil {
+		t.Fatalf("GetWarp: %v", err)
+	}
+	if _, err := s.ChangeWarpIP(); err == nil {
+		t.Fatal("ChangeWarpIP succeeded with a template the save refuses")
+	}
+	if got := regCalls.Load(); got != 0 {
+		t.Errorf("registered %d devices, want 0", got)
+	}
+	if after, err := s.GetWarp(); err != nil || after != before {
+		t.Errorf("stored account = %q (%v), want it unchanged", after, err)
+	}
+}

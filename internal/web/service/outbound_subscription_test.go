@@ -176,21 +176,30 @@ func refreshOutboundTags(t *testing.T, subID int) (tags []string, byAddress map[
 	return tags, byAddress
 }
 
+func activeOutboundTags(svc *OutboundSubscriptionService) ([]string, error) {
+	active, err := svc.AllActiveOutbounds()
+	return OutboundTags(active), err
+}
+
 func TestOutboundSubscriptionRefreshKeepsTagsWhenRealityParamsRotate(t *testing.T) {
 	setupSettingTestDB(t)
 	pbk := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	const id = "00000000-0000-4000-8000-000000000000"
 	type server struct{ remark, address string }
-	var servers []server
 	// A 3x-ui upstream picks sid and sni at random per request, and older releases spx too (#6556).
-	subID := serveOutboundSubscription(t, "sub", func(n int) string {
-		lines := make([]string, 0, len(servers))
-		for _, s := range servers {
-			lines = append(lines, fmt.Sprintf(
-				"vless://00000000-0000-4000-8000-000000000000@%s:443?type=tcp&security=reality&pbk=%s&fp=chrome&sni=sni%d.example.com&sid=%02x&spx=%%2F%d#%s",
-				s.address, pbk, n, n, n, s.remark))
-		}
-		return strings.Join(lines, "\n")
-	})
+	links := map[string]func(s server, n int) string{
+		"vless": func(s server, n int) string {
+			return fmt.Sprintf(
+				"vless://%s@%s:443?type=tcp&security=reality&pbk=%s&fp=chrome&sni=sni%d.example.com&sid=%02x&spx=%%2F%d#%s",
+				id, s.address, pbk, n, n, n, s.remark)
+		},
+		"vmess": func(s server, n int) string {
+			raw := fmt.Sprintf(
+				`{"v":"2","ps":%q,"add":%q,"port":443,"id":%q,"net":"tcp","tls":"reality","pbk":%q,"fp":"chrome","sni":"sni%d.example.com","sid":"%02x","spx":"/%d"}`,
+				s.remark, s.address, id, pbk, n, n, n)
+			return "vmess://" + base64.StdEncoding.EncodeToString([]byte(raw))
+		},
+	}
 
 	steps := []struct {
 		name    string
@@ -200,24 +209,40 @@ func TestOutboundSubscriptionRefreshKeepsTagsWhenRealityParamsRotate(t *testing.
 		{
 			"initial fetch",
 			[]server{{"France", "1.1.1.1"}, {"Germany", "8.8.8.8"}, {"Sweden", "9.9.9.9"}},
-			map[string]string{"1.1.1.1": "sub-france", "8.8.8.8": "sub-germany", "9.9.9.9": "sub-sweden"},
+			map[string]string{"1.1.1.1": "france", "8.8.8.8": "germany", "9.9.9.9": "sweden"},
 		},
 		{
 			"France removed",
 			[]server{{"Germany", "8.8.8.8"}, {"Sweden", "9.9.9.9"}},
-			map[string]string{"8.8.8.8": "sub-germany", "9.9.9.9": "sub-sweden"},
+			map[string]string{"8.8.8.8": "germany", "9.9.9.9": "sweden"},
 		},
 		{
 			"new France added first",
 			[]server{{"France", "1.0.0.1"}, {"Germany", "8.8.8.8"}, {"Sweden", "9.9.9.9"}},
-			map[string]string{"1.0.0.1": "sub-france", "8.8.8.8": "sub-germany", "9.9.9.9": "sub-sweden"},
+			map[string]string{"1.0.0.1": "france", "8.8.8.8": "germany", "9.9.9.9": "sweden"},
 		},
 	}
-	for _, step := range steps {
-		servers = step.servers
-		if _, got := refreshOutboundTags(t, subID); !maps.Equal(got, step.want) {
-			t.Fatalf("%s: tags by address = %v, want %v", step.name, got, step.want)
-		}
+	for scheme, link := range links {
+		t.Run(scheme, func(t *testing.T) {
+			var servers []server
+			subID := serveOutboundSubscription(t, scheme, func(n int) string {
+				lines := make([]string, 0, len(servers))
+				for _, s := range servers {
+					lines = append(lines, link(s, n))
+				}
+				return strings.Join(lines, "\n")
+			})
+			for _, step := range steps {
+				servers = step.servers
+				want := map[string]string{}
+				for address, country := range step.want {
+					want[address] = scheme + "-" + country
+				}
+				if _, got := refreshOutboundTags(t, subID); !maps.Equal(got, want) {
+					t.Fatalf("%s: tags by address = %v, want %v", step.name, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -251,6 +276,41 @@ func TestOutboundSubscriptionRefreshKeepsStoredShadowsocksIPv6Tags(t *testing.T)
 	want := map[string]string{"2001:db8::1": "p-one", "2001:db8::2": "p-two"}
 	if _, got := refreshOutboundTags(t, subID); !maps.Equal(got, want) {
 		t.Fatalf("tags by address = %v, want %v", got, want)
+	}
+}
+
+// v3.13.5 and older kept sid, sni and spx in a vmess REALITY identity: a server the provider removed
+// before the first refresh after an upgrade must not hand its tag to the next one.
+func TestOutboundSubscriptionRefreshKeepsStoredVmessRealityTags(t *testing.T) {
+	setupSettingTestDB(t)
+	pbk := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	fields := func(address, sni string) string {
+		return fmt.Sprintf(`"add":%q,"fp":"chrome","id":"00000000-0000-4000-8000-000000000000","net":"tcp","pbk":%q,"port":443`, address, pbk) +
+			fmt.Sprintf(`,"sid":"ab","sni":%q,"spx":"/","tls":"reality","v":"2"}`, sni)
+	}
+	link := func(remark, address, sni string) string {
+		return "vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"ps":"`+remark+`",`+fields(address, sni)))
+	}
+	subID := serveOutboundSubscription(t, "p-", func(int) string {
+		return link("Berlin", "8.8.8.8", "b.example.com") + "\n" + link("Bonn", "8.8.8.8", "a.example.com")
+	})
+	stored, _ := json.Marshal(map[string]string{
+		"vmess:{" + fields("1.1.1.1", "f.example.com"): "p-france",
+		"vmess:{" + fields("8.8.8.8", "b.example.com"): "p-berlin",
+		"vmess:{" + fields("8.8.8.8", "a.example.com"): "p-bonn",
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
+		"link_identities":        string(stored),
+		"last_fetched_outbounds": `[{"protocol":"vmess","tag":"p-france"},{"protocol":"vmess","tag":"p-berlin"},{"protocol":"vmess","tag":"p-bonn"}]`,
+	}).Error; err != nil {
+		t.Fatalf("store identities: %v", err)
+	}
+
+	want := []string{"p-berlin", "p-bonn"}
+	for refresh := 1; refresh <= 2; refresh++ {
+		if got, _ := refreshOutboundTags(t, subID); !slices.Equal(got, want) {
+			t.Fatalf("refresh %d: tags = %v, want %v", refresh, got, want)
+		}
 	}
 }
 
@@ -617,7 +677,8 @@ func TestOutboundSubscriptionFetchErrorsKeepTheURLSecret(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
 	const token = "s3cr3t-token"
-	sub := &model.OutboundSubscription{Url: closed.URL + "/sub/" + token + "?key=" + token, AllowPrivate: true, TagPrefix: "p-"}
+	address := strings.Replace(closed.URL, "http://", "http://me:"+token+"@", 1) + "/sub/" + token + "?key=" + token
+	sub := &model.OutboundSubscription{Url: address, AllowPrivate: true, TagPrefix: "p-"}
 	if err := database.GetDB().Create(sub).Error; err != nil {
 		t.Fatalf("seed subscription: %v", err)
 	}
@@ -812,9 +873,9 @@ func TestOutboundSubscriptionUpdateRewritesShortenedPrefixAndPreservesLegacyBlan
 	if err := svc.Update(subID, "DE", subBefore.Url, "eu-", "", true, 600, true, false, false); err != nil {
 		t.Fatalf("Update shortened prefix: %v", err)
 	}
-	activeTags, err := svc.AllActiveOutboundTags()
+	activeTags, err := activeOutboundTags(svc)
 	if err != nil || !slices.Equal(activeTags, []string{"eu-frankfurt"}) {
-		t.Fatalf("AllActiveOutboundTags after Update = %v (%v), want [eu-frankfurt]", activeTags, err)
+		t.Fatalf("active tags after Update = %v (%v), want [eu-frankfurt]", activeTags, err)
 	}
 	tagsAfterRefresh, _ := refreshOutboundTags(t, subID)
 	if !slices.Equal(tagsAfterRefresh, []string{"eu-frankfurt"}) {
@@ -882,26 +943,26 @@ func TestOutboundSubscriptionCrossSubscriptionCollisionPersistsAndMatchesPanelSu
 		t.Fatalf("sub2 persisted tags = %v, want [gh-canada-1-1]", tags2)
 	}
 
-	// Panel surfaces (AllActiveOutboundTags) must list both distinct tags.
-	panelTags, err := svc.AllActiveOutboundTags()
+	// The panel must list both distinct tags.
+	panelTags, err := activeOutboundTags(svc)
 	if err != nil || !slices.Equal(panelTags, []string{"gh-canada-1", "gh-canada-1-1"}) {
-		t.Fatalf("AllActiveOutboundTags = %v (%v), want [gh-canada-1 gh-canada-1-1]", panelTags, err)
+		t.Fatalf("active tags = %v (%v), want [gh-canada-1 gh-canada-1-1]", panelTags, err)
 	}
 
 	// Reordering subscription priorities or disabling sub1 must not swap sub2's persisted tag.
 	if err := svc.Move(sub2, true); err != nil {
 		t.Fatalf("Move: %v", err)
 	}
-	panelTagsAfterMove, err := svc.AllActiveOutboundTags()
+	panelTagsAfterMove, err := activeOutboundTags(svc)
 	if err != nil || !slices.Equal(panelTagsAfterMove, []string{"gh-canada-1-1", "gh-canada-1"}) {
-		t.Fatalf("AllActiveOutboundTags after Move = %v (%v), want [gh-canada-1-1 gh-canada-1]", panelTagsAfterMove, err)
+		t.Fatalf("active tags after Move = %v (%v), want [gh-canada-1-1 gh-canada-1]", panelTagsAfterMove, err)
 	}
 	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", sub1).Update("enabled", false).Error; err != nil {
 		t.Fatalf("disable sub1: %v", err)
 	}
-	panelTagsAfterDisable, err := svc.AllActiveOutboundTags()
+	panelTagsAfterDisable, err := activeOutboundTags(svc)
 	if err != nil || !slices.Equal(panelTagsAfterDisable, []string{"gh-canada-1-1"}) {
-		t.Fatalf("AllActiveOutboundTags after disabling sub1 = %v (%v), want [gh-canada-1-1]", panelTagsAfterDisable, err)
+		t.Fatalf("active tags after disabling sub1 = %v (%v), want [gh-canada-1-1]", panelTagsAfterDisable, err)
 	}
 }
 
@@ -1753,5 +1814,210 @@ func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing
 	}
 	if !strings.Contains(after.LastFetchedOutbounds, "changed-node") {
 		t.Fatalf("row outbounds = %s, want tags committed under the new changed- prefix", after.LastFetchedOutbounds)
+	}
+}
+
+// A maintenance page or an empty body answered with 200 names no server, so it must not remove
+// the working ones, nor forget which tag belongs to which server.
+func TestOutboundSubscriptionRefreshKeepsServersWhenTheReplyHoldsNoLink(t *testing.T) {
+	const link = "vless://00000000-0000-4000-8000-000000000000@1.1.1.1:443?security=tls&type=tcp#"
+	for name, reply := range map[string]string{
+		"empty body":       "",
+		"maintenance page": "<html><body>maintenance</body></html>",
+		"clash document":   "proxies:\n  - name: a\n    type: vless\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupSettingTestDB(t)
+			subID := serveOutboundSubscription(t, "p-", func(n int) string {
+				switch n {
+				case 1:
+					return link + "Old"
+				case 2:
+					return reply
+				default:
+					return link + "Renamed"
+				}
+			})
+			refreshOutboundTags(t, subID)
+			svc := &OutboundSubscriptionService{}
+			before, err := svc.Get(subID)
+			if err != nil {
+				t.Fatalf("load subscription: %v", err)
+			}
+
+			if _, err := svc.Refresh(subID); !errors.Is(err, errOutboundSubscriptionHoldsNoLink) {
+				t.Fatalf("Refresh = %v, want %v", err, errOutboundSubscriptionHoldsNoLink)
+			}
+			after, err := svc.Get(subID)
+			if err != nil {
+				t.Fatalf("load subscription: %v", err)
+			}
+			if after.LastFetchedOutbounds != before.LastFetchedOutbounds || after.LinkIdentities != before.LinkIdentities {
+				t.Fatalf("stored %q / %q, want the last good fetch kept", after.LastFetchedOutbounds, after.LinkIdentities)
+			}
+			if after.LastError != errOutboundSubscriptionHoldsNoLink.Error() {
+				t.Fatalf("lastError = %q, want %q", after.LastError, errOutboundSubscriptionHoldsNoLink)
+			}
+			if tags, _ := refreshOutboundTags(t, subID); !slices.Equal(tags, []string{"p-old"}) {
+				t.Fatalf("tags after recovery = %v, want [p-old]", tags)
+			}
+		})
+	}
+}
+
+// A reply that names no server is an answer: the provider is asked again when the interval has passed.
+// A download that failed is tried again on the next run.
+func TestRefreshAllEnabledWaitsForTheIntervalAfterAReplyWithoutLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		wantFetches int32
+	}{
+		{"empty reply", http.StatusOK, 1},
+		{"failed download", http.StatusServiceUnavailable, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSettingTestDB(t)
+			var fetches atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fetches.Add(1)
+				w.WriteHeader(tc.status)
+			}))
+			t.Cleanup(server.Close)
+			svc := &OutboundSubscriptionService{}
+			if _, err := svc.Create("sub", server.URL, "p-", "", true, 86400, true, false, false); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, _, err := svc.RefreshAllEnabled(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := fetches.Load(); got != tc.wantFetches {
+				t.Fatalf("two runs within the interval fetched %d times, want %d", got, tc.wantFetches)
+			}
+		})
+	}
+}
+
+func TestOutboundSubscriptionReplyWithoutLinksDoesNotDelayAnEditedSource(t *testing.T) {
+	setupSettingTestDB(t)
+	svc := &OutboundSubscriptionService{}
+	var subID int
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if err := svc.Update(subID, "sub", "http://"+r.Host+"/new", "p-", "", true, 86400, true, false, false); err != nil {
+			t.Errorf("edit during the fetch: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	sub, err := svc.Create("sub", server.URL+"/old", "p-", "", true, 86400, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subID = sub.Id
+	if _, err := svc.Refresh(subID); err == nil {
+		t.Fatal("a fetch of the old source passed for one of the new")
+	}
+	after, err := svc.Get(subID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastUpdated != 0 || after.LastError != "" {
+		t.Fatalf("lastUpdated = %d, lastError = %q: the old source's reply was put on the new one", after.LastUpdated, after.LastError)
+	}
+}
+
+func TestOutboundSubscriptionEditOfTheSourceIsFetchedOnTheNextRun(t *testing.T) {
+	cases := []struct {
+		name          string
+		sameURL       bool
+		userAgent     string
+		wantRefreshed int
+	}{
+		{name: "another URL", wantRefreshed: 1},
+		{name: "another User-Agent", sameURL: true, userAgent: "clash", wantRefreshed: 1},
+		{name: "same source", sameURL: true, wantRefreshed: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSettingTestDB(t)
+			serve := func(address string) *httptest.Server {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte("vless://00000000-0000-4000-8000-000000000000@" + address + ":443?security=tls&type=tcp#node"))
+				}))
+				t.Cleanup(server.Close)
+				return server
+			}
+			first, second := serve("1.1.1.1"), serve("8.8.8.8")
+			svc := &OutboundSubscriptionService{}
+			sub, err := svc.Create("r", first.URL, "p-", "", true, 86400, true, false, false)
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			refreshOutboundTags(t, sub.Id)
+
+			target := second.URL
+			if tc.sameURL {
+				target = first.URL
+			}
+			if err := svc.Update(sub.Id, "renamed", target, "p-", tc.userAgent, true, 86400, true, false, false); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if refreshed, _, err := svc.RefreshAllEnabled(); err != nil || refreshed != tc.wantRefreshed {
+				t.Fatalf("RefreshAllEnabled refreshed %d (%v), want %d", refreshed, err, tc.wantRefreshed)
+			}
+		})
+	}
+}
+
+func TestOutboundSubscriptionFetchesWithTheCredentialsInItsURL(t *testing.T) {
+	setupSettingTestDB(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, _ := r.BasicAuth(); user != "me" || password != "p@ss" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte("vless://00000000-0000-4000-8000-000000000000@1.1.1.1:443?security=tls&type=tcp#Node"))
+	}))
+	defer server.Close()
+	svc := &OutboundSubscriptionService{}
+	address := strings.Replace(server.URL, "http://", "http://me:p%40ss@", 1)
+	sub, err := svc.Create("", address, "p-", "", true, 600, true, false, false)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if tags, _ := refreshOutboundTags(t, sub.Id); !slices.Equal(tags, []string{"p-node"}) {
+		t.Fatalf("tags = %v, want [p-node]", tags)
+	}
+}
+
+func TestOutboundSubscriptionCreateAfterDeletesGoesLast(t *testing.T) {
+	setupSettingTestDB(t)
+	svc := &OutboundSubscriptionService{}
+	create := func(remark string) int {
+		sub, err := svc.Create(remark, "https://1.1.1.1/"+remark, "", "", true, 600, false, true, false)
+		if err != nil {
+			t.Fatalf("Create %s: %v", remark, err)
+		}
+		return sub.Id
+	}
+	first, second := create("a"), create("b")
+	create("c")
+	for _, id := range []int{first, second} {
+		if err := svc.Delete(id); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+	}
+	create("d")
+	list, err := svc.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	order := make([]string, 0, len(list))
+	for _, sub := range list {
+		order = append(order, sub.Remark)
+	}
+	if !slices.Equal(order, []string{"c", "d"}) {
+		t.Fatalf("order = %v, want [c d]", order)
 	}
 }

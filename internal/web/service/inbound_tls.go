@@ -47,6 +47,10 @@ func validateInboundTLSCertificates(streamSettings string, hosting bool) error {
 			Certificate     []string `json:"certificate"`
 			Key             []string `json:"key"`
 			Usage           string   `json:"usage"`
+			// Only decoded, so that a value the core cannot read is refused here.
+			OcspStapling   uint64 `json:"ocspStapling"`
+			OneTimeLoading bool   `json:"oneTimeLoading"`
+			BuildChain     bool   `json:"buildChain"`
 		} `json:"certificates"`
 	}
 	if len(stream.TLSSettings) > 0 {

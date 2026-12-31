@@ -14,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -656,6 +657,11 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	renewedEmails := make([]string, 0, len(traffics))
 	var renewedExpiries []model.ClientChangeLog
 	for inbound_index := range inbounds {
+		// A virtual inbound keeps its clients in the normalized tables; the JSON
+		// below is empty, and syncing it would detach every member.
+		if virtualtunnel.IsVirtualInboundProtocol(inbounds[inbound_index].Protocol) {
+			continue
+		}
 		settings := map[string]any{}
 		_ = json.Unmarshal([]byte(inbounds[inbound_index].Settings), &settings)
 		clients, _ := settings["clients"].([]any)
@@ -724,7 +730,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 		return false, 0, err
 	}
 	for _, ib := range inbounds {
-		if ib == nil {
+		if ib == nil || virtualtunnel.IsVirtualInboundProtocol(ib.Protocol) {
 			continue
 		}
 		cs, gcErr := s.GetClients(ib)

@@ -259,6 +259,7 @@ export default function NordModal({
   }
 
   async function fetchServers(newCountryId: number) {
+    const wanted = () => methods.getValues('countryId') === newCountryId;
     setLoading(true);
     setServers([]);
     setCities([]);
@@ -268,7 +269,7 @@ export default function NordModal({
       const msg = await HttpUtil.post<string>('/panel/api/xray/nord/servers', {
         countryId: newCountryId,
       });
-      if (!msg?.success || !msg.obj) return;
+      if (!wanted() || !msg?.success || !msg.obj) return;
       const data = JSON.parse(msg.obj);
       const locations = data.locations || [];
       const locToCity: Record<number, City> = {};
@@ -291,7 +292,7 @@ export default function NordModal({
       setServers(next);
       if (next.length === 0) messageApi.warning(t('pages.xray.nord.noServers'));
     } finally {
-      setLoading(false);
+      if (wanted()) setLoading(false);
     }
   }
 

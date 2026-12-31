@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,24 @@ func writeInstallerTestExecutable(t *testing.T, path, content string) {
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// writeLinuxToolShims gives the scripts, which only run on Linux, its mktemp and sed on a macOS test host:
+// there "mktemp -d" ignores TMPDIR and "sed -i" wants a backup suffix.
+func writeLinuxToolShims(t *testing.T, binDir string) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	writeInstallerTestExecutable(t, filepath.Join(binDir, "mktemp"), `#!/bin/sh
+[ "$*" = "-d" ] || { echo "mktemp shim: unexpected arguments: $*" >&2; exit 90; }
+exec /usr/bin/mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"
+`)
+	writeInstallerTestExecutable(t, filepath.Join(binDir, "sed"), `#!/bin/sh
+[ "${1:-}" = "-i" ] || exec /usr/bin/sed "$@"
+shift
+exec /usr/bin/sed -i '' "$@"
+`)
 }
 
 func isolatedInstallerEnv(t *testing.T, pathDir, tmpDir string, extra ...string) []string {
@@ -218,8 +237,9 @@ printf 'install %s\n' "$*" >> "$TEST_EVENT_LOG"
 [ "$1" = "-d" ] && [ "$2" = "-m" ] && [ "$3" = "755" ] || { echo "unexpected install args: $*" >&2; exit 91; }
 [ "$4" = "$TEST_ENV_DIR" ] || { echo "unexpected install directory: $4" >&2; exit 92; }
 mkdir -p -- "$4"
-chmod 0755 -- "$4"
+chmod 0755 "$4"
 `)
+			writeLinuxToolShims(t, binDir)
 			driver := `set -u
 xui_env_file_path() { printf '%s\n' "$TEST_ENVFILE"; }
 install() {
@@ -314,7 +334,7 @@ if [ "${TEST_INSTALL_FAIL:-0}" = "1" ]; then
     exit 23
 fi
 mkdir -p -- "$8"
-chmod 0700 -- "$8"
+chmod 0700 "$8"
 `)
 
 			driver := `set -u

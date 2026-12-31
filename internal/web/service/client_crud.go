@@ -332,9 +332,6 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		}
 	}
 
-	if allVirtualTunnelInbounds(payload.InboundIds) {
-		return s.createVirtualInboundClients(client, payload, now)
-	}
 	if allLocalNonTunnelInbounds(payload.InboundIds) {
 		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, requestedCreatedAt, nil); handled {
 			return needRestart, err
@@ -379,6 +376,12 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		if subTaken > 0 {
 			return false, common.NewError("subId already in use:", client.SubID)
 		}
+	}
+
+	// Virtual inbounds reuse the checks above so an existing email cannot be
+	// silently overwritten; their membership lives in the normalized tables.
+	if allVirtualTunnelInbounds(payload.InboundIds) {
+		return s.createVirtualInboundClients(client, payload, now, payload.LimitHwid)
 	}
 
 	// Prepared before any inbound is written: fillProtocolDefaults mints the
@@ -683,7 +686,7 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				continue
 			}
 			finalClient := clientWithInboundFlowIdx(clientForInbound, ib, idx)
-			if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+			if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
 				continue
 			}
@@ -1938,6 +1941,16 @@ func (s *ClientService) updateBatchedNonTunnel(
 			if err := validateClientRequiredCredentials(ib.Protocol, clientForInbound); err != nil {
 				return err
 			}
+			if clientForInbound.ID != oldClient.ID {
+				if err := checkNewClientID(ib.Protocol, clientForInbound); err != nil {
+					return err
+				}
+			}
+			if clientForInbound.Flow != oldClient.Flow && !s.FromNodeSync {
+				if err := checkNewClientFlow(ib.Protocol, clientForInbound); err != nil {
+					return err
+				}
+			}
 
 			preservedCreated, hasPreservedCreated := oldClientMap["created_at"]
 			if hasPreservedCreated {
@@ -2606,7 +2619,7 @@ func (s *ClientService) attachBatchedNonTunnel(inboundSvc *InboundService, clien
 				return fmt.Errorf("inbound %d: %w", ibId, err)
 			}
 			finalClient := clientWithInboundFlowIdx(clientForInbound, ib, idx)
-			if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+			if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
 				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
 				continue
 			}

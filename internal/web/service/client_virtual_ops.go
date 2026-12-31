@@ -69,6 +69,17 @@ func (s *ClientService) UpdateVirtualClientJSON(email string, body []byte) (bool
 			return true, false, common.NewError("another client already uses this email")
 		}
 	}
+	if updated.SubID != "" && updated.SubID != rec.SubID {
+		var subTaken int64
+		if err := database.GetDB().Model(&model.ClientRecord{}).
+			Where("sub_id = ? AND id <> ?", updated.SubID, rec.Id).
+			Count(&subTaken).Error; err != nil {
+			return true, false, err
+		}
+		if subTaken > 0 {
+			return true, false, common.NewError("subId already in use:", updated.SubID)
+		}
+	}
 	if err := validateClientsNames([]model.Client{updated}); err != nil {
 		return true, false, err
 	}

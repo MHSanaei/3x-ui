@@ -126,6 +126,12 @@ const LIGHT_CONTRAST_TOKENS = {
   colorErrorText: '#cf1322',
   colorSuccessText: '#237804',
 };
+// Status tags print these on a pale tint of the same hue, where antd's defaults stay under 4.5:1.
+const LIGHT_TAG_TOKENS = {
+  colorSuccess: '#237804',
+  colorInfo: '#0958d9',
+  colorWarning: '#874d00',
+};
 
 const LIGHT_TOKENS = {
   fontFamily: FONT_FAMILY,
@@ -281,6 +287,7 @@ export function buildAntdThemeConfig(isDark: boolean, isUltra: boolean): ThemeCo
         Card: { headerBg: 'transparent' },
         Statistic: STATISTIC_TOKENS,
         Button: BUTTON_TOKENS,
+        Tag: LIGHT_TAG_TOKENS,
         Modal: { borderRadiusLG: 20 },
         Segmented: { itemSelectedBg: '#ffffff', trackBg: '#eef0fb' },
       },

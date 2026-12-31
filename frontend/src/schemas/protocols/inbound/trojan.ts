@@ -6,6 +6,8 @@ export const TrojanFallbackSchema = z.object({
   path: z.string().default(''),
   dest: z.union([z.string(), z.number()]).default(''),
   xver: z.number().int().min(0).default(0),
+  // Not in the form: the core works out the network of `dest` when this is absent.
+  type: z.string().optional(),
 });
 export type TrojanFallback = z.infer<typeof TrojanFallbackSchema>;
 

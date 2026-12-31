@@ -2,6 +2,7 @@ package tuic
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"reflect"
 	"testing"
@@ -141,5 +142,24 @@ func TestPacketHeaderAndPayload(t *testing.T) {
 	}
 	if !reflect.DeepEqual(readPayload, payload) {
 		t.Fatalf("payload mismatch: got %s, want %s", readPayload, payload)
+	}
+}
+
+func TestParseAddress(t *testing.T) {
+	for _, c := range []struct {
+		in, out string
+		kind    byte
+	}{
+		{"sub.example.com:443", "sub.example.com:443", AddrTypeDomain},
+		{"8.8.8.8:80", "8.8.8.8:80", AddrTypeIPv4},
+		{"[2001:4860:4860::8888]:65535", "[2001:4860:4860::8888]:65535", AddrTypeIPv6},
+	} {
+		address, err := ParseAddress(c.in)
+		if err != nil || address.Type != c.kind || address.String() != c.out {
+			t.Errorf("ParseAddress(%q) = %+v, %v; want type %d and %q", c.in, address, err, c.kind, c.out)
+		}
+	}
+	if _, err := ParseAddress("sub.example.com:65536"); !errors.Is(err, ErrInvalidAddr) {
+		t.Errorf("a port over 65535 = %v, want ErrInvalidAddr", err)
 	}
 }

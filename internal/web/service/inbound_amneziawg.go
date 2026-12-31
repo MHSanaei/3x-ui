@@ -453,6 +453,11 @@ func (s *InboundService) checkForwardedPortsConflict(ctx portConflictContext, fo
 			relayPort = amneziawgnet.SOCKSPortForInbound(ib.Id)
 		case model.TUIC:
 			relayPort = tuic.RelayPortForInbound(ib.Id)
+		case model.MTProto:
+			if !mtprotoRoutesThroughXray(ib) {
+				continue
+			}
+			relayPort = parseRouteXrayPort(ib.Settings)
 		default:
 			continue
 		}

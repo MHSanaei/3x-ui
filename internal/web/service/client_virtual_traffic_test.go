@@ -21,7 +21,7 @@ func TestVirtualClientCreateAndUpdateMaintainTrafficEnforcementRow(t *testing.T)
 		t.Fatal(err)
 	}
 	client := model.Client{Email: "virt-traffic@example.test", Password: "pass", Enable: true, TotalGB: 5000}
-	if _, err := (&ClientService{}).createVirtualInboundClients(client, &ClientCreatePayload{InboundIds: []int{inbound.Id}}, time.Now().UnixMilli()); err != nil {
+	if _, err := (&ClientService{}).createVirtualInboundClients(client, &ClientCreatePayload{InboundIds: []int{inbound.Id}}, time.Now().UnixMilli(), 0); err != nil {
 		t.Fatalf("createVirtualInboundClients: %v", err)
 	}
 	var row xray.ClientTraffic

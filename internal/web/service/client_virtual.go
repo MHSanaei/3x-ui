@@ -33,7 +33,7 @@ func allVirtualTunnelInbounds(ids []int) bool {
 
 // createVirtualInboundClients adds client rows and links for VPN inbounds without touching the
 // Xray settings JSON: these daemons read their credentials from the clients table instead.
-func (s *ClientService) createVirtualInboundClients(client model.Client, payload *ClientCreatePayload, now int64) (bool, error) {
+func (s *ClientService) createVirtualInboundClients(client model.Client, payload *ClientCreatePayload, now int64, limitHwid int) (bool, error) {
 	deltas := make([]inboundClientDelta, 0, len(payload.InboundIds))
 	for _, ibID := range payload.InboundIds {
 		inbound := &model.Inbound{}
@@ -64,6 +64,11 @@ func (s *ClientService) createVirtualInboundClients(client model.Client, payload
 		}
 		for _, ibID := range payload.InboundIds {
 			if err := (&InboundService{}).AddClientStat(tx, ibID, &client); err != nil {
+				return err
+			}
+		}
+		if limitHwid > 0 {
+			if err := s.setClientLimitHwidByEmailTx(tx, client.Email, limitHwid); err != nil {
 				return err
 			}
 		}
