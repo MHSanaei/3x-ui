@@ -52,19 +52,21 @@ func clashEligibleBalancers(balancers []model.SubBalancer) []model.SubBalancer {
 	}
 	eligible := make([]model.SubBalancer, 0, len(balancers))
 	for _, balancer := range balancers {
-		if clashBalancerStrategySupported(balancer.Strategy) {
+		if _, _, ok := clashBalancerGroupType(balancer.Strategy); ok {
 			eligible = append(eligible, balancer)
 		}
 	}
 	return eligible
 }
 
-func clashBalancerStrategySupported(strategy string) bool {
+func clashBalancerGroupType(strategy string) (groupType, loadStrategy string, ok bool) {
 	switch strategy {
-	case "leastPing", "leastLoad", "roundRobin", "random":
-		return true
+	case "leastPing", "leastLoad":
+		return "url-test", "", true
+	case "roundRobin", "random":
+		return "load-balance", "round-robin", true
 	default:
-		return false
+		return "", "", false
 	}
 }
 
@@ -167,15 +169,8 @@ func uniqueClashGroupName(base string, id int, reserved map[string]struct{}) str
 }
 
 func clashBalancerGroup(balancer *model.SubBalancer, members []string, observatory subBalancerObservatoryConfig) map[string]any {
-	groupType := ""
-	strategy := ""
-	switch balancer.Strategy {
-	case "leastPing", "leastLoad":
-		groupType = "url-test"
-	case "roundRobin", "random":
-		groupType = "load-balance"
-		strategy = "round-robin"
-	default:
+	groupType, strategy, ok := clashBalancerGroupType(balancer.Strategy)
+	if !ok {
 		return nil
 	}
 	effective := observatory
@@ -202,7 +197,8 @@ func observatorySeconds(raw string) int {
 	if err != nil {
 		d = 0
 	}
-	// Mirror xray's observatory timing normalization for lax stored settings.
+	// Mirror xray timing normalization; unparseable values fall back to 1m and
+	// production callers validate the panel setting before this point.
 	if d == 0 {
 		d = time.Minute
 	} else if d < 10*time.Second {

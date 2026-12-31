@@ -19,7 +19,7 @@ var subBalancerStrategies = map[string]struct{}{
 	"roundRobin": {},
 }
 
-// SubBalancerService manages client-side JSON-subscription balancers; rows
+// SubBalancerService manages client-side subscription balancers; rows
 // are read per request by internal/sub, so mutations need no xray restart.
 type SubBalancerService struct{}
 

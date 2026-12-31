@@ -87,7 +87,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 	var hasEnabledClient bool
 
 	seenEmails := make(map[string]struct{})
-	balancers := clashEligibleBalancers(getEnabledSubBalancers())
+	balancers := clashEligibleBalancers(getEnabledSubBalancers(subReq))
 	balancerInbounds := balancerInboundIds(balancers)
 	for _, inbound := range inbounds {
 		if err := subReq.requestErr(); err != nil {
