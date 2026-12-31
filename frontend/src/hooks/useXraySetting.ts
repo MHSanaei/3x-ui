@@ -123,17 +123,47 @@ function probeContext(
   return [...template, ...hops.filter((hop) => !template.includes(hop))];
 }
 
+interface ProbeSurroundings {
+  template: readonly unknown[];
+  subscribed: readonly unknown[];
+  dns: unknown;
+}
+
+/** A name server that the core asks through an outbound, unlike the system's and the "+local" ones. */
+function hasRoutedNameServer(dns: unknown): boolean {
+  const servers = (dns as { servers?: unknown } | null | undefined)?.servers;
+  if (!Array.isArray(servers)) return false;
+  return servers.some((server: unknown) => {
+    const address = (server as { address?: unknown } | null)?.address ?? server;
+    return typeof address === 'string' && !/^(localhost$|fakedns$|\w+\+local:)/i.test(address);
+  });
+}
+
+/** Whether the core itself looks names up for this outbound; at any depth, as dialerProxyRefs. */
+function resolvesInCore(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  return Object.entries(value).some(([key, child]) =>
+    /^(domain|target)strategy$/i.test(key) && typeof child === 'string'
+      ? !/^(asis)?$/i.test(child)
+      : resolvesInCore(child),
+  );
+}
+
 /** A server answers only the latest device with a key, so this probe stalls the running tunnel. */
 export function probeStartsWireguard(
   outbound: unknown,
   mode: string,
-  template: readonly unknown[],
-  subscribed: readonly unknown[],
+  { template, subscribed, dns }: ProbeSurroundings,
 ): boolean {
+  // The panel refuses an outbound without a tag before it starts a core.
+  if (!(outbound as ProbeTarget | null)?.tag) return false;
   if (mode === 'tcp' && !isUdpOutbound(outbound)) return false;
-  return dialerProxyChain([outbound], template, subscribed).some((o) =>
-    isOutboundProtocol(o as ProbeTarget, 'wireguard'),
-  );
+  const used = dialerProxyChain([outbound], template, subscribed);
+  // The probe has no rule for the core's own DNS, so a lookup leaves by the first outbound.
+  if (hasRoutedNameServer(dns) && used.some(resolvesInCore)) {
+    used.push(...dialerProxyChain(template.slice(0, 1), template, subscribed));
+  }
+  return used.some((o) => isOutboundProtocol(o as ProbeTarget, 'wireguard'));
 }
 
 /** What "Test all" probes in each lane, and the WireGuard outbounds that it leaves out. */
@@ -144,6 +174,7 @@ export function testAllQueues(
   mode: string,
 ) {
   const template = testableTemplateOutbounds(settings, external);
+  const surroundings = { template, subscribed, dns: settings?.dns };
   const queues = {
     tcp: [] as ProbeTarget[],
     // HTTP batches stay homogeneous (all template or all subscription) so a
@@ -162,7 +193,7 @@ export function testAllQueues(
     }
     // freedom ("direct") and dns aren't proxies — skip them in every mode.
     if (isOutboundProtocol(ob, 'freedom') || isOutboundProtocol(ob, 'dns')) return;
-    if (probeStartsWireguard(ob, mode, template, subscribed)) queues.wireguard.push(ob);
+    if (probeStartsWireguard(ob, mode, surroundings)) queues.wireguard.push(ob);
     else if (mode !== 'tcp' || isUdpOutbound(ob)) httpQueue.push(ob);
     else queues.tcp.push(ob);
   };

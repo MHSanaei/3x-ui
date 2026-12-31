@@ -513,8 +513,12 @@ export default function OutboundsTab({
   );
 
   function testOutbound(outbound: unknown, mode: string) {
-    const running = runningOutbounds(outbounds, availability);
-    if (!probeStartsWireguard(outbound, mode, running, subscriptionOutbounds ?? [])) {
+    const surroundings = {
+      template: runningOutbounds(outbounds, availability),
+      subscribed: subscriptionOutbounds ?? [],
+      dns: templateSettings?.dns,
+    };
+    if (!probeStartsWireguard(outbound, mode, surroundings)) {
       onTest(outbound, mode);
       return;
     }

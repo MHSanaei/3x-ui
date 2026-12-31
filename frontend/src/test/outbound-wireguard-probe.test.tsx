@@ -31,7 +31,7 @@ const subscribed = [socks('sub-plain'), wireguard('sub-wg'), socks('sub-hop', th
 
 let probed: string[] = [];
 
-function mockPanel() {
+function mockPanel(settings: object = { outbounds: template }) {
   probed = [];
   vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
   vi.spyOn(HttpUtil, 'post').mockImplementation(async (url, data) => {
@@ -40,7 +40,7 @@ function mockPanel() {
         true,
         '',
         JSON.stringify({
-          xraySetting: { outbounds: template },
+          xraySetting: settings,
           inboundTags: [],
           subscriptionOutbounds: subscribed,
           subscriptionOutboundTags: subscribed.map((o) => o.tag),
@@ -97,7 +97,7 @@ const testRow = (tag: string) => {
   fireEvent.click(within(container).getByRole('button', { name: 'Check' }));
 };
 
-beforeEach(mockPanel);
+beforeEach(() => mockPanel());
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -158,5 +158,79 @@ describe('testing an outbound that needs a WireGuard tunnel', () => {
 
     await waitFor(() => expect(probed).toEqual([tag]));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  // Two outbounds may share a tag while one of them is switched off.
+  it('follows a chain to the outbound that runs, not to a disabled one with its tag', async () => {
+    mockPanel({
+      outbounds: [
+        socks('plain'),
+        socks('twin', { enabled: false }),
+        wireguard('twin'),
+        socks('via-twin', through('twin')),
+      ],
+    });
+    await openPanel('HTTP');
+    testRow('via-twin');
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Test via-twin?');
+    expect(probed).toEqual([]);
+  });
+
+  it('leaves an outbound without a tag to the panel, which refuses it by itself', async () => {
+    mockPanel({ outbounds: [socks('plain'), { ...wireguard(''), tag: undefined }] });
+    await openPanel('HTTP');
+    fireEvent.click(screen.getByRole('button', { name: 'Test all' }));
+
+    await waitFor(() => expect(probed).toEqual(['plain', undefined, 'sub-plain']));
+    expect(await screen.findByText('sub-wg, sub-hop')).toBeTruthy();
+  });
+});
+
+// Only the test inbounds have a rule, so what the core's own DNS asks leaves by the first outbound.
+describe('testing an outbound whose name the core looks up', () => {
+  const useIP = { domainStrategy: 'UseIP' };
+  const named = [
+    socks('plain'),
+    socks('named', { streamSettings: { sockopt: useIP } }),
+    { tag: 'fragment', protocol: 'freedom', settings: useIP },
+    socks('via-fragment', through('fragment')),
+  ];
+  const remote = ['localhost', { address: '1.1.1.1' }];
+  const all = ['plain', 'named', 'via-fragment', 'sub-plain'];
+
+  it.each([
+    ['WireGuard first', [wireguard('warp'), ...named], remote, ['plain', 'sub-plain']],
+    [
+      'a chain to WireGuard first',
+      [socks('hop', through('warp')), wireguard('warp'), ...named],
+      remote,
+      ['plain', 'sub-plain'],
+    ],
+    ['WireGuard second', [...named, wireguard('warp')], remote, all],
+    [
+      'local name servers',
+      [wireguard('warp'), ...named],
+      ['localhost', 'HTTPS+local://1.1.1.1/dns-query', 'fakedns'],
+      all,
+    ],
+    ['no name server', [wireguard('warp'), ...named], undefined, all],
+  ] as const)('"Test all" with %s', async (_name, outbounds, servers, tested) => {
+    mockPanel({ outbounds, dns: { servers } });
+    await openPanel('HTTP');
+    fireEvent.click(screen.getByRole('button', { name: 'Test all' }));
+
+    await waitFor(() => expect([...probed].sort()).toEqual([...tested].sort()));
+  });
+
+  it('asks before a single test', async () => {
+    mockPanel({ outbounds: [wireguard('warp'), ...named], dns: { servers: remote } });
+    await openPanel('HTTP');
+    testRow('named');
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Test named?');
+    expect(probed).toEqual([]);
   });
 });
