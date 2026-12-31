@@ -19,6 +19,7 @@ import (
 // so the list payload stays compact even when the panel manages thousands
 // of clients. Modals that need the full record still call /get/:email.
 type ClientSlim struct {
+	ID           int                 `json:"id" example:"1"`
 	Email        string              `json:"email" example:"alice@example.com"`
 	SubID        string              `json:"subId" example:"abcd1234"`
 	Enable       bool                `json:"enable" example:"true"`
@@ -636,6 +637,7 @@ func sqlInt(v int64) string {
 
 func toClientSlim(c ClientWithAttachments) ClientSlim {
 	return ClientSlim{
+		ID:           c.Id,
 		Email:        c.Email,
 		SubID:        c.SubID,
 		Enable:       c.Enable,
