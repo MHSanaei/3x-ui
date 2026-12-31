@@ -1079,6 +1079,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 1284
   },
   "GeoFile": {
+    "caseInsensitive": false,
     "categories": 1043,
     "error": "",
     "kind": "site",

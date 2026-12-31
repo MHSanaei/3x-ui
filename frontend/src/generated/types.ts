@@ -911,6 +911,7 @@ export interface GeoEntryPage {
 }
 
 export interface GeoFile {
+  caseInsensitive?: boolean;
   categories: number;
   error?: string;
   kind: GeoKind;

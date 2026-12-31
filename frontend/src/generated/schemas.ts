@@ -3885,6 +3885,11 @@ export const SCHEMAS: Record<string, unknown> = {
   "GeoFile": {
     "description": "GeoFile describes one .dat database found in the asset directory.",
     "properties": {
+      "caseInsensitive": {
+        "description": "CaseInsensitive reports that the host opens the file whatever letter case its name is typed in.",
+        "example": false,
+        "type": "boolean"
+      },
       "categories": {
         "example": 1043,
         "type": "integer"
