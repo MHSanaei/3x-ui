@@ -19,7 +19,6 @@ import {
 import { SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { isOutboundDisabled } from '@/lib/xray/outbound-availability';
-import { OutboundProtocols as Protocols } from '@/schemas/primitives';
 import type {
   OutboundTestMode,
   OutboundTestState,
@@ -36,6 +35,7 @@ import {
   isUntestable,
   outboundAddresses,
   showSecurity,
+  showTransport,
   testResult,
   trafficFor,
 } from './outbounds-tab-helpers';
@@ -159,9 +159,7 @@ export default function OutboundCardList({
               </Tooltip>
               <Tag color="green">{record.protocol}</Tag>
               {record.openvpnStatus && <OpenVPNStatusTag status={record.openvpnStatus} />}
-              {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].includes(
-                record.protocol as never,
-              ) && (
+              {showTransport(record) && (
                 <>
                   <Tag>{record.streamSettings?.network}</Tag>
                   {showSecurity(record.streamSettings?.security) && (

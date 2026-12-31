@@ -93,6 +93,9 @@ func TestRegistrationTLSHostnameAndCA(t *testing.T) {
 		if r.URL.Query().Get("pt") != token || r.URL.Query().Get("pubkey") == "" {
 			t.Errorf("registration query is missing required values")
 		}
+		if name, _, _ := net.SplitHostPort(r.Host); name != "example.com" {
+			t.Errorf("the server was asked as %q, want its own name", r.Host)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(fixture)
 	}))

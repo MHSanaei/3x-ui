@@ -1570,7 +1570,7 @@
       "pageSize": "Kích thước phân trang",
       "pageSizeDesc": "Xác định kích thước trang cho bảng gửi đến. Đặt 0 để tắt",
       "panelOutbound": "Outbound cho lưu lượng panel",
-      "panelOutboundDesc": "Định tuyến các yêu cầu của chính bảng điều khiển — kiểm tra phiên bản và tải xuống panel/Xray, Telegram, và cập nhật tệp geo thông thường — qua outbound Xray này để vượt qua lọc GitHub/Telegram phía máy chủ. Một inbound cầu nối cục bộ được tự động thêm vào cấu hình đang chạy và áp dụng trực tiếp. Tính năng Tự động cập nhật Geodata gốc của Xray không bị ảnh hưởng; nó có outbound tải xuống riêng. Để trống để kết nối trực tiếp.",
+      "panelOutboundDesc": "Định tuyến các yêu cầu của chính bảng điều khiển — kiểm tra phiên bản và tải xuống panel/Xray, Telegram, các yêu cầu tài khoản WARP/NordVPN/PIA, và cập nhật tệp geo thông thường — qua outbound Xray này để vượt qua lọc GitHub/Telegram phía máy chủ. Một inbound cầu nối cục bộ được tự động thêm vào cấu hình đang chạy và áp dụng trực tiếp. Tính năng Tự động cập nhật Geodata gốc của Xray không bị ảnh hưởng; nó có outbound tải xuống riêng. Để trống để kết nối trực tiếp.",
       "panelOutboundPh": "Kết nối trực tiếp",
       "datepicker": "Kiểu lịch",
       "datepickerPlaceholder": "Chọn ngày",
@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "Chọn một outbound để nối chuỗi",
         "dialerProxyHint": "Kết nối outbound này qua một outbound khác (theo tag) để tạo chuỗi proxy. Để trống để kết nối trực tiếp.",
         "dialerProxyMissing": "Không có outbound nào có tag này để tạo chuỗi.",
+        "fragmentPacketsInvalid": "Dùng \"tlshello\" hoặc một dải gói tin như 1-3",
         "targetStrategyHint": "Cách phân giải tên miền đích trước khi kết nối: AsIs (mặc định) gửi nguyên trạng, UseIP… phân giải kèm dự phòng, ForceIP… bắt buộc phân giải thành công.",
         "addressRequired": "Địa chỉ là bắt buộc",
         "portRequired": "Cổng là bắt buộc",
@@ -2580,6 +2581,9 @@
         "bulkDeleteTitle": "Xóa {count} outbound?",
         "bulkDeleteStale": "Danh sách outbound đã thay đổi. Hãy xem lại lựa chọn và xác nhận lại.",
         "testAll": "Kiểm tra tất cả",
+        "testAllSkipped": "Không kiểm tra vì có thể làm gián đoạn đường hầm WireGuard đang dùng. Hãy kiểm tra từng cái một:",
+        "testWireguardTitle": "Kiểm tra {tag}?",
+        "testWireguardContent": "Bài kiểm tra mở đường hầm WireGuard thứ hai với cùng khóa. Lưu lượng của đường hầm đang dùng có thể dừng khoảng 15 giây.",
         "httpStatus": "Trạng thái HTTP",
         "breakdownConnect": "Kết nối proxy",
         "breakdownTls": "TLS qua outbound",
@@ -2618,7 +2622,7 @@
         "intervalHint": "Mặc định 10 phút. Tác vụ nền kiểm tra thường xuyên; mỗi đăng ký chỉ tải lại khi khoảng thời gian riêng của nó đã trôi qua.",
         "enabled": "Đã kích hoạt",
         "allowPrivate": "Cho phép địa chỉ riêng tư",
-        "allowPrivateHint": "Cho phép localhost / mạng LAN / IP riêng tư đối với URL của đăng ký này. Mặc định tắt vì lý do bảo mật — chỉ bật khi nguồn cục bộ đáng tin cậy.",
+        "allowPrivateHint": "Cho phép localhost / mạng LAN / IP riêng tư đối với URL của đăng ký này và các máy chủ trong đó. Mặc định tắt vì lý do bảo mật — chỉ bật khi nguồn cục bộ đáng tin cậy.",
         "prepend": "Trước các outbound thủ công",
         "prependHint": "Đặt các outbound của đăng ký này trước các outbound bạn cấu hình thủ công, để một trong số đó có thể trở thành mặc định.",
         "preview": "Xem trước",
@@ -2642,11 +2646,9 @@
         "toastLoadFailed": "Không thể tải danh sách đăng ký",
         "toastUrlRequired": "URL đăng ký là bắt buộc",
         "toastAdded": "Đã thêm đăng ký",
-        "toastAddFailed": "Không thể thêm đăng ký",
         "toastRefreshed": "Đã cập nhật",
         "toastRefreshFailed": "Cập nhật thất bại",
-        "toastDeleted": "Đã xóa",
-        "toastDeleteFailed": "Xóa thất bại"
+        "toastDeleted": "Đã xóa"
       },
       "pia": {
         "menu": "PIA",
@@ -2703,7 +2705,9 @@
         "header": "Xóa mục này cũng cập nhật định tuyến của bạn:",
         "ruleRemoved": "Quy tắc {label} — đã xóa (không còn đích đến)",
         "ruleModified": "Quy tắc {label} — giữ lại (giờ dùng {keeps})",
-        "balancerRemoved": "Balancer {tag} — đã xóa (không còn mục tiêu)"
+        "balancerRemoved": "Balancer {tag} — đã xóa (không còn mục tiêu)",
+        "fallbackCleared": "Balancer {tag} — giữ lại (không còn dự phòng)",
+        "chainUnlinked": "Outbound {tag} — giữ lại (giờ kết nối trực tiếp)"
       },
       "balancer": {
         "balancerStrategy": "Chiến lược",

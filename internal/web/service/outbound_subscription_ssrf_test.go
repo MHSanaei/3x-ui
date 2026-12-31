@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestSubscriptionFetchClientBlocksPrivateDial(t *testing.T) {
@@ -110,5 +113,97 @@ func TestLegacyAndSocketAddressesAtSSRFCallers(t *testing.T) {
 				t.Error("public target classified as internal relay")
 			}
 		})
+	}
+}
+
+// Each stream is one the core accepts, so a misspelled key cannot pass for a checked one.
+func streamWith(t *testing.T, stream string) map[string]any {
+	t.Helper()
+	raw := `{"tag":"p","protocol":"vless","settings":{"address":"8.8.8.8","port":443,` +
+		`"id":"00000000-0000-4000-8000-000000000000","encryption":"none"},"streamSettings":` + stream + `}`
+	if err := xray.ValidateOutboundConfig([]byte(raw)); err != nil {
+		t.Fatalf("the core refuses %s: %v", stream, err)
+	}
+	var outbound map[string]any
+	if err := json.Unmarshal([]byte(raw), &outbound); err != nil {
+		t.Fatal(err)
+	}
+	return outbound
+}
+
+func TestSubscriptionPolicyCoversStreamServers(t *testing.T) {
+	t.Parallel()
+	const (
+		tcp      = `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"a.example.com"%s}}`
+		kcp      = `{"network":"kcp","security":"tls","tlsSettings":{"serverName":"a.example.com"},"finalmask":{"udp":[%s]}}`
+		realm    = `{"type":"Realm","settings":{"url":"%s","stunServers":["%s"]}}`
+		resolver = `{"type":"xdns","settings":{"domains":[{"names":["t.example.com"],"types":[16]}],"resolvers":[{"addrs":["%s"]%s}]}}`
+		doh      = `"echConfigList":"https://HOST/dns-query"`
+	)
+	for name, stream := range map[string]string{
+		"tls":          fmt.Sprintf(tcp, `,`+doh),
+		"tls, by name": fmt.Sprintf(tcp, `,"echConfigList":"b.example.com+udp://HOST"`),
+		"download":     `{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"a.example.com"},"xhttpSettings":{"extra":{"downloadSettings":{"address":"8.8.8.8","port":443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"a.example.com",` + doh + `}}}}}`,
+		"realm":        fmt.Sprintf(kcp, fmt.Sprintf(realm, "realm+http://token@HOST/id", "8.8.8.8:3478")),
+		"stun":         fmt.Sprintf(kcp, fmt.Sprintf(realm, "realm://token@8.8.8.8/id", "HOST")),
+		"xdns":         fmt.Sprintf(kcp, fmt.Sprintf(resolver, "HOST", "")),
+		"xdns, tcp":    fmt.Sprintf(kcp, fmt.Sprintf(resolver, "tcp://HOST", "")),
+		"xdns, tls":    fmt.Sprintf(kcp, fmt.Sprintf(resolver, "https://8.8.8.8/dns-query", `,"tlsConfig":{"serverName":"a.example.com",`+doh+`}`)),
+		"turn":         fmt.Sprintf(kcp, `{"type":"turn","settings":{"servers":[{"server":"turn:HOST","username":"u","password":"p"}]}}`),
+		"xmc":          `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"a.example.com"},"finalmask":{"tcp":[{"type":"xmc","settings":{"yggdrasil":{"api":"http://HOST/api","username":"u","password":"p"}}}]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			at := func(host string) map[string]any { return streamWith(t, strings.ReplaceAll(stream, "HOST", host)) }
+			for _, host := range []string{"10.0.0.7:8443", "localhost:8443"} {
+				if reason := internalDialTarget(at(host), false, nil); !strings.Contains(reason, "private/internal address") {
+					t.Errorf("%s: reason = %q, want it refused as private", host, reason)
+				}
+				if reason := internalDialTarget(at(host), true, nil); reason != "" {
+					t.Errorf("%s with allowPrivate: refused: %s", host, reason)
+				}
+			}
+			if reason := internalDialTarget(at("vpn.example.com:62789"), false, []string{"11111"}); reason != "" {
+				t.Errorf("public server refused: %s", reason)
+			}
+			for _, host := range []string{"vpn.example.com:62789", "vpn.example.com:062789"} {
+				if reason := internalDialTarget(at(host), true, []string{"62789"}); !strings.Contains(reason, "Xray's own") {
+					t.Errorf("%s: reason = %q, want the port refused", host, reason)
+				}
+			}
+		})
+	}
+}
+
+func TestSubscriptionPolicyCoversStreamNetworks(t *testing.T) {
+	t.Parallel()
+	const (
+		stream = `{"network":"kcp","security":"tls","tlsSettings":{"serverName":"a.example.com"},"finalmask":{"udp":[%s]}}`
+		hop    = `{"type":"udphop","settings":{"mode":"intervalRemote","remoteIPs":["8.8.8.8","%s"],"remotePorts":"1000-65000"}}`
+		icmp   = `{"type":"xicmp","settings":{"ips":["%s"]}}`
+		realm  = `{"type":"realm","settings":{"url":"realm://token@8.8.8.8/id","stunServers":["8.8.8.8:3478"],"portMapping":{"enabled":%s}}}`
+	)
+	for _, c := range []struct {
+		mask, value string
+		refused     bool
+	}{
+		{hop, "10.0.0.7", true},
+		{hop, "192.168.0.0/24", true},
+		{hop, "8.0.0.0/6", true},
+		{hop, "2001:4860::/32", false},
+		{hop, "8.8.4.0/24", false},
+		{icmp, "::1", true},
+		{icmp, "8.8.8.8", false},
+		{realm, "true", true},
+		{realm, "false", false},
+	} {
+		outbound := streamWith(t, fmt.Sprintf(stream, fmt.Sprintf(c.mask, c.value)))
+		// The API and metrics listeners speak TCP, so a UDP hop range may cover their ports.
+		if reason := internalDialTarget(outbound, false, []string{"62789"}); (reason != "") != c.refused {
+			t.Errorf("%s with %s: reason = %q, want refused = %v", c.mask, c.value, reason, c.refused)
+		}
+		if reason := internalDialTarget(outbound, true, []string{"62789"}); reason != "" {
+			t.Errorf("%s with %s and allowPrivate: refused: %s", c.mask, c.value, reason)
+		}
 	}
 }

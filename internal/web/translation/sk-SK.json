@@ -1700,7 +1700,7 @@
       "pageSize": "Počet riadkov na stránku",
       "pageSizeDesc": "Počet riadkov tabuľky vstupov na jednej stránke (0 = vypnuté).",
       "panelOutbound": "Výstup pre požiadavky panelu",
-      "panelOutboundDesc": "Smeruje vlastné požiadavky panelu cez tento výstup Xray: kontroly a sťahovanie verzií panelu/Xray, Telegram aj bežné aktualizácie geodát. Umožní obísť blokovanie GitHubu alebo Telegramu na serveri. Do bežiacej konfigurácie sa automaticky pridá miestny vstupný most a zmena sa použije za behu. Natívna automatická aktualizácia geodát Xray sa nemení; má vlastný výstup na sťahovanie. Prázdne pole znamená priame pripojenie.",
+      "panelOutboundDesc": "Smeruje vlastné požiadavky panelu cez tento výstup Xray: kontroly a sťahovanie verzií panelu/Xray, Telegram, požiadavky na účty WARP/NordVPN/PIA aj bežné aktualizácie geodát. Umožní obísť blokovanie GitHubu alebo Telegramu na serveri. Do bežiacej konfigurácie sa automaticky pridá miestny vstupný most a zmena sa použije za behu. Natívna automatická aktualizácia geodát Xray sa nemení; má vlastný výstup na sťahovanie. Prázdne pole znamená priame pripojenie.",
       "panelOutboundPh": "Priame pripojenie",
       "remarkTemplate": "Šablóna názvov",
       "remarkTemplateDesc": "Nahradí model názvu pri všetkých odkazoch na odber. Zadajte vlastný formát s premennými, ktoré vložíte príslušným tlačidlom. Prázdne pole použije model vyššie.",
@@ -2635,6 +2635,7 @@
         "dialerProxyPlaceholder": "Vyberte výstup na zreťazenie",
         "dialerProxyHint": "Pripojí tento výstup cez iný výstup určený značkou a vytvorí reťaz proxy. Prázdne pole znamená priame pripojenie.",
         "dialerProxyMissing": "Nie je dostupný žiadny výstup s touto značkou, cez ktorý by sa dalo reťaziť.",
+        "fragmentPacketsInvalid": "Použite \"tlshello\" alebo rozsah paketov, napríklad 1-3",
         "targetStrategyHint": "Ako sa pred pripojením preloží cieľová doména: AsIs (predvolené) ju pošle nepreloženú, UseIP… ju preloží s náhradným postupom, ForceIP… vyžaduje úspešný preklad.",
         "addressRequired": "Zadajte adresu",
         "portRequired": "Zadajte port",
@@ -2710,6 +2711,9 @@
         "bulkDeleteTitle": "Odstrániť {count} odchádzajúcich pripojení?",
         "bulkDeleteStale": "Zoznam odchádzajúcich pripojení sa zmenil. Skontrolujte výber a potvrďte znova.",
         "testAll": "Otestovať všetko",
+        "testAllSkipped": "Netestované, pretože test môže prerušiť používaný tunel WireGuard. Otestujte ich po jednom:",
+        "testWireguardTitle": "Otestovať {tag}?",
+        "testWireguardContent": "Test otvorí druhý tunel WireGuard s rovnakým kľúčom. Prenos v používanom tuneli sa môže asi na 15 sekúnd zastaviť.",
         "httpStatus": "Stav HTTP",
         "breakdownConnect": "Pripojenie proxy",
         "breakdownTls": "TLS cez výstup",
@@ -2748,7 +2752,7 @@
         "intervalHint": "Predvolene 10 minút. Úloha na pozadí kontroluje odbery často, ale každý znova načíta až po uplynutí jeho vlastného intervalu.",
         "enabled": "Zapnutý",
         "allowPrivate": "Povoliť súkromnú adresu",
-        "allowPrivateHint": "Povoliť localhost, LAN a súkromné IP v URL tohto odberu. Z bezpečnostných dôvodov je to predvolene vypnuté. Zapnite iba pre dôveryhodný miestny zdroj.",
+        "allowPrivateHint": "Povoliť localhost, LAN a súkromné IP v URL tohto odberu a v serveroch, ktoré obsahuje. Z bezpečnostných dôvodov je to predvolene vypnuté. Zapnite iba pre dôveryhodný miestny zdroj.",
         "prepend": "Pred ručne pridané výstupy",
         "prependHint": "Umiestniť výstupy tohto odberu pred ručne pridané výstupy, aby sa niektorý mohol stať predvoleným.",
         "preview": "Ukážka",
@@ -2772,11 +2776,9 @@
         "toastLoadFailed": "Nepodarilo sa načítať odbery",
         "toastUrlRequired": "Zadajte URL odberu",
         "toastAdded": "Odber bol pridaný",
-        "toastAddFailed": "Nepodarilo sa pridať odber",
         "toastRefreshed": "Obnovené",
         "toastRefreshFailed": "Obnovenie zlyhalo",
-        "toastDeleted": "Odstránené",
-        "toastDeleteFailed": "Odstránenie zlyhalo"
+        "toastDeleted": "Odstránené"
       },
       "pia": {
         "menu": "PIA",
@@ -2833,7 +2835,9 @@
         "header": "Odstránenie upraví aj smerovanie:",
         "ruleRemoved": "Pravidlo {label} sa odstráni (nezostal žiadny cieľ)",
         "ruleModified": "Pravidlo {label} zostane zachované (použije {keeps})",
-        "balancerRemoved": "Vyvažovanie {tag} sa odstráni (nezostali žiadne ciele)"
+        "balancerRemoved": "Vyvažovanie {tag} sa odstráni (nezostali žiadne ciele)",
+        "fallbackCleared": "Vyvažovanie {tag} zostane zachované (už bez náhradného cieľa)",
+        "chainUnlinked": "Odchádzajúce {tag} zostane zachované (bude sa pripájať priamo)"
       },
       "balancer": {
         "balancerStrategy": "Spôsob výberu",

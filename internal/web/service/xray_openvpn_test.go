@@ -76,6 +76,17 @@ func TestManagedOpenVPNConfigurationRoundTripAndInvalidUpdate(t *testing.T) {
 	if err := json.Unmarshal(config.Outbounds[1], &saved); err != nil || saved.Settings != payload {
 		t.Fatalf("OpenVPN fields did not round-trip exactly: %v", err)
 	}
+	// The switch in the outbound list writes "enabled" on every protocol.
+	for _, enabled := range []bool{false, true} {
+		switched, err := json.Marshal(map[string]any{"tag": "vpn", "protocol": openvpn.Protocol, "settings": payload, "enabled": enabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(map[string]any{"outbounds": []json.RawMessage{config.Outbounds[0], switched}})
+		if err := setting.CheckXrayConfig(string(raw)); err != nil {
+			t.Fatalf("OpenVPN outbound with enabled=%v: %v", enabled, err)
+		}
+	}
 	invalid := payload
 	invalid.Profile += "up /never-log-this.sh\n"
 	config.Outbounds[1] = entry(invalid)

@@ -819,20 +819,27 @@ func egressBridgeURL(bridge, tag string) (string, error) {
 	if err := refuseLostEgress(tag); err != nil {
 		return "", err
 	}
+	if address := egressBridgeAddress(bridge); address != "" {
+		return "socks5://" + address, nil
+	}
+	return "", nil
+}
+
+func egressBridgeAddress(bridge string) string {
 	proc := XrayProcess()
 	if proc == nil || !proc.IsRunning() {
-		return "", nil
+		return ""
 	}
 	cfg := proc.GetConfig()
 	if cfg == nil {
-		return "", nil
+		return ""
 	}
 	for i := range cfg.InboundConfigs {
 		if cfg.InboundConfigs[i].Tag == bridge {
-			return fmt.Sprintf("socks5://127.0.0.1:%d", cfg.InboundConfigs[i].Port), nil
+			return fmt.Sprintf("127.0.0.1:%d", cfg.InboundConfigs[i].Port)
 		}
 	}
-	return "", nil
+	return ""
 }
 
 type refusedTransport struct{ err error }

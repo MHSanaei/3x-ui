@@ -616,7 +616,7 @@ func TestInboundTLSHotReplacementUsesPreparedCredentials(t *testing.T) {
 	}
 	checkListener(oldCert)
 	newCert, newKey := writeTestCertificate(t)
-	bad := &xray.HotDiff{RemovedInboundTags: []string{tag}, AddedInbounds: [][]byte{inbound(newCert, oldKey)}}
+	bad := &xray.HotDiff{RemovedInboundTags: []string{tag}, AddedInbounds: []xray.InboundAddition{{Inbound: &xray.InboundConfig{Tag: tag}, JSON: inbound(newCert, oldKey)}}}
 	if failure := applyXrayHotDiff(api, bad); failure.step != "prepare_inbound" || failure.err == nil {
 		t.Fatalf("expected mismatched pair to fail before removal, got %+v", failure)
 	}

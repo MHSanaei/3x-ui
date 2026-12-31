@@ -53,6 +53,11 @@ type outboundTarget struct {
 	Enabled *bool  `json:"enabled"`
 }
 
+// switchedOff reports an outbound the generated config leaves out. A balancer's loopback always stays.
+func (o outboundTarget) switchedOff() bool {
+	return o.Enabled != nil && !*o.Enabled && !strings.HasPrefix(o.Tag, balancerLoopbackPrefix)
+}
+
 func readOutboundTargets(raw []byte) []outboundTarget {
 	var outbounds []json.RawMessage
 	if json.Unmarshal(raw, &outbounds) != nil {
@@ -81,7 +86,7 @@ func dropDisabledOutbounds(cfg *xray.Config) map[string]bool {
 			kept = append(kept, item)
 			continue
 		}
-		if target.Enabled != nil && !*target.Enabled && !strings.HasPrefix(target.Tag, balancerLoopbackPrefix) {
+		if target.switchedOff() {
 			if target.Tag != "" {
 				disabled[target.Tag] = true
 			}

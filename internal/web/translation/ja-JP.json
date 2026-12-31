@@ -1570,7 +1570,7 @@
       "pageSize": "ページサイズ",
       "pageSizeDesc": "インバウンドテーブルのページサイズを定義します。0を設定すると無効化されます",
       "panelOutbound": "パネルトラフィックのアウトバウンド",
-      "panelOutboundDesc": "パネル自体のリクエスト (パネル/Xray のバージョンチェックとダウンロード、Telegram、通常の geo ファイル更新) をこの Xray アウトバウンド経由でルーティングし、サーバー側の GitHub/Telegram フィルタリングを回避します。ローカルのブリッジインバウンドが実行中の設定に自動的に追加され、ライブで適用されます。Xray ネイティブの Geodata 自動更新は影響を受けません。専用のダウンロードアウトバウンドを持ちます。直接接続するには空のままにします。",
+      "panelOutboundDesc": "パネル自体のリクエスト (パネル/Xray のバージョンチェックとダウンロード、Telegram、WARP/NordVPN/PIA のアカウント要求、通常の geo ファイル更新) をこの Xray アウトバウンド経由でルーティングし、サーバー側の GitHub/Telegram フィルタリングを回避します。ローカルのブリッジインバウンドが実行中の設定に自動的に追加され、ライブで適用されます。Xray ネイティブの Geodata 自動更新は影響を受けません。専用のダウンロードアウトバウンドを持ちます。直接接続するには空のままにします。",
       "panelOutboundPh": "直接接続",
       "datepicker": "日付ピッカー",
       "datepickerPlaceholder": "日付を選択",
@@ -2505,6 +2505,7 @@
         "dialerProxyPlaceholder": "経由するアウトバウンドを選択",
         "dialerProxyHint": "このアウトバウンドを別のアウトバウンド（タグ指定）経由で接続し、プロキシチェーンを構成します。直接接続する場合は空のままにします。",
         "dialerProxyMissing": "このタグのアウトバウンドがないため、チェーンできません。",
+        "fragmentPacketsInvalid": "「tlshello」または 1-3 のようなパケット範囲を指定してください",
         "targetStrategyHint": "接続前に宛先ドメインをどう解決するか：AsIs（既定）はそのまま送信、UseIP… は解決を試み失敗時はフォールバック、ForceIP… は解決必須。",
         "addressRequired": "アドレスは必須です",
         "portRequired": "ポートは必須です",
@@ -2580,6 +2581,9 @@
         "bulkDeleteTitle": "{count} 件のアウトバウンドを削除しますか？",
         "bulkDeleteStale": "アウトバウンド一覧が変更されました。選択内容を確認して、もう一度確定してください。",
         "testAll": "すべてテスト",
+        "testAllSkipped": "テストすると使用中の WireGuard トンネルが中断する可能性があるため、除外しました。1 つずつテストしてください:",
+        "testWireguardTitle": "{tag} をテストしますか？",
+        "testWireguardContent": "このテストは同じ鍵で 2 つ目の WireGuard トンネルを開きます。使用中のトンネルの通信が約 15 秒止まることがあります。",
         "httpStatus": "HTTPステータス",
         "breakdownConnect": "プロキシ接続",
         "breakdownTls": "アウトバウンド経由のTLS",
@@ -2618,7 +2622,7 @@
         "intervalHint": "デフォルトは10分です。バックグラウンドジョブは頻繁にチェックしますが、各サブスクリプションは自身の間隔が経過したときにのみ再取得されます。",
         "enabled": "有効",
         "allowPrivate": "プライベートアドレスを許可",
-        "allowPrivateHint": "このサブスクリプションのURLに対して、localhost・LAN・プライベートIPへのアクセスを許可します。セキュリティのため既定では無効です。信頼できるローカルソースの場合のみ有効にしてください。",
+        "allowPrivateHint": "このサブスクリプションのURLと、そこに含まれるサーバーに対して、localhost・LAN・プライベートIPへのアクセスを許可します。セキュリティのため既定では無効です。信頼できるローカルソースの場合のみ有効にしてください。",
         "prepend": "手動アウトバウンドの前に配置",
         "prependHint": "このサブスクリプションのアウトバウンドを、手動で設定したアウトバウンドより前に配置します。これにより、いずれかをデフォルトにできます。",
         "preview": "プレビュー",
@@ -2642,11 +2646,9 @@
         "toastLoadFailed": "サブスクリプションの読み込みに失敗しました",
         "toastUrlRequired": "サブスクリプションURLは必須です",
         "toastAdded": "サブスクリプションを追加しました",
-        "toastAddFailed": "サブスクリプションの追加に失敗しました",
         "toastRefreshed": "更新しました",
         "toastRefreshFailed": "更新に失敗しました",
-        "toastDeleted": "削除しました",
-        "toastDeleteFailed": "削除に失敗しました"
+        "toastDeleted": "削除しました"
       },
       "pia": {
         "menu": "PIA",
@@ -2703,7 +2705,9 @@
         "header": "これを削除するとルーティングも更新されます:",
         "ruleRemoved": "ルール {label} — 削除（送信先が残っていません）",
         "ruleModified": "ルール {label} — 保持（現在は {keeps} を使用）",
-        "balancerRemoved": "バランサー {tag} — 削除（対象が残っていません）"
+        "balancerRemoved": "バランサー {tag} — 削除（対象が残っていません）",
+        "fallbackCleared": "バランサー {tag} — 保持（フォールバックはなくなります）",
+        "chainUnlinked": "アウトバウンド {tag} — 保持（今後は直接接続します）"
       },
       "balancer": {
         "balancerStrategy": "戦略",

@@ -36,7 +36,7 @@ import {
   removeBalancerLoopbackIfOrphaned,
   propagateBalancerTagRename,
 } from './balancer-loopback';
-import { planBalancerDeletion, applyBalancerDeletion } from '../reference-cleanup';
+import { applyBalancerDeletion, emptyImpact, planBalancerDeletion } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
 import {
   resolveOutboundAvailability,
@@ -45,6 +45,7 @@ import {
 import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import ObservatorySettingsTab from './ObservatorySettingsTab';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
+import { useMasterRules } from '@/api/queries/useMasterRouting';
 import { HttpUtil } from '@/utils';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import {
@@ -142,6 +143,8 @@ export default function BalancersTab({
     () => resolveOutboundAvailability(templateSettings, externalOutbounds),
     [templateSettings, externalOutbounds],
   );
+
+  const masterRules = useMasterRules();
 
   const otherTags = useMemo(() => {
     if (editingIndex == null) return rows.map((b) => b.tag).filter(Boolean);
@@ -305,8 +308,8 @@ export default function BalancersTab({
       return;
     }
     const impact = templateSettings
-      ? planBalancerDeletion(templateSettings, idx)
-      : { rules: [], balancers: [], observatory: false, burst: false };
+      ? planBalancerDeletion(templateSettings, idx, masterRules)
+      : emptyImpact();
     modal.confirm({
       title: `${t('delete')} ${t('pages.xray.Balancers')} #${idx + 1}?`,
       content: <DeletionImpactList impact={impact} />,
