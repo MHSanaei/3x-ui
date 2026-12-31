@@ -482,6 +482,7 @@ export default function ClientsPage() {
     if (searchParam !== null) {
       setSearchKey(searchParam);
       setDebouncedSearch(searchParam);
+      setCurrentPage(1);
     }
   }
 
@@ -499,22 +500,19 @@ export default function ClientsPage() {
   }, [searchKey, filters, sortColumn, sortOrder, resolvedPageSize]);
 
   useEffect(() => {
-    const handle = window.setTimeout(() => setDebouncedSearch(searchKey), 300);
+    const handle = window.setTimeout(() => {
+      setDebouncedSearch(searchKey);
+      setCurrentPage(1);
+    }, 300);
     return () => window.clearTimeout(handle);
   }, [searchKey]);
 
-  // A filter or sort change returns to page 1 — otherwise an empty result set
-  // on a high page number leaves the user staring at "no clients".
-  const [pagedFor, setPagedFor] = useState({ debouncedSearch, filters, sortColumn, sortOrder });
-  if (
-    pagedFor.debouncedSearch !== debouncedSearch ||
-    pagedFor.filters !== filters ||
-    pagedFor.sortColumn !== sortColumn ||
-    pagedFor.sortOrder !== sortOrder
-  ) {
-    setPagedFor({ debouncedSearch, filters, sortColumn, sortOrder });
+  // Filters and sort return to page 1 from their own handlers; mirroring this
+  // into state during render was the extra render pass React 19 tripped over.
+  const applyFilters = useCallback((next: ClientFilters) => {
+    setFilters(next);
     setCurrentPage(1);
-  }
+  }, []);
 
   // The node filter maps onto inbound ids client-side (#4997): the paging API
   // already accepts an inbound CSV, so nodes never have to reach the backend.
@@ -1332,7 +1330,7 @@ export default function ClientsPage() {
           if (!record.group) return <Typography.Text type="secondary">—</Typography.Text>;
           const isActive = filters.groups.includes(record.group);
           const filterByGroup = () => {
-            if (!isActive) setFilters({ ...filters, groups: [...filters.groups, record.group!] });
+            if (!isActive) applyFilters({ ...filters, groups: [...filters.groups, record.group!] });
           };
           return (
             <Tag
@@ -1478,6 +1476,7 @@ export default function ClientsPage() {
     isOnline,
     inboundsById,
     filters,
+    applyFilters,
     allGroups,
     datepicker,
     expiryLabel,
@@ -1566,19 +1565,19 @@ export default function ClientsPage() {
   // Clicking the card that is already the sole status filter clears it again.
   function selectBucket(bucket: string | null) {
     const buckets = bucket && !isOnlyBucket(bucket) ? [bucket] : [];
-    setFilters({ ...filters, buckets });
+    applyFilters({ ...filters, buckets });
   }
 
   function clearOneFilter<K extends keyof ClientFilters>(key: K) {
     if (key === 'expiryFrom' || key === 'expiryTo') {
-      setFilters({ ...filters, expiryFrom: undefined, expiryTo: undefined });
+      applyFilters({ ...filters, expiryFrom: undefined, expiryTo: undefined });
       return;
     }
     if (key === 'usageFromGB' || key === 'usageToGB') {
-      setFilters({ ...filters, usageFromGB: undefined, usageToGB: undefined });
+      applyFilters({ ...filters, usageFromGB: undefined, usageToGB: undefined });
       return;
     }
-    setFilters({ ...filters, [key]: emptyFilters()[key] });
+    applyFilters({ ...filters, [key]: emptyFilters()[key] });
   }
 
   return (
@@ -1866,6 +1865,7 @@ export default function ClientsPage() {
                             const opt = SORT_OPTIONS.find((o) => o.value === value);
                             setSortColumn(opt?.column ?? null);
                             setSortOrder(opt?.order ?? null);
+                            setCurrentPage(1);
                           }}
                           options={SORT_OPTIONS.map((o) => ({
                             value: o.value,
@@ -1875,7 +1875,7 @@ export default function ClientsPage() {
                         {activeCount > 0 && (
                           <Button
                             size={isMobile ? 'small' : 'middle'}
-                            onClick={() => setFilters(emptyFilters())}
+                            onClick={() => applyFilters(emptyFilters())}
                           >
                             {t('pages.clients.clearAllFilters')}
                           </Button>
@@ -1894,7 +1894,7 @@ export default function ClientsPage() {
                               key={`b-${b}`}
                               closable
                               onClose={() =>
-                                setFilters({
+                                applyFilters({
                                   ...filters,
                                   buckets: filters.buckets.filter((x) => x !== b),
                                 })
@@ -1909,7 +1909,7 @@ export default function ClientsPage() {
                               closable
                               color="blue"
                               onClose={() =>
-                                setFilters({
+                                applyFilters({
                                   ...filters,
                                   protocols: filters.protocols.filter((x) => x !== p),
                                 })
@@ -1924,7 +1924,7 @@ export default function ClientsPage() {
                               closable
                               color="cyan"
                               onClose={() =>
-                                setFilters({
+                                applyFilters({
                                   ...filters,
                                   inboundIds: filters.inboundIds.filter((x) => x !== id),
                                 })
@@ -1939,7 +1939,7 @@ export default function ClientsPage() {
                               closable
                               color="geekblue"
                               onClose={() =>
-                                setFilters({
+                                applyFilters({
                                   ...filters,
                                   groups: filters.groups.filter((x) => x !== g),
                                 })
@@ -2349,7 +2349,7 @@ export default function ClientsPage() {
             open={filterDrawerOpen}
             onOpenChange={setFilterDrawerOpen}
             filters={filters}
-            onChange={setFilters}
+            onChange={applyFilters}
             inbounds={inbounds}
             protocols={protocolOptions}
             groups={groupOptions}

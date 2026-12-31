@@ -69,6 +69,7 @@ export function isInboundMultiUser(record: { protocol: string }): boolean {
     case 'amneziawg':
     case 'tuic':
     case 'masque':
+    case 'openvpn':
       return true;
     default:
       return false;
