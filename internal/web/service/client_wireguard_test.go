@@ -90,14 +90,14 @@ func TestDefaultWireguardClientsPreservesProvided(t *testing.T) {
 	clients := []model.Client{{
 		Email:      "c@wg",
 		PrivateKey: "keep-priv",
-		PublicKey:  "keep-pub",
+		PublicKey:  "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=",
 		AllowedIPs: []string{"10.0.0.50/32"},
 	}}
 	ifaces := []any{map[string]any{"email": "c@wg"}}
 	if err := defaultWireguardClients("", nil, clients, ifaces, nil); err != nil {
 		t.Fatalf("defaultWireguardClients: %v", err)
 	}
-	if clients[0].PrivateKey != "keep-priv" || clients[0].PublicKey != "keep-pub" {
+	if clients[0].PrivateKey != "keep-priv" || clients[0].PublicKey != "aMqLGdQxLgd9xaH8XmNt4T9LkCbDtXNqE0Vf1nUu8kQ=" {
 		t.Fatalf("provided keys were rotated: %+v", clients[0])
 	}
 	if clients[0].AllowedIPs[0] != "10.0.0.50/32" {

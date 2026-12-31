@@ -4,7 +4,7 @@ import { Form, Input, InputNumber, Modal, Radio, Select, Space, Tabs, message } 
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
 import { parseOutboundLink } from '@/api/outboundLink';
 import { FinalMaskField, SniffingField } from '@/lib/xray/forms/fields';
-import { FormField, rhfZodValidate } from '@/components/form/rhf';
+import { FormField } from '@/components/form/rhf';
 import { JsonEditor } from '@/components/form';
 import { deriveWireguardPublicKey } from '@/utils';
 import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
@@ -17,7 +17,7 @@ import {
 import { parseJsonObject } from '@/lib/xray/json-error';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
-import { OutboundFormBaseSchema, type OutboundFormValues } from '@/schemas/forms/outbound-form';
+import type { OutboundFormValues } from '@/schemas/forms/outbound-form';
 import {
   MAX_OPENVPN_PROFILE_BYTES,
   normalizeOpenVPNServerName,
@@ -272,6 +272,7 @@ export default function OutboundFormModal({
       const next = newProtocolValues(nextProtocol);
       methods.setValue('settings', next.settings);
       methods.setValue('passthroughSettings', undefined);
+      methods.setValue('piaHostname', undefined);
       const stream = methods.getValues('streamSettings') as Record<string, unknown> | undefined;
       methods.setValue('streamSettings', streamForProtocol(nextProtocol, stream) as StreamValue);
     });
@@ -491,7 +492,7 @@ export default function OutboundFormModal({
       (existingTags || []).includes(tagValue) &&
       !(isEdit && (outboundProp?.tag as string | undefined) === tagValue);
     if (isDuplicateTag) {
-      messageApi.error('Tag already used by another outbound');
+      messageApi.error(t('pages.xray.outboundForm.tagDuplicate'));
       return;
     }
     const submit = () => {
@@ -547,11 +548,7 @@ export default function OutboundFormModal({
                   label: t('pages.xray.basicTemplate'),
                   children: (
                     <>
-                      <FormField
-                        label={t('protocol')}
-                        name="protocol"
-                        rules={{ validate: rhfZodValidate(OutboundFormBaseSchema.shape.tag) }}
-                      >
+                      <FormField label={t('protocol')} name="protocol">
                         <Select
                           id="protocol"
                           disabled={protocol === 'openvpn' && (editingOpenVPN || !!initialProtocol)}
@@ -751,7 +748,7 @@ export default function OutboundFormModal({
                             outboundTags={dialerProxyTags ?? existingTags}
                             disabledTags={disabledTags}
                             warnMissingDialerProxy
-                            showDomainStrategy={protocol !== 'freedom'}
+                            forFreedom={protocol === 'freedom'}
                           />
                         )}
 

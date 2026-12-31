@@ -34,6 +34,7 @@ import (
 	"github.com/xtls/xray-core/common/platform/filesystem"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
 	hysteriaAccount "github.com/xtls/xray-core/proxy/hysteria/account"
 	"github.com/xtls/xray-core/proxy/masque"
@@ -533,26 +534,31 @@ func ValidateOutboundConfig(outbound []byte) (err error) {
 // ValidateInboundConfig is ValidateOutboundConfig for an inbound JSON object. Files are not judged; hosted
 // tells whether this host is the one running the inbound.
 func ValidateInboundConfig(inbound []byte, hosted bool) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = common.NewErrorf("xray-core config loader panicked: %v", r)
-		}
-	}()
+	defer recoverLoaderPanic(&err)
+	_, err = buildInbound(inbound, hosted)
+	return err
+}
 
+func recoverLoaderPanic(err *error) {
+	if r := recover(); r != nil {
+		*err = common.NewErrorf("xray-core config loader panicked: %v", r)
+	}
+}
+
+func buildInbound(inbound []byte, hosted bool) (*core.InboundHandlerConfig, error) {
 	checked, err := inboundCheckInput(inbound, hosted)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	detour := new(conf.InboundDetourConfig)
 	if err := json.Unmarshal(checked, detour); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkUntrustedBuildInput(detour.StreamSetting, checked); err != nil {
-		return err
+		return nil, err
 	}
 	localizeNoiseScripts(detour.StreamSetting)
-	_, err = detour.Build()
-	return err
+	return detour.Build()
 }
 
 // ValidateXMCMask builds an "xmc" finalmask's settings through the vendored loader, which owns the
@@ -1258,7 +1264,7 @@ func buildUserAccount(protocolName string, user map[string]any) (*serial.TypedMe
 
 		vlessAccount := &vless.Account{
 			Id:   userID,
-			Flow: userFlow,
+			Flow: VLESSFlow(userFlow),
 		}
 		// RemoveUser also drops the account's reverse outbound handler, and
 		// GetReverse only rebuilds it from the tag a re-added account carries.

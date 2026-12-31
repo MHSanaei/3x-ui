@@ -67,6 +67,7 @@ export const keys = {
     outboundsTraffic: () => ['xray', 'outboundsTraffic'] as const,
     openvpnStatus: () => ['xray', 'openvpnStatus'] as const,
     masterRouting: () => ['xray', 'masterRouting'] as const,
+    outboundSubs: () => ['xray', 'outboundSubs'] as const,
     geodata: {
       root: () => ['xray', 'geodata'] as const,
       files: () => ['xray', 'geodata', 'files'] as const,

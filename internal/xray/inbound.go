@@ -10,8 +10,10 @@ import (
 // It defines how Xray accepts incoming connections including protocol, port, and settings.
 type InboundConfig struct {
 	// TuicRelay owns client revocation outside Xray; its user edits must not restart the core.
-	TuicRelay      bool                 `json:"-"`
-	TuicInboundID  int                  `json:"-"`
+	TuicRelay     bool `json:"-"`
+	TuicInboundID int  `json:"-"`
+	// PanelBridge is a listener for the panel's own requests; its credentials admit no client.
+	PanelBridge    bool                 `json:"-"`
 	Listen         json_util.RawMessage `json:"listen"` // listen cannot be an empty string
 	Port           int                  `json:"port"`
 	Protocol       string               `json:"protocol"`

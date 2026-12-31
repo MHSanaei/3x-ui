@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { PortSchema } from '@/schemas/primitives';
 
-import { AlpnSchema, UtlsFingerprintSchema } from '@/schemas/protocols/security/tls';
+import { AlpnSchema, StoredFingerprintSchema } from '@/schemas/protocols/security/tls';
 
 export const ExternalProxyForceTlsSchema = z.enum(['same', 'tls', 'none']);
 export type ExternalProxyForceTls = z.infer<typeof ExternalProxyForceTlsSchema>;
@@ -19,7 +19,7 @@ export const ExternalProxyEntrySchema = z.object({
   sni: z.string().optional(),
   fingerprint: z.preprocess(
     (val) => (val === '' ? undefined : val),
-    UtlsFingerprintSchema.optional(),
+    StoredFingerprintSchema.optional(),
   ),
   alpn: z.array(AlpnSchema).optional(),
   pinnedPeerCertSha256: z.array(z.string()).optional(),
@@ -28,5 +28,7 @@ export const ExternalProxyEntrySchema = z.object({
   cipherSuites: z.string().optional(),
   vlessRoute: z.string().optional(),
   allowInsecure: z.boolean().optional(),
+  // JSON text, the form a Host stores it in.
+  finalMask: z.string().optional(),
 });
 export type ExternalProxyEntry = z.infer<typeof ExternalProxyEntrySchema>;

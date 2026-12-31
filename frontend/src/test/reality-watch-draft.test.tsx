@@ -32,6 +32,7 @@ describe('REALITY watch on a new inbound', () => {
     const { getByRole, getByText } = renderWithProviders(
       <Harness onDraftChange={(d) => drafts.push(d)} />,
     );
+    fireEvent.click(getByRole('button', { name: /Keep REALITY working/ }));
     expect(getByText('Find spares')).toBeTruthy();
     fireEvent.click(getByRole('switch'));
     expect(drafts.at(-1)).toEqual({ auto: true, spares: [] });

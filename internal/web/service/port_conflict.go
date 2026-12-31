@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 
 	"gorm.io/gorm"
 )
@@ -25,6 +26,22 @@ const (
 )
 
 func inboundTransports(protocol model.Protocol, streamSettings, settings string) transportBits {
+	stream := streamListener(streamSettings)
+	return transportsOver(protocol, streamSettings, settings, stream, stream)
+}
+
+// formerTagTransports is the rule tags were made by up to v3.13.5: XHTTP was TCP whatever its ALPN, and
+// a listed "tcp" was TCP over any transport.
+func formerTagTransports(inbound *model.Inbound) transportBits {
+	stream := streamListener(inbound.StreamSettings)
+	if isXHTTP3Only(inbound.StreamSettings) {
+		stream = transportTCP
+	}
+	return transportsOver(inbound.Protocol, inbound.StreamSettings, inbound.Settings, stream, transportTCP)
+}
+
+// transportsOver takes the socket the transport opens, and the one it opens for a "tcp" listed in the settings.
+func transportsOver(protocol model.Protocol, streamSettings, settings string, stream, listedTCP transportBits) transportBits {
 	// protocols that ignore streamSettings entirely.
 	switch protocol {
 	case model.Hysteria, model.WireGuard, model.AmneziaWG, model.TUIC:
@@ -35,45 +52,20 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 		return masqueTransports(streamSettings)
 	}
 
-	var bits transportBits
-
-	// peek at streamSettings.network to spot udp-based transports.
-	// parse errors are non-fatal: missing or weird streamSettings just
-	// keeps the default tcp bit below.
-	network := ""
-	if streamSettings != "" {
-		var ss map[string]any
-		if json.Unmarshal([]byte(streamSettings), &ss) == nil {
-			if n, _ := ss["network"].(string); n != "" {
-				network = n
-			}
-		}
-	}
-	switch network {
-	case "kcp", "quic":
-		bits |= transportUDP
-	default:
-		bits |= transportTCP
-	}
+	bits := stream
 
 	// a few protocols carry their L4 choice in settings instead of (or in
 	// addition to) streamSettings: SS / Tunnel via a CSV field that wins
 	// outright, Mixed via an additive udp boolean.
 	switch protocol {
 	case model.Shadowsocks, model.Tunnel:
-		key := "network"
-		if protocol == model.Tunnel {
-			key = "allowedNetwork"
-		}
-		if n, ok := settingsField(settings, key).(string); ok && n != "" {
+		if tcp, udp, ok := settingsNetworks(protocol, settings); ok {
 			bits = 0
-			for part := range strings.SplitSeq(n, ",") {
-				switch strings.TrimSpace(part) {
-				case "tcp":
-					bits |= transportTCP
-				case "udp":
-					bits |= transportUDP
-				}
+			if tcp {
+				bits |= listedTCP
+			}
+			if udp {
+				bits |= transportUDP
 			}
 		}
 	case model.Mixed:
@@ -89,6 +81,56 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 		bits = transportTCP
 	}
 	return bits
+}
+
+// settingsNetworks reads the list Shadowsocks and Tunnel keep in their settings; ok is false without one.
+func settingsNetworks(protocol model.Protocol, settings string) (tcp, udp, ok bool) {
+	key := "network"
+	if protocol == model.Tunnel {
+		key = "allowedNetwork"
+	}
+	list, _ := settingsField(settings, key).(string)
+	for part := range strings.SplitSeq(list, ",") {
+		switch strings.TrimSpace(part) {
+		case "tcp":
+			tcp = true
+		case "udp":
+			udp = true
+		}
+	}
+	return tcp, udp, list != ""
+}
+
+func opensUDPPortTwice(inbound *model.Inbound) bool {
+	if inbound.Protocol != model.Shadowsocks && inbound.Protocol != model.Tunnel {
+		return false
+	}
+	tcp, udp, _ := settingsNetworks(inbound.Protocol, inbound.Settings)
+	return tcp && udp && streamListener(inbound.StreamSettings) == transportUDP
+}
+
+// validateSingleUDPListener refuses native UDP beside a transport that is UDP itself: the core opens the
+// port twice and each socket gets packets meant for the other. A row stored that way stays editable.
+func validateSingleUDPListener(inbound, stored *model.Inbound) error {
+	if !opensUDPPortTwice(inbound) || (stored != nil && opensUDPPortTwice(stored)) {
+		return nil
+	}
+	return wirecodec.WithInboundConfigRejection(common.NewErrorf(
+		"mKCP or XHTTP over HTTP/3 already uses the port for UDP, so %s cannot serve UDP on it as well: set its network to \"tcp\"",
+		inbound.Protocol), wirecodec.InboundValidationFailed)
+}
+
+// streamListener is the socket a transport opens for the TCP side of a proxy, as the core's
+// inbound workers do. Missing or malformed settings leave raw TCP.
+func streamListener(streamSettings string) transportBits {
+	var stream struct {
+		Network string `json:"network"`
+	}
+	_ = json.Unmarshal([]byte(streamSettings), &stream)
+	if stream.Network == "kcp" || stream.Network == "quic" || isXHTTP3Only(streamSettings) {
+		return transportUDP
+	}
+	return transportTCP
 }
 
 // masqueTransports mirrors xray-core's MASQUE listener: HTTP/2 on TCP when the TLS
@@ -354,6 +396,12 @@ func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*po
 		if conflict != nil {
 			return conflict, nil
 		}
+		if newBits&transportTCP != 0 {
+			conflict, err = mtprotoBridgeOwner(db, inbound.Port, ignoreId)
+			if err != nil || conflict != nil {
+				return conflict, err
+			}
+		}
 	}
 
 	// The reverse direction, only meaningful once the id is known -- AddInbound
@@ -588,19 +636,49 @@ func checkAmneziawgnetSocksReverseConflict(db *gorm.DB, id int) (*portConflictDe
 			Transports: transportTCP,
 		}, nil
 	}
-	return relayPortForwardOwner(db, relayPort, id)
+	return relayPortUnlistedOwner(db, relayPort, id)
 }
 
-// relayPortForwardOwner asks the same of the forward listeners, which no port column
-// shows: bound on every interface, one would be dialled in Xray's place by id's relay.
-func relayPortForwardOwner(db *gorm.DB, relayPort, id int) (*portConflictDetail, error) {
-	owner, err := amneziawgForwardedPortOwner(db, &model.Inbound{Port: relayPort}, id)
+// relayPortUnlistedOwner asks the same of the ports no port column shows: MTProto bridges, and
+// forward listeners, which would be dialled in Xray's place by id's relay.
+func relayPortUnlistedOwner(db *gorm.DB, relayPort, id int) (*portConflictDetail, error) {
+	owner, err := mtprotoBridgeOwner(db, relayPort, id)
+	if err == nil && owner == nil {
+		owner, err = amneziawgForwardedPortOwner(db, &model.Inbound{Port: relayPort}, id)
+	}
 	if err != nil || owner == nil {
 		return nil, err
 	}
 	owner.Relay = true
 	owner.Transports = transportTCP
 	return owner, nil
+}
+
+// mtprotoBridgeOwner names the local MTProto row whose loopback bridge into Xray is on port, a
+// disabled one included, as with the relay slots.
+func mtprotoBridgeOwner(db *gorm.DB, port, ignoreId int) (*portConflictDetail, error) {
+	var rows []*model.Inbound
+	q := db.Model(model.Inbound{}).Where("protocol = ? AND node_id IS NULL", model.MTProto)
+	if ignoreId > 0 {
+		q = q.Where("id != ?", ignoreId)
+	}
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if !mtprotoRoutesThroughXray(row) || parseRouteXrayPort(row.Settings) != port {
+			continue
+		}
+		return &portConflictDetail{
+			InboundID:  row.Id,
+			Remark:     row.Remark,
+			Tag:        row.Tag,
+			Listen:     "127.0.0.1",
+			Port:       port,
+			Transports: transportTCP,
+		}, nil
+	}
+	return nil, nil
 }
 
 func checkTuicRelayConflict(db *gorm.DB, inbound *model.Inbound, ignoreId int, newBits transportBits) (*portConflictDetail, error) {
@@ -690,7 +768,7 @@ func checkTuicRelayReverseConflict(db *gorm.DB, id int) (*portConflictDetail, er
 			Transports: transportTCP,
 		}, nil
 	}
-	return relayPortForwardOwner(db, relayPort, id)
+	return relayPortUnlistedOwner(db, relayPort, id)
 }
 
 func baseInboundTag(port int) string {

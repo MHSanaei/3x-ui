@@ -59,6 +59,10 @@ func decodeSingleJSON(raw []byte, target any) error {
 }
 
 func classifyNetworkError(ctx context.Context, fallback, message string, err error) error {
+	var own *Error
+	if errors.As(err, &own) {
+		return own
+	}
 	cause := redactNetErr(err)
 	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
 		return WrapError(CodeCancelled, "The operation was cancelled.", cause)

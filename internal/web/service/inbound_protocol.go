@@ -197,8 +197,8 @@ func validateVlessTestseed(protocol, settings string) error {
 	return xray.ValidateVLESSInboundTestseed([]byte(settings))
 }
 
-// validateTunSettings refuses at save the autoSystemWfpBlockLeak (#7288) and guid (#7460) values
-// xray-core refuses when it starts, which stops every inbound with it.
+// validateTunSettings refuses at save the values xray-core refuses when it starts (#7288, #7460), which
+// stops every inbound with it. The addresses are left to xray.ValidateInboundStart.
 func validateTunSettings(protocol, settings string) error {
 	if protocol != "tun" {
 		return nil

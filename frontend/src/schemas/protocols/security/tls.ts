@@ -29,7 +29,14 @@ export const UtlsFingerprintSchema = z.enum([
 ]);
 export type UtlsFingerprint = z.infer<typeof UtlsFingerprintSchema>;
 
-export const TlsFingerprintSchema = z.union([UtlsFingerprintSchema, z.literal('')]);
+// The core takes any letter case and knows more versioned names (hellochrome_120, …) than the
+// form lists.
+export const StoredFingerprintSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value.toLowerCase() : value),
+  z.union([UtlsFingerprintSchema, z.string().regex(/^hello[a-z0-9_]+$/)]),
+);
+
+export const TlsFingerprintSchema = z.union([StoredFingerprintSchema, z.literal('')]);
 export type TlsFingerprint = z.infer<typeof TlsFingerprintSchema>;
 
 export const AlpnSchema = z.enum(['h3', 'h2', 'http/1.1']);
@@ -122,13 +129,15 @@ export const TlsStreamSettingsSchema = z.object({
   disableSystemRoot: z.boolean().default(false),
   enableSessionResumption: z.boolean().default(false),
   certificates: z.array(TlsCertSchema).default([]),
-  alpn: z.array(AlpnSchema).default(['h2', 'http/1.1']),
+  // Empty leaves the choice to the core, which offers h3 for Hysteria and MASQUE and h2 elsewhere.
+  alpn: z.array(AlpnSchema).default([]),
   echServerKeys: z.string().default(''),
   // Server-side TLS fields (xray-core TLSConfig top-level): survive the
   // panel-only `settings` strip and reach the runtime config. Optional so
   // existing inbounds round-trip unchanged.
   curvePreferences: z.array(z.string()).optional(),
   masterKeyLog: z.string().optional(),
+  useSystemCA: z.boolean().optional(),
   echSockopt: SockoptStreamSettingsSchema.optional(),
   settings: TlsClientSettingsSchema.default({
     fingerprint: '',
