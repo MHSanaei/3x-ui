@@ -94,14 +94,15 @@ export function parseLinkParts(link: string): LinkParts | null {
       const json = JSON.parse(Base64.decode(trimmed.slice('vmess://'.length).split('#')[0])) as {
         net?: unknown;
         tls?: unknown;
-        ps?: string;
-        port?: string | number;
+        ps?: unknown;
+        port?: unknown;
       };
       // Imported JSON is not guaranteed to use strings for display metadata.
       network = typeof json.net === 'string' ? json.net : '';
       security = typeof json.tls === 'string' ? json.tls : '';
       remark = typeof json.ps === 'string' ? json.ps : '';
-      port = json.port != null ? String(json.port) : '';
+      port =
+        typeof json.port === 'string' || typeof json.port === 'number' ? String(json.port) : '';
     } catch {
       /* unparseable payload, fall back to protocol only */
     }
