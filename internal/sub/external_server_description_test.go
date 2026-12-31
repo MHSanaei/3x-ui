@@ -123,16 +123,17 @@ func TestExternalLinkServerDescriptionRawByClient(t *testing.T) {
 	seedExternalLinks(t,
 		model.ClientExternalLink{Value: describedVlessBase + "#orig", Remark: "LTE" + descriptionTail("Обход")},
 		model.ClientExternalLink{Value: vmessLinkFrom(t, map[string]any{"ps": "orig"}), Remark: "VM" + descriptionTail("Berlin")},
+		model.ClientExternalLink{Value: describedVlessBase, Remark: descriptionTail("Unnamed")},
 	)
 	gin.SetMode(gin.TestMode)
 
 	cases := []struct {
-		userAgent, wantVless string
-		wantVmessDescription any
+		userAgent, wantVless, wantUnnamed string
+		wantVmessDescription              any
 	}{
-		{"Happ/3.1", describedVlessBase + "#LTE" + descriptionTail("Обход"), "Berlin"},
-		{"INCY/1.0.0/ios", describedVlessBase + "#LTE" + descriptionTail("Обход"), "Berlin"},
-		{"v2rayN/7.10", describedVlessBase + "#LTE", nil},
+		{"Happ/3.1", describedVlessBase + "#LTE" + descriptionTail("Обход"), describedVlessBase + "#ext@x" + descriptionTail("Unnamed"), "Berlin"},
+		{"INCY/1.0.0/ios", describedVlessBase + "#LTE" + descriptionTail("Обход"), describedVlessBase + "#ext@x" + descriptionTail("Unnamed"), "Berlin"},
+		{"v2rayN/7.10", describedVlessBase + "#LTE", describedVlessBase + "#ext@x", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.userAgent, func(t *testing.T) {
@@ -144,11 +145,14 @@ func TestExternalLinkServerDescriptionRawByClient(t *testing.T) {
 			router.ServeHTTP(resp, req)
 
 			links := strings.Fields(resp.Body.String())
-			if resp.Code != http.StatusOK || len(links) != 2 {
+			if resp.Code != http.StatusOK || len(links) != 3 {
 				t.Fatalf("status=%d, body=%s", resp.Code, resp.Body.String())
 			}
 			if links[0] != tc.wantVless {
 				t.Errorf("vless link = %s\nwant %s", links[0], tc.wantVless)
+			}
+			if links[2] != tc.wantUnnamed {
+				t.Errorf("unnamed link = %s\nwant %s", links[2], tc.wantUnnamed)
 			}
 			raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(links[1], "vmess://"))
 			if err != nil {
