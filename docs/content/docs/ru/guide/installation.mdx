@@ -74,6 +74,7 @@ docker run -d \
   -e XUI_ENABLE_FAIL2BAN=true \
   -v $PWD/db/:/etc/x-ui/ \
   -v $PWD/cert/:/root/cert/ \
+  -v $PWD/acme/:/root/.acme.sh/ \
   --network=host \
   --restart=unless-stopped \
   --name 3x-ui \

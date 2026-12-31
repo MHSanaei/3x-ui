@@ -14,8 +14,10 @@ _openapi:
         Required before any cookie-based API call.
       url: '#authenticate-with-username--password-and-receive-a-session-cookie-required-before-any-cookie-based-api-call'
     - depth: 2
-      title: Clear the session cookie. Requires the CSRF header for browser sessions.
-      url: '#clear-the-session-cookie-requires-the-csrf-header-for-browser-sessions'
+      title: 'End this session: every copy of its cookie stops working, other logins
+        stay signed in. If that cannot be recorded, the answer is a failure and
+        the session goes on. Requires the CSRF header for browser sessions.'
+      url: '#end-this-session-every-copy-of-its-cookie-stops-working-other-logins-stay-signed-in-if-that-cannot-be-recorded-the-answer-is-a-failure-and-the-session-goes-on-requires-the-csrf-header-for-browser-sessions'
     - depth: 2
       title: Mint a CSRF token for the current session. The SPA replays it in the
         X-CSRF-Token header on unsafe requests. Bearer-token callers can skip
@@ -37,9 +39,11 @@ _openapi:
       - content: Authenticate with username + password and receive a session cookie.
           Required before any cookie-based API call.
         id: authenticate-with-username--password-and-receive-a-session-cookie-required-before-any-cookie-based-api-call
-      - content: Clear the session cookie. Requires the CSRF header for browser
-          sessions.
-        id: clear-the-session-cookie-requires-the-csrf-header-for-browser-sessions
+      - content: 'End this session: every copy of its cookie stops working, other logins
+          stay signed in. If that cannot be recorded, the answer is a failure
+          and the session goes on. Requires the CSRF header for browser
+          sessions.'
+        id: end-this-session-every-copy-of-its-cookie-stops-working-other-logins-stay-signed-in-if-that-cannot-be-recorded-the-answer-is-a-failure-and-the-session-goes-on-requires-the-csrf-header-for-browser-sessions
       - content: Mint a CSRF token for the current session. The SPA replays it in the
           X-CSRF-Token header on unsafe requests. Bearer-token callers can skip
           this — the middleware short-circuits CSRF for authenticated API
