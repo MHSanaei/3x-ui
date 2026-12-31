@@ -2,7 +2,6 @@ package sub
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -11,27 +10,23 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
+const clashBalancerGroupPrefix = "Balancer: "
+
 type clashProxyRecord struct {
 	proxy     map[string]any
 	inboundID int
-	hidden    bool
 }
 
-func clashProxyRecords(inboundID int, hidden bool, proxies []map[string]any) []clashProxyRecord {
+func clashProxyRecords(inboundID int, proxies []map[string]any) []clashProxyRecord {
 	records := make([]clashProxyRecord, 0, len(proxies))
 	for _, proxy := range proxies {
-		records = append(records, clashProxyRecord{proxy: proxy, inboundID: inboundID, hidden: hidden})
+		records = append(records, clashProxyRecord{proxy: proxy, inboundID: inboundID})
 	}
 	return records
 }
 
-func (s *SubClashService) clashInboundRecords(subReq *SubService, inbound *model.Inbound, client model.Client, host string, hidden bool) []clashProxyRecord {
-	if hidden {
-		usageShown := maps.Clone(subReq.usageShown)
-		defer func() { subReq.usageShown = usageShown }()
-		return clashProxyRecords(inbound.Id, true, s.budgetedProxies(subReq, inbound, client, host))
-	}
-	return clashProxyRecords(inbound.Id, false, s.budgetedProxies(subReq, inbound, client, host))
+func (s *SubClashService) clashInboundRecords(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []clashProxyRecord {
+	return clashProxyRecords(inbound.Id, s.budgetedProxies(subReq, inbound, client, host))
 }
 
 func (s *SubClashService) observatoryConfig() subBalancerObservatoryConfig {
@@ -78,7 +73,7 @@ func buildClashConfig(records []clashProxyRecord, allowDirect bool, balancers []
 	ensureUniqueProxyNames(proxies)
 
 	reserved := map[string]struct{}{
-		"PROXY": {}, "DIRECT": {}, "REJECT": {}, "REJECT-DROP": {}, "REJECT-TINYGIF": {}, "PASS": {}, "GLOBAL": {},
+		"PROXY": {}, "DIRECT": {}, "REJECT": {}, "REJECT-DROP": {}, "REJECT-TINYGIF": {}, "PASS": {}, "PASS-RULE": {}, "GLOBAL": {}, "COMPATIBLE": {},
 	}
 	for _, proxy := range proxies {
 		if name, ok := proxy["name"].(string); ok {
@@ -98,7 +93,7 @@ func buildClashConfig(records []clashProxyRecord, allowDirect bool, balancers []
 		if group == nil {
 			continue
 		}
-		name := uniqueClashGroupName(strings.TrimSpace(balancer.Remark), balancer.Id, reserved)
+		name := uniqueClashGroupName(clashBalancerGroupPrefix+strings.TrimSpace(balancer.Remark), balancer.Id, reserved)
 		reserved[name] = struct{}{}
 		group["name"] = name
 		balancerGroups = append(balancerGroups, group)
@@ -106,11 +101,7 @@ func buildClashConfig(records []clashProxyRecord, allowDirect bool, balancers []
 	}
 
 	proxyNames := make([]string, 0, len(balancerNames)+len(proxies)+1)
-	proxyNames = append(proxyNames, balancerNames...)
 	for _, record := range records {
-		if record.hidden {
-			continue
-		}
 		if isDummyProxy(record.proxy) && len(records) > 1 {
 			continue
 		}
@@ -118,6 +109,7 @@ func buildClashConfig(records []clashProxyRecord, allowDirect bool, balancers []
 			proxyNames = append(proxyNames, name)
 		}
 	}
+	proxyNames = append(proxyNames, balancerNames...)
 	if allowDirect {
 		proxyNames = append(proxyNames, "DIRECT")
 	}
@@ -156,8 +148,8 @@ func clashBalancerMembers(records []clashProxyRecord, inboundIDs []int) []string
 }
 
 func uniqueClashGroupName(base string, id int, reserved map[string]struct{}) string {
-	if base == "" {
-		base = fmt.Sprintf("balancer-%d", id)
+	if base == clashBalancerGroupPrefix {
+		base = fmt.Sprintf("%s%d", clashBalancerGroupPrefix, id)
 	}
 	name := base
 	for suffix := 2; ; suffix++ {

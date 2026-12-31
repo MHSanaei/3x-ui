@@ -17,6 +17,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -88,7 +89,6 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 
 	seenEmails := make(map[string]struct{})
 	balancers := clashEligibleBalancers(getEnabledSubBalancers(subReq))
-	balancerInbounds := balancerInboundIds(balancers)
 	for _, inbound := range inbounds {
 		if err := subReq.requestErr(); err != nil {
 			return "", "", err
@@ -100,15 +100,11 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 		if len(clients) == 0 {
 			continue
 		}
-		hiddenMember := false
 		if inbound.ExcludeFromSub {
 			if countHiddenClients(clients, seenEmails) {
 				hasEnabledClient = true
 			}
-			if !balancerInbounds[inbound.Id] {
-				continue
-			}
-			hiddenMember = true
+			continue
 		}
 		subReq.projectThroughFallbackMaster(inbound)
 		if err := subReq.requestErr(); err != nil {
@@ -134,7 +130,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 			}
 			seenEmails[client.Email] = struct{}{}
 			if hostsClosed {
-				hasBoundClosed = hasBoundClosed || !hiddenMember
+				hasBoundClosed = true
 				continue
 			}
 			if subReq.hostsFirst {
@@ -142,10 +138,10 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 				if err := subReq.requestErr(); err != nil {
 					return "", "", err
 				}
-				hasBoundClosed = hasBoundClosed || (closed && !hiddenMember)
+				hasBoundClosed = hasBoundClosed || closed
 				for _, variant := range variants {
 					render := func() []clashProxyRecord {
-						return s.clashInboundRecords(subReq, variant.inbound(subReq, inbound), client, host, hiddenMember)
+						return s.clashInboundRecords(subReq, variant.inbound(subReq, inbound), client, host)
 					}
 					ordered = append(ordered, orderedSubEntry[func() []clashProxyRecord]{variant.order, render})
 				}
@@ -157,7 +153,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 					return "", "", err
 				}
 				if len(effectiveEps) == 0 {
-					hasBoundClosed = hasBoundClosed || !hiddenMember
+					hasBoundClosed = true
 					continue
 				}
 				clone := *inbound
@@ -165,7 +161,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 				injectExternalProxy(&clone, effectiveEps)
 				effective = &clone
 			}
-			records = append(records, s.clashInboundRecords(subReq, effective, client, host, hiddenMember)...)
+			records = append(records, s.clashInboundRecords(subReq, effective, client, host)...)
 			if err := subReq.requestErr(); err != nil {
 				return "", "", err
 			}
@@ -288,8 +284,16 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 				if err := mergeRemoteClashRules(config, remoteDocument, s.clashRemoteDNS); err != nil {
 					return "", "", err
 				}
-			} else if err := mergeClashRulesYAML(config, resolved); err != nil {
-				return "", "", err
+			} else {
+				trial := cloneMap(config)
+				if err := mergeClashRulesYAML(trial, resolved); err != nil {
+					return "", "", err
+				}
+				if err := validateClashRouteGraph(trial); err != nil {
+					logger.Warningf("sub: ignoring inline Clash routing with an invalid route graph: %v", err)
+				} else {
+					config = trial
+				}
 			}
 			if err := subReq.requestErr(); err != nil {
 				return "", "", err
@@ -309,7 +313,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 }
 
 func newClashConfig(proxies []map[string]any, allowDirect bool) map[string]any {
-	return buildClashConfig(clashProxyRecords(0, false, proxies), allowDirect, nil, defaultSubBalancerObservatoryConfig())
+	return buildClashConfig(clashProxyRecords(0, proxies), allowDirect, nil, defaultSubBalancerObservatoryConfig())
 }
 
 func legacyClashProxy(proxy map[string]any) map[string]any {
@@ -1733,6 +1737,9 @@ func validateRemoteClashValue(key string, value any) error {
 				return fmt.Errorf("remote Clash proxy-groups must contain named group maps with a type")
 			}
 			name = strings.TrimSpace(name)
+			if strings.HasPrefix(name, clashBalancerGroupPrefix) {
+				return fmt.Errorf("remote Clash proxy-group name %q uses the reserved balancer group prefix", name)
+			}
 			if _, duplicate := seen[name]; duplicate {
 				return fmt.Errorf("remote Clash proxy-group name %q is duplicated", name)
 			}
@@ -1808,6 +1815,9 @@ func validateClashRouteGraph(config map[string]any) error {
 			}
 		}
 	}
+	if err := validateClashProxyGroupCycles(groups); err != nil {
+		return err
+	}
 
 	providers, _ := config["rule-providers"].(map[string]any)
 	for providerName, value := range providers {
@@ -1857,6 +1867,66 @@ func validateClashRouteGraph(config map[string]any) error {
 		target := parts[targetIndex]
 		if _, exists := known[target]; !exists {
 			return fmt.Errorf("Clash rule references unknown proxy or group %q", target)
+		}
+	}
+	return nil
+}
+
+func validateClashProxyGroupCycles(groups []any) error {
+	groupNames := make(map[string]struct{}, len(groups))
+	for _, value := range groups {
+		if name := clashProxyGroupName(value); name != "" {
+			groupNames[name] = struct{}{}
+		}
+	}
+	edges := make(map[string][]string, len(groups))
+	for _, value := range groups {
+		group, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := clashProxyGroupName(group)
+		if name == "" {
+			continue
+		}
+		refs, _ := asAnySlice(group["proxies"])
+		for _, refValue := range refs {
+			ref, ok := refValue.(string)
+			if !ok {
+				continue
+			}
+			ref = strings.TrimSpace(ref)
+			if _, isGroup := groupNames[ref]; isGroup {
+				edges[name] = append(edges[name], ref)
+			}
+		}
+	}
+	const (
+		unvisited = iota
+		visiting
+		visited
+	)
+	state := make(map[string]int, len(groupNames))
+	var visit func(string) error
+	visit = func(name string) error {
+		switch state[name] {
+		case visiting:
+			return fmt.Errorf("Clash proxy-group %q contains a reference cycle", name)
+		case visited:
+			return nil
+		}
+		state[name] = visiting
+		for _, next := range edges[name] {
+			if err := visit(next); err != nil {
+				return err
+			}
+		}
+		state[name] = visited
+		return nil
+	}
+	for name := range groupNames {
+		if err := visit(name); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -271,7 +271,10 @@ How rules are combined:
 - if a `MATCH` is present, your list **completely replaces** the base rules.
 
 Inline validation is light: the map contents are copied as-is, so a mistake in
-a group name only shows up in the client.
+a group name is caught only where it breaks the combined profile. The combined
+route graph is checked after the merge: inline routing that points at a missing
+proxy or group, or creates a group reference cycle, is ignored (the base profile
+is served unchanged and a warning is logged).
 
 ### Option 2: HTTPS URL to YAML
 
@@ -281,7 +284,7 @@ three keys are taken from the document:
 | Key | Effect |
 | --- | ------ |
 | `rules` | Rules, merged by the same logic as above. |
-| `proxy-groups` | Groups: ones with the same name replace the base ones, other base groups are kept. |
+| `proxy-groups` | Groups: ones with the same name replace the base ones, other base groups are kept. A replacement group that creates a reference cycle is rejected. |
 | `rule-providers` | Rule providers. |
 
 `dns` and `sniffer` are taken **only if** the **DNS from remote rules**
@@ -325,6 +328,8 @@ stays):
   `rule-providers`;
 - every group is a map with non-empty `name` and `type`, and names are **unique**;
 - groups **cannot** use `use:` (proxy providers are not supported);
+- group names starting with `Balancer: ` are reserved for subscription
+  balancers and are rejected, as are references to them;
 - every entry in a group's `proxies:`, every rule target and a provider's
   `proxy:` must point to a group declared in the same file, to `PROXY`, or to
   the built-ins `DIRECT`, `REJECT`, `REJECT-DROP`, `REJECT-TINYGIF`, `PASS`,

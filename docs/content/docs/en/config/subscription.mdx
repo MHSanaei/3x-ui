@@ -142,7 +142,7 @@ explicit `422` response instead of a YAML profile the client cannot import.
 To avoid Mihomo-only syntax entering the legacy profile, this endpoint always
 uses its minimal `PROXY` group and `MATCH,PROXY` rule and ignores custom Clash
 routing settings; enabled subscription balancers still add groups for the
-compatible members that remain.
+compatible members that remain (excluded inbounds are not added).
 
 If an administrator has already assigned `/mihomo/` or `/clash-legacy/` to a
 different configurable subscription path, that existing path is preserved and
@@ -216,14 +216,25 @@ at least one selected inbound produces a proxy for that subscriber:
 | `roundRobin`      | `load-balance` with `strategy: round-robin` |
 | `random`          | `load-balance` with `strategy: round-robin` |
 
-`PROXY` remains a `select` group and lists the balancer groups first, then the
-individual proxies and `DIRECT`. A group uses the balancer remark as its name,
-with a suffix when it collides with a proxy or reserved name. Inbounds hidden
-from the subscription (`excludeFromSub`) still contribute members to a selected
-balancer group but are not listed directly. Health-check URL and interval come
+`PROXY` remains a `select` group: individual proxies keep their usual order
+first, followed by the balancer groups and `DIRECT`, so an existing client that
+relies on the first `PROXY` entry keeps its node. A group is named `Balancer:
+<remark>` (with a numeric suffix on collision), keeping balancer names out of
+the namespace of proxy names and remote routing groups. Inbounds excluded from
+subscriptions (`excludeFromSub`) are left out of the Clash profile entirely, as
+without balancers, and contribute no members. Health-check URL and interval come
 from the panel observatory setting plus any per-balancer override (for probing
 strategies); `sampling` and `timeout` have no Clash equivalent. Disabled
 balancers and balancers with no members in this subscription are omitted.
+
+Because balancer groups exist only for subscribers that have a member in them,
+remote routing files cannot reference them (a file is validated on its own and
+the `Balancer: ` prefix is reserved). Inline routing that produces a route graph
+with an unknown target or a group cycle is ignored with a log warning instead of
+being served.
+
+Static `leastLoad` weights have no Clash equivalent: the help text in the panel
+notes that they are ignored in Clash/Mihomo profiles.
 
 ## Response headers
 
