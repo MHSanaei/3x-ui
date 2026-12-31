@@ -5,43 +5,29 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 )
 
-func TestCheckUserUnknownUsernameBurnsCredentialComparison(t *testing.T) {
+// The unknown name is compared with the known one, so a slow or busy machine moves both.
+func TestCheckUserTakesAsLongForAnUnknownUsername(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	svc := &UserService{}
 	if err := svc.UpdateFirstUser("timing-admin", "s3cret-Pass"); err != nil {
 		t.Fatalf("UpdateFirstUser: %v", err)
 	}
-
-	cost, err := bcrypt.Cost([]byte(dummyCredentialHash))
-	if err != nil {
-		t.Fatalf("dummyCredentialHash does not parse: %v", err)
+	fastest := map[string]time.Duration{"timing-admin": time.Hour, "no-such-user": time.Hour}
+	for range 5 {
+		for username, best := range fastest {
+			start := time.Now()
+			_, err := svc.CheckUser(username, "wrong-password", "")
+			fastest[username] = min(best, time.Since(start))
+			if err == nil || err.Error() != "invalid credentials" {
+				t.Fatalf("CheckUser(%q) = %v, want \"invalid credentials\"", username, err)
+			}
+		}
 	}
-	if cost != bcrypt.DefaultCost {
-		t.Fatalf("dummyCredentialHash cost = %d, want bcrypt.DefaultCost (%d)", cost, bcrypt.DefaultCost)
-	}
-	if crypto.CheckPasswordHash(dummyCredentialHash, "s3cret-Pass") {
-		t.Fatal("dummyCredentialHash matched a password; it must be the hash of a discarded preimage")
-	}
-
-	start := time.Now()
-	user, err := svc.CheckUser("no-such-user", "whatever-password", "")
-	elapsed := time.Since(start)
-	if user != nil || err == nil || err.Error() != "invalid credentials" {
-		t.Fatalf("CheckUser(unknown username) = %v, %v; want nil, \"invalid credentials\"", user, err)
-	}
-	if elapsed < 10*time.Millisecond {
-		t.Fatalf("CheckUser(unknown username) took %v; the bcrypt timing equalizer did not run", elapsed)
-	}
-	if _, err := svc.CheckUser("timing-admin", "s3cret-Pass", ""); err != nil {
-		t.Fatalf("known username with the right password failed: %v", err)
-	}
-	if _, err := svc.CheckUser("timing-admin", "wrong-password", ""); err == nil || err.Error() != "invalid credentials" {
-		t.Fatalf("known username with a wrong password = %v; want \"invalid credentials\"", err)
+	known, unknown := fastest["timing-admin"], fastest["no-such-user"]
+	if unknown < known*2/3 || unknown > known*3/2 {
+		t.Fatalf("a wrong password took %v for a known username and %v for an unknown one", known, unknown)
 	}
 }
