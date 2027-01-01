@@ -1391,19 +1391,76 @@ func (s *ClientService) validateTuicIdentities(tx *gorm.DB, inboundID int, chang
 			}
 		}
 	}
-	seen := make(map[uuid.UUID]string)
+	holders := make(tuicIDHolders)
 	for _, client := range candidates {
-		if client.ID == "" {
-			continue
+		if err := holders.check(client); err != nil {
+			return &inboundClientValidationError{inboundID, err}
 		}
-		id, err := uuid.Parse(client.ID)
-		if err != nil {
-			return &inboundClientValidationError{inboundID, errors.New("TUIC: invalid client UUID")}
-		}
-		if email, exists := seen[id]; exists && email != client.Email {
-			return &inboundClientValidationError{inboundID, errTuicDuplicateUUID}
-		}
-		seen[id] = client.Email
+		holders.take(client)
 	}
 	return nil
+}
+
+// tuicIDHolders maps the UUIDs of a TUIC inbound to the emails of the clients that have them.
+type tuicIDHolders map[uuid.UUID]string
+
+func (h tuicIDHolders) check(client model.Client) error {
+	if client.ID == "" {
+		return nil
+	}
+	id, err := uuid.Parse(client.ID)
+	if err != nil {
+		return errors.New("TUIC: invalid client UUID")
+	}
+	if email, held := h[id]; held && email != client.Email {
+		return errTuicDuplicateUUID
+	}
+	return nil
+}
+
+func (h tuicIDHolders) take(client model.Client) {
+	if id, err := uuid.Parse(client.ID); err == nil {
+		h[id] = client.Email
+	}
+}
+
+// protocolGate asks of one new client what validateProtocolClients asks of the whole write, so that a
+// batch leaves that client out instead of failing with it.
+type protocolGate struct {
+	tuicIDs map[int]tuicIDHolders
+}
+
+func (s *ClientService) newProtocolGate(tx *gorm.DB, inbounds map[int]*model.Inbound) (*protocolGate, error) {
+	gate := &protocolGate{tuicIDs: make(map[int]tuicIDHolders)}
+	for id, inbound := range inbounds {
+		if inbound == nil || inbound.Protocol != model.TUIC {
+			continue
+		}
+		current, err := s.ListForInbound(tx, id)
+		if err != nil {
+			return nil, err
+		}
+		gate.tuicIDs[id] = make(tuicIDHolders, len(current))
+		for _, client := range current {
+			gate.tuicIDs[id].take(client)
+		}
+	}
+	return gate, nil
+}
+
+func (g *protocolGate) check(inbound *model.Inbound, client model.Client) error {
+	switch inbound.Protocol {
+	case model.TUIC:
+		return g.tuicIDs[inbound.Id].check(client)
+	case model.MASQUE:
+		return validateMasqueEmails([]model.Client{client})
+	}
+	return nil
+}
+
+// admit holds the client's place against those that follow it in the batch.
+func (g *protocolGate) admit(inboundID int, client model.Client) {
+	if holders := g.tuicIDs[inboundID]; holders != nil {
+		holders.take(client)
+	}
 }

@@ -168,6 +168,86 @@ func TestBulkWriteRefusesOnlyTheBadClient(t *testing.T) {
 	})
 }
 
+// The one-transaction path of local inbounds refused the whole batch, or dropped it without a word, where
+// the per-inbound path leaves one client out.
+func TestLocalBulkWriteRefusesOnlyTheBadClient(t *testing.T) {
+	const taken = "5f0c8a1e-7f0b-4f5e-9a51-0d5a3c1b2e01"
+	bad := map[model.Protocol]func(*model.Client){
+		model.VLESS:  func(c *model.Client) { c.ID = "not-a-uuid-but-far-too-long-to-be-mapped-to-one-by-the-core" },
+		model.MASQUE: func(c *model.Client) { c.Email = "c:bad" },
+		model.TUIC:   func(c *model.Client) { c.ID = taken },
+	}
+	type write func(t *testing.T, clients []model.Client, inboundIDs []int) (done int, refused []string)
+	writes := map[string]write{
+		"create": func(t *testing.T, clients []model.Client, inboundIDs []int) (int, []string) {
+			payloads := make([]ClientCreatePayload, len(clients))
+			for i, client := range clients {
+				payloads[i] = ClientCreatePayload{Client: client, InboundIds: inboundIDs}
+			}
+			res, _, err := (&ClientService{}).BulkCreate(&InboundService{}, payloads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var refused []string
+			for _, skipped := range res.Skipped {
+				refused = append(refused, skipped.Email)
+			}
+			return res.Created, refused
+		},
+		"attach": func(t *testing.T, clients []model.Client, inboundIDs []int) (int, []string) {
+			emails := make([]string, len(clients))
+			for i, client := range clients {
+				emails[i] = client.Email
+				if err := database.GetDB().Create(client.ToRecord()).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, _, err := (&ClientService{}).BulkAttach(&InboundService{}, emails, inboundIDs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var refused []string
+			for _, message := range res.Errors {
+				email, _, _ := strings.Cut(message, " -> ")
+				refused = append(refused, email)
+			}
+			return len(res.Attached), refused
+		},
+	}
+	for proto, spoil := range bad {
+		for _, stored := range []string{`{"clients":[]}`, `{"clients":null}`} {
+			for name, write := range writes {
+				t.Run(fmt.Sprintf("%s/%s/%s", proto, name, stored), func(t *testing.T) {
+					setupBulkDB(t)
+					inbound := mkInbound(t, 51878, proto, stored)
+					clients := make([]model.Client, 5)
+					for i := range clients {
+						clients[i] = model.Client{Email: fmt.Sprintf("c%d@bad", i), SubID: fmt.Sprintf("s%d", i), Enable: true}
+					}
+					clients[0].ID = taken
+					spoil(&clients[2])
+
+					done, refused := write(t, clients, []int{inbound.Id})
+					if done != 4 || !slices.Equal(refused, []string{clients[2].Email}) {
+						t.Errorf("%d done, refused %q, want all but %s done", done, refused, clients[2].Email)
+					}
+					linked, err := (&ClientService{}).ListForInbound(nil, inbound.Id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var got []string
+					for _, client := range linked {
+						got = append(got, client.Email)
+					}
+					if want := []string{"c0@bad", "c1@bad", "c3@bad", "c4@bad"}; !slices.Equal(got, want) {
+						t.Errorf("the inbound serves %q, want %q", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
 // Two tunnel inbounds share the host's routes, so an address belongs to one client on all of them.
 func TestTunnelAddressEditRefusesAnAddressOfAnotherInbound(t *testing.T) {
 	for _, proto := range []model.Protocol{model.WireGuard, model.AmneziaWG} {

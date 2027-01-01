@@ -386,6 +386,10 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 		if cErr != nil {
 			return cErr
 		}
+		gate, gErr := s.newProtocolGate(tx, inboundsByID)
+		if gErr != nil {
+			return gErr
+		}
 
 		for _, batch := range chunkStrings(emailsForFlow, sqlInChunk) {
 			var rows []struct {
@@ -440,10 +444,14 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 						continue
 					}
 					if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
-						logAttachError(result, "inbound %d: %v", ibId, err)
-						clientsToAdd = nil
-						break
+						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+						continue
 					}
+					if err := gate.check(ib, finalClient); err != nil {
+						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+						continue
+					}
+					gate.admit(ibId, finalClient)
 					clientsToAdd = append(clientsToAdd, finalClient)
 				}
 				if len(clientsToAdd) == 0 {
@@ -550,10 +558,14 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 					continue
 				}
 				if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
-					logAttachError(result, "inbound %d: %v", ibId, err)
-					clientsToAdd = nil
-					break
+					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+					continue
 				}
+				if err := gate.check(ib, finalClient); err != nil {
+					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+					continue
+				}
+				gate.admit(ibId, finalClient)
 				clientsToAdd = append(clientsToAdd, finalClient)
 			}
 			if len(clientsToAdd) == 0 {
@@ -1793,6 +1805,10 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			if cErr != nil {
 				return cErr
 			}
+			gate, gErr := s.newProtocolGate(tx, inboundsByID)
+			if gErr != nil {
+				return gErr
+			}
 
 			nowMs := time.Now().UnixMilli()
 			var nilPortCtx portConflictContext
@@ -1905,6 +1921,11 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 							break
 						}
 						if err := s.validateNewClient(ib.Protocol, c); err != nil {
+							failClient(err)
+							clientOK = false
+							break
+						}
+						if err := gate.check(ib, c); err != nil {
 							failClient(err)
 							clientOK = false
 							break
@@ -2026,6 +2047,11 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 						clientOK = false
 						break
 					}
+					if err := gate.check(ib, finalClient); err != nil {
+						failClient(err)
+						clientOK = false
+						break
+					}
 					if err := validateAmneziaWGClientWrite(ib, []model.Client{finalClient}, ""); err != nil {
 						failClient(err)
 						clientOK = false
@@ -2065,6 +2091,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					if _, seen := byInbound[st.ibId]; !seen {
 						inboundOrder = append(inboundOrder, st.ibId)
 					}
+					gate.admit(st.ibId, st.client)
 					byInbound[st.ibId] = append(byInbound[st.ibId], st.client)
 					idxByInbound[st.ibId] = append(idxByInbound[st.ibId], idx)
 					if st.isSplice {
