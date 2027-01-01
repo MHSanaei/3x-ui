@@ -66,7 +66,7 @@ case "$1" in
         case "$TEST_READ_MODE" in
             cert_failure) exit 1 ;;
             cert_diagnostic) printf 'get cert file failed, error info: database is locked\ncert: \nkey: \n' ;;
-            ssl_failure | loopback_failure | ssl_restart | cert_empty) echo 'cert:' ;;
+            ssl_failure | loopback_failure | ssl_restart | cert_empty) echo 'cert: ' ;;
             *) echo 'cert: /tmp/panel.example/fullchain.pem' ;;
         esac
         exit 0 ;;
@@ -146,6 +146,12 @@ SSL_SCHEME=https
 SSL_HOST=panel.example
 LOGI() { printf '%s\n' "$1"; }
 LOGE() { printf '%s\n' "$1"; }
+# The mawk 1.3.3 of Debian 10 and Ubuntu 18.04 ends a class at its first "]".
+awk() {
+    local arg args=()
+    for arg in "$@"; do args+=("${arg//'[[:space:]]'/'[s:pace[]]'}"); done
+    command awk "${args[@]}"
+}
 xui_env_file_path() { echo "$TEST_SETTINGS_DIR/x-ui.env"; }
 curl() {
     if [[ "$TEST_READ_MODE" == no_ip ]]; then return 7; fi

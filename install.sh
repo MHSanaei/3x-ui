@@ -1756,12 +1756,13 @@ prompt_and_setup_ssl() {
 }
 
 # A lookup that fails (status 1) must not read as "no certificate", which opens SSL setup.
+# No [[:space:]] here: the mawk of Debian 10 and Ubuntu 18.04 never matches it.
 read_existing_cert() {
     local output
     output=$("${xui_folder}/x-ui" setting -getCert) || return 1
     printf '%s\n' "$output" | awk '
         /^get .* failed, error info:/ { failed = 1 }
-        /^cert:/ { certs++; sub(/^cert:/, ""); gsub(/[[:space:]]/, ""); cert = $0 }
+        /^cert:/ { certs++; sub(/^cert:/, ""); gsub(/[ \t\r]/, ""); cert = $0 }
         END {
             if (failed || certs != 1) exit 1
             print cert

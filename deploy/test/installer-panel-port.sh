@@ -23,6 +23,7 @@ load_function() {
 
 load_function is_port_in_use
 load_function config_after_install
+load_function read_existing_cert
 # The original installer has no selection helpers; its integration tests still run.
 if grep -q '^select_panel_port() {' "$installer"; then
     load_function normalize_panel_port
