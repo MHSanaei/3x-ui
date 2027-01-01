@@ -25,7 +25,7 @@ import {
   DeploymentUnitOutlined,
   RocketOutlined,
 } from '@ant-design/icons';
-import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
+import { Controller, FormProvider, useForm, useWatch, type FieldErrors } from 'react-hook-form';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { defaultSettingsQuery, publicHostOf } from '@/api/queries/defaultSettings';
@@ -238,6 +238,8 @@ function HostFormSession({
   const [modal, modalContextHolder] = Modal.useModal();
   const [loading, setLoading] = useState(false);
   const [fetchingPin, setFetchingPin] = useState(false);
+  const [tab, setTab] = useState('basic');
+  const [advancedTab, setAdvancedTab] = useState('adv-general');
   const queryClient = useQueryClient();
   const active = useRef(false);
   const commitAddressEdit = useRef<(() => boolean) | null>(null);
@@ -437,19 +439,20 @@ function HostFormSession({
     setLoading(true);
     try {
       const res = await save(payload);
-      if (!active.current) return;
-      if (res?.success) {
-        messageApi.success(
-          t(mode === 'add' ? 'pages.hosts.toasts.add' : 'pages.hosts.toasts.update'),
-        );
-        onOpenChange(false);
-      } else if (res?.msg) {
-        messageApi.error(res.msg);
-      }
+      if (active.current && res?.success) onOpenChange(false);
     } catch (err) {
       console.error(err);
     } finally {
       if (active.current) setLoading(false);
+    }
+  };
+
+  const showFirstError = (errors: FieldErrors<FormShape>) => {
+    if (errors.remark || errors.inboundIds || errors.hosts || errors.tags) setTab('basic');
+    else if (errors.snis) setTab('security');
+    else if (errors.vlessRoute) {
+      setTab('advanced');
+      setAdvancedTab('adv-general');
     }
   };
 
@@ -459,7 +462,7 @@ function HostFormSession({
       title={t(mode === 'add' ? 'pages.hosts.addHost' : 'pages.hosts.editHost')}
       onOk={(event) => {
         if (commitAddressEdit.current?.() === false) return;
-        void methods.handleSubmit(onFinish)(event);
+        void methods.handleSubmit(onFinish, showFirstError)(event);
       }}
       onCancel={() => onOpenChange(false)}
       confirmLoading={loading}
@@ -479,7 +482,8 @@ function HostFormSession({
           labelWrap
         >
           <Tabs
-            defaultActiveKey="basic"
+            activeKey={tab}
+            onChange={setTab}
             items={[
               {
                 key: 'basic',
@@ -553,9 +557,11 @@ function HostFormSession({
                       name="tags"
                       label={t('pages.hosts.fields.tags')}
                       tooltip={t('pages.hosts.hints.tags')}
+                      rules={{ validate: rhfZodValidate(BulkAddHostSchema.shape.tags) }}
                     >
                       <Select
                         mode="tags"
+                        maxCount={10}
                         tagRender={selectTagRender}
                         allowClear
                         tokenSeparators={[',']}
@@ -764,7 +770,8 @@ function HostFormSession({
                 children: (
                   <Tabs
                     size="small"
-                    defaultActiveKey="adv-general"
+                    activeKey={advancedTab}
+                    onChange={setAdvancedTab}
                     items={[
                       {
                         key: 'adv-general',
@@ -786,6 +793,9 @@ function HostFormSession({
                               name="vlessRoute"
                               label={t('pages.hosts.fields.vlessRoute')}
                               tooltip={t('pages.hosts.hints.vlessRoute')}
+                              rules={{
+                                validate: rhfZodValidate(BulkAddHostSchema.shape.vlessRoute),
+                              }}
                             >
                               <Input placeholder="443" />
                             </FormField>

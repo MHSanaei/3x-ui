@@ -44,9 +44,13 @@ export default function HostsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
   const [formHost, setFormHost] = useState<HostRecord | null>(null);
-  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [selection, setSelection] = useState<string[]>([]);
   const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
   const savingOrder = useRef(false);
+  const selectedGroupIds = useMemo(() => {
+    const existing = new Set(hosts.map((h) => h.groupId));
+    return selection.filter((id) => existing.has(id));
+  }, [hosts, selection]);
   const visibleHosts = useMemo(
     () =>
       pendingOrder
@@ -62,17 +66,13 @@ export default function HostsPage() {
       savingOrder.current = true;
       setPendingOrder(groupIds);
       try {
-        const msg = await reorder(groupIds);
-        if (msg?.success) messageApi.success(t('pages.hosts.toasts.update'));
-        else messageApi.error(msg?.msg || t('somethingWentWrong'));
-      } catch {
-        messageApi.error(t('somethingWentWrong'));
+        await reorder(groupIds);
       } finally {
         savingOrder.current = false;
         setPendingOrder(null);
       }
     },
-    [hosts, reorder, messageApi, t],
+    [hosts, reorder],
   );
 
   const onAdd = useCallback(() => {
@@ -104,13 +104,10 @@ export default function HostsPage() {
         okText: t('delete'),
         okType: 'danger',
         cancelText: t('cancel'),
-        onOk: async () => {
-          const msg = await remove(host.groupId);
-          if (msg?.success) messageApi.success(t('pages.hosts.toasts.delete'));
-        },
+        onOk: () => remove(host.groupId),
       });
     },
-    [modal, t, remove, messageApi],
+    [modal, t, remove],
   );
 
   const onToggleEnable = useCallback(
@@ -137,7 +134,7 @@ export default function HostsPage() {
     async (enable: boolean) => {
       if (selectedGroupIds.length === 0) return;
       const msg = await bulkSetEnable(selectedGroupIds, enable);
-      if (msg?.success) setSelectedGroupIds([]);
+      if (msg?.success) setSelection([]);
     },
     [selectedGroupIds, bulkSetEnable],
   );
@@ -151,13 +148,10 @@ export default function HostsPage() {
       cancelText: t('cancel'),
       onOk: async () => {
         const msg = await bulkDel(selectedGroupIds);
-        if (msg?.success) {
-          messageApi.success(t('pages.hosts.toasts.delete'));
-          setSelectedGroupIds([]);
-        }
+        if (msg?.success) setSelection([]);
       },
     });
-  }, [selectedGroupIds, modal, t, bulkDel, messageApi]);
+  }, [selectedGroupIds, modal, t, bulkDel]);
 
   const summary = useMemo(() => {
     const total = hosts.length;
@@ -241,7 +235,7 @@ export default function HostsPage() {
                       loading={loading}
                       isMobile={isMobile}
                       selectedGroupIds={selectedGroupIds}
-                      onSelectionChange={setSelectedGroupIds}
+                      onSelectionChange={setSelection}
                       onAdd={onAdd}
                       onEdit={onEdit}
                       onDelete={onDelete}

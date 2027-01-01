@@ -43,13 +43,18 @@ export default function OutboundSubtreeJsonForm({
     const hasInitial = Object.keys(initial).length > 0;
     return nestAtPath(path, hasInitial ? initial : undefined) as FieldValues;
   });
+  // What the stored value serializes to: as long as the form says the same, that value stays as it is.
+  const [stored] = useState(() =>
+    Object.keys(parseJsonObject(value)).length ? { value, serialized: serialize(initial) } : null,
+  );
   const methods = useForm<FieldValues>({ defaultValues });
   const reportChange = useEffectEvent((next: string) => onChange?.(next));
 
   const subtree = useWatch({ control: methods.control, name: path.join('.') });
 
   useEffect(() => {
-    const next = serialize(subtree);
+    const serialized = serialize(subtree);
+    const next = serialized === stored?.serialized ? stored.value : serialized;
     if (next !== value) reportChange(next);
     /* serialize is logically stable; re-run only when the edited subtree changes. */
     /* eslint-disable-next-line react-hooks/exhaustive-deps */

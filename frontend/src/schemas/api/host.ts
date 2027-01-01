@@ -11,7 +11,7 @@ export const SubTypeSchema = z.enum(['raw', 'json', 'clash']);
 const HostTagSchema = z
   .string()
   .regex(/^[A-Z0-9_:]+$/, 'pages.hosts.toasts.badTag')
-  .max(36);
+  .max(36, 'pages.hosts.toasts.badTag');
 
 export const HostFormSchema = z.object({
   id: z.number().optional(),
