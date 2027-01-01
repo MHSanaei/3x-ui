@@ -130,3 +130,13 @@ func TestXrayLabelsAreLocalized(t *testing.T) {
 		t.Errorf("real version changed to %q", got)
 	}
 }
+
+// Regression test: saving a draft with no inbound picked answered that the
+// inbounds could not be fetched, which reads like a server fault.
+func TestDraftWithoutInboundAsksForOne(t *testing.T) {
+	draftLocalizer(t, &i18n.Message{ID: "tgbot.answers.chooseInbound", Other: "Choose an Inbound"})
+	err := (&Tgbot{}).validateDraftInboundIDs(nil, draftFlowSnapshot{})
+	if err == nil || err.Error() != "Choose an Inbound" {
+		t.Errorf("error = %v, want the prompt to choose an inbound", err)
+	}
+}
