@@ -314,6 +314,77 @@ func TestOutboundSubscriptionRefreshKeepsStoredVmessRealityTags(t *testing.T) {
 	}
 }
 
+// v3.13.5 and older named the cipher in a shadowsocks identity as the link did, and a 3x-ui provider
+// renames it with its update: a server removed in between must not hand its tag to the next one.
+func TestOutboundSubscriptionRefreshKeepsStoredShadowsocksCipherTags(t *testing.T) {
+	for _, served := range []string{"chacha20-ietf-poly1305", "chacha20-poly1305", "AEAD_CHACHA20_POLY1305"} {
+		t.Run("provider serves "+served, func(t *testing.T) {
+			setupSettingTestDB(t)
+			link := func(password, host string) string {
+				return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(served+":"+password)) + "@" + host + ":8388#new"
+			}
+			subID := serveOutboundSubscription(t, "p-", func(int) string {
+				return link("p#1", "8.8.8.8") + strings.Repeat("\n"+link("pw", "[2001:db8::1]"), 3)
+			})
+			if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
+				"link_identities": `{"ss:chacha20-poly1305:p#2@1.1.1.1:8388":"p-france","ss:chacha20-poly1305:p#1@8.8.8.8:8388":"p-germany",` +
+					`"ss:chacha20-poly1305:pw@[2001:db8::1]:8388":"p-sweden","ss:chacha20-poly1305:pw@[2001:db8::1]:8388#1":"p-norway","ss:aead_chacha20_poly1305:pw@[2001:db8::1]:8388":"p-denmark"}`,
+				"last_fetched_outbounds": `[{"protocol":"shadowsocks","tag":"p-france"},{"protocol":"shadowsocks","tag":"p-germany"},` +
+					`{"protocol":"shadowsocks","tag":"p-sweden"},{"protocol":"shadowsocks","tag":"p-norway"},{"protocol":"shadowsocks","tag":"p-denmark"}]`,
+			}).Error; err != nil {
+				t.Fatalf("store identities: %v", err)
+			}
+
+			want := []string{"p-germany", "p-sweden", "p-norway", "p-denmark"}
+			for refresh := 1; refresh <= 2; refresh++ {
+				if got, _ := refreshOutboundTags(t, subID); !slices.Equal(got, want) {
+					t.Fatalf("refresh %d: tags = %v, want %v", refresh, got, want)
+				}
+			}
+			// A panel rolled back to such a release looks a server up by the name its link has.
+			sub, err := (&OutboundSubscriptionService{}).Get(subID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := map[string]string{}
+			if err := json.Unmarshal([]byte(sub.LinkIdentities), &stored); err != nil {
+				t.Fatal(err)
+			}
+			if got := stored["ss:"+served+":p#1@8.8.8.8:8388"]; got != "p-germany" {
+				t.Errorf("stored identities = %v, want p-germany under the link's own cipher name", stored)
+			}
+		})
+	}
+}
+
+// A list can hold one server under both cipher names. Its stored identities then coincide, and the one
+// that moves must not push out the tag of the one that is current already.
+func TestOutboundSubscriptionRefreshKeepsTagsOfAServerUnderTwoCipherNames(t *testing.T) {
+	setupSettingTestDB(t)
+	link := func(method, host string) string {
+		return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(method+":pw")) + "@" + host + ":8388#new"
+	}
+	const clientName, oldName = "chacha20-ietf-poly1305", "chacha20-poly1305"
+	subID := serveOutboundSubscription(t, "p-", func(int) string {
+		return strings.Join([]string{link(clientName, "1.1.1.1"), link(oldName, "1.1.1.1"), link(clientName, "1.1.1.1"), link(oldName, "8.8.8.8")}, "\n")
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
+		"link_identities": `{"ss:chacha20-poly1305:pw@9.9.9.9:8388":"p-gone","ss:chacha20-ietf-poly1305:pw@1.1.1.1:8388":"p-one","ss:chacha20-poly1305:pw@1.1.1.1:8388":"p-two",` +
+			`"ss:chacha20-ietf-poly1305:pw@1.1.1.1:8388#1":"p-three","ss:chacha20-poly1305:pw@8.8.8.8:8388":"p-other"}`,
+		"last_fetched_outbounds": `[{"protocol":"shadowsocks","tag":"p-gone"},{"protocol":"shadowsocks","tag":"p-one"},{"protocol":"shadowsocks","tag":"p-two"},` +
+			`{"protocol":"shadowsocks","tag":"p-three"},{"protocol":"shadowsocks","tag":"p-other"}]`,
+	}).Error; err != nil {
+		t.Fatalf("store identities: %v", err)
+	}
+
+	want := []string{"p-one", "p-two", "p-three", "p-other"}
+	for refresh := 1; refresh <= 2; refresh++ {
+		if got, _ := refreshOutboundTags(t, subID); !slices.Equal(got, want) {
+			t.Fatalf("refresh %d: tags = %v, want %v", refresh, got, want)
+		}
+	}
+}
+
 func TestOutboundSubscriptionRefreshAlignsPositionsPastCoreRejectedLink(t *testing.T) {
 	setupSettingTestDB(t)
 	// The unencrypted first link is dropped by the core; B and C then rotate their UUID.
