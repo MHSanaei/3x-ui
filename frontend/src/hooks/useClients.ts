@@ -382,7 +382,7 @@ export function useClients(options: UseClientsOptions = {}) {
     mutationFn: ({ email, keepTraffic }: { email: string; keepTraffic?: boolean }) => {
       let url = clientManagementPath('del', email);
       if (keepTraffic) url += `${url.includes('?') ? '&' : '?'}keepTraffic=1`;
-      return HttpUtil.post(url);
+      return HttpUtil.post(url, undefined, { silentSuccess: true });
     },
     onSuccess: (msg) => {
       if (msg?.success) invalidateAll();
@@ -515,14 +515,17 @@ export function useClients(options: UseClientsOptions = {}) {
 
   const resetTrafficMut = useMutation({
     mutationFn: (email: string) =>
-      HttpUtil.post(`/panel/api/clients/resetTraffic/${encodeURIComponent(email)}`),
+      HttpUtil.post(`/panel/api/clients/resetTraffic/${encodeURIComponent(email)}`, undefined, {
+        silentSuccess: true,
+      }),
     onSuccess: (msg) => {
       if (msg?.success) invalidateAll();
     },
   });
 
   const resetAllTrafficsMut = useMutation({
-    mutationFn: () => HttpUtil.post('/panel/api/clients/resetAllTraffics'),
+    mutationFn: () =>
+      HttpUtil.post('/panel/api/clients/resetAllTraffics', undefined, { silentSuccess: true }),
     onSuccess: (msg) => {
       if (msg?.success) invalidateAll();
     },

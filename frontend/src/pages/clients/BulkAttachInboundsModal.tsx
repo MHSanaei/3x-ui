@@ -4,21 +4,8 @@ import { Alert, Modal, Select, Typography, message } from 'antd';
 
 import { SelectAllClearButtons, selectTagRender } from '@/components/form';
 import type { InboundOption } from '@/hooks/useClients';
-import { formatInboundLabel } from '@/lib/inbounds/label';
+import { attachableInboundOptions } from '@/lib/inbounds/client-options';
 import type { BulkAttachResult } from '@/schemas/client';
-
-const MULTI_USER_PROTOCOLS = new Set([
-  'vmess',
-  'vless',
-  'trojan',
-  'hysteria',
-  'shadowsocks',
-  'wireguard',
-  'mtproto',
-  'amneziawg',
-  'tuic',
-  'masque',
-]);
 
 interface BulkAttachInboundsModalProps {
   open: boolean;
@@ -48,14 +35,7 @@ export default function BulkAttachInboundsModal({
     if (open) setTargetIds([]);
   }
 
-  const targetOptions = useMemo(() => {
-    return (inbounds || [])
-      .filter((ib) => MULTI_USER_PROTOCOLS.has((ib.protocol || '').toLowerCase()))
-      .map((ib) => ({
-        value: ib.id,
-        label: formatInboundLabel(ib.tag, ib.remark),
-      }));
-  }, [inbounds]);
+  const targetOptions = useMemo(() => attachableInboundOptions(inbounds || []), [inbounds]);
 
   async function submit() {
     if (targetIds.length === 0 || count === 0) return;

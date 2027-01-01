@@ -26,6 +26,7 @@ import { FormProvider, useForm, useWatch, type FieldPath } from 'react-hook-form
 
 import { deriveWireguardPublicKey, HttpUtil, IntlUtil, RandomUtil, Wireguard } from '@/utils';
 import { delayedDaysFromExpiry, delayedExpiry } from '@/lib/clients/delayed-start';
+import { attachableInboundOptions } from '@/lib/inbounds/client-options';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { generateMtprotoSecret } from '@/lib/xray/inbound-defaults';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
@@ -58,19 +59,6 @@ import './ClientFormModal.css';
 
 const FLOW_OPTIONS = Object.values(TLS_FLOW_CONTROL);
 const VMESS_SECURITY_OPTIONS = ['auto', 'aes-128-gcm', 'chacha20-poly1305'] as const;
-
-const MULTI_CLIENT_PROTOCOLS = new Set([
-  'shadowsocks',
-  'vless',
-  'vmess',
-  'trojan',
-  'hysteria',
-  'wireguard',
-  'mtproto',
-  'amneziawg',
-  'tuic',
-  'masque',
-]);
 
 const CLIENT_FORM_MODAL_Z_INDEX = 1000;
 const CLIENT_IP_LOG_MODAL_Z_INDEX = CLIENT_FORM_MODAL_Z_INDEX + 1;
@@ -587,15 +575,7 @@ export default function ClientFormModal({
   }, [showMtproto, secret, mtprotoDomain, methods]);
 
   const inboundOptions = useMemo(
-    () =>
-      (inbounds || [])
-        .filter((ib) => MULTI_CLIENT_PROTOCOLS.has(ib.protocol || ''))
-        .filter((ib) => ib.enable || (inboundIds || []).includes(ib.id))
-        .map((ib) => ({
-          label: formatInboundLabel(ib.tag, ib.remark),
-          value: ib.id,
-          title: formatInboundLabel(ib.tag, ib.remark),
-        })),
+    () => attachableInboundOptions(inbounds || [], inboundIds || []),
     [inbounds, inboundIds],
   );
 
@@ -713,11 +693,7 @@ export default function ClientFormModal({
     setResetting(true);
     try {
       const msg = await resetTraffic(client);
-      if (msg?.success) {
-        messageApi.success(t('pages.clients.toasts.trafficReset'));
-      } else {
-        messageApi.error(msg?.msg || t('somethingWentWrong'));
-      }
+      if (msg?.success) messageApi.success(t('pages.clients.toasts.trafficReset'));
     } finally {
       setResetting(false);
     }

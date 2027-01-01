@@ -618,6 +618,11 @@ export default function ClientsPage() {
     return formatInboundLabel(ib?.tag, ib?.remark);
   }
 
+  function nodeFilterLabel(id: number) {
+    if (id === 0) return t('pages.clients.filters.localPanel');
+    return nodes.find((n) => n.id === id)?.name || `#${id}`;
+  }
+
   const clientBucket = useCallback(
     (row: ClientRecord | null | undefined): Bucket | null => {
       if (!row) return null;
@@ -714,16 +719,13 @@ export default function ClientsPage() {
       pendingDetailReads.current.delete(row.email);
       setTogglingEmail(row.email);
       try {
-        const msg = await setEnable(row, next);
-        if (!msg?.success) {
-          messageApi.error(msg?.msg || t('somethingWentWrong'));
-        }
+        await setEnable(row, next);
       } finally {
         pendingDetailReads.current.delete(row.email);
         setTogglingEmail(null);
       }
     },
-    [setEnable, messageApi, t],
+    [setEnable],
   );
 
   // Info, QR, Edit and Clone open only after a read; every dialog entry point claims
@@ -808,6 +810,15 @@ export default function ClientsPage() {
     [formSession.id],
   );
 
+  // A reply can arrive after the operator picked other rows; those stay selected.
+  const deselect = useCallback(
+    (emails: string[]) => {
+      const done = new Set(emails);
+      setSelectedRowKeys((prev) => prev.filter((email) => !done.has(email)));
+    },
+    [setSelectedRowKeys],
+  );
+
   const onDelete = useCallback(
     (email: string) => {
       const row = rowsByEmail.current.get(email);
@@ -822,12 +833,12 @@ export default function ClientsPage() {
         onOk: async () => {
           const msg = await remove(row.email);
           if (!msg?.success) return;
-          setSelectedRowKeys((prev) => prev.filter((email) => email !== row.email));
+          deselect([row.email]);
           messageApi.success(t('pages.clients.toasts.deleted'));
         },
       });
     },
-    [modal, t, remove, messageApi, setSelectedRowKeys, claimDialogTurn],
+    [modal, t, remove, messageApi, deselect, claimDialogTurn],
   );
 
   const onResetTraffic = useCallback(
@@ -1040,7 +1051,7 @@ export default function ClientsPage() {
       onOk: async () => {
         const msg = await bulkRemoveFromGroup(emails);
         if (msg?.success) {
-          setSelectedRowKeys([]);
+          deselect(emails);
           const affected =
             (msg.obj as { affected?: number } | undefined)?.affected ?? emails.length;
           messageApi.success(t('pages.clients.ungroupSuccessToast', { count: affected }));
@@ -1068,11 +1079,12 @@ export default function ClientsPage() {
       cancelText: t('cancel'),
       onOk: async () => {
         const msg = enable ? await bulkEnable(emails) : await bulkDisable(emails);
-        setSelectedRowKeys([]);
         const changed = msg?.obj?.changed ?? 0;
+        if (!msg?.success && changed === 0) return;
+        deselect(emails);
         const skipped = msg?.obj?.skipped ?? [];
         const failed = skipped.length;
-        const firstError = skipped[0]?.reason ?? msg?.msg ?? '';
+        const firstError = skipped[0]?.reason ?? '';
         const okKey = enable
           ? 'pages.clients.toasts.bulkEnabled'
           : 'pages.clients.toasts.bulkDisabled';
@@ -1104,11 +1116,12 @@ export default function ClientsPage() {
       cancelText: t('cancel'),
       onOk: async () => {
         const msg = await bulkDelete(emails);
-        setSelectedRowKeys([]);
         const ok = msg?.obj?.deleted ?? 0;
+        if (!msg?.success && ok === 0) return;
+        deselect(emails);
         const skipped = msg?.obj?.skipped ?? [];
         const failed = skipped.length;
-        const firstError = skipped[0]?.reason ?? msg?.msg ?? '';
+        const firstError = skipped[0]?.reason ?? '';
         if (failed === 0 && msg?.success) {
           messageApi.success(t('pages.clients.toasts.bulkDeleted', { count: ok }));
         } else {
@@ -1959,6 +1972,21 @@ export default function ClientsPage() {
                               {inboundLabel(id)}
                             </Tag>
                           ))}
+                          {filters.nodeIds.map((id) => (
+                            <Tag
+                              key={`n-${id}`}
+                              closable
+                              color="magenta"
+                              onClose={() =>
+                                setFilters({
+                                  ...filters,
+                                  nodeIds: filters.nodeIds.filter((x) => x !== id),
+                                })
+                              }
+                            >
+                              {nodeFilterLabel(id)}
+                            </Tag>
+                          ))}
                           {filters.groups.map((g) => (
                             <Tag
                               key={`g-${g}`}
@@ -2296,8 +2324,9 @@ export default function ClientsPage() {
             count={selectedRowKeys.length}
             onOpenChange={setBulkAdjustOpen}
             onSubmit={async (addDays, addBytes, flow, limitHwid, adTag, externalLinks) => {
+              const emails = [...selectedRowKeys];
               const msg = await bulkAdjust(
-                [...selectedRowKeys],
+                emails,
                 addDays,
                 addBytes,
                 flow,
@@ -2306,7 +2335,7 @@ export default function ClientsPage() {
                 externalLinks,
               );
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                deselect(emails);
                 return msg.obj ?? { adjusted: 0 };
               }
               return null;
@@ -2329,9 +2358,10 @@ export default function ClientsPage() {
             groups={allGroups}
             onOpenChange={setBulkGroupOpen}
             onSubmit={async (group) => {
-              const msg = await bulkAddToGroup([...selectedRowKeys], group);
+              const emails = [...selectedRowKeys];
+              const msg = await bulkAddToGroup(emails, group);
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                deselect(emails);
                 return (msg.obj as { affected?: number } | undefined) ?? { affected: 0 };
               }
               return null;
@@ -2345,9 +2375,10 @@ export default function ClientsPage() {
             inbounds={inbounds}
             onOpenChange={setBulkAttachOpen}
             onSubmit={async (inboundIds) => {
-              const msg = await bulkAttach([...selectedRowKeys], inboundIds);
+              const emails = [...selectedRowKeys];
+              const msg = await bulkAttach(emails, inboundIds);
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                deselect(emails);
                 return msg.obj ?? { attached: [], skipped: [], errors: [] };
               }
               return null;
@@ -2361,9 +2392,10 @@ export default function ClientsPage() {
             inbounds={inbounds}
             onOpenChange={setBulkDetachOpen}
             onSubmit={async (inboundIds) => {
-              const msg = await bulkDetach([...selectedRowKeys], inboundIds);
+              const emails = [...selectedRowKeys];
+              const msg = await bulkDetach(emails, inboundIds);
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                deselect(emails);
                 return msg.obj ?? { detached: [], skipped: [], errors: [] };
               }
               return null;
