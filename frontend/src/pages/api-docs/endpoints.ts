@@ -1693,7 +1693,7 @@ export const sections: readonly Section[] = [
             name: 'group',
             in: 'query',
             type: 'string',
-            desc: 'CSV group names, matched case-insensitively after trimming. Values are ORed.',
+            desc: 'CSV group names, matched case-insensitively after trimming. Values are ORed. Put a name that has a comma in double quotes.',
             optional: true,
           },
         ],
@@ -2606,7 +2606,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/groups/rename',
         summary:
-          "Rename a group and optionally replace its host rules in one transaction. The new name is applied to the client_groups row AND propagated to every matching client (both clients.group_name and the client entry inside every owning inbound's settings JSON). Omit hostGroupIds to leave the bindings unchanged; send an empty array to clear them. Returns the number of clients whose label was updated.",
+          "Rename a group and optionally replace its host rules in one transaction. The new name is applied to the client_groups row AND propagated to every matching client (both clients.group_name and the client entry inside every owning inbound's settings JSON). Omit hostGroupIds to leave the bindings unchanged; send an empty array to clear them. Returns the number of clients whose label was updated. Refused when no group has the old name or another one has the new name.",
         body: '{\n  "oldName": "customer-a",\n  "newName": "tier-1",\n  "hostGroupIds": ["cdn-front"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "affected": 5\n  }\n}',
       },
@@ -2622,7 +2622,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/groups/resetTraffic',
         summary:
-          "Reset only the group-level traffic counter shown on the groups page. Snapshots the current up/down sum of the group's members as a baseline so the group total reads zero, while leaving each client's own counters (and their quotas) untouched. No Xray restart is triggered. Creates the client_groups row if the group exists only as a derived label.",
+          "Reset only the group-level traffic counter shown on the groups page. Snapshots the current up/down sum of the group's members as a baseline so the group total reads zero, while leaving each client's own counters (and their quotas) untouched. No Xray restart is triggered. Creates the client_groups row if the group exists only as a derived label; a name no group and no client has is refused.",
         body: '{\n  "name": "customer-a"\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "name": "customer-a"\n  }\n}',
       },

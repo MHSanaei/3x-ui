@@ -16,7 +16,7 @@ type listClientsInput struct {
 	Filter     string `json:"filter,omitempty" jsonschema:"comma-separated statuses from active, deactive, depleted, expiring, online"`
 	Protocol   string `json:"protocol,omitempty" jsonschema:"comma-separated inbound protocols, e.g. vless,trojan"`
 	InboundIDs string `json:"inbound_ids,omitempty" jsonschema:"comma-separated inbound IDs, e.g. 3,5"`
-	Group      string `json:"group,omitempty" jsonschema:"group name, e.g. vip"`
+	Group      string `json:"group,omitempty" jsonschema:"group names, comma-separated, e.g. vip; put a name that has a comma in double quotes"`
 	Sort       string `json:"sort,omitempty" jsonschema:"one of enable, email, inboundIds, traffic, remaining, expiryTime, createdAt, updatedAt, lastOnline"`
 	Order      string `json:"order,omitempty" jsonschema:"asc or desc"`
 }

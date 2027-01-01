@@ -101,7 +101,7 @@ import {
   useClientColumnWidths,
 } from './useColumnWidths';
 import type { ClientColumnKey } from './useColumnWidths';
-import { emptyFilters, activeFilterCount } from './filters';
+import { emptyFilters, activeFilterCount, groupFilterCsv } from './filters';
 import { useClientSelection } from './useClientSelection';
 import type { ClientFilters } from './filters';
 import './ClientsPage.css';
@@ -552,7 +552,7 @@ export default function ClientsPage() {
       autoRenew: filters.autoRenew || undefined,
       hasTgId: filters.hasTgId || undefined,
       hasComment: filters.hasComment || undefined,
-      group: filters.groups.join(',') || undefined,
+      group: groupFilterCsv(filters.groups) || undefined,
       sort: sortColumn || undefined,
       order: sortOrder || undefined,
     });

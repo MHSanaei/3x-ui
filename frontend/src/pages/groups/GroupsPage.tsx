@@ -137,18 +137,6 @@ export default function GroupsPage() {
     },
   });
 
-  const groupHostsMut = useMutation({
-    mutationFn: (body: { name: string; hostGroupIds: string[] }) =>
-      HttpUtil.post(
-        `/panel/api/clients/groups/${encodeURIComponent(body.name)}/hosts`,
-        { hostGroupIds: body.hostGroupIds },
-        JSON_HEADERS,
-      ),
-    onSuccess: (msg) => {
-      if (msg?.success) invalidate();
-    },
-  });
-
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState('');
   const [createHostGroupIds, setCreateHostGroupIds] = useState<string[]>([]);
@@ -308,7 +296,8 @@ export default function GroupsPage() {
   }
 
   async function saveHostRules(name: string, hostGroupIds: string[]): Promise<boolean> {
-    const msg = await groupHostsMut.mutateAsync({ name, hostGroupIds });
+    // By body, not by path: a name with a slash in it matches no route.
+    const msg = await editMut.mutateAsync({ oldName: name, newName: name, hostGroupIds });
     if (msg?.success) {
       messageApi.success(t('pages.groups.hostRulesSaved', { name }));
       return true;

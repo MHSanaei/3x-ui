@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/csv"
 	"slices"
 	"sort"
 	"strconv"
@@ -260,6 +261,8 @@ func (q clientQuery) applyParams(tx *gorm.DB, params ClientPageParams, onlines [
 	}
 	if inboundIds := parseCSVInts(params.Inbound); len(inboundIds) > 0 {
 		where("EXISTS (SELECT 1 FROM client_inbounds ci WHERE ci.client_id = c.id AND ci.inbound_id IN ?)", inboundIds)
+	} else if strings.TrimSpace(params.Inbound) != "" {
+		where("1 = 0")
 	}
 	if buckets := parseCSVStrings(params.Filter); len(buckets) > 0 {
 		cond, args := q.bucketCond(buckets, onlines)
@@ -300,9 +303,9 @@ func (q clientQuery) applyParams(tx *gorm.DB, params ClientPageParams, onlines [
 	case "no":
 		where("TRIM(COALESCE(c.comment, '')) = ''")
 	}
-	if groups := parseCSVStrings(params.Group); len(groups) > 0 {
+	if lowered, variants := groupFilterNames(params.Group); len(lowered) > 0 {
 		// The raw names cover non-ASCII capitals, which SQLite's LOWER() leaves alone.
-		where("(LOWER(TRIM(COALESCE(c.group_name, ''))) IN ? OR TRIM(COALESCE(c.group_name, '')) IN ?)", groups, groupVariants(params.Group))
+		where("(LOWER(TRIM(COALESCE(c.group_name, ''))) IN ? OR TRIM(COALESCE(c.group_name, '')) IN ?)", lowered, variants)
 	}
 	return tx, narrowed
 }
@@ -700,19 +703,27 @@ func parseCSVStrings(raw string) []string {
 	return out
 }
 
-// groupVariants is every case spelling of each requested group name.
-func groupVariants(raw string) []string {
-	var out []string
-	for _, p := range strings.Split(raw, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			for _, v := range caseVariants(p) {
-				if !slices.Contains(out, v) {
-					out = append(out, v)
-				}
+// groupFilterNames reads a CSV list of group names, in which quotes hold a name that has a comma, and
+// returns each in lower case and in every case spelling.
+func groupFilterNames(raw string) (lowered, variants []string) {
+	list := csv.NewReader(strings.NewReader(raw))
+	list.LazyQuotes, list.TrimLeadingSpace = true, true
+	names, err := list.Read()
+	if err != nil {
+		names = strings.Split(raw, ",")
+	}
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		lowered = append(lowered, strings.ToLower(name))
+		for _, v := range caseVariants(name) {
+			if !slices.Contains(variants, v) {
+				variants = append(variants, v)
 			}
 		}
 	}
-	return out
+	return lowered, variants
 }
 
 // parseCSVInts is parseCSVStrings for positive integer IDs; non-numeric or

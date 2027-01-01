@@ -314,8 +314,9 @@ _openapi:
         matching client (both clients.group_name and the client entry inside
         every owning inbound's settings JSON). Omit hostGroupIds to leave the
         bindings unchanged; send an empty array to clear them. Returns the
-        number of clients whose label was updated.
-      url: '#rename-a-group-and-optionally-replace-its-host-rules-in-one-transaction-the-new-name-is-applied-to-the-client_groups-row-and-propagated-to-every-matching-client-both-clientsgroup_name-and-the-client-entry-inside-every-owning-inbounds-settings-json-omit-hostgroupids-to-leave-the-bindings-unchanged-send-an-empty-array-to-clear-them-returns-the-number-of-clients-whose-label-was-updated'
+        number of clients whose label was updated. Refused when no group has the
+        old name or another one has the new name.
+      url: '#rename-a-group-and-optionally-replace-its-host-rules-in-one-transaction-the-new-name-is-applied-to-the-client_groups-row-and-propagated-to-every-matching-client-both-clientsgroup_name-and-the-client-entry-inside-every-owning-inbounds-settings-json-omit-hostgroupids-to-leave-the-bindings-unchanged-send-an-empty-array-to-clear-them-returns-the-number-of-clients-whose-label-was-updated-refused-when-no-group-has-the-old-name-or-another-one-has-the-new-name'
     - depth: 2
       title: Remove a group. Deletes the client_groups row and clears the group label
         from every matching client (both clients.group_name and the inbound
@@ -328,8 +329,9 @@ _openapi:
         Snapshots the current up/down sum of the group's members as a baseline
         so the group total reads zero, while leaving each client's own counters
         (and their quotas) untouched. No Xray restart is triggered. Creates the
-        client_groups row if the group exists only as a derived label.
-      url: '#reset-only-the-group-level-traffic-counter-shown-on-the-groups-page-snapshots-the-current-updown-sum-of-the-groups-members-as-a-baseline-so-the-group-total-reads-zero-while-leaving-each-clients-own-counters-and-their-quotas-untouched-no-xray-restart-is-triggered-creates-the-client_groups-row-if-the-group-exists-only-as-a-derived-label'
+        client_groups row if the group exists only as a derived label; a name no
+        group and no client has is refused.
+      url: '#reset-only-the-group-level-traffic-counter-shown-on-the-groups-page-snapshots-the-current-updown-sum-of-the-groups-members-as-a-baseline-so-the-group-total-reads-zero-while-leaving-each-clients-own-counters-and-their-quotas-untouched-no-xray-restart-is-triggered-creates-the-client_groups-row-if-the-group-exists-only-as-a-derived-label-a-name-no-group-and-no-client-has-is-refused'
     - depth: 2
       title: Zero out a single client’s up/down counters. Re-enables a client its
         quota had disabled across every attached inbound and pushes the change
@@ -710,7 +712,9 @@ _openapi:
           client entry inside every owning inbound's settings JSON). Omit
           hostGroupIds to leave the bindings unchanged; send an empty array to
           clear them. Returns the number of clients whose label was updated.
-        id: rename-a-group-and-optionally-replace-its-host-rules-in-one-transaction-the-new-name-is-applied-to-the-client_groups-row-and-propagated-to-every-matching-client-both-clientsgroup_name-and-the-client-entry-inside-every-owning-inbounds-settings-json-omit-hostgroupids-to-leave-the-bindings-unchanged-send-an-empty-array-to-clear-them-returns-the-number-of-clients-whose-label-was-updated
+          Refused when no group has the old name or another one has the new
+          name.
+        id: rename-a-group-and-optionally-replace-its-host-rules-in-one-transaction-the-new-name-is-applied-to-the-client_groups-row-and-propagated-to-every-matching-client-both-clientsgroup_name-and-the-client-entry-inside-every-owning-inbounds-settings-json-omit-hostgroupids-to-leave-the-bindings-unchanged-send-an-empty-array-to-clear-them-returns-the-number-of-clients-whose-label-was-updated-refused-when-no-group-has-the-old-name-or-another-one-has-the-new-name
       - content: Remove a group. Deletes the client_groups row and clears the group
           label from every matching client (both clients.group_name and the
           inbound settings JSON). The clients themselves are NOT deleted — use
@@ -722,8 +726,8 @@ _openapi:
           so the group total reads zero, while leaving each client's own
           counters (and their quotas) untouched. No Xray restart is triggered.
           Creates the client_groups row if the group exists only as a derived
-          label.
-        id: reset-only-the-group-level-traffic-counter-shown-on-the-groups-page-snapshots-the-current-updown-sum-of-the-groups-members-as-a-baseline-so-the-group-total-reads-zero-while-leaving-each-clients-own-counters-and-their-quotas-untouched-no-xray-restart-is-triggered-creates-the-client_groups-row-if-the-group-exists-only-as-a-derived-label
+          label; a name no group and no client has is refused.
+        id: reset-only-the-group-level-traffic-counter-shown-on-the-groups-page-snapshots-the-current-updown-sum-of-the-groups-members-as-a-baseline-so-the-group-total-reads-zero-while-leaving-each-clients-own-counters-and-their-quotas-untouched-no-xray-restart-is-triggered-creates-the-client_groups-row-if-the-group-exists-only-as-a-derived-label-a-name-no-group-and-no-client-has-is-refused
       - content: Zero out a single client’s up/down counters. Re-enables a client its
           quota had disabled across every attached inbound and pushes the change
           to Xray (or the remote node) so depleted users can connect again
