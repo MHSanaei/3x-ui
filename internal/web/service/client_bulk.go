@@ -1182,11 +1182,9 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 			for _, skip := range reenabled.Skipped {
 				result.Skipped = append(result.Skipped, BulkAdjustReport(skip))
 			}
+			needRestart = needRestart || nr
 			if err != nil {
 				return result, needRestart, err
-			}
-			if nr {
-				needRestart = true
 			}
 		}
 	}
