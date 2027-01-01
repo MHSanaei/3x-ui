@@ -570,8 +570,9 @@ type HostGroup struct {
 	NodeGuids              []string `json:"nodeGuids"`
 	MihomoIpVersion        string   `json:"mihomoIpVersion" validate:"omitempty,oneof=dual ipv4 ipv6 ipv4-prefer ipv6-prefer"`
 	MihomoX25519           bool     `json:"mihomoX25519"`
-	ShuffleHost            bool     `json:"shuffleHost"`
-	RandomCount            int      `json:"randomCount" validate:"omitempty,min=1,max=100"`
+	// ShuffleHost has no effect: it is kept for the nodes and API clients that still send it.
+	ShuffleHost bool `json:"shuffleHost"`
+	RandomCount int  `json:"randomCount" validate:"omitempty,min=1,max=100"`
 	// Rows are the ids behind Hosts on each inbound, which the host bindings of clients name.
 	Rows []HostRowRef `json:"rows,omitempty"`
 }

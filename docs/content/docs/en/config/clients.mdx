@@ -58,6 +58,8 @@ Example device list with one allowed device and one blocked device. The screensh
 Blocked devices are marked in red and do not consume device slots. Clearing
 the list or reducing the device limit preserves bans. To remove a blocked
 entry, unblock it first. Existing devices remain unblocked after upgrading.
+While **HWID Limit** is `0`, the list keeps the 100 devices seen last, plus the
+blocked ones.
 
 A matching `X-HWID` receives HTTP `404` with `X-Hwid-Blocked: true` from the
 Raw/Base64, JSON, Clash/Mihomo and legacy Clash subscription-body routes. Bans

@@ -5,18 +5,8 @@ import { SockoptForm } from '@/pages/xray/outbounds/transport';
 import OutboundSubtreeJsonForm from './OutboundSubtreeJsonForm';
 import { serializeOverride } from './helpers';
 
-/*
- * Sockopt override editor — reuses the outbound SockoptForm (which carries its
- * own enable Switch and writes streamSettings.sockopt). Serialized to the host's
- * sockoptParams JSON string.
- *
- * A host is the client/dialer side, so the inbound-only sockopt keys are dropped
- * from the output. Verified against xray-core transport/internet/sockopt_*.go:
- * only V6Only and the handler-level acceptProxyProtocol / trustedXForwardedFor
- * are inbound-only — tproxy (IP_TRANSPARENT) and keepalive/interface ARE applied
- * on the outbound/dialer socket, so they stay. The outbound form no longer shows
- * the inbound-only keys, but its default object still seeds them, so strip here.
- */
+/** Serialized to the host's sockoptParams. A host is the dialer side, so the keys xray
+ *  applies only to a listener are stripped; the outbound form still seeds them. */
 const INBOUND_ONLY_SOCKOPT = ['acceptProxyProtocol', 'V6Only', 'trustedXForwardedFor'];
 
 function serializeClientSockopt(sockopt: unknown): string {

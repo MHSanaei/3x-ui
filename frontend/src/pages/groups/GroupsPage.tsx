@@ -1,6 +1,7 @@
 import { lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Button,
   Card,
   Col,
@@ -99,7 +100,8 @@ export default function GroupsPage() {
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const loading = groupsQuery.isFetching;
   const fetched = groupsQuery.data !== undefined || groupsQuery.isError;
-  const fetchError = groupsQuery.error ? (groupsQuery.error as Error).message : '';
+  const fetchError = groupsQuery.isLoadingError ? groupsQuery.error.message : '';
+  const refreshError = groupsQuery.isRefetchError ? groupsQuery.error.message : '';
 
   const invalidate = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: keys.clients.root() });
@@ -137,18 +139,6 @@ export default function GroupsPage() {
     },
   });
 
-  const groupHostsMut = useMutation({
-    mutationFn: (body: { name: string; hostGroupIds: string[] }) =>
-      HttpUtil.post(
-        `/panel/api/clients/groups/${encodeURIComponent(body.name)}/hosts`,
-        { hostGroupIds: body.hostGroupIds },
-        JSON_HEADERS,
-      ),
-    onSuccess: (msg) => {
-      if (msg?.success) invalidate();
-    },
-  });
-
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState('');
   const [createHostGroupIds, setCreateHostGroupIds] = useState<string[]>([]);
@@ -165,7 +155,8 @@ export default function GroupsPage() {
   const [addClientsOpen, setAddClientsOpen] = useState(false);
   const [removeClientsOpen, setRemoveClientsOpen] = useState(false);
   const [adjustScope, setAdjustScope] = useState<(GroupBulkScope & { count: number }) | null>(null);
-  const scopeRequest = useRef(0);
+  // Each action that opens a dialog takes a turn: a read one of them waits for opens nothing in a later one.
+  const dialogTurn = useRef(0);
   const [groupForAction, setGroupForAction] = useState<GroupSummary | null>(null);
 
   const totalGroups = groups.length;
@@ -181,6 +172,7 @@ export default function GroupsPage() {
   const totalDownload = useMemo(() => groups.reduce((acc, g) => acc + (g.down || 0), 0), [groups]);
 
   function openCreate() {
+    dialogTurn.current++;
     setCreateName('');
     setCreateHostGroupIds([]);
     setCreateOpen(true);
@@ -201,6 +193,7 @@ export default function GroupsPage() {
   }
 
   function openEdit(g: GroupSummary) {
+    dialogTurn.current++;
     setEditTarget(g);
     setEditName(g.name);
     setEditHostGroupIds(g.hostGroupIds ?? []);
@@ -241,6 +234,7 @@ export default function GroupsPage() {
   }
 
   function onDelete(g: GroupSummary) {
+    dialogTurn.current++;
     modal.confirm({
       title: t('pages.groups.deleteConfirmTitle', { name: g.name }),
       content: t('pages.groups.deleteConfirmContent', { count: g.clientCount }),
@@ -262,7 +256,7 @@ export default function GroupsPage() {
       messageApi.info(t('pages.groups.emptyForAction'));
       return;
     }
-    scopeRequest.current++;
+    dialogTurn.current++;
     setGroupForAction(g);
     setSubLinksOpen(true);
   }
@@ -272,17 +266,17 @@ export default function GroupsPage() {
       messageApi.info(t('pages.groups.emptyForAction'));
       return null;
     }
-    const request = ++scopeRequest.current;
+    const turn = ++dialogTurn.current;
     try {
       const result = await fetchGroupClients({ group: g.name, mode: 'remove', freeze: true });
-      if (scopeRequest.current !== request) return null;
+      if (dialogTurn.current !== turn) return null;
       if (!result.total || !result.scopeToken) {
         messageApi.info(t('pages.groups.emptyForAction'));
         return null;
       }
       return { group: g.name, count: result.total, scopeToken: result.scopeToken };
     } catch (error) {
-      if (scopeRequest.current === request) {
+      if (dialogTurn.current === turn) {
         messageApi.error((error instanceof Error && error.message) || t('somethingWentWrong'));
       }
       return null;
@@ -297,18 +291,20 @@ export default function GroupsPage() {
   }
 
   function openAddClientsFor(g: GroupSummary) {
-    scopeRequest.current++;
+    dialogTurn.current++;
     setGroupForAction(g);
     setAddClientsOpen(true);
   }
 
   function openHostRulesFor(g: GroupSummary) {
+    dialogTurn.current++;
     setHostRulesGroup(g);
     setHostRulesOpen(true);
   }
 
   async function saveHostRules(name: string, hostGroupIds: string[]): Promise<boolean> {
-    const msg = await groupHostsMut.mutateAsync({ name, hostGroupIds });
+    // By body, not by path: a name with a slash in it matches no route.
+    const msg = await editMut.mutateAsync({ oldName: name, newName: name, hostGroupIds });
     if (msg?.success) {
       messageApi.success(t('pages.groups.hostRulesSaved', { name }));
       return true;
@@ -322,7 +318,7 @@ export default function GroupsPage() {
       messageApi.info(t('pages.groups.emptyForAction'));
       return;
     }
-    scopeRequest.current++;
+    dialogTurn.current++;
     setGroupForAction(g);
     setRemoveClientsOpen(true);
   }
@@ -362,6 +358,7 @@ export default function GroupsPage() {
       messageApi.info(t('pages.groups.emptyForAction'));
       return;
     }
+    dialogTurn.current++;
     modal.confirm({
       title: t('pages.groups.resetConfirmTitle', { name: g.name }),
       content: t('pages.groups.resetConfirmContent'),
@@ -585,6 +582,24 @@ export default function GroupsPage() {
                 />
               ) : (
                 <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
+                  {refreshError && (
+                    <Col span={24}>
+                      <Alert
+                        type="warning"
+                        showIcon
+                        title={refreshError}
+                        action={
+                          <Button
+                            size="small"
+                            loading={loading}
+                            onClick={() => groupsQuery.refetch()}
+                          >
+                            {t('refresh')}
+                          </Button>
+                        }
+                      />
+                    </Col>
+                  )}
                   <Col span={24}>
                     <Card size="small" hoverable className="summary-card">
                       <Row gutter={[16, isMobile ? 16 : 12]}>
@@ -850,11 +865,7 @@ export default function GroupsPage() {
                   adTag,
                   externalLinks,
                 );
-                if (!msg?.success || !msg.obj) return null;
-                messageApi.success(
-                  t('pages.groups.adjustSuccess', { count: msg.obj.adjusted, name: group }),
-                );
-                return msg.obj;
+                return (msg?.success && msg.obj) || null;
               }}
             />
           </LazyMount>

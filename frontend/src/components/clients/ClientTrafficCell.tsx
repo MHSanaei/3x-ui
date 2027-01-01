@@ -17,10 +17,8 @@ export interface ClientTrafficCellProps {
   compact?: boolean;
 }
 
-// Every prop is a primitive and the component is pure, so the memo bails out
-// whenever a client's counters did not move — which is most of them on most
-// pushes. Each skipped instance is one antd Popover (rc-trigger), one Progress,
-// a useTranslation subscription and a theme context read, times up to 200 rows.
+// Memoised on primitive props: most clients' counters do not move on a push, and a
+// cell costs a Popover, a Progress and two context reads for up to 200 rows.
 const ClientTrafficCell = memo(function ClientTrafficCell({
   up = 0,
   down = 0,

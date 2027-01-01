@@ -282,6 +282,13 @@ ip_ssl_shell_quote() {
 
 ip_ssl_enable_openrc_cron() {
     [[ "$1" == alpine ]] || return 0
+    # The Docker image is Alpine without OpenRC, where crond has no service to enable. A crond
+    # that died there stays listed as a zombie: the panel is PID 1 and does not reap it.
+    if ! command -v rc-service >/dev/null; then
+        if ps -e -o stat,comm | awk '$1 !~ /^Z/ && $2 == "crond" {found = 1} END {exit !found}' || crond; then return 0; fi
+        printf 'Could not start crond for IP certificate renewal.\n' >&2
+        return 1
+    fi
     if rc-service crond status >/dev/null 2>&1; then return 0; fi
     if ! rc-update add dcron default || ! rc-service dcron start; then
         printf 'Could not enable the OpenRC cron service for IP certificate renewal.\n' >&2

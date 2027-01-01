@@ -141,27 +141,38 @@ _openapi:
         durable provenance.
       url: '#read-only-bounded-keyset-audit-of-unattached-client-records-classified-by-durable-provenance'
     - depth: 2
-      title: Return every client as a {client, inboundIds, traffic} array — the shape
-        /import accepts — so the payload round-trips straight back through
-        /import. traffic carries the usage counters (up, down, resetCount,
-        lastOnline, lastSubFetch) and is omitted for a client with no traffic
-        row; the quota itself stays in client.totalGB. Clients with no inbound
-        attachment are included with an empty inboundIds list. The UI shows this
-        in a CodeMirror viewer (copy / download); programmatic callers get the
-        array in obj.
-      url: '#return-every-client-as-a-client-inboundids-traffic-array--the-shape-import-accepts--so-the-payload-round-trips-straight-back-through-import-traffic-carries-the-usage-counters-up-down-resetcount-lastonline-lastsubfetch-and-is-omitted-for-a-client-with-no-traffic-row-the-quota-itself-stays-in-clienttotalgb-clients-with-no-inbound-attachment-are-included-with-an-empty-inboundids-list-the-ui-shows-this-in-a-codemirror-viewer-copy--download-programmatic-callers-get-the-array-in-obj'
+      title: 'Return every client as a {client, inboundIds, traffic, externalLinks,
+        perInbound} array — the shape /import accepts — so the payload
+        round-trips straight back through /import. traffic carries the usage
+        counters (up, down, resetCount, lastOnline, lastSubFetch) and is omitted
+        for a client with no traffic row; the quota itself stays in
+        client.totalGB. externalLinks carries the external share links and
+        subscriptions of the client and is omitted when there are none.
+        perInbound, keyed by inbound ID, carries what an inbound has for the
+        client where that is not what client says: flow, password (each
+        Shadowsocks 2022 cipher needs a key of its own) and peer, the whole
+        WireGuard or AmneziaWG peer with its keys, addresses, devices and
+        forwarded ports; it is omitted when every inbound has the values of
+        client. Clients with no inbound attachment are included with an empty
+        inboundIds list. The UI shows this in a CodeMirror viewer (copy /
+        download); programmatic callers get the array in obj.'
+      url: '#return-every-client-as-a-client-inboundids-traffic-externallinks-perinbound-array--the-shape-import-accepts--so-the-payload-round-trips-straight-back-through-import-traffic-carries-the-usage-counters-up-down-resetcount-lastonline-lastsubfetch-and-is-omitted-for-a-client-with-no-traffic-row-the-quota-itself-stays-in-clienttotalgb-externallinks-carries-the-external-share-links-and-subscriptions-of-the-client-and-is-omitted-when-there-are-none-perinbound-keyed-by-inbound-id-carries-what-an-inbound-has-for-the-client-where-that-is-not-what-client-says-flow-password-each-shadowsocks-2022-cipher-needs-a-key-of-its-own-and-peer-the-whole-wireguard-or-amneziawg-peer-with-its-keys-addresses-devices-and-forwarded-ports-it-is-omitted-when-every-inbound-has-the-values-of-client-clients-with-no-inbound-attachment-are-included-with-an-empty-inboundids-list-the-ui-shows-this-in-a-codemirror-viewer-copy--download-programmatic-callers-get-the-array-in-obj'
     - depth: 2
       title: 'Import clients from a JSON body { "data": "<json>" }, where data is a
-        string-encoded array produced by /export ([{client, inboundIds,
-        traffic}]). Items with inboundIds are created and attached to those
-        inbounds; items with an empty inboundIds list are restored as unattached
-        client records. An optional traffic object restores the usage counters,
-        only for clients this import creates. Existing emails are never
-        overwritten — they are returned in skipped, and their live counters are
-        left untouched. Triggers a single Xray restart at the end if any target
-        inbound was running; a failure while restoring counters still reports
-        success=false after the clients were created.'
-      url: '#import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-only-for-clients-this-import-creates-existing-emails-are-never-overwritten--they-are-returned-in-skipped-and-their-live-counters-are-left-untouched-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-still-reports-successfalse-after-the-clients-were-created'
+        string-encoded array produced by /export ([{client, inboundIds, traffic,
+        externalLinks, perInbound}]). Items with inboundIds are created and
+        attached to those inbounds; items with an empty inboundIds list are
+        restored as unattached client records. An optional traffic object
+        restores the usage counters and an optional externalLinks list restores
+        the external links and subscriptions, and an optional perInbound object
+        gives each inbound its own flow, password and tunnel peer back, only for
+        clients this import creates. A client whose email already exists, in any
+        letter case, is never changed — it is returned in skipped. An item with
+        an invalid external link is skipped too. Triggers a single Xray restart
+        at the end if any target inbound was running; a failure while restoring
+        counters or external links still reports success=false after the clients
+        were created.'
+      url: '#import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-perinbound-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-and-an-optional-perinbound-object-gives-each-inbound-its-own-flow-password-and-tunnel-peer-back-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created'
     - depth: 2
       title: 'Shift expiry and/or traffic quota for many clients in one call.
         addDays/addBytes may be negative. Clients with unlimited expiry
@@ -209,9 +220,11 @@ _openapi:
     - depth: 2
       title: Create many clients in one call. Use subIdPrefix to generate a
         subscription ID with an independent cryptographically random suffix.
-        Omit client.subId or leave it empty on that item. The result includes
-        per-email skip reasons.
-      url: '#create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons'
+        Omit client.subId or leave it empty on that item. An item with the email
+        and the stored subId of an existing client adds that client to further
+        inbounds with the re-add rules of /panel/api/clients/add. The result
+        includes per-email skip reasons.
+      url: '#create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-an-item-with-the-email-and-the-stored-subid-of-an-existing-client-adds-that-client-to-further-inbounds-with-the-re-add-rules-of-panelapiclientsadd-the-result-includes-per-email-skip-reasons'
     - depth: 2
       title: Move clients into a group and update every owning inbound's settings in
         the same transaction.
@@ -274,11 +287,14 @@ _openapi:
         clients.
       url: '#zero-updown-counters-for-many-clients-in-one-call-loops-the-single-reset-path-so-each-client-its-quota-had-disabled-is-re-enabled-across-its-attached-inbounds-and-pushed-to-xrayremote-nodes-a-client-disabled-by-hand-stays-disabled-returns-the-count-of-successfully-reset-clients'
     - depth: 2
-      title: List all client groups with their member counts and the host groups bound
-        to each. Merges persisted groups (rows in client_groups, including empty
-        placeholders) with the distinct group_name values currently set on
-        clients. Sorted alphabetically (case-insensitive).
-      url: '#list-all-client-groups-with-their-member-counts-and-the-host-groups-bound-to-each-merges-persisted-groups-rows-in-client_groups-including-empty-placeholders-with-the-distinct-group_name-values-currently-set-on-clients-sorted-alphabetically-case-insensitive'
+      title: 'List all client groups with their member counts and the host groups
+        bound to each. Merges persisted groups (rows in client_groups, including
+        empty placeholders) with the distinct group_name values currently set on
+        clients. Sorted alphabetically (case-insensitive). `up`, `down` and
+        `trafficUsed` count what clients use while they are in the group:
+        joining adds nothing of what a client used before, and what it used in
+        the group stays after it leaves.'
+      url: '#list-all-client-groups-with-their-member-counts-and-the-host-groups-bound-to-each-merges-persisted-groups-rows-in-client_groups-including-empty-placeholders-with-the-distinct-group_name-values-currently-set-on-clients-sorted-alphabetically-case-insensitive-up-down-and-trafficused-count-what-clients-use-while-they-are-in-the-group-joining-adds-nothing-of-what-a-client-used-before-and-what-it-used-in-the-group-stays-after-it-leaves'
     - depth: 2
       title: Replace the host groups attached to a client group. Clients in this group
         receive the bound host groups instead of the inbound default host pool;
@@ -310,8 +326,9 @@ _openapi:
         matching client (both clients.group_name and the client entry inside
         every owning inbound's settings JSON). Omit hostGroupIds to leave the
         bindings unchanged; send an empty array to clear them. Returns the
-        number of clients whose label was updated.
-      url: '#rename-a-group-and-optionally-replace-its-host-rules-in-one-transaction-the-new-name-is-applied-to-the-client_groups-row-and-propagated-to-every-matching-client-both-clientsgroup_name-and-the-client-entry-inside-every-owning-inbounds-settings-json-omit-hostgroupids-to-leave-the-bindings-unchanged-send-an-empty-array-to-clear-them-returns-the-number-of-clients-whose-label-was-updated'
+        number of clients whose label was updated. Refused when no group has the
+        old name or another one has the new name.
+      url: '#rename-a-group-and-optionally-replace-its-host-rules-in-one-transaction-the-new-name-is-applied-to-the-client_groups-row-and-propagated-to-every-matching-client-both-clientsgroup_name-and-the-client-entry-inside-every-owning-inbounds-settings-json-omit-hostgroupids-to-leave-the-bindings-unchanged-send-an-empty-array-to-clear-them-returns-the-number-of-clients-whose-label-was-updated-refused-when-no-group-has-the-old-name-or-another-one-has-the-new-name'
     - depth: 2
       title: Remove a group. Deletes the client_groups row and clears the group label
         from every matching client (both clients.group_name and the inbound
@@ -324,8 +341,9 @@ _openapi:
         Snapshots the current up/down sum of the group's members as a baseline
         so the group total reads zero, while leaving each client's own counters
         (and their quotas) untouched. No Xray restart is triggered. Creates the
-        client_groups row if the group exists only as a derived label.
-      url: '#reset-only-the-group-level-traffic-counter-shown-on-the-groups-page-snapshots-the-current-updown-sum-of-the-groups-members-as-a-baseline-so-the-group-total-reads-zero-while-leaving-each-clients-own-counters-and-their-quotas-untouched-no-xray-restart-is-triggered-creates-the-client_groups-row-if-the-group-exists-only-as-a-derived-label'
+        client_groups row if the group exists only as a derived label; a name no
+        group and no client has is refused.
+      url: '#reset-only-the-group-level-traffic-counter-shown-on-the-groups-page-snapshots-the-current-updown-sum-of-the-groups-members-as-a-baseline-so-the-group-total-reads-zero-while-leaving-each-clients-own-counters-and-their-quotas-untouched-no-xray-restart-is-triggered-creates-the-client_groups-row-if-the-group-exists-only-as-a-derived-label-a-name-no-group-and-no-client-has-is-refused'
     - depth: 2
       title: Zero out a single client’s up/down counters. Re-enables a client its
         quota had disabled across every attached inbound and pushes the change
@@ -549,26 +567,37 @@ _openapi:
       - content: Read-only bounded keyset audit of unattached client records classified
           by durable provenance.
         id: read-only-bounded-keyset-audit-of-unattached-client-records-classified-by-durable-provenance
-      - content: Return every client as a {client, inboundIds, traffic} array — the
-          shape /import accepts — so the payload round-trips straight back
-          through /import. traffic carries the usage counters (up, down,
-          resetCount, lastOnline, lastSubFetch) and is omitted for a client with
-          no traffic row; the quota itself stays in client.totalGB. Clients with
-          no inbound attachment are included with an empty inboundIds list. The
-          UI shows this in a CodeMirror viewer (copy / download); programmatic
-          callers get the array in obj.
-        id: return-every-client-as-a-client-inboundids-traffic-array--the-shape-import-accepts--so-the-payload-round-trips-straight-back-through-import-traffic-carries-the-usage-counters-up-down-resetcount-lastonline-lastsubfetch-and-is-omitted-for-a-client-with-no-traffic-row-the-quota-itself-stays-in-clienttotalgb-clients-with-no-inbound-attachment-are-included-with-an-empty-inboundids-list-the-ui-shows-this-in-a-codemirror-viewer-copy--download-programmatic-callers-get-the-array-in-obj
+      - content: 'Return every client as a {client, inboundIds, traffic, externalLinks,
+          perInbound} array — the shape /import accepts — so the payload
+          round-trips straight back through /import. traffic carries the usage
+          counters (up, down, resetCount, lastOnline, lastSubFetch) and is
+          omitted for a client with no traffic row; the quota itself stays in
+          client.totalGB. externalLinks carries the external share links and
+          subscriptions of the client and is omitted when there are none.
+          perInbound, keyed by inbound ID, carries what an inbound has for the
+          client where that is not what client says: flow, password (each
+          Shadowsocks 2022 cipher needs a key of its own) and peer, the whole
+          WireGuard or AmneziaWG peer with its keys, addresses, devices and
+          forwarded ports; it is omitted when every inbound has the values of
+          client. Clients with no inbound attachment are included with an empty
+          inboundIds list. The UI shows this in a CodeMirror viewer (copy /
+          download); programmatic callers get the array in obj.'
+        id: return-every-client-as-a-client-inboundids-traffic-externallinks-perinbound-array--the-shape-import-accepts--so-the-payload-round-trips-straight-back-through-import-traffic-carries-the-usage-counters-up-down-resetcount-lastonline-lastsubfetch-and-is-omitted-for-a-client-with-no-traffic-row-the-quota-itself-stays-in-clienttotalgb-externallinks-carries-the-external-share-links-and-subscriptions-of-the-client-and-is-omitted-when-there-are-none-perinbound-keyed-by-inbound-id-carries-what-an-inbound-has-for-the-client-where-that-is-not-what-client-says-flow-password-each-shadowsocks-2022-cipher-needs-a-key-of-its-own-and-peer-the-whole-wireguard-or-amneziawg-peer-with-its-keys-addresses-devices-and-forwarded-ports-it-is-omitted-when-every-inbound-has-the-values-of-client-clients-with-no-inbound-attachment-are-included-with-an-empty-inboundids-list-the-ui-shows-this-in-a-codemirror-viewer-copy--download-programmatic-callers-get-the-array-in-obj
       - content: 'Import clients from a JSON body { "data": "<json>" }, where data is a
           string-encoded array produced by /export ([{client, inboundIds,
-          traffic}]). Items with inboundIds are created and attached to those
-          inbounds; items with an empty inboundIds list are restored as
-          unattached client records. An optional traffic object restores the
-          usage counters, only for clients this import creates. Existing emails
-          are never overwritten — they are returned in skipped, and their live
-          counters are left untouched. Triggers a single Xray restart at the end
-          if any target inbound was running; a failure while restoring counters
-          still reports success=false after the clients were created.'
-        id: import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-only-for-clients-this-import-creates-existing-emails-are-never-overwritten--they-are-returned-in-skipped-and-their-live-counters-are-left-untouched-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-still-reports-successfalse-after-the-clients-were-created
+          traffic, externalLinks, perInbound}]). Items with inboundIds are
+          created and attached to those inbounds; items with an empty inboundIds
+          list are restored as unattached client records. An optional traffic
+          object restores the usage counters and an optional externalLinks list
+          restores the external links and subscriptions, and an optional
+          perInbound object gives each inbound its own flow, password and tunnel
+          peer back, only for clients this import creates. A client whose email
+          already exists, in any letter case, is never changed — it is returned
+          in skipped. An item with an invalid external link is skipped too.
+          Triggers a single Xray restart at the end if any target inbound was
+          running; a failure while restoring counters or external links still
+          reports success=false after the clients were created.'
+        id: import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-perinbound-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-and-an-optional-perinbound-object-gives-each-inbound-its-own-flow-password-and-tunnel-peer-back-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created
       - content: 'Shift expiry and/or traffic quota for many clients in one call.
           addDays/addBytes may be negative. Clients with unlimited expiry
           (expiryTime=0) or unlimited traffic (totalGB=0) are skipped for the
@@ -612,9 +641,11 @@ _openapi:
         id: delete-clients-identified-by-emails-or-by-a-server-resolved-group-set-keeptraffic-to-retain-client-counters
       - content: Create many clients in one call. Use subIdPrefix to generate a
           subscription ID with an independent cryptographically random suffix.
-          Omit client.subId or leave it empty on that item. The result includes
-          per-email skip reasons.
-        id: create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons
+          Omit client.subId or leave it empty on that item. An item with the
+          email and the stored subId of an existing client adds that client to
+          further inbounds with the re-add rules of /panel/api/clients/add. The
+          result includes per-email skip reasons.
+        id: create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-an-item-with-the-email-and-the-stored-subid-of-an-existing-client-adds-that-client-to-further-inbounds-with-the-re-add-rules-of-panelapiclientsadd-the-result-includes-per-email-skip-reasons
       - content: Move clients into a group and update every owning inbound's settings in
           the same transaction.
         id: move-clients-into-a-group-and-update-every-owning-inbounds-settings-in-the-same-transaction
@@ -669,11 +700,14 @@ _openapi:
           disabled by hand stays disabled. Returns the count of successfully
           reset clients.
         id: zero-updown-counters-for-many-clients-in-one-call-loops-the-single-reset-path-so-each-client-its-quota-had-disabled-is-re-enabled-across-its-attached-inbounds-and-pushed-to-xrayremote-nodes-a-client-disabled-by-hand-stays-disabled-returns-the-count-of-successfully-reset-clients
-      - content: List all client groups with their member counts and the host groups
+      - content: 'List all client groups with their member counts and the host groups
           bound to each. Merges persisted groups (rows in client_groups,
           including empty placeholders) with the distinct group_name values
           currently set on clients. Sorted alphabetically (case-insensitive).
-        id: list-all-client-groups-with-their-member-counts-and-the-host-groups-bound-to-each-merges-persisted-groups-rows-in-client_groups-including-empty-placeholders-with-the-distinct-group_name-values-currently-set-on-clients-sorted-alphabetically-case-insensitive
+          `up`, `down` and `trafficUsed` count what clients use while they are
+          in the group: joining adds nothing of what a client used before, and
+          what it used in the group stays after it leaves.'
+        id: list-all-client-groups-with-their-member-counts-and-the-host-groups-bound-to-each-merges-persisted-groups-rows-in-client_groups-including-empty-placeholders-with-the-distinct-group_name-values-currently-set-on-clients-sorted-alphabetically-case-insensitive-up-down-and-trafficused-count-what-clients-use-while-they-are-in-the-group-joining-adds-nothing-of-what-a-client-used-before-and-what-it-used-in-the-group-stays-after-it-leaves
       - content: Replace the host groups attached to a client group. Clients in this
           group receive the bound host groups instead of the inbound default
           host pool; other clients are unaffected. An empty array clears the
@@ -701,7 +735,9 @@ _openapi:
           client entry inside every owning inbound's settings JSON). Omit
           hostGroupIds to leave the bindings unchanged; send an empty array to
           clear them. Returns the number of clients whose label was updated.
-        id: rename-a-group-and-optionally-replace-its-host-rules-in-one-transaction-the-new-name-is-applied-to-the-client_groups-row-and-propagated-to-every-matching-client-both-clientsgroup_name-and-the-client-entry-inside-every-owning-inbounds-settings-json-omit-hostgroupids-to-leave-the-bindings-unchanged-send-an-empty-array-to-clear-them-returns-the-number-of-clients-whose-label-was-updated
+          Refused when no group has the old name or another one has the new
+          name.
+        id: rename-a-group-and-optionally-replace-its-host-rules-in-one-transaction-the-new-name-is-applied-to-the-client_groups-row-and-propagated-to-every-matching-client-both-clientsgroup_name-and-the-client-entry-inside-every-owning-inbounds-settings-json-omit-hostgroupids-to-leave-the-bindings-unchanged-send-an-empty-array-to-clear-them-returns-the-number-of-clients-whose-label-was-updated-refused-when-no-group-has-the-old-name-or-another-one-has-the-new-name
       - content: Remove a group. Deletes the client_groups row and clears the group
           label from every matching client (both clients.group_name and the
           inbound settings JSON). The clients themselves are NOT deleted — use
@@ -713,8 +749,8 @@ _openapi:
           so the group total reads zero, while leaving each client's own
           counters (and their quotas) untouched. No Xray restart is triggered.
           Creates the client_groups row if the group exists only as a derived
-          label.
-        id: reset-only-the-group-level-traffic-counter-shown-on-the-groups-page-snapshots-the-current-updown-sum-of-the-groups-members-as-a-baseline-so-the-group-total-reads-zero-while-leaving-each-clients-own-counters-and-their-quotas-untouched-no-xray-restart-is-triggered-creates-the-client_groups-row-if-the-group-exists-only-as-a-derived-label
+          label; a name no group and no client has is refused.
+        id: reset-only-the-group-level-traffic-counter-shown-on-the-groups-page-snapshots-the-current-updown-sum-of-the-groups-members-as-a-baseline-so-the-group-total-reads-zero-while-leaving-each-clients-own-counters-and-their-quotas-untouched-no-xray-restart-is-triggered-creates-the-client_groups-row-if-the-group-exists-only-as-a-derived-label-a-name-no-group-and-no-client-has-is-refused
       - content: Zero out a single client’s up/down counters. Re-enables a client its
           quota had disabled across every attached inbound and pushes the change
           to Xray (or the remote node) so depleted users can connect again
@@ -817,15 +853,24 @@ _openapi:
           tunnel) contribute nothing.'
         id: return-every-url-for-one-client-across-all-attached-inbounds-one-per-advertised-endpoint-the-managed-hosts-of-the-inbound-else-its-streamsettingsexternalproxy-entries-else-its-own-address-supported-protocols-vmess-vless-trojan-shadowsocks-hysteria-mtproto-protocols-without-a-url-form-socks-http-mixed-wireguard-dokodemo-tunnel-contribute-nothing
     contents:
+      - content: tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the
+          hosts the client's configs use, after its own and its group's host
+          rules. An empty list means no host is open to the client there; an
+          inbound without hosts has no entry. tunnelPeers holds, per such
+          inbound ID, the keys, preshared key and keepalive of its own WireGuard
+          or AmneziaWG peer, or its own TUIC password; the client record mirrors
+          only one of them.
+        heading: fetch-one-client-by-email-including-the-inbound-ids-and-external-config-ids-it-is-attached-to
       - content: Query-parameter alias for the path endpoint. Use email=. or email=.. to
           manage legacy reserved names without URL dot-segment normalization.
         heading: fetch-one-client-by-email-including-the-inbound-ids-and-external-config-ids-it-is-attached-to-1
       - content: Matches the exact subscription ID and orders results by client ID.
           Returns an array of the same payloads as GET /clients/get/:email,
-          since multiple clients can share a subscription ID. Includes disabled,
-          expired and unattached clients. An unknown ID returns HTTP 200 with
-          success:false, obj:null and a record-not-found message, matching the
-          email lookup. Requires an admin token or a panel login session.
+          without tunnelEndpoints, since multiple clients can share a
+          subscription ID. Includes disabled, expired and unattached clients. An
+          unknown ID returns HTTP 200 with success:false, obj:null and a
+          record-not-found message, matching the email lookup. Requires an admin
+          token or a panel login session.
         heading: fetch-clients-by-subscription-id
       - content: Accepts up to 1,000 emails in a 1 MiB JSON body. Returns only id, email
           and subId for matching clients. Missing emails are omitted and
@@ -838,9 +883,15 @@ _openapi:
           query-parameter /get, /update and /del aliases. Fields the server
           fills in when they are omitted — a valid value sent by the caller is
           never overwritten. Re-adding an email that already exists, with its
-          stored `subId`, reuses the stored `id`, `password`, `auth` and
-          `secret` instead of minting new ones, so the identity stays in sync
-          across its inbounds.
+          stored `subId`, is a re-add of the same client: the stored `id`,
+          `password`, `auth` and `secret` are reused instead of minting new
+          ones, and every other field that the body omits keeps its stored
+          value. A limit or other shared field that the body does send
+          (`enable`, `totalGB`, `expiryTime`, `limitIp`, `comment`, the renewal
+          fields, …) is saved on the inbounds the client is already on first, as
+          POST /panel/api/clients/update/{email} does, and then used for the new
+          ones, so the client stays the same on all of them. When that first
+          save fails, the client is not added to any further inbound.
 
 
           - **VLESS / VMess** — `id`, a fresh UUID
@@ -920,8 +971,20 @@ _openapi:
           `"reverse": null` to remove the reverse tag. Credentials (`id`,
           `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG
           `allowedIPs` are never cleared: an empty value keeps the stored one.
-          The inbounds are applied concurrently and independently: one that
-          fails no longer stops the others. Every inbound error names the
+          An empty `preSharedKey` removes the WireGuard/AmneziaWG preshared key.
+          On a client with several WireGuard/AmneziaWG inbounds, `privateKey`,
+          `publicKey`, `preSharedKey` and `keepAlive` reach every one of them
+          only when they differ from the stored client, so sending a client back
+          unchanged leaves each peer its own values; to give one of them a value
+          the stored client already has, name it in `inboundIds`. Set the
+          address of one of them with `allowedIPsByInbound` (`{"7":
+          ["10.0.0.5/32"]}`); a new `allowedIPs` alone is refused there. An edit
+          with a new `email`, with a changed `privateKey`, `publicKey`,
+          `preSharedKey` or `keepAlive`, or with `inboundIds` that leave out
+          some inbounds of the client, is checked on all its inbounds first and
+          refused before anything is written when one of them cannot take it.
+          Otherwise the inbounds are applied concurrently and independently: one
+          that fails no longer stops the others. Every inbound error names the
           inbound it came from (`inbound 7: <message>`), and several failures
           are reported together, one per line. So a `success:false` response can
           still have applied the edit to the remaining inbounds. The client
@@ -946,14 +1009,17 @@ _openapi:
           `"reverse": null` to remove the reverse tag. Credentials (`id`,
           `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG
           `allowedIPs` are never cleared: an empty value keeps the stored one.
-          The inbounds are applied concurrently and independently: one that
-          fails no longer stops the others. Every inbound error names the
-          inbound it came from (`inbound 7: <message>`), and several failures
-          are reported together, one per line. So a `success:false` response can
-          still have applied the edit to the remaining inbounds. The client
-          record is written after the inbounds, so a failure there is reported
-          without an `inbound <id>:` prefix and leaves the inbound edits in
-          place.
+          An edit with a new `email`, or with a changed `privateKey`,
+          `publicKey`, `preSharedKey` or `keepAlive`, is checked on all its
+          inbounds first and refused before anything is written when one of them
+          cannot take it. Otherwise the inbounds are applied concurrently and
+          independently: one that fails no longer stops the others. Every
+          inbound error names the inbound it came from (`inbound 7: <message>`),
+          and several failures are reported together, one per line. So a
+          `success:false` response can still have applied the edit to the
+          remaining inbounds. The client record is written after the inbounds,
+          so a failure there is reported without an `inbound <id>:` prefix and
+          leaves the inbound edits in place.
 
 
           For node-backed inbounds, `obj.nodeResults` reports each affected
@@ -1033,7 +1099,14 @@ _openapi:
           different client of the target inbound holds. Free the address on that
           inbound first — see POST /panel/api/clients/add for the full rule.
           Inbounds are applied independently, so the remaining ones are still
-          attached and a `success:false` response can be partial.
+          attached and a `success:false` response can be partial. The new
+          inbounds take the values of the stored client. `client` names other
+          ones for what a client can have differently on each inbound: `flow`,
+          `privateKey` and `publicKey`, `preSharedKey`, `keepAlive`,
+          `wgDeviceLimit`, `forwardedPorts` and `allowedIPsByInbound`. Its other
+          fields are ignored here: change them with POST
+          /panel/api/clients/update/{email} first. Port forwards are never
+          copied from the stored client.
 
 
           For node-backed inbounds, `obj.nodeResults` reports each affected
@@ -1091,6 +1164,11 @@ _openapi:
       - content: For node-backed changes, the result can include obj.nodeResults and
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
+          batch to continue.
+        heading: import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-perinbound-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-and-an-optional-perinbound-object-gives-each-inbound-its-own-flow-password-and-tunnel-peer-back-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created
+      - content: For node-backed changes, the result can include obj.nodeResults and
+          obj.nodePending alongside the bulk counts and per-email results. A
+          direct acknowledgment with downstream work pending still allows the
           batch to continue. Send emails for explicit clients or group for
           server-resolved members. Optionally send an unfiltered remove
           scopeToken from clientPage to reject stale membership while excluding
@@ -1121,7 +1199,7 @@ _openapi:
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
           batch to continue.
-        heading: create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons
+        heading: create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-an-item-with-the-email-and-the-stored-subid-of-an-existing-client-adds-that-client-to-further-inbounds-with-the-re-add-rules-of-panelapiclientsadd-the-result-includes-per-email-skip-reasons
       - content: Send one of emails, inboundId, or selection with the target group.
           Emails and inboundId can create the group. A picker selection targets
           an existing group and excludes current members. Explicit selections
@@ -1151,7 +1229,9 @@ _openapi:
         heading: page-through-group-candidates-members-or-subscription-ids-pages-are-one-based-with-a-fixed-size-of-100-and-an-exact-total
       - content: 'The new usage holds on every server of the client: a node that counted
           more starts from zero again. A client its quota had switched off comes
-          back when the new usage is below the quota.'
+          back when the new usage is below the quota. Lowering it leaves the
+          total of the client’s group as it is. Negative values and unknown
+          clients are refused.'
         heading: manually-adjust-a-clients-upload--download-counters-useful-for-migrations-from-external-accounting-systems
 ---
 

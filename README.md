@@ -125,6 +125,8 @@ XUI_DB_TYPE=postgres
 XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
 ```
 
+For a panel already using the local PostgreSQL setup, rerun `x-ui` → **25** → **1** to check the saved login. A working password stays unchanged. If an earlier setup reset the database password, the menu can ask to restore the value in the service file. Confirm only if that password should still be used. If the server has no panel database, the menu can create an empty one with the saved login. Option **2** replaces destination data and is only for migration from SQLite.
+
 ### Migrating an existing SQLite install to PostgreSQL
 
 ```bash

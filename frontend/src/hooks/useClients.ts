@@ -7,11 +7,11 @@ import { parseMsg } from '@/utils/zodValidate';
 import type { GroupBulkScope, GroupClientSelection } from '@/api/groupClients';
 import { keys } from '@/api/queryKeys';
 import { clientManagementPath } from '@/api/client-management';
+import { useInboundOptions } from '@/api/queries/useInboundOptions';
 import { markLocalInvalidate } from '@/api/invalidationTracker';
 import {
   ClientHydrateSchema,
   ClientPageResponseSchema,
-  InboundOptionsSchema,
   OnlinesSchema,
   BulkAdjustResultSchema,
   BulkAttachResultSchema,
@@ -145,18 +145,9 @@ async function fetchClientPage(params: ClientQueryParams): Promise<ClientPageRes
   return validated.obj;
 }
 
-async function fetchInboundOptions(): Promise<InboundOption[]> {
-  const msg = await HttpUtil.get('/panel/api/inbounds/options', undefined, { silent: true });
-  if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch inbound options');
-  const validated = parseMsg(msg, InboundOptionsSchema, 'inbounds/options');
-  return Array.isArray(validated.obj) ? validated.obj : [];
-}
-
 export interface UseClientsOptions {
-  // Callers that only need the mutations — the bulk modals, the groups page —
-  // pass false. Mounting them used to start a second 5-second poll of the paged
-  // list whose result they never read, which on a large panel means a full
-  // summary aggregate every 5 seconds for nothing.
+  // Pass false when only the mutations are needed (bulk modals, groups page): mounting
+  // the list starts a second 5-second poll that runs the full summary aggregate.
   list?: boolean;
 }
 
@@ -168,14 +159,10 @@ export function useClients(options: UseClientsOptions = {}) {
   const withList = options.list ?? true;
   const queryClient = useQueryClient();
 
-  // Null until the page has settled on a query. The clients page cannot build
-  // one until the persisted sort and the panel's configured page size are both
-  // known, and fetching before then cost three sequential requests per load —
-  // the first two thrown away (#trace).
+  // Null until the persisted sort and the configured page size are both known; fetching
+  // earlier cost three sequential requests per load, two of them thrown away.
   const [query, setQueryState] = useState<ClientQueryParams | null>(null);
-  // setQuery shallow-compares so callers can pass a fresh object every render
-  // (the common React pattern) without triggering a re-fetch when nothing
-  // actually changed.
+  // Shallow-compares, so callers can pass a fresh object on every render without a refetch.
   const setQuery = useCallback((next: ClientQueryParams) => {
     setQueryState((prev) => {
       if (
@@ -214,12 +201,7 @@ export function useClients(options: UseClientsOptions = {}) {
     placeholderData: keepPreviousData,
   });
 
-  const inboundOptionsQuery = useQuery({
-    queryKey: keys.inbounds.options(),
-    queryFn: fetchInboundOptions,
-    enabled: withList,
-    staleTime: Infinity,
-  });
+  const inboundOptionsQuery = useInboundOptions({ enabled: withList });
 
   const defaultsQuery = useQuery(defaultSettingsQuery);
 
@@ -239,18 +221,19 @@ export function useClients(options: UseClientsOptions = {}) {
   const total = listQuery.data?.total ?? 0;
   const filtered = listQuery.data?.filtered ?? 0;
   const allGroups = listQuery.data?.groups ?? NO_GROUPS;
-  const fetched = listQuery.data !== undefined || listQuery.isError;
-  const fetchError = listQuery.error ? (listQuery.error as Error).message : '';
-  // isFetching is deliberately NOT read here. Touching it makes it a tracked
-  // property, so the 5s refetchInterval notifies twice per cycle — two whole
-  // page renders even when structural sharing leaves the data identical, and
-  // each one bumps rc-table's immutable mark and re-runs every cell renderer.
-  // Callers that want a spinner for an explicit refresh drive it locally.
-  // Showing kept-previous data for a new key (filter/sort/page) — drives the
-  // table overlay so the 5s background poll doesn't flash it.
+  // Without the inbounds the page would offer none to attach to and find no client on a node.
+  const fetched =
+    listQuery.data !== undefined || listQuery.isError || inboundOptionsQuery.isLoadingError;
+  const fetchError =
+    [listQuery, inboundOptionsQuery].find((query) => query.isLoadingError)?.error?.message ?? '';
+  const refreshError =
+    [listQuery, inboundOptionsQuery].find((query) => query.isRefetchError)?.error?.message ?? '';
+  // isFetching is deliberately not read: tracking it renders the whole page twice per 5s
+  // poll. isPlaceholderData is true only for kept rows of another filter, sort or page.
   const transitioning = listQuery.isPlaceholderData;
 
   const inbounds = useMemo(() => inboundOptionsQuery.data ?? [], [inboundOptionsQuery.data]);
+  const inboundsLoaded = inboundOptionsQuery.data !== undefined;
   const onlines = useMemo(() => onlinesQuery.data ?? [], [onlinesQuery.data]);
 
   const defaults = defaultsQuery.data ?? {};
@@ -283,10 +266,8 @@ export function useClients(options: UseClientsOptions = {}) {
   const expireDiff = ((defaults.expireDiff as number) ?? 0) * 86400000;
   const trafficDiff = ((defaults.trafficDiff as number) ?? 0) * 1073741824;
   const pageSize = (defaults.pageSize as number) ?? 0;
-  // pageSize 0 means "one long page", which is indistinguishable from "the
-  // settings have not arrived yet" — so callers need this flag to know when the
-  // configured page size is real. isFetched (not isSuccess) so a failed
-  // settings request still lets the page fall back and render.
+  // pageSize 0 means "one long page", so callers need this to know the setting has arrived.
+  // isFetched, not isSuccess: a failed settings request must still let the page render.
   const settingsReady = defaultsQuery.isFetched;
 
   const [clientSpeedBySource, setClientSpeedBySource] = useState<
@@ -370,8 +351,19 @@ export function useClients(options: UseClientsOptions = {}) {
   });
 
   const updateMut = useMutation({
-    mutationFn: ({ email, client }: { email: string; client: unknown }) =>
-      HttpUtil.post(clientManagementPath('update', email), client, JSON_HEADERS),
+    mutationFn: ({
+      email,
+      client,
+      inboundIds,
+    }: {
+      email: string;
+      client: unknown;
+      inboundIds?: number[];
+    }) => {
+      let url = clientManagementPath('update', email);
+      if (inboundIds) url += `${url.includes('?') ? '&' : '?'}inboundIds=${inboundIds.join(',')}`;
+      return HttpUtil.post(url, client, JSON_HEADERS);
+    },
     onSuccess: (msg) => {
       if (msg?.success) invalidateAll();
     },
@@ -381,7 +373,7 @@ export function useClients(options: UseClientsOptions = {}) {
     mutationFn: ({ email, keepTraffic }: { email: string; keepTraffic?: boolean }) => {
       let url = clientManagementPath('del', email);
       if (keepTraffic) url += `${url.includes('?') ? '&' : '?'}keepTraffic=1`;
-      return HttpUtil.post(url);
+      return HttpUtil.post(url, undefined, { silentSuccess: true });
     },
     onSuccess: (msg) => {
       if (msg?.success) invalidateAll();
@@ -451,10 +443,10 @@ export function useClients(options: UseClientsOptions = {}) {
   });
 
   const attachMut = useMutation({
-    mutationFn: ({ email, inboundIds }: { email: string; inboundIds: number[] }) =>
+    mutationFn: (payload: { email: string; inboundIds: number[]; client?: unknown }) =>
       HttpUtil.post(
-        `/panel/api/clients/${encodeURIComponent(email)}/attach`,
-        { inboundIds },
+        `/panel/api/clients/${encodeURIComponent(payload.email)}/attach`,
+        { inboundIds: payload.inboundIds, client: payload.client },
         { ...JSON_HEADERS, silentSuccess: true },
       ),
     onSuccess: (msg) => {
@@ -514,14 +506,17 @@ export function useClients(options: UseClientsOptions = {}) {
 
   const resetTrafficMut = useMutation({
     mutationFn: (email: string) =>
-      HttpUtil.post(`/panel/api/clients/resetTraffic/${encodeURIComponent(email)}`),
+      HttpUtil.post(`/panel/api/clients/resetTraffic/${encodeURIComponent(email)}`, undefined, {
+        silentSuccess: true,
+      }),
     onSuccess: (msg) => {
       if (msg?.success) invalidateAll();
     },
   });
 
   const resetAllTrafficsMut = useMutation({
-    mutationFn: () => HttpUtil.post('/panel/api/clients/resetAllTraffics'),
+    mutationFn: () =>
+      HttpUtil.post('/panel/api/clients/resetAllTraffics', undefined, { silentSuccess: true }),
     onSuccess: (msg) => {
       if (msg?.success) invalidateAll();
     },
@@ -565,9 +560,9 @@ export function useClients(options: UseClientsOptions = {}) {
 
   const create = useCallback((payload: unknown) => createMut.mutateAsync(payload), [createMut]);
   const update = useCallback(
-    (email: string, client: unknown) => {
+    (email: string, client: unknown, inboundIds?: number[]) => {
       if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return updateMutate({ email, client });
+      return updateMutate({ email, client, inboundIds });
     },
     [updateMutate],
   );
@@ -654,9 +649,9 @@ export function useClients(options: UseClientsOptions = {}) {
     [bulkRemoveFromGroupMut],
   );
   const attach = useCallback(
-    (email: string, inboundIds: number[]) => {
+    (email: string, inboundIds: number[], client?: unknown) => {
       if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return attachMut.mutateAsync({ email, inboundIds });
+      return attachMut.mutateAsync({ email, inboundIds, client });
     },
     [attachMut],
   );
@@ -722,38 +717,10 @@ export function useClients(options: UseClientsOptions = {}) {
   const setEnable = useCallback(
     async (client: ClientRecord, enable: boolean) => {
       if (!client?.email) return null;
-      const full = await hydrate(client.email);
-      const base = full?.client;
-      if (!base) return null;
-      const payload: Record<string, unknown> = {
-        email: base.email,
-        subId: base.subId,
-        id: base.uuid,
-        password: base.password,
-        auth: base.auth,
-        flow: base.flow || '',
-        security: base.security || 'auto',
-        totalGB: base.totalGB || 0,
-        expiryTime: base.expiryTime || 0,
-        limitIp: base.limitIp || 0,
-        limitHwid: base.limitHwid || 0,
-        tgId: Number(base.tgId) || 0,
-        reset: Number(base.reset) || 0,
-        resetDay: Number(base.resetDay) || 0,
-        resetWeekday: Number(base.resetWeekday) || 0,
-        resetMax: Number(base.resetMax) || 0,
-        trafficReset: base.trafficReset || 'never',
-        trafficResetDay: Number(base.trafficResetDay) || 1,
-        group: base.group || '',
-        comment: base.comment || '',
-        enable: !!enable,
-      };
-      if (base.reverse?.tag) {
-        payload.reverse = { tag: base.reverse.tag };
-      }
-      return update(client.email, payload);
+      // A field left out keeps its stored value, so nothing changed elsewhere is written back.
+      return update(client.email, { enable });
     },
-    [hydrate, update],
+    [update],
   );
 
   // WS-driven in-place merges. Page wires these via useWebSocket; the bridge
@@ -776,11 +743,8 @@ export function useClients(options: UseClientsOptions = {}) {
         queryClient.setQueryData(keys.clients.onlines(), p.onlineClients);
       }
       if (Array.isArray(p.clientTraffics)) {
-        // Xray reports a row per client whether or not it moved a byte, so most of
-        // this map used to be zeros. A missing entry and a zero entry render
-        // identically (isActiveSpeed treats both as inactive), so the zeros are
-        // dropped and an unchanged result returns the previous object — which lets
-        // React bail out of the update instead of re-rendering the table.
+        // Xray reports idle clients too. A missing entry renders like a zero one, so zeros are
+        // dropped and an unchanged result returns the previous object, which skips the render.
         const next: Record<string, ClientSpeedEntry> = {};
         const source: ClientSpeedSource =
           p.clientTrafficSource === 'tuic' || p.clientTrafficSource === 'node'
@@ -879,10 +843,12 @@ export function useClients(options: UseClientsOptions = {}) {
     query,
     setQuery,
     inbounds,
+    inboundsLoaded,
     onlines,
     transitioning,
     fetched,
     fetchError,
+    refreshError,
     subSettings,
     ipLimitEnable,
     tgBotEnable,

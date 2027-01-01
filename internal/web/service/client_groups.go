@@ -1,16 +1,19 @@
 package service
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type GroupSummary struct {
@@ -71,8 +74,8 @@ func (s *ClientService) ListGroups() ([]GroupSummary, error) {
 		}
 		out = append(out, GroupSummary{Id: groupIDs[name], Name: name, ClientCount: agg.count, HostGroupIds: hostGroupIDs, TrafficUsed: clampedTrafficAdd(up, down), Up: up, Down: down})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	slices.SortFunc(out, func(a, b GroupSummary) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.Name, b.Name))
 	})
 	return out, nil
 }
@@ -119,6 +122,49 @@ func shiftGroupBaselines(tx *gorm.DB, emails []string, sign int64) error {
 	return applyGroupBaselineShift(tx, totals, sign)
 }
 
+// groupMove is a client that changes its group; an empty name is no group.
+type groupMove struct{ email, from, to string }
+
+// moveGroupBaselines keeps the totals of both groups when clients change theirs: usage so far stays
+// with the group a client leaves and does not count in the one it joins.
+func moveGroupBaselines(tx *gorm.DB, moves []groupMove) error {
+	moves = slices.DeleteFunc(moves, func(m groupMove) bool { return m.from == m.to })
+	totals := make(map[string]*groupCounters)
+	shift := func(name string, up, down int64) {
+		if name == "" {
+			return
+		}
+		agg, ok := totals[name]
+		if !ok {
+			agg = &groupCounters{}
+			totals[name] = agg
+		}
+		agg.up = clampedTrafficAdd(agg.up, up)
+		agg.down = clampedTrafficAdd(agg.down, down)
+	}
+	for batch := range slices.Chunk(moves, sqlInChunk) {
+		emails := make([]string, len(batch))
+		for i, m := range batch {
+			emails[i] = m.email
+		}
+		var rows []xray.ClientTraffic
+		if err := tx.Model(&xray.ClientTraffic{}).Select("email", "up", "down").
+			Where("email IN ?", emails).Find(&rows).Error; err != nil {
+			return err
+		}
+		used := make(map[string]xray.ClientTraffic, len(rows))
+		for _, row := range rows {
+			used[row.Email] = row
+		}
+		for _, m := range batch {
+			u := used[m.email]
+			shift(m.from, -u.Up, -u.Down)
+			shift(m.to, u.Up, u.Down)
+		}
+	}
+	return applyGroupBaselineShift(tx, totals, 1)
+}
+
 func applyGroupBaselineShift(tx *gorm.DB, totals map[string]*groupCounters, sign int64) error {
 	for name, d := range totals {
 		if d.up == 0 && d.down == 0 {
@@ -163,24 +209,50 @@ func (s *ClientService) ResetGroupTraffic(name string) error {
 	if name == "" {
 		return common.NewError("group name is required")
 	}
-	db := database.GetDB()
-	totals, err := sumGroupTraffic(db, "c.group_name = ?", name)
-	if err != nil {
-		return err
+	return runSerializedTx(func(tx *gorm.DB) error {
+		group, err := existingGroup(tx, name)
+		if err != nil {
+			return err
+		}
+		totals, err := sumGroupTraffic(tx, "c.group_name = ?", group.Name)
+		if err != nil {
+			return err
+		}
+		agg := groupCounters{}
+		if t := totals[group.Name]; t != nil {
+			agg = *t
+		}
+		return tx.Model(group).Updates(map[string]any{"reset_up": agg.up, "reset_down": agg.down}).Error
+	})
+}
+
+var (
+	errGroupNotFound = errors.New("group not found")
+	errGroupExists   = errors.New("group already exists")
+)
+
+// existingGroup returns the row of a group a request changes. A label that clients carry is a group
+// too, and gets the row it lacks; any other name is a mistake, not a new group.
+func existingGroup(tx *gorm.DB, name string) (*model.ClientGroup, error) {
+	var group model.ClientGroup
+	// Older versions could store two names that differ only in case: the exact one is the one meant.
+	err := tx.Where("LOWER(name) = LOWER(?)", name).
+		Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN name = ? THEN 0 ELSE 1 END, id", Vars: []any{name}}}).
+		Take(&group).Error
+	if err == nil {
+		return &group, nil
 	}
-	agg := groupCounters{}
-	if t := totals[name]; t != nil {
-		agg = *t
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
 	}
-	var count int64
-	if err := db.Model(&model.ClientGroup{}).Where("name = ?", name).Count(&count).Error; err != nil {
-		return err
+	var members int64
+	if err := tx.Model(&model.ClientRecord{}).Where("group_name = ?", name).Count(&members).Error; err != nil {
+		return nil, err
 	}
-	if count == 0 {
-		return db.Create(&model.ClientGroup{Name: name, ResetUp: agg.up, ResetDown: agg.down}).Error
+	if members == 0 {
+		return nil, errGroupNotFound
 	}
-	return db.Model(&model.ClientGroup{}).Where("name = ?", name).
-		Updates(map[string]any{"reset_up": agg.up, "reset_down": agg.down}).Error
+	return database.EnsureClientGroup(tx, name)
 }
 
 func (s *ClientService) CreateGroup(name string, hostGroupIDs []string) error {
@@ -199,7 +271,7 @@ func (s *ClientService) CreateGroup(name string, hostGroupIDs []string) error {
 			return err
 		}
 		if count > 0 {
-			return common.NewError("group already exists")
+			return errGroupExists
 		}
 		group := &model.ClientGroup{Name: name}
 		if err := tx.Create(group).Error; err != nil {
@@ -269,7 +341,7 @@ func (s *ClientService) SetGroupHostGroups(name string, hostGroupIDs []string) (
 		if err := validateHostGroupIDs(tx, hostGroupIDs); err != nil {
 			return err
 		}
-		group, err := database.EnsureClientGroup(tx, name)
+		group, err := existingGroup(tx, name)
 		if err != nil {
 			return err
 		}
@@ -350,10 +422,46 @@ func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
 			group = record.Name
 		}
 		var err error
-		affected, err = applyClientGroup(tx, emails, group)
+		affected, err = moveClientsToGroup(tx, emails, group)
 		return err
 	})
 	return affected, err
+}
+
+// moveClientsToGroup is applyClientGroup for clients that leave their group; one that is renamed or
+// deleted keeps its members, or its total goes with it.
+func moveClientsToGroup(tx *gorm.DB, emails []string, group string) (int, error) {
+	moves := make([]groupMove, 0, len(emails))
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []struct{ Email, GroupName string }
+		if err := tx.Model(&model.ClientRecord{}).Select("email, COALESCE(group_name, '') AS group_name").
+			Where("email IN ?", batch).Scan(&rows).Error; err != nil {
+			return 0, err
+		}
+		for _, row := range rows {
+			moves = append(moves, groupMove{email: row.Email, from: row.GroupName, to: group})
+		}
+	}
+	if err := moveGroupBaselines(tx, moves); err != nil {
+		return 0, err
+	}
+	return applyClientGroup(tx, emails, group)
+}
+
+// setClientGroup writes the group of one client record.
+func setClientGroup(tx *gorm.DB, id int, group string) error {
+	var row struct{ Email, GroupName string }
+	if err := tx.Model(&model.ClientRecord{}).Select("email, COALESCE(group_name, '') AS group_name").
+		Where("id = ?", id).Scan(&row).Error; err != nil {
+		return err
+	}
+	if row.GroupName == group {
+		return nil
+	}
+	if err := moveGroupBaselines(tx, []groupMove{{email: row.Email, from: row.GroupName, to: group}}); err != nil {
+		return err
+	}
+	return tx.Model(&model.ClientRecord{}).Where("id = ?", id).UpdateColumn("group_name", group).Error
 }
 
 // applyClientGroup moves clients to a group: in their records, in the entries of their inbounds and,
@@ -476,37 +584,38 @@ func (s *ClientService) replaceGroupValue(oldName, newName string, hostGroupIDs 
 				return err
 			}
 		}
-		var group model.ClientGroup
-		groupErr := tx.Where("name = ?", oldName).First(&group).Error
-		if groupErr != nil && !errors.Is(groupErr, gorm.ErrRecordNotFound) {
-			return groupErr
+		group, err := existingGroup(tx, oldName)
+		if newName == "" && errors.Is(err, errGroupNotFound) {
+			return nil
 		}
-		groupID := 0
-		if groupErr == nil {
-			groupID = group.Id
-			if newName == "" {
-				if err := tx.Where("client_group_id = ?", group.Id).
-					Delete(&model.HostGroupClientGroup{}).Error; err != nil {
-					return err
-				}
-				if err := tx.Delete(&group).Error; err != nil {
-					return err
-				}
-				groupID = 0
-			} else if err := tx.Model(&group).Update("name", newName).Error; err != nil {
+		if err != nil {
+			return err
+		}
+		oldName := group.Name
+		if newName == "" {
+			if err := tx.Where("client_group_id = ?", group.Id).
+				Delete(&model.HostGroupClientGroup{}).Error; err != nil {
 				return err
 			}
-		} else if newName != "" {
-			record, err := database.EnsureClientGroup(tx, newName)
-			if err != nil {
+			if err := tx.Delete(group).Error; err != nil {
 				return err
 			}
-			groupID = record.Id
-		}
-
-		if hostGroupIDs != nil && newName != "" {
-			if err := replaceGroupHostGroups(tx, groupID, hostGroupValues); err != nil {
+		} else {
+			var taken int64
+			if err := tx.Model(&model.ClientGroup{}).Where("LOWER(name) = LOWER(?) AND id <> ?", newName, group.Id).
+				Count(&taken).Error; err != nil {
 				return err
+			}
+			if taken > 0 {
+				return errGroupExists
+			}
+			if err := tx.Model(group).Update("name", newName).Error; err != nil {
+				return err
+			}
+			if hostGroupIDs != nil {
+				if err := replaceGroupHostGroups(tx, group.Id, hostGroupValues); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -515,7 +624,6 @@ func (s *ClientService) replaceGroupValue(oldName, newName string, hostGroupIDs 
 			Pluck("email", &members).Error; err != nil {
 			return err
 		}
-		var err error
 		affected, err = applyClientGroup(tx, members, newName)
 		return err
 	})

@@ -83,14 +83,14 @@ describe('Host form pinned certificate fetch', () => {
       { server: 'edge.example.com:443', sni: 'edge.example.com' },
     ],
     [
-      "an address that keeps the inbound's SNI",
+      "an address that keeps the SNI blank, the inbound's too",
       { hosts: ['203.0.113.7:8443'], port: 8443, snis: ['dash.example.com'], keepSniBlank: true },
       { tlsServerName: 'real.example' },
-      { server: '203.0.113.7:8443', sni: 'real.example' },
+      { server: '203.0.113.7:8443' },
     ],
     [
       'an address with no SNI anywhere',
-      { hosts: ['203.0.113.7:8443'], port: 8443, snis: ['dash.example.com'], keepSniBlank: true },
+      { hosts: ['203.0.113.7:8443'], port: 8443, snis: [] },
       {},
       { server: '203.0.113.7:8443' },
     ],

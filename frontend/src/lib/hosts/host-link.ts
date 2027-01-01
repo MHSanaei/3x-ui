@@ -28,48 +28,31 @@ function splitAdvertisedHost(value: string, inboundPort: number): [string, numbe
   return [addr, port === 0 ? inboundPort : port];
 }
 
-function randomSni(snis: string[]): string {
-  return snis[Math.floor(Math.random() * snis.length)] ?? '';
-}
-
-// The SNI one endpoint advertises before the address and blank overrides: the group's shared
-// pick, a fresh random entry of a multi-SNI pool, or the single SNI.
-function poolSni(record: HostRecord, shared: string | undefined): string | undefined {
-  if (shared) return shared;
-  const snis = (record.snis ?? []).filter((s) => s.trim() !== '');
-  return snis.length > 1 ? randomSni(snis) : record.sni || undefined;
-}
-
-export interface HostEndpoint {
+interface HostEndpoint {
   dest: string;
   port: number;
   remark: string;
-  sni?: string;
-  alpn?: string[];
-  allowInsecure?: boolean;
   finalMask?: string;
 }
 
-// hostEndpointsFor mirrors the backend hostEndpoints + hostToExternalProxyMap:
-// enabled Hosts of that sub type only; a blank address or port inherits the inbound's.
-export function hostEndpointsFor(
+// hostEndpointsFor mirrors the backend hostEndpoints for the tunnel links of the inbounds page:
+// enabled Hosts of raw subscriptions only; a blank address or port inherits the inbound's.
+function hostEndpointsFor(
   records: HostRecord[],
   inboundId: number,
   inboundPort: number,
   defaultDest: string,
-  subType: 'raw' | 'clash' = 'raw',
 ): HostEndpoint[] {
   const endpoints: HostEndpoint[] = [];
   for (const record of records) {
     if (
       record.isDisabled ||
       !record.inboundIds.includes(inboundId) ||
-      record.excludeFromSubTypes?.includes(subType)
+      record.excludeFromSubTypes?.includes('raw')
     ) {
       continue;
     }
-    const snis = (record.snis ?? []).filter((s) => s.trim() !== '');
-    const shared = record.sniSharedRandom && snis.length > 1 ? randomSni(snis) : undefined;
+    const finalMask = record.finalMask ? { finalMask: record.finalMask } : {};
 
     for (const value of record.hosts) {
       const [address, port] = splitAdvertisedHost(value, inboundPort);
@@ -79,43 +62,26 @@ export function hostEndpointsFor(
         const ips = randomIPsFromCIDR(dest, count);
         if (ips.length > 0) {
           for (let i = 0; i < ips.length; i++) {
-            const ip = ips[i]!;
             let remark = record.remark ?? '';
             if (ips.length > 1) {
               remark = record.remark ? `${record.remark} - ${i + 1}` : `${i + 1}`;
             }
-            const endpoint: HostEndpoint = { dest: ip, port, remark };
-            const sni = record.overrideSniFromAddress ? ip : poolSni(record, shared);
-            if (!record.keepSniBlank && sni) endpoint.sni = sni;
-            if (record.alpn && record.alpn.length > 0) endpoint.alpn = record.alpn;
-            if (record.allowInsecure) endpoint.allowInsecure = true;
-            if (record.finalMask) endpoint.finalMask = record.finalMask;
-            endpoints.push(endpoint);
+            endpoints.push({ dest: ips[i]!, port, remark, ...finalMask });
           }
           continue;
         }
       }
-      const endpoint: HostEndpoint = { dest, port, remark: record.remark || '' };
-      const sni = record.overrideSniFromAddress ? dest : poolSni(record, shared);
-      if (!record.keepSniBlank && sni) endpoint.sni = sni;
-      if (record.alpn && record.alpn.length > 0) endpoint.alpn = record.alpn;
-      if (record.allowInsecure) endpoint.allowInsecure = true;
-      if (record.finalMask) endpoint.finalMask = record.finalMask;
-      endpoints.push(endpoint);
+      endpoints.push({ dest, port, remark: record.remark || '', ...finalMask });
     }
   }
   return endpoints;
 }
 
 // allHostsExcluded mirrors the backend's closed case: the inbound has enabled Hosts and every one
-// is excluded from subType, so it renders nothing there instead of its own address.
-export function allHostsExcluded(
-  records: HostRecord[],
-  inboundId: number,
-  subType: 'raw' | 'clash' = 'raw',
-): boolean {
+// is excluded from raw subscriptions, so it renders nothing instead of its own address.
+export function allHostsExcluded(records: HostRecord[], inboundId: number): boolean {
   const enabled = records.filter((r) => !r.isDisabled && r.inboundIds.includes(inboundId));
-  return enabled.length > 0 && enabled.every((r) => r.excludeFromSubTypes?.includes(subType));
+  return enabled.length > 0 && enabled.every((r) => r.excludeFromSubTypes?.includes('raw'));
 }
 
 // The tunnel peer links the panel still builds itself; every other link arrives from

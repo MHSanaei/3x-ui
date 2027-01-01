@@ -125,6 +125,8 @@ XUI_DB_TYPE=postgres
 XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
 ```
 
+Panel zaten yerel PostgreSQL kullanıyorsa, kayıtlı oturum bilgilerini denetlemek için `x-ui` → **25** → **1** adımlarını yeniden çalıştırın. Çalışan bir parola değiştirilmez. Önceki bir kurulum veritabanı parolasını değiştirdiyse, menü servis dosyasındaki değeri geri yüklemeyi önerebilir. Yalnızca bu parola hâlâ kullanılacaksa onaylayın. Sunucuda panelin veritabanı yoksa, menü kayıtlı oturum bilgileriyle boş bir veritabanı oluşturabilir. **2** numaralı seçenek hedefteki verilerin yerine geçer ve yalnızca SQLite'tan taşıma içindir.
+
 ### Mevcut bir SQLite Kurulumunu PostgreSQL'e Taşıma
 
 ```bash

@@ -7,6 +7,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+
+	"gorm.io/gorm"
 )
 
 func initClientHwidTestDB(t *testing.T) {
@@ -59,6 +61,35 @@ func TestClientHwidGate(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].UserAgent != "Happ/2.0" {
 		t.Fatalf("no limit should still track one device with fresh metadata, got %+v", list)
+	}
+}
+
+func TestClientHwidListKeepsTheLatestDevices(t *testing.T) {
+	initClientHwidTestDB(t)
+	db := database.GetDB()
+	svc := &ClientService{}
+	rec := seedHwidClient(t, 0)
+	seedHwids(t, db, rec.SubID, 103)
+	if err := db.Model(&model.ClientHwid{}).Where("1 = 1").Update("last_seen", gorm.Expr("id")).Error; err != nil {
+		t.Fatalf("age devices: %v", err)
+	}
+	if err := svc.SetClientHwidBlocked(rec.Email, 1, true); err != nil {
+		t.Fatalf("block the oldest device: %v", err)
+	}
+	if _, err := svc.EnforceHwidForSubID(rec.SubID, HwidRequest{Hwid: "device-new"}); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+
+	var ids []int
+	if err := db.Model(&model.ClientHwid{}).Where("blocked = ?", false).Order("id").Pluck("id", &ids).Error; err != nil {
+		t.Fatalf("list devices: %v", err)
+	}
+	if len(ids) != 100 || ids[0] != 5 || ids[99] != 104 {
+		t.Fatalf("listed devices = %v, want the 100 latest: 5 to 104", ids)
+	}
+	var banned int64
+	if err := db.Model(&model.ClientHwid{}).Where("id = ? AND blocked = ?", 1, true).Count(&banned).Error; err != nil || banned != 1 {
+		t.Fatalf("blocked device rows = %d (err %v), want it kept", banned, err)
 	}
 }
 

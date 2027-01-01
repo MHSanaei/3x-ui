@@ -41,6 +41,7 @@ export function buildDockerRun(options: InstallOptions): string {
     lines.push(`  -e XUI_INIT_WEB_BASE_PATH=${options.webBasePath.trim()}`);
   lines.push(`  -v $PWD/db/:/etc/x-ui/`);
   lines.push(`  -v $PWD/cert/:/root/cert/`);
+  lines.push(`  -v $PWD/acme/:/root/.acme.sh/`);
   lines.push(`  --network=host`);
   lines.push(`  --restart=unless-stopped`);
   lines.push(`  --name 3x-ui`);
@@ -66,6 +67,7 @@ export function buildDockerCompose(options: InstallOptions): string {
     `    volumes:`,
     `      - ./db/:/etc/x-ui/`,
     `      - ./cert/:/root/cert/`,
+    `      - ./acme/:/root/.acme.sh/`,
     `    environment:`,
     ...env,
     `    network_mode: host`,

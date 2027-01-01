@@ -171,8 +171,13 @@ func TestGroupedCreateOrdersLaterClientMutations(t *testing.T) {
 			case "delete and reattach":
 				second = "add"
 			}
-			if !slices.Equal(got, []string{"add", second}) {
-				t.Fatalf("remote order = %v, want [add %s]", got, second)
+			want := []string{"add", second}
+			if change == "update" || change == "rename" {
+				// The edit names one inbound, but a comment and a name are for both.
+				want = append(want, second)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("remote order = %v, want %v", got, want)
 			}
 			if deletes() != 0 {
 				t.Fatal("completed or superseded delete was retained")

@@ -1,3 +1,4 @@
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,14 +19,9 @@ import {
   findWireguardInbounds,
   isWireguardClient,
 } from './wireguardConfig';
-import {
-  buildAmneziaWGClientConfig,
-  findAmneziaWGInbounds,
-  isAmneziaWGClient,
-} from './amneziawgConfig';
-import { buildTuicClientConfig, findTuicInbound, isTuicClient } from './tuicConfig';
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
-import type { HostRecord } from '@/schemas/api/host';
+import { buildAmneziaWGConfigs } from './amneziawgConfig';
+import { buildTuicConfigs } from './tuicConfig';
+import type { TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 
 interface SubSettings {
   enable: boolean;
@@ -42,11 +38,10 @@ interface ClientQrModalProps {
   inboundsById: Record<number, InboundOption>;
   tunnelAllowedIPs?: Record<number, string>;
   subSettings?: SubSettings;
-  hosts?: HostRecord[];
+  tunnelEndpoints?: TunnelEndpoints;
+  tunnelPeers?: TunnelPeers;
   onOpenChange: (open: boolean) => void;
 }
-
-const NO_HOSTS: HostRecord[] = [];
 
 interface ApiMsg<T = unknown> {
   success?: boolean;
@@ -212,8 +207,7 @@ const DEFAULT_SUB: SubSettings = {
 export default function ClientQrModal(props: ClientQrModalProps) {
   const subSettings = props.subSettings ?? DEFAULT_SUB;
   const subId = props.client?.subId ?? '';
-  const subLink =
-    subId && subSettings.enable && subSettings.subURI ? subSettings.subURI + subId : '';
+  const subLink = subSettings.enable ? subscriptionUrl(subSettings.subURI, subId) : '';
   const happLinkEnabled = subSettings.happLinkEnable === true;
   // A gate or source change remounts this scope to clear Happ state and retire any in-flight response.
   const scopeKey = `${props.client?.id ?? ''}\0${subId}\0${subLink}\0${happLinkEnabled ? 1 : 0}`;
@@ -227,21 +221,20 @@ function ClientQrModalContent({
   inboundsById,
   tunnelAllowedIPs,
   subSettings = DEFAULT_SUB,
-  hosts = NO_HOSTS,
+  tunnelEndpoints,
+  tunnelPeers,
   onOpenChange,
 }: ClientQrModalProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [links, setLinks] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(open && !!client?.subId);
 
   const subId = client?.subId;
   const subEnabled = !!subSettings?.enable;
-  const subLink = subId && subEnabled && subSettings?.subURI ? subSettings.subURI + subId : '';
+  const subLink = subEnabled ? subscriptionUrl(subSettings.subURI, subId) : '';
   const subJsonLink =
-    subId && subEnabled && subSettings?.subJsonEnable && subSettings?.subJsonURI
-      ? subSettings.subJsonURI + subId
-      : '';
+    subEnabled && subSettings.subJsonEnable ? subscriptionUrl(subSettings.subJsonURI, subId) : '';
   const clientId = client?.id;
   const clientSubId = subId ?? '';
   const happLinkEnabled = subSettings.happLinkEnable === true;
@@ -333,43 +326,39 @@ function ClientQrModalContent({
       wgInbounds,
       wireguardDevices.data,
       tunnelAllowedIPs,
-      hosts,
+      tunnelEndpoints,
       window.location.hostname,
       subSettings.publicHost ?? '',
       true,
+      tunnelPeers,
     );
-  }, [client, wgInbounds, wireguardDevices.data, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  }, [
+    client,
+    wgInbounds,
+    wireguardDevices.data,
+    tunnelAllowedIPs,
+    subSettings.publicHost,
+    tunnelEndpoints,
+    tunnelPeers,
+  ]);
 
-  const awgInbounds = useMemo(
-    () => findAmneziaWGInbounds(client, inboundsById),
-    [client, inboundsById],
+  const awgConfigs = useMemo(
+    () =>
+      buildAmneziaWGConfigs(
+        client,
+        inboundsById,
+        tunnelAllowedIPs,
+        tunnelEndpoints,
+        subSettings.publicHost,
+        tunnelPeers,
+      ),
+    [client, inboundsById, tunnelAllowedIPs, tunnelEndpoints, subSettings.publicHost, tunnelPeers],
   );
-  const awgConfigs = useMemo(() => {
-    if (!client || !isAmneziaWGClient(client)) return [];
-    const host = window.location.hostname;
-    const publicHost = subSettings.publicHost ?? '';
-    return awgInbounds
-      .flatMap((ib) => {
-        const address = tunnelAllowedIPs?.[ib.id] ?? '';
-        return tunnelConfigEndpoints(ib, hosts, host, publicHost).map((ep) => ({
-          inbound: ib,
-          endpoint: tunnelEndpointLabel(ep),
-          text: buildAmneziaWGClientConfig(client, ib, host, publicHost, address, ep),
-        }));
-      })
-      .filter((c) => !!c.text);
-  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, hosts]);
-
-  const tuicInbound = useMemo(() => findTuicInbound(client, inboundsById), [client, inboundsById]);
-  const tuicConfigs = useMemo(() => {
-    if (!client || !tuicInbound || !isTuicClient(client)) return [];
-    const host = window.location.hostname;
-    const publicHost = subSettings.publicHost ?? '';
-    return tunnelConfigEndpoints(tuicInbound, hosts, host, publicHost, 'clash').map((ep) => ({
-      endpoint: tunnelEndpointLabel(ep),
-      text: buildTuicClientConfig(client, tuicInbound, host, publicHost, ep),
-    }));
-  }, [client, tuicInbound, subSettings.publicHost, hosts]);
+  const tuicConfigs = useMemo(
+    () =>
+      buildTuicConfigs(client, inboundsById, tunnelEndpoints, subSettings.publicHost, tunnelPeers),
+    [client, inboundsById, tunnelEndpoints, subSettings.publicHost, tunnelPeers],
+  );
 
   const hasAnything =
     !!subLink ||
@@ -466,13 +455,14 @@ function ClientQrModalContent({
         ),
       });
     });
-    wgConfigs.forEach(({ inbound, deviceId, endpoint, text }) => {
+    wgConfigs.forEach(({ inbound, deviceId, endpoint, text, enabled }) => {
       const meta = formatTunnelConfigMeta(inbound, client?.email, wgConfigs.length, endpoint);
       const label = (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <Tag color="cyan" style={{ margin: 0 }}>
             {t('pages.clients.wireguardConfig')}
           </Tag>
+          {!enabled && <Tag style={{ margin: 0 }}>{t('disabled')}</Tag>}
           {meta.label && <span style={{ opacity: 0.85, fontSize: 12 }}>{meta.label}</span>}
         </span>
       );
@@ -508,26 +498,25 @@ function ClientQrModalContent({
         children: <QrPanel value={text} remark={meta.qrRemark} downloadName={meta.fileName} />,
       });
     });
-    tuicConfigs.forEach(({ endpoint, text }) => {
-      const name = client?.email || 'tuic';
-      const multi = tuicConfigs.length > 1 ? endpoint : '';
+    tuicConfigs.forEach(({ inbound, endpoint, text }) => {
+      const meta = formatTunnelConfigMeta(
+        inbound,
+        client?.email,
+        tuicConfigs.length,
+        endpoint,
+        'yaml',
+      );
       out.push({
-        key: `tuic-config-${endpoint}`,
+        key: `tuic-config-${inbound.id}-${endpoint}`,
         label: (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <Tag color="orange" style={{ margin: 0 }}>
               {t('pages.clients.tuicConfig')}
             </Tag>
-            {multi && <span style={{ opacity: 0.85, fontSize: 12 }}>{multi}</span>}
+            {meta.label && <span style={{ opacity: 0.85, fontSize: 12 }}>{meta.label}</span>}
           </span>
         ),
-        children: (
-          <QrPanel
-            value={text}
-            remark={[name, multi].filter(Boolean).join(' - ')}
-            downloadName={`${[name, multi.replace(/[^\w.-]+/g, '_')].filter(Boolean).join('-')}.yaml`}
-          />
-        ),
+        children: <QrPanel value={text} remark={meta.qrRemark} downloadName={meta.fileName} />,
       });
     });
     return out;

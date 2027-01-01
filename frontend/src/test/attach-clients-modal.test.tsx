@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 
 import AttachClientsModal from '@/pages/inbounds/clients/AttachClientsModal';
 import AttachExistingClientsModal from '@/pages/inbounds/clients/AttachExistingClientsModal';
@@ -60,6 +60,17 @@ describe('inbound client attachment picker', () => {
       expect.objectContaining({ sourceId: 7, page: 1 }),
       expect.anything(),
     );
+  });
+
+  it('shows both the group and the comment that a search without a source can match', async () => {
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue({
+      success: true,
+      obj: { ...page, items: [{ ...alice, comment: 'paid until May' }] },
+    } as never);
+    renderWithProviders(<AttachExistingClientsModal open target={inbound(8)} onClose={() => {}} />);
+    const row = (await screen.findByText('alice@test')).closest('.ant-table-row') as HTMLElement;
+    expect(within(row).getByText('fixture')).toBeTruthy();
+    expect(within(row).getByText('paid until May')).toBeTruthy();
   });
 
   it('submits a compact frozen selection with exclusions retained across searches', async () => {

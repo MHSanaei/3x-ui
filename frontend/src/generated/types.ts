@@ -911,6 +911,7 @@ export interface GeoEntryPage {
 }
 
 export interface GeoFile {
+  caseInsensitive?: boolean;
   categories: number;
   error?: string;
   kind: GeoKind;
@@ -1131,6 +1132,7 @@ export interface InboundFallback {
 
 export interface InboundInfoPage {
   inbound?: Inbound | null;
+  peerEndpoints?: Record<string, TunnelEndpoint[]>;
   peerOffset: number;
   totalPeers: number;
 }
@@ -1914,6 +1916,17 @@ export interface TuicServerSettings {
   sni?: string;
   udp_relay_mode: string;
   zero_rtt_handshake: boolean;
+}
+
+export interface TunnelEndpoint {
+  allowInsecure?: boolean;
+  alpn?: string[];
+  dest: string;
+  finalMask?: string;
+  keepSniBlank?: boolean;
+  port: number;
+  remark?: string;
+  sni?: string;
 }
 
 export interface User {

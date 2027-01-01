@@ -121,6 +121,9 @@ after activation, the valid certificate stays installed and reload is retried.
 
 The root crontab checks the versioned local renewal helper hourly. On Alpine,
 IP setup enables the OpenRC cron service when no `crond` service is running.
+The Docker image has no OpenRC: its entrypoint runs `crond` and restores the
+renewal entries when the container is recreated, provided `/root/cert` and
+`/root/.acme.sh` are mounted as volumes.
 Manual setup and cron share a file lock for the same panel paths, even when the primary IP
 changes. The first successful setup retires legacy acme.sh renewal entries for
 those paths. Existing domain certificates and the ACME account are retained.

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -57,7 +58,10 @@ func (p *LinkProvider) LinksForClientInbounds(host string, inbounds []*model.Inb
 		return nil
 	}
 	svc := p.build(host)
-	_ = svc.loadSubscriptionHosts(inbounds)
+	if err := svc.loadSubscriptionHosts(inbounds); err != nil {
+		logger.Warning("LinkProvider - LinksForClientInbounds:", err)
+		return nil
+	}
 	baseClient := rec.ToClient()
 	for _, inbound := range inbounds {
 		if inbound.Protocol != model.WireGuard && inbound.Protocol != model.AmneziaWG && inbound.Protocol != model.TUIC {
@@ -70,6 +74,73 @@ func (p *LinkProvider) LinksForClientInbounds(host string, inbounds []*model.Inb
 	var out []string
 	for _, inbound := range inbounds {
 		out = append(out, p.linksForClientWithService(svc, inbound, rec.Email)...)
+	}
+	return out
+}
+
+// TunnelEndpointsForClient reads TUIC hosts as the Clash subscription does, the only config of it the
+// panel builds.
+func (p *LinkProvider) TunnelEndpointsForClient(host string, inbounds []*model.Inbound, rec *model.ClientRecord) (map[int][]service.TunnelEndpoint, error) {
+	svc := p.build(host)
+	if err := svc.loadSubscriptionHosts(inbounds); err != nil {
+		return nil, err
+	}
+	client := *rec.ToClient()
+	out := make(map[int][]service.TunnelEndpoint, len(inbounds))
+	for _, inbound := range inbounds {
+		format := "raw"
+		if inbound.Protocol == model.TUIC {
+			format = "clash"
+		}
+		eps, chosen := svc.hostEndpoints(inbound, format)
+		if !chosen {
+			eps, chosen = svc.selectHostEndpoints(inbound, client, format, eps)
+		}
+		if err := svc.requestErr(); err != nil {
+			return nil, err
+		}
+		if len(eps) == 0 && !chosen {
+			continue
+		}
+		out[inbound.Id] = tunnelEndpoints(eps)
+	}
+	return out, nil
+}
+
+// RuledPeerEndpoints reads the hosts as the raw subscription does, the one that carries these peers.
+func (p *LinkProvider) RuledPeerEndpoints(host string, inbound *model.Inbound) func([]model.Client) (map[string][]service.TunnelEndpoint, error) {
+	svc := p.build(host)
+	return func(clients []model.Client) (map[string][]service.TunnelEndpoint, error) {
+		out := make(map[string][]service.TunnelEndpoint)
+		for _, client := range clients {
+			eps, ruled := svc.selectHostEndpoints(inbound, client, "raw", nil)
+			if err := svc.requestErr(); err != nil {
+				return nil, err
+			}
+			if ruled {
+				out[client.Email] = tunnelEndpoints(eps)
+			}
+		}
+		return out, nil
+	}
+}
+
+func tunnelEndpoints(eps []map[string]any) []service.TunnelEndpoint {
+	out := make([]service.TunnelEndpoint, len(eps))
+	for i, ep := range eps {
+		out[i] = tunnelEndpoint(ep)
+	}
+	return out
+}
+
+func tunnelEndpoint(ep map[string]any) service.TunnelEndpoint {
+	e := externalProxyToEndpoint(ep)
+	out := service.TunnelEndpoint{Dest: strings.Trim(e.Address, "[]"), Port: e.Port, Remark: e.Remark, AllowInsecure: endpointAllowsInsecure(e)}
+	out.Sni, _ = externalProxySNI(ep)
+	out.KeepSniBlank, _ = ep["keepSniBlank"].(bool)
+	out.FinalMask, _ = ep["finalMask"].(string)
+	if alpn, ok := externalProxyALPN(ep["alpn"]); ok {
+		out.Alpn = strings.Split(alpn, ",")
 	}
 	return out
 }

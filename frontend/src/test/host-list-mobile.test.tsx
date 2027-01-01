@@ -73,6 +73,14 @@ describe('HostList mobile card layout', () => {
     expect(cards[1].classList.contains('is-disabled')).toBe(true);
   });
 
+  it('counts and names the inherited address next to a named one', async () => {
+    const mixed = [{ ...sampleHosts[0], hosts: ['', 'eu.example.com'] }];
+    renderWithProviders(<HostList {...makeProps({ hosts: mixed })} />);
+    expect(screen.getByText('eu.example.com')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Endpoint \(\+1\)/ }));
+    expect(await screen.findByText('Inherits')).toBeInTheDocument();
+  });
+
   it('displays endpoints, overflow chips, inbound labels, security, and optional tags', () => {
     renderWithProviders(<HostList {...makeProps()} />);
 

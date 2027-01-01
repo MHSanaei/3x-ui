@@ -6,11 +6,10 @@ import { WireguardDevicesSchema } from '@/schemas/client';
 
 export function useClientWireguardDevices(email: string | undefined, active: boolean) {
   const queryClient = useQueryClient();
-  const queryKey = ['clients', 'wireguardDevices', email];
   const path = '/panel/api/clients/wireguardDevices';
   const emailQuery = `?email=${encodeURIComponent(email ?? '')}`;
   const query = useQuery({
-    queryKey,
+    queryKey: keys.clients.wireguardDevices(email ?? ''),
     enabled: active && !!email,
     queryFn: async () => {
       const msg = await HttpUtil.get(path + emailQuery);

@@ -3,8 +3,11 @@ package session
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 
 	"github.com/gin-contrib/sessions"
@@ -50,6 +53,11 @@ func TestSessionUserIDSupportsLegacyUserPayload(t *testing.T) {
 // browser from a sibling host; the token must not survive the login it was planted for.
 func TestSetLoginUserReplacesThePreLoginCSRFToken(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	admin := &model.User{}
+	if err := database.GetDB().First(admin).Error; err != nil {
+		t.Fatal(err)
+	}
 	router := gin.New()
 	router.Use(sessions.Sessions(sessionCookieName, cookie.NewStore([]byte("01234567890123456789012345678901"))))
 	var planted, afterLogin string
@@ -58,7 +66,7 @@ func TestSetLoginUserReplacesThePreLoginCSRFToken(t *testing.T) {
 		c.Status(http.StatusNoContent)
 	})
 	router.GET("/login", func(c *gin.Context) {
-		if err := SetLoginUser(c, &model.User{Id: 7}); err != nil {
+		if err := SetLoginUser(c, admin); err != nil {
 			t.Fatal(err)
 		}
 		afterLogin, _ = EnsureCSRFToken(c)
