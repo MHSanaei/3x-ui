@@ -374,7 +374,10 @@ describe('ClientQrModal Happ presentation', () => {
     });
     expect(screen.getByTestId('qr-panel-value').textContent).toBe(STANDARD_LINK);
     expect(screen.queryByRole('button', { name: /Regenerate|Retry/ })).toBeNull();
-    expect(screen.getByRole('dialog').querySelector('[aria-busy="true"]')).toBeNull();
+    // Once the links are read again, nothing else may keep the dialog busy.
+    await waitFor(() =>
+      expect(screen.getByRole('dialog').querySelector('[aria-busy="true"]')).toBeNull(),
+    );
 
     await act(async () => {
       request.resolve(success('happ://crypt5/retired-by-gate'));

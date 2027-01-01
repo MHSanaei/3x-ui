@@ -226,7 +226,7 @@ function ClientQrModalContent({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [links, setLinks] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(open && !!client?.subId);
 
   const subId = client?.subId;
   const subEnabled = !!subSettings?.enable;
@@ -451,13 +451,14 @@ function ClientQrModalContent({
         ),
       });
     });
-    wgConfigs.forEach(({ inbound, deviceId, endpoint, text }) => {
+    wgConfigs.forEach(({ inbound, deviceId, endpoint, text, enabled }) => {
       const meta = formatTunnelConfigMeta(inbound, client?.email, wgConfigs.length, endpoint);
       const label = (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <Tag color="cyan" style={{ margin: 0 }}>
             {t('pages.clients.wireguardConfig')}
           </Tag>
+          {!enabled && <Tag style={{ margin: 0 }}>{t('disabled')}</Tag>}
           {meta.label && <span style={{ opacity: 0.85, fontSize: 12 }}>{meta.label}</span>}
         </span>
       );

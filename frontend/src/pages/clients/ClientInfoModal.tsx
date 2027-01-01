@@ -92,7 +92,12 @@ const SUBSCRIPTION_DOWNLOAD_NAMES = {
   clash: 'subscription-clash.yaml',
 } as const;
 
-export default function ClientInfoModal({
+// What the dialog loads belongs to one client, so a reply for the client before it has no place to go.
+export default function ClientInfoModal(props: ClientInfoModalProps) {
+  return <ClientInfoModalContent key={props.client?.email ?? ''} {...props} />;
+}
+
+function ClientInfoModalContent({
   open,
   client,
   inboundsById,
