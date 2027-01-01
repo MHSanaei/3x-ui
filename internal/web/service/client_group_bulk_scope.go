@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"gorm.io/gorm"
@@ -118,18 +119,28 @@ func (scope *GroupBulkScope) inboundRecords(tx *gorm.DB, inboundID int, emails [
 	if scope == nil {
 		return nil, nil
 	}
-	records, err := scope.records(tx, emails, true)
+	records, err := scope.linkedRecords(tx, inboundID, emails)
 	if err != nil {
 		return nil, err
 	}
 	if len(records) != len(emails) {
 		return nil, scope.staleError()
 	}
+	return records, nil
+}
+
+// linkedRecords locks and returns the original records that are still on the inbound.
+func (scope *GroupBulkScope) linkedRecords(tx *gorm.DB, inboundID int, emails []string) (map[string]*model.ClientRecord, error) {
+	records, err := scope.records(tx, emails, true)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]int, 0, len(records))
 	for _, rec := range records {
 		ids = append(ids, rec.Id)
 	}
 	slices.Sort(ids)
+	onInbound := make(map[int]bool, len(ids))
 	for _, batch := range chunkInts(ids, sqlInChunk) {
 		var linked []int
 		q := tx.Model(&model.ClientInbound{}).
@@ -140,10 +151,11 @@ func (scope *GroupBulkScope) inboundRecords(tx *gorm.DB, inboundID int, emails [
 		if err := q.Pluck("client_id", &linked).Error; err != nil {
 			return nil, err
 		}
-		if len(linked) != len(batch) {
-			return nil, scope.staleError()
+		for _, id := range linked {
+			onInbound[id] = true
 		}
 	}
+	maps.DeleteFunc(records, func(_ string, rec *model.ClientRecord) bool { return !onInbound[rec.Id] })
 	return records, nil
 }
 

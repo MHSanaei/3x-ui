@@ -853,6 +853,9 @@ const bulkFlowClear = "none"
 
 var errAdjustClientChanged = errors.New("client changed during the adjustment")
 
+// errAdjustStaleClients rolls an inbound write back so it can run again without the clients that changed.
+var errAdjustStaleClients = errors.New("clients of the adjustment changed")
+
 // bulkFlowAllowed is what BulkAdjust accepts as flow; anything else leaves flow untouched. Keep it in sync
 // with the dropdown in ClientBulkAdjustModal.tsx.
 var bulkFlowAllowed = map[string]struct{}{
@@ -1022,6 +1025,15 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	execFailed := map[string]bool{}
 	found := map[string]bool{}
 	wasDisabledDepleted := map[string]struct{}{}
+	failOn := func(email, reason string) {
+		execFailed[email] = true
+		if scope.committedAdjustments[email] {
+			reason = "adjusted, but not on every inbound: " + reason
+		}
+		if _, already := skippedReasons[email]; !already {
+			skippedReasons[email] = reason
+		}
+	}
 	adjustIds := sortedInboundIds(emailsByInbound)
 	adjustResults, adjustPanics := fanoutClientInboundResults(adjustIds, inboundFanoutConcurrency, func(i int) bulkInboundAdjustResult {
 		return s.bulkAdjustInboundClients(inboundSvc, adjustIds[i], emailsByInbound[adjustIds[i]], plan, scope, flow, adTag)
@@ -1030,10 +1042,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		if adjustPanics[i] != nil {
 			needRestart = true
 			for _, email := range emailsByInbound[adjustIds[i]] {
-				execFailed[email] = true
-				if _, already := skippedReasons[email]; !already {
-					skippedReasons[email] = adjustPanics[i].Error()
-				}
+				failOn(email, adjustPanics[i].Error())
 			}
 			continue
 		}
@@ -1055,9 +1064,12 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 			adTagIneligible[email] = true
 		}
 		for email, reason := range ibRes.perEmailSkipped {
-			execFailed[email] = true
-			if _, already := skippedReasons[email]; !already {
-				skippedReasons[email] = reason
+			failOn(email, reason)
+		}
+		for email, reason := range ibRes.stale {
+			// Limits written here and replaced since are the later edit's: nothing is left to adjust.
+			if !scope.committedAdjustments[email] || adjustFlow || adjustAdTag {
+				failOn(email, reason.Error())
 			}
 		}
 	}
@@ -1239,7 +1251,8 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 
 type bulkInboundAdjustResult struct {
 	perEmailSkipped  map[string]string
-	found            map[string]bool // in the settings of this inbound
+	stale            map[string]error // changed since the plan, so left out of the write
+	found            map[string]bool  // in the settings of this inbound
 	disabledDepleted map[string]struct{}
 	flowHonored      map[string]bool
 	// flowIneligible is apart from perEmailSkipped because a flow an inbound cannot carry must not stop the
@@ -1261,6 +1274,32 @@ func (s *ClientService) bulkAdjustInboundClients(
 	flow string,
 	adTag string,
 ) bulkInboundAdjustResult {
+	mutation := beginInboundClientMutation(inboundId)
+	defer mutation.close()
+
+	stale := map[string]error{}
+	for {
+		res := s.tryAdjustInboundClients(inboundSvc, mutation, inboundId, emails, plan, scope, flow, adTag)
+		if len(res.stale) == 0 {
+			res.stale = stale
+			return res
+		}
+		maps.Copy(stale, res.stale)
+		emails = slices.DeleteFunc(slices.Clone(emails), func(email string) bool { return res.stale[email] != nil })
+	}
+}
+
+// tryAdjustInboundClients writes nothing when it returns stale clients.
+func (s *ClientService) tryAdjustInboundClients(
+	inboundSvc *InboundService,
+	mutation *inboundClientMutation,
+	inboundId int,
+	emails []string,
+	plan map[string]*bulkAdjustEntry,
+	scope *GroupBulkScope,
+	flow string,
+	adTag string,
+) bulkInboundAdjustResult {
 	res := bulkInboundAdjustResult{
 		perEmailSkipped: map[string]string{},
 		flowHonored:     map[string]bool{},
@@ -1268,9 +1307,6 @@ func (s *ClientService) bulkAdjustInboundClients(
 		adTagHonored:    map[string]bool{},
 		adTagIneligible: map[string]bool{},
 	}
-
-	mutation := beginInboundClientMutation(inboundId)
-	defer mutation.close()
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
@@ -1411,12 +1447,17 @@ func (s *ClientService) bulkAdjustInboundClients(
 	var limited []string
 	var previouslyDepleted map[string]struct{}
 	txErr := mutation.commitThen(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
-		records, err := scope.inboundRecords(tx, inboundId, emails)
+		records, err := scope.linkedRecords(tx, inboundId, emails)
 		if err != nil {
 			return err
 		}
-		for email, current := range records {
-			entry := plan[email]
+		res.stale = map[string]error{}
+		for _, email := range emails {
+			entry, current := plan[email], records[email]
+			if current == nil {
+				res.stale[email] = scope.staleError()
+				continue
+			}
 			total, expiry := entry.record.TotalGB, entry.record.ExpiryTime
 			if scope.committedAdjustments[email] {
 				if entry.applyTotal {
@@ -1427,8 +1468,11 @@ func (s *ClientService) bulkAdjustInboundClients(
 				}
 			}
 			if (entry.applyTotal && current.TotalGB != total) || (entry.applyExpiry && current.ExpiryTime != expiry) {
-				return errAdjustClientChanged
+				res.stale[email] = errAdjustClientChanged
 			}
+		}
+		if len(res.stale) > 0 {
+			return errAdjustStaleClients
 		}
 		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
 			return err
@@ -1459,10 +1503,12 @@ func (s *ClientService) bulkAdjustInboundClients(
 			}
 		}
 	})
+	if errors.Is(txErr, errAdjustStaleClients) {
+		return res
+	}
 	if txErr != nil {
-		if !errors.Is(txErr, errGroupSelectionStale) && !errors.Is(txErr, errAdjustClientChanged) {
-			s.recordClientNodeFailure(oldInbound.NodeID, &txErr)
-		}
+		res.stale = nil
+		s.recordClientNodeFailure(oldInbound.NodeID, &txErr)
 		for email := range foundEmails {
 			if _, skip := res.perEmailSkipped[email]; !skip {
 				res.perEmailSkipped[email] = txErr.Error()
