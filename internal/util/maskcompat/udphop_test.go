@@ -168,7 +168,6 @@ func TestNormalizeSocketMaskLetsTheCoreDialXicmp(t *testing.T) {
 		xicmp      = `{"type":"xicmp","settings":{}}`
 		mkcpLegacy = `{"type":"mkcp-legacy","settings":{"header":"dtls","value":""}}`
 		udphop     = `{"type":"udphop","settings":{"mode":"intervalRemote","remotePorts":"20000-30000"}}`
-		turn       = `{"type":"turn","settings":{"timeout":1,"servers":[{"server":"127.0.0.1:1","username":"u","password":"p"}]}}`
 		refused    = "incorrect index: 1 *xicmp.Config"
 	)
 	dest := net.UDPDestination(net.DomainAddress("example.com"), 9)
@@ -186,11 +185,6 @@ func TestNormalizeSocketMaskLetsTheCoreDialXicmp(t *testing.T) {
 		{
 			name:  "xicmp outranks udphop",
 			input: `{"udp":[` + xicmp + `,` + udphop + `]}`,
-			want:  `{"udp":[{"settings":{},"type":"xicmp"}]}`,
-		},
-		{
-			name:  "xicmp outranks turn",
-			input: `{"udp":[` + xicmp + `,` + turn + `]}`,
 			want:  `{"udp":[{"settings":{},"type":"xicmp"}]}`,
 		},
 	}
@@ -214,5 +208,27 @@ func TestNormalizeSocketMaskLetsTheCoreDialXicmp(t *testing.T) {
 				t.Fatal("NormalizeSocketMask changed a finalmask that already dials")
 			}
 		})
+	}
+}
+
+// Keeping xicmp alone would send the traffic past the relay, turn alone to a server that wants ICMP:
+// the core has to go on refusing the pair, whatever its order.
+func TestNormalizeSocketMaskLeavesARelayBesideXicmpRefused(t *testing.T) {
+	const (
+		xicmp  = `{"settings":{},"type":"xicmp"}`
+		turn   = `{"settings":{"servers":[{"password":"p","server":"127.0.0.1:1","username":"u"}],"timeout":1},"type":"turn"}`
+		udphop = `{"settings":{"mode":"intervalRemote","remotePorts":"20000-30000"},"type":"udphop"}`
+	)
+	for _, masks := range []string{xicmp + "," + turn, turn + "," + xicmp, turn + "," + udphop + "," + xicmp} {
+		fm := decodeFinalmask(t, `{"udp":[`+masks+`]}`)
+		if NormalizeSocketMask(fm) {
+			t.Error("NormalizeSocketMask reported a change")
+		}
+		if got, _ := json.Marshal(fm); string(got) != `{"udp":[`+masks+`]}` {
+			t.Errorf("finalmask = %s, want it as it was", got)
+		}
+		if err := dialUDPMasksTo(t, fm, net.UDPDestination(net.DomainAddress("example.com"), 9)); err == nil || !strings.Contains(err.Error(), "incorrect index") {
+			t.Errorf("dial = %v, want the core to refuse the pair", err)
+		}
 	}
 }

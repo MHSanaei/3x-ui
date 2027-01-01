@@ -667,6 +667,17 @@ func rawQueryPlugin(rawQuery string) string {
 
 // --- hysteria2 ---
 
+// Hysteria2HopPorts is the hop range a link asks for in mport or in its address. An outbound drops it
+// beside a relay, while a client that knows no relay still hops.
+func Hysteria2HopPorts(link string) string {
+	link, hopPorts := cutHysteria2HopPorts(strings.TrimSpace(link))
+	u, _, err := parseShareURL(link)
+	if err != nil {
+		return ""
+	}
+	return firstNonEmpty(strings.TrimSpace(firstParam(u.Query(), "mport")), hopPorts)
+}
+
 func parseHysteria2(link string) (*ParseResult, error) {
 	link, hopPorts := cutHysteria2HopPorts(link)
 	u, remark, err := parseShareURL(link)

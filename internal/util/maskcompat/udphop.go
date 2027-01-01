@@ -37,16 +37,18 @@ func UpgradeLegacyUDPHop(finalmask any) bool {
 	return true
 }
 
-// NormalizeSocketMask keeps one socket-dialing mask (xicmp, else turn, else udphop) alone at the
-// end of udp: the core reverses the list and refuses ("incorrect index") any other placement.
+// NormalizeSocketMask keeps one socket-dialing mask (xicmp or turn, else udphop) alone at the end of
+// udp: the core reverses the list and refuses ("incorrect index") any other placement.
 func NormalizeSocketMask(finalmask any) bool {
 	fm, _ := finalmask.(map[string]any)
 	masks, _ := fm["udp"].([]any)
-	// Peer-required xicmp outranks client-only turn, which outranks a hop range that would bypass it.
-	keep := lastMaskIndex(masks, isXicmpMask)
-	if keep < 0 {
-		keep = lastMaskIndex(masks, isTurnMask)
+	xicmp, turn := lastMaskIndex(masks, isXicmpMask), lastMaskIndex(masks, isTurnMask)
+	// The server needs xicmp, and without the relay the traffic would leave directly: the core has to
+	// refuse the two together, as no choice between them is safe.
+	if xicmp >= 0 && turn >= 0 {
+		return false
 	}
+	keep := max(xicmp, turn) // either outranks a hop range, which would bypass it
 	if keep < 0 {
 		keep = lastMaskIndex(masks, isUDPHopMask)
 	}

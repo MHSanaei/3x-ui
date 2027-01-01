@@ -164,8 +164,8 @@ describe('genWireguardLink peer parameters', () => {
     expect(params.get('dns')).toBe('1.1.1.1, 1.0.0.1');
   });
 
-  // Matches maskcompat.NormalizeSocketMask: xicmp stays last after Host masks and outranks turn/udphop.
-  it('keeps xicmp last after Host noise and drops conflicting Host turn or legacy udpHop', () => {
+  // Matches maskcompat.NormalizeSocketMask: a relay beside xicmp stays, and the core refuses the pair.
+  it('drops a Host hop range beside xicmp but never a Host relay', () => {
     const settings = {
       secretKey: '',
       peers: [{ privateKey: 'cLI', allowedIPs: ['10.0.0.2/32'] }],
@@ -187,25 +187,12 @@ describe('genWireguardLink peer parameters', () => {
         ).searchParams.get('fm') ?? '{}',
       );
 
-    expect(
-      fmFor(
-        JSON.stringify({
-          udp: [
-            { type: 'noise', settings: { noise: [{ type: 'rand', packet: '10-20' }] } },
-            {
-              type: 'turn',
-              settings: {
-                servers: [{ server: '127.0.0.1:3478', username: 'u', password: 'p' }],
-              },
-            },
-          ],
-        }),
-      ),
-    ).toEqual({
-      udp: [
-        { type: 'noise', settings: { noise: [{ type: 'rand', packet: '10-20' }] } },
-        { type: 'xicmp', settings: { ips: ['1.1.1.1'] } },
-      ],
+    const relay = {
+      type: 'turn',
+      settings: { servers: [{ server: '127.0.0.1:3478', username: 'u', password: 'p' }] },
+    };
+    expect(fmFor(JSON.stringify({ udp: [relay] }))).toEqual({
+      udp: [{ type: 'xicmp', settings: { ips: ['1.1.1.1'] } }, relay],
     });
 
     expect(

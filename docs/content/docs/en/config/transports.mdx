@@ -197,8 +197,9 @@ digits that carry the data in the queried names. Both ends must use the same one
 A **Freedom** outbound takes it too: open its FinalMask section in the outbound form.
 
 `xicmp`, `turn` and `udphop` each open the socket themselves, and Xray takes only one of
-them, last in the list. Of several the panel keeps one: `xicmp` first, because the server
-needs it, then `turn`, then `udphop`. An `xicmp` outbound therefore uses no relay.
+them, last in the list. The panel puts it there and drops a `udphop` beside one of the
+others. It leaves `xicmp` and `turn` together as they are, and Xray refuses to connect:
+the server needs the first, and without the relay your traffic would go out directly.
 
 `proxy-protocol` (Xray 26.12.22) writes a PROXY protocol header (`version` 1 or 2) on
 an outbound, and requires one on an inbound. Keep it last in the TCP list so that the
