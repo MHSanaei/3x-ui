@@ -3,11 +3,8 @@ import { MuxForm } from '@/pages/xray/outbounds/transport';
 import OutboundSubtreeJsonForm from './OutboundSubtreeJsonForm';
 import { serializeOverride } from './helpers';
 
-/*
- * Mux override editor — the same fields as the sub-JSON settings editor. Stored in the host's muxParams JSON string. Defaults match
- * the sub-JSON editor; the host stores '' (= inherit the inbound/global mux)
- * when the toggle is off, an explicit mux object when on.
- */
+// The fields of the sub-JSON mux editor. Switched off, the host stores '' and inherits the global mux,
+// unless its stored value switches mux off itself.
 const DEFAULT_MUX = {
   enabled: false,
   concurrency: 8,

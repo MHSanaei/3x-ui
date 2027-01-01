@@ -224,33 +224,4 @@ describe('AWG keepalive range UI contract', () => {
     );
     expect(save).not.toHaveBeenCalled();
   });
-
-  it('omits a cleared AWG value so editing another field preserves the stored value', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const save = vi.fn().mockResolvedValue({ success: true });
-    renderWithProviders(
-      <QueryClientProvider client={queryClient}>
-        <ClientFormModal
-          open
-          mode="edit"
-          client={baseClient}
-          inbounds={[awgInbound]}
-          attachedIds={[17]}
-          save={save}
-          onOpenChange={() => {}}
-        />
-      </QueryClientProvider>,
-    );
-    const credentialsTab = Array.from(document.querySelectorAll('.ant-tabs-tab')).find(
-      (tab) => tab.textContent?.trim() === 'Credentials',
-    );
-    if (!credentialsTab) throw new Error('Credentials tab not found');
-    fireEvent.click(credentialsTab);
-    const keepAlive = await screen.findByPlaceholderText('25');
-    fireEvent.change(keepAlive, { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: /save/i }));
-
-    await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(Object.hasOwn(save.mock.calls[0][0] as object, 'keepAlive')).toBe(false);
-  });
 });

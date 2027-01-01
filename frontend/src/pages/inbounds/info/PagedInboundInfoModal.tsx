@@ -108,6 +108,7 @@ export default function PagedInboundInfoModal({
       {...props}
       dbInbound={inbound}
       peerOffset={data?.peerOffset}
+      peerEndpoints={data?.peerEndpoints}
       peerTools={peerTools}
       feedback={feedback}
       loading={info.isFetching}

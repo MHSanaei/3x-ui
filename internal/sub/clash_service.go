@@ -497,6 +497,8 @@ func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound,
 	}
 	delete(stream, "externalProxy")
 	network, _ := stream["network"].(string)
+	originalSecurity, _ := stream["security"].(string)
+	client.Flow = servedFlow(subReq, inbound, client.Flow, network, originalSecurity)
 
 	proxies := make([]map[string]any, 0, len(externalProxies))
 	for _, ep := range externalProxies {
@@ -656,6 +658,8 @@ func (s *SubClashService) applyStream(proxy, stream map[string]any, insecure boo
 	case proxy["type"] == "ss" && (network == "grpc" || network == "xhttp" || security == "tls"):
 		return false
 	case proxy["type"] != "vless" && network == "xhttp":
+		return false
+	case proxy["type"] == "trojan" && (security == "" || security == "none"):
 		return false
 	}
 	if !s.applyTransport(proxy, network, stream) || !s.applySecurity(proxy, security, stream) {
@@ -967,9 +971,7 @@ func (s *SubClashService) buildTuicProxy(subReq *SubService, inbound *model.Inbo
 	if inst.SNI != "" {
 		proxy["sni"] = inst.SNI
 	}
-	if sni, ok := externalProxySNI(ep); ok {
-		proxy["sni"] = sni
-	}
+	overrideSNI(ep, proxy, "sni")
 	if alpn, ok := externalProxyALPN(ep["alpn"]); ok {
 		proxy["alpn"] = strings.Split(alpn, ",")
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -239,5 +240,42 @@ func TestDetachHandlerFlagsRestartOnPartialApply(t *testing.T) {
 	assertPartialApply(t, w)
 	if !a.xrayService.IsNeedRestartAndSetFalse() {
 		t.Fatal("a partly-applied client detach left Xray unflagged for restart")
+	}
+}
+
+func TestImportReportsPendingNode(t *testing.T) {
+	dbDir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dbDir)
+	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+	db := database.GetDB()
+	node := &model.Node{Name: "away", Address: "127.0.0.1", Port: 1, Enable: true, Status: "offline"}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	ib := &model.Inbound{
+		UserId: 1, Enable: true, Port: 43390, Tag: "in-away", Protocol: model.VLESS, NodeID: &node.Id,
+		Settings: `{"clients": []}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	if err := db.Create(ib).Error; err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
+
+	c, w := postCtx(t, "", map[string]any{
+		"data": fmt.Sprintf(`[{"client":{"email":"imported@away","subId":"sub-away"},"inboundIds":[%d]}]`, ib.Id),
+	})
+	(&ClientController{}).importClients(c)
+
+	var msg struct {
+		Success bool                     `json:"success"`
+		Obj     service.BulkCreateResult `json:"obj"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &msg); err != nil {
+		t.Fatalf("decode %q: %v", w.Body.String(), err)
+	}
+	if !msg.Success || msg.Obj.Created != 1 {
+		t.Fatalf("import response = %s, want one created client", w.Body.String())
+	}
+	if !msg.Obj.NodePending || len(msg.Obj.NodeResults) != 1 || msg.Obj.NodeResults[0].NodeID != node.Id {
+		t.Fatalf("import response = %s, want node %d reported pending", w.Body.String(), node.Id)
 	}
 }

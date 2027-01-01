@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 
 import { httpRequest, setupHttp } from '@/api/http-init';
-import { hostEndpointsFor, withHostEndpoints } from '@/lib/hosts/host-link';
+import { withHostEndpoints } from '@/lib/hosts/host-link';
 import { inboundFromDb } from '@/lib/xray/inbound-from-db';
 import { genAmneziaWGConfig, genWireguardConfig } from '@/lib/xray/inbound-link';
 import {
@@ -292,23 +292,22 @@ describe('audit hardening — #38.2 CSRF 403 refresh coalescing & meta tag sync'
 
 describe('audit hardening — #42.1 host-link :0 port rejection', () => {
   it('strips :0 suffix and falls back to inboundPort instead of emitting port 0', () => {
-    const eps = hostEndpointsFor(
-      [
-        {
-          groupId: 'zero-port',
-          inboundIds: [7],
-          hosts: ['example.com:0', '[2001:db8::1]:0'],
-          port: 443,
-          remark: 'r',
-        },
-      ],
-      7,
-      8443,
-      'fallback.example.com',
-    );
-    expect(eps).toEqual([
-      { dest: 'example.com', port: 8443, remark: 'r' },
-      { dest: '2001:db8::1', port: 8443, remark: 'r' },
+    const inbound = inboundFromDb({
+      protocol: 'wireguard',
+      port: 8443,
+      listen: '127.0.0.1',
+      settings: { secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=', clients: [] },
+      streamSettings: {},
+      sniffing: {},
+    });
+    const hosts = ['example.com:0', '[2001:db8::1]:0'];
+    const record = { groupId: 'zero-port', inboundIds: [7], hosts, port: 443, remark: 'r' };
+    expect(
+      withHostEndpoints(inbound, 7, [record], '', 'fallback.example.com').streamSettings
+        ?.externalProxy,
+    ).toEqual([
+      { forceTls: 'same', dest: 'example.com', port: 8443, remark: 'r' },
+      { forceTls: 'same', dest: '2001:db8::1', port: 8443, remark: 'r' },
     ]);
   });
 

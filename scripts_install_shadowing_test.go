@@ -43,6 +43,7 @@ func writeLinuxToolShims(t *testing.T, binDir string) {
 		return
 	}
 	writeInstallerTestExecutable(t, filepath.Join(binDir, "mktemp"), `#!/bin/sh
+case "$*" in /*.XXXXXX) exec /usr/bin/mktemp "$1" ;; esac
 [ "$*" = "-d" ] || { echo "mktemp shim: unexpected arguments: $*" >&2; exit 90; }
 exec /usr/bin/mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"
 `)
@@ -350,8 +351,9 @@ sudo() {
     printf 'sudo %s\n' "$*" >> "$TEST_EVENT_LOG"
     case "$*" in
         *pg_get_userbyid*) return 0 ;;
-        *"FROM pg_roles"* | *"FROM pg_database WHERE datname"* | *"SELECT 1"*) printf '1\n'; return 0 ;;
-        *"psql -c "*) return 0 ;;
+        *"SELECT 1"*) printf '1\n'; return 0 ;;
+        *"ON_ERROR_STOP=1"*) grep -q '^CREATE USER '; return $? ;;
+        *"CREATE DATABASE "*) return 0 ;;
     esac
     printf 'unexpected sudo: %s\n' "$*" >&2
     return 98

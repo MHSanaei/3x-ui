@@ -275,7 +275,7 @@ func (s *ClientService) ChangeGroupSelection(ctx context.Context, group, mode st
 			}
 			target = record.Name
 		}
-		affected, err = applyClientGroup(tx, emails, target)
+		affected, err = moveClientsToGroup(tx, emails, target)
 		return err
 	})
 	return affected, err
@@ -306,7 +306,7 @@ func (s *ClientService) AddInboundToGroup(ctx context.Context, inboundID int, gr
 		if target == nil {
 			return fmt.Errorf("group name is required")
 		}
-		affected, err = applyClientGroup(tx, emails, target.Name)
+		affected, err = moveClientsToGroup(tx, emails, target.Name)
 		return err
 	})
 	return affected, err

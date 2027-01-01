@@ -103,6 +103,27 @@ describe('ClientUsageHistoryModal', () => {
     expect(screen.getByText('renewed')).toBeTruthy();
   });
 
+  it.each([
+    ['expiry', '0', '∞'],
+    ['expiry', String(-2 * 86_400_000), 'Start After First Use: \u20662d\u2069'],
+    ['dataLimit', '0', '∞'],
+    ['limitIp', '0', '∞'],
+    ['limitHwid', '0', '∞'],
+    ['enable', 'false', 'Disabled'],
+    ['limitIp', '3', '3'],
+  ])('reads the %s value %s as %s', async (field, newValue, shown) => {
+    const change = { ...history.changes[0]!, field, oldValue: '', newValue };
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue({
+      success: true,
+      msg: '',
+      obj: { ...history, changes: [change] },
+    });
+    openModal();
+    const changes = (await screen.findByText('New')).closest('table')!;
+    const cells = changes.querySelectorAll('tbody tr.ant-table-row td');
+    expect(cells[3]!.textContent).toBe(shown);
+  });
+
   it('shows the empty state for a client without history', async () => {
     vi.spyOn(HttpUtil, 'get').mockResolvedValue({
       success: true,

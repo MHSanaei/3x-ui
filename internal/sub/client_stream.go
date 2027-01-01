@@ -190,6 +190,6 @@ func hysteriaEndpointStream(stream, ep map[string]any) map[string]any {
 	if maskcompat.HasUDPHopMask(masks) {
 		base = maskcompat.WithoutUDPHop(base)
 	}
-	out["finalmask"] = mergeFinalMask(base, masks)
+	out["finalmask"] = mergeHostFinalMask(base, masks)
 	return out
 }

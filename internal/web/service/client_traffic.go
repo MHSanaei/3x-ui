@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -78,12 +79,18 @@ func (s *ClientService) ResetTrafficFor(inboundSvc *InboundService, email string
 // SetTrafficByEmail sets the usage of a client by hand. Servers that counted more begin anew, or they would
 // go on cutting the client off by that.
 func (s *ClientService) SetTrafficByEmail(inboundSvc *InboundService, email string, up, down int64) (bool, error) {
+	if up != clampTrafficCounter(up) || down != clampTrafficCounter(down) {
+		return false, fmt.Errorf("upload and download must be between 0 and %d bytes", database.TrafficMax)
+	}
 	var resetNodes []int
 	var lowered, restore bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		var rows []xray.ClientTraffic
-		if err := tx.Where("email = ?", email).Find(&rows).Error; err != nil || len(rows) == 0 {
+		if err := tx.Where("email = ?", email).Find(&rows).Error; err != nil {
 			return err
+		}
+		if len(rows) == 0 {
+			return fmt.Errorf("no traffic counters for client %s", email)
 		}
 		off, err := quotaDisabledEmails(tx, []string{email})
 		if err != nil {
@@ -93,6 +100,9 @@ func (s *ClientService) SetTrafficByEmail(inboundSvc *InboundService, email stri
 			return err
 		}
 		if lowered = up < rows[0].Up || down < rows[0].Down; lowered {
+			if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{email}); err != nil {
+				return err
+			}
 			if err := clearGlobalTraffic(tx, email); err != nil {
 				return err
 			}
@@ -105,6 +115,11 @@ func (s *ClientService) SetTrafficByEmail(inboundSvc *InboundService, email stri
 		}
 		if err := tx.Model(&xray.ClientTraffic{}).Where("email = ?", email).Updates(map[string]any{"up": up, "down": down}).Error; err != nil {
 			return err
+		}
+		if lowered {
+			if err := adjustGroupBaselinesForRestoredTraffic(tx, []string{email}); err != nil {
+				return err
+			}
 		}
 		still, err := depletedClientEmails(tx, []string{email}, false)
 		restore = len(off) > 0 && len(still) == 0
@@ -221,9 +236,8 @@ func (s *ClientService) resetAllClientTrafficsLocked(id int, reason ResetReason)
 	var reset, restore []string
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		// client_traffics.inbound_id is stale: it reflects the inbound the row was
-		// first inserted under and is never refreshed. Use the client_inbounds join
-		// as the authoritative source for which emails belong to a given inbound.
+		// client_traffics.inbound_id is never refreshed after the insert, so the client_inbounds join decides which
+		// emails belong to an inbound.
 		var resetEmails []string
 		if id == -1 {
 			if err := tx.Model(xray.ClientTraffic{}).Pluck("email", &resetEmails).Error; err != nil {

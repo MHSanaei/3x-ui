@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"gorm.io/gorm"
@@ -17,14 +18,26 @@ type groupClientIdentity struct {
 	SnapshotRevision string
 }
 
+// GroupBulkScope fixes the clients of one bulk operation by record id, so a client that is
+// replaced or leaves the group while the operation runs is not written.
 type GroupBulkScope struct {
-	group            string
+	group string
+	// byEmail marks clients that were named one by one: their group does not matter.
+	byEmail          bool
 	emails           []string
 	ids              map[string]int
 	deleteGeneration uint64
 	deleteRevisions  map[string]string
 	// Only the adjustment's serialized writer publishes completed inbound mutations.
 	committedAdjustments map[string]bool
+}
+
+func emailBulkScope(records map[string]*model.ClientRecord) *GroupBulkScope {
+	scope := &GroupBulkScope{byEmail: true, ids: make(map[string]int, len(records))}
+	for email, rec := range records {
+		scope.ids[email] = rec.Id
+	}
+	return scope
 }
 
 func groupClientEmails(rows []groupClientIdentity) []string {
@@ -82,7 +95,7 @@ func (scope *GroupBulkScope) records(db *gorm.DB, emails []string, lock bool) (m
 	matches := make(map[string]*model.ClientRecord, len(ids))
 	for _, batch := range chunkInts(ids, sqlInChunk) {
 		q := db.Where("id IN ?", batch).Order("id")
-		if scope.committedAdjustments == nil {
+		if !scope.byEmail && scope.committedAdjustments == nil {
 			q = q.Where("group_name = ?", scope.group)
 		}
 		if lock && db.Name() == database.DialectPostgres {
@@ -93,7 +106,7 @@ func (scope *GroupBulkScope) records(db *gorm.DB, emails []string, lock bool) (m
 			return nil, err
 		}
 		for i := range rows {
-			if scope.ids[rows[i].Email] == rows[i].Id && (rows[i].Group == scope.group || scope.committedAdjustments[rows[i].Email]) {
+			if scope.ids[rows[i].Email] == rows[i].Id && (scope.byEmail || rows[i].Group == scope.group || scope.committedAdjustments[rows[i].Email]) {
 				matches[rows[i].Email] = &rows[i]
 			}
 		}
@@ -106,18 +119,28 @@ func (scope *GroupBulkScope) inboundRecords(tx *gorm.DB, inboundID int, emails [
 	if scope == nil {
 		return nil, nil
 	}
-	records, err := scope.records(tx, emails, true)
+	records, err := scope.linkedRecords(tx, inboundID, emails)
 	if err != nil {
 		return nil, err
 	}
 	if len(records) != len(emails) {
-		return nil, errGroupSelectionStale
+		return nil, scope.staleError()
+	}
+	return records, nil
+}
+
+// linkedRecords locks and returns the original records that are still on the inbound.
+func (scope *GroupBulkScope) linkedRecords(tx *gorm.DB, inboundID int, emails []string) (map[string]*model.ClientRecord, error) {
+	records, err := scope.records(tx, emails, true)
+	if err != nil {
+		return nil, err
 	}
 	ids := make([]int, 0, len(records))
 	for _, rec := range records {
 		ids = append(ids, rec.Id)
 	}
 	slices.Sort(ids)
+	onInbound := make(map[int]bool, len(ids))
 	for _, batch := range chunkInts(ids, sqlInChunk) {
 		var linked []int
 		q := tx.Model(&model.ClientInbound{}).
@@ -128,15 +151,23 @@ func (scope *GroupBulkScope) inboundRecords(tx *gorm.DB, inboundID int, emails [
 		if err := q.Pluck("client_id", &linked).Error; err != nil {
 			return nil, err
 		}
-		if len(linked) != len(batch) {
-			return nil, errGroupSelectionStale
+		for _, id := range linked {
+			onInbound[id] = true
 		}
 	}
+	maps.DeleteFunc(records, func(_ string, rec *model.ClientRecord) bool { return !onInbound[rec.Id] })
 	return records, nil
 }
 
+func (scope *GroupBulkScope) staleError() error {
+	if scope.byEmail {
+		return errAdjustClientChanged
+	}
+	return errGroupSelectionStale
+}
+
 func (scope *GroupBulkScope) skipReason() string {
-	if scope == nil {
+	if scope == nil || scope.byEmail {
 		return "client not found"
 	}
 	return errGroupSelectionStale.Error()

@@ -132,9 +132,14 @@ export default function HostList(props: HostListProps) {
     h: HostRecord,
     renderAddress = (addr: string) => <Tag key={addr}>{addr}</Tag>,
   ) => {
-    const addrs = h.hosts?.filter((a) => a.trim() !== '') || [];
-    if (addrs.length === 0)
-      return <Tag color="orange">{t('pages.hosts.fields.inheritAddress') || 'inherits'}</Tag>;
+    const inherited = (
+      <Tag key="" color="orange">
+        {t('pages.hosts.fields.inheritAddress')}
+      </Tag>
+    );
+    const named = h.hosts.filter((a) => a.trim() !== '');
+    if (named.length === 0) return inherited;
+    const addrs = named.length < h.hosts.length ? [...named, ''] : named;
     const visible = addrs.slice(0, 1);
     const overflow = addrs.slice(1);
     return (
@@ -155,9 +160,7 @@ export default function HostList(props: HostListProps) {
                   overflowY: 'auto',
                 }}
               >
-                {overflow.map((addr) => (
-                  <Tag key={addr}>{addr}</Tag>
-                ))}
+                {overflow.map((addr) => (addr ? <Tag key={addr}>{addr}</Tag> : inherited))}
               </div>
             }
           >

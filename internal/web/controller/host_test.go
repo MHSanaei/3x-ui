@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gin-contrib/sessions"
@@ -18,6 +19,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 )
 
 func newHostTestDB(t *testing.T) {
@@ -162,5 +164,35 @@ func TestHostController_AuthInherited(t *testing.T) {
 	engine.ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated hosts/list = %d, want 401 (auth inherited)", w.Code)
+	}
+}
+
+// TestHostController_FailureIsNotWordedAsSuccess: a refused write answered with the text of a finished
+// one, "Host added successfully (…)".
+func TestHostController_FailureIsNotWordedAsSuccess(t *testing.T) {
+	newHostTestDB(t)
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
+	})
+	NewHostController(engine.Group("/panel/api/hosts"))
+
+	missing := map[string]any{"inboundIds": []int{999}, "remark": "h", "hosts": []string{"h.example.com"}}
+	ids := map[string]any{"ids": []string{"missing"}, "enable": true}
+	for path, body := range map[string]any{
+		"add":               missing,
+		"update/missing":    missing,
+		"del/missing":       nil,
+		"setEnable/missing": map[string]any{"enable": true},
+		"reorder":           ids,
+		"bulk/setEnable":    ids,
+		"bulk/del":          ids,
+	} {
+		t.Run(path, func(t *testing.T) {
+			got := doHostReq(t, engine, http.MethodPost, "/panel/api/hosts/"+path, body)
+			if got.Success || !strings.HasPrefix(got.Msg, "somethingWentWrong (") {
+				t.Fatalf("success = %v, msg = %q, want a failure worded as one", got.Success, got.Msg)
+			}
+		})
 	}
 }

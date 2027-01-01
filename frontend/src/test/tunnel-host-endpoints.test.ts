@@ -110,6 +110,22 @@ describe('inbounds page tunnel configs follow Hosts', () => {
     expect(peers).toHaveLength(1);
     expect(endpointLines(peers[0])).toEqual(['edge.example.com:443', 'edge2.example.com:51821']);
   });
+
+  it('expands a CIDR Host into distinct endpoints', () => {
+    const inbound = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      settings: { secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=', clients: [] },
+    });
+    const range = { groupId: 'cidr', inboundIds: [7], hosts: ['198.51.100.0/30'] };
+    const hosts: HostRecord[] = [{ ...range, randomCount: 2, remark: 'CIDR-WG' }];
+    const eps = withHostEndpoints(inbound, 7, hosts, '', PANEL).streamSettings?.externalProxy ?? [];
+    expect(eps.map((ep) => [ep.remark, ep.port])).toEqual([
+      ['CIDR-WG - 1', 51820],
+      ['CIDR-WG - 2', 51820],
+    ]);
+    for (const ep of eps) expect(ep.dest).toMatch(/^198\.51\.100\.[12]$/);
+  });
 });
 
 describe('clients page tunnel configs follow Hosts', () => {
@@ -121,12 +137,19 @@ describe('clients page tunnel configs follow Hosts', () => {
     password: 'secret',
   } as unknown as ClientRecord;
 
+  const ENDPOINTS = {
+    7: [
+      { dest: 'edge.example.com', port: 443, remark: 'CDN' },
+      { dest: '2001:db8::1', port: 51820, remark: 'CDN' },
+    ],
+  };
+
   it('advertises each Host in the WireGuard config', () => {
     const inbound = { id: 7, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
-    const configs = tunnelConfigEndpoints(inbound, HOSTS, PANEL, '').map((ep) =>
+    const configs = tunnelConfigEndpoints(inbound, ENDPOINTS).map((ep) =>
       buildWireguardClientConfig(client, inbound, PANEL, '', '', ep),
     );
-    expect(endpointLines(configs)).toEqual(['edge.example.com:443', 'edge2.example.com:51820']);
+    expect(endpointLines(configs)).toEqual(['edge.example.com:443', '[2001:db8::1]:51820']);
   });
 
   it('advertises each Host in the AmneziaWG config', () => {
@@ -137,15 +160,15 @@ describe('clients page tunnel configs follow Hosts', () => {
       port: 51821,
       awgServer: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
     } as unknown as InboundOption;
-    const configs = tunnelConfigEndpoints(inbound, HOSTS, PANEL, '').map((ep) =>
+    const configs = tunnelConfigEndpoints(inbound, ENDPOINTS).map((ep) =>
       buildAmneziaWGClientConfig(client, inbound, PANEL, '', '', ep),
     );
-    expect(endpointLines(configs)).toEqual(['edge.example.com:443', 'edge2.example.com:51821']);
+    expect(endpointLines(configs)).toEqual(['edge.example.com:443', '[2001:db8::1]:51820']);
   });
 
   it('keeps the inbound address when no Host applies to it', () => {
     const inbound = { id: 8, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
-    const configs = tunnelConfigEndpoints(inbound, HOSTS, PANEL, '').map((ep) =>
+    const configs = tunnelConfigEndpoints(inbound, ENDPOINTS).map((ep) =>
       buildWireguardClientConfig(client, inbound, PANEL, '', '', ep),
     );
     expect(endpointLines(configs)).toEqual([`${PANEL}:51820`]);
@@ -159,45 +182,35 @@ describe('clients page tunnel configs follow Hosts', () => {
       port: 8443,
       tuicServer: { sni: 'inbound.sni', alpn: ['h3'] },
     } as unknown as InboundOption;
-    const hosts: HostRecord[] = [
-      {
-        groupId: 'tuic',
-        inboundIds: [7],
-        hosts: ['tuic.example.com:9443'],
-        sni: 'host.sni',
-        alpn: ['h3', 'h2'],
-        allowInsecure: true,
-      },
-    ];
-    const [ep] = tunnelConfigEndpoints(inbound, hosts, PANEL, '');
+    const ep = {
+      dest: 'tuic.example.com',
+      port: 9443,
+      sni: 'host.sni',
+      alpn: ['h3', 'h2'],
+      allowInsecure: true,
+    };
     const cfg = buildTuicClientConfig(client, inbound, PANEL, '', ep);
-    expect(cfg).toContain('server: tuic.example.com');
+    expect(cfg).toContain('server: "tuic.example.com"');
     expect(cfg).toContain('port: 9443');
-    expect(cfg).toContain('sni: host.sni');
-    expect(cfg).toContain('alpn:\n      - h3\n      - h2\n');
+    expect(cfg).toContain('sni: "host.sni"');
+    expect(cfg).toContain('alpn:\n      - "h3"\n      - "h2"\n');
     expect(cfg).toContain('skip-cert-verify: true');
   });
 
-  it('skips a Host excluded from Clash in the TUIC Clash config', () => {
-    const inbound = { id: 7, remark: 'tuic', protocol: 'tuic', port: 8443 } as InboundOption;
-    const hosts: HostRecord[] = [
-      {
-        groupId: 'raw-only',
-        inboundIds: [7],
-        hosts: ['raw.example.com:443'],
-        excludeFromSubTypes: ['clash'],
-      },
-      {
-        groupId: 'both',
-        inboundIds: [7],
-        hosts: ['both.example.com:443'],
-      },
-    ];
-    const configs = tunnelConfigEndpoints(inbound, hosts, PANEL, '', 'clash').map((ep) =>
-      buildTuicClientConfig(client, inbound, PANEL, '', ep),
-    );
-    expect(configs).toHaveLength(1);
-    expect(configs[0]).toContain('server: both.example.com');
+  it("drops the TUIC inbound's own SNI for a Host that keeps it blank", () => {
+    const inbound = {
+      id: 7,
+      protocol: 'tuic',
+      port: 8443,
+      tuicServer: { sni: 'inbound.sni', alpn: ['h3'] },
+    } as unknown as InboundOption;
+    const ep = { dest: 'cdn.example', port: 8443, keepSniBlank: true };
+    expect(buildTuicClientConfig(client, inbound, PANEL, '', ep)).not.toContain('sni:');
+  });
+
+  it('builds no config on an inbound the server closes to the client', () => {
+    const inbound = { id: 7, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
+    expect(tunnelConfigEndpoints(inbound, { 7: [] })).toEqual([]);
   });
 
   it('names two Hosts of one inbound apart', () => {
@@ -212,26 +225,5 @@ describe('clients page tunnel configs follow Hosts', () => {
       'wg - edge.example.com:443',
       'wg - edge2.example.com:51820',
     ]);
-  });
-
-  it('expands a CIDR Host into distinct endpoint configs', () => {
-    const inbound = { id: 7, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
-    const cidrHosts: HostRecord[] = [
-      {
-        groupId: 'cidr-group',
-        inboundIds: [7],
-        hosts: ['198.51.100.0/30'],
-        randomCount: 2,
-        remark: 'CIDR-WG',
-      },
-    ];
-    const eps = tunnelConfigEndpoints(inbound, cidrHosts, PANEL, '');
-    expect(eps).toHaveLength(2);
-    expect(eps[0]?.remark).toBe('CIDR-WG - 1');
-    expect(eps[1]?.remark).toBe('CIDR-WG - 2');
-    expect(eps.map((e) => e?.port)).toEqual([51820, 51820]);
-    for (const ep of eps) {
-      expect(ep?.dest).toMatch(/^198\.51\.100\.[12]$/);
-    }
   });
 });

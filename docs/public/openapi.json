@@ -2911,7 +2911,7 @@
         "type": "object"
       },
       "ClientPageResponse": {
-        "description": "ClientPageResponse is the shape returned by ListPaged. `Total` is the\nrow count in the DB; `Filtered` is the count after Search/Filter/Protocol\nwere applied, before pagination. The page contains at most PageSize items.\nSummary is computed across the full DB row set so dashboard counters\non the clients page stay stable as the user paginates/filters.",
+        "description": "ClientPageResponse is one page of clients. Total counts all rows and Filtered those left by the filters;\nSummary covers all rows, so the counters stay stable while paging.",
         "properties": {
           "filtered": {
             "example": 47,
@@ -3234,7 +3234,7 @@
         "type": "object"
       },
       "ClientSlim": {
-        "description": "ClientSlim is the row-shape used by the clients page. It drops fields the\ntable never reads (UUID, password, auth, flow, security, reverse, tgId)\nso the list payload stays compact even when the panel manages thousands\nof clients. Modals that need the full record still call /get/:email.",
+        "description": "ClientSlim is a row of the clients page without the fields the table never reads. Dialogs that need the\nfull record call /get/:email.",
         "properties": {
           "comment": {
             "example": "Primary device",
@@ -3575,7 +3575,7 @@
         "type": "object"
       },
       "ClientsSummary": {
-        "description": "ClientsSummary collects per-bucket counts plus the matching email lists so\nthe clients page can render the dashboard stat cards and their hover\npopovers without shipping the full client array. The counters are exact;\nthe lists stop at clientSummaryEmailCap entries and only back the popovers.",
+        "description": "ClientsSummary holds the exact count of each bucket, and for the hover popovers up to\nclientSummaryEmailCap of its emails.",
         "properties": {
           "active": {
             "example": 1850,
@@ -4266,6 +4266,7 @@
             "type": "string"
           },
           "shuffleHost": {
+            "description": "ShuffleHost has no effect: it is kept for the nodes and API clients that still send it.",
             "type": "boolean"
           },
           "sni": {
@@ -4468,6 +4469,7 @@
             "type": "string"
           },
           "shuffleHost": {
+            "description": "ShuffleHost has no effect: it is kept for the nodes and API clients that still send it.",
             "type": "boolean"
           },
           "sni": {
@@ -4926,6 +4928,16 @@
                 "type": "object"
               }
             ]
+          },
+          "peerEndpoints": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/TunnelEndpoint"
+              },
+              "type": "array"
+            },
+            "description": "The hosts that the rules of a tunnel peer choose, by email: none for a peer they close, no entry\nfor one that uses the hosts of the inbound.",
+            "type": "object"
           },
           "peerOffset": {
             "example": 50,
@@ -8470,6 +8482,45 @@
         ],
         "type": "object"
       },
+      "TunnelEndpoint": {
+        "description": "TunnelEndpoint is one address of a tunnel config the panel builds for a client, with what its host\noverrides there.",
+        "properties": {
+          "allowInsecure": {
+            "type": "boolean"
+          },
+          "alpn": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dest": {
+            "example": "edge.example.com",
+            "type": "string"
+          },
+          "finalMask": {
+            "type": "string"
+          },
+          "keepSniBlank": {
+            "type": "boolean"
+          },
+          "port": {
+            "example": 443,
+            "type": "integer"
+          },
+          "remark": {
+            "type": "string"
+          },
+          "sni": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dest",
+          "port"
+        ],
+        "type": "object"
+      },
       "User": {
         "description": "User represents a user account in the 3x-ui panel.",
         "properties": {
@@ -10438,7 +10489,7 @@
         ],
         "summary": "Load inbound information and the first compatible client or a page of up to 50 tunnel peers.",
         "operationId": "get_panel_api_inbounds_id_info",
-        "description": "Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset.",
+        "description": "Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset. peerEndpoints lists, by email, the hosts that the host rules of a client or its group choose for a tunnel peer: an empty list closes the inbound to that peer, and a peer without an entry uses the hosts of the inbound.",
         "parameters": [
           {
             "name": "id",
@@ -10483,6 +10534,7 @@
                   "success": true,
                   "obj": {
                     "inbound": null,
+                    "peerEndpoints": {},
                     "peerOffset": 50,
                     "totalPeers": 120
                   }
@@ -14165,7 +14217,7 @@
             "name": "group",
             "in": "query",
             "required": false,
-            "description": "CSV group names, matched case-insensitively after trimming. Values are ORed.",
+            "description": "CSV group names, matched case-insensitively after trimming. Values are ORed. Put a name that has a comma in double quotes.",
             "schema": {
               "type": "string"
             }
@@ -14257,6 +14309,7 @@
         ],
         "summary": "Fetch one client by email, including the inbound IDs and external config IDs it is attached to.",
         "operationId": "get_panel_api_clients_get_email",
+        "description": "tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the hosts the client's configs use, after its own and its group's host rules. An empty list means no host is open to the client there; an inbound without hosts has no entry. tunnelPeers holds, per such inbound ID, the keys, preshared key and keepalive of its own WireGuard or AmneziaWG peer, or its own TUIC password; the client record mirrors only one of them.",
         "parameters": [
           {
             "name": "email",
@@ -14349,7 +14402,7 @@
         ],
         "summary": "Fetch clients by subscription ID.",
         "operationId": "get_panel_api_clients_get_subId_subId",
-        "description": "Matches the exact subscription ID and orders results by client ID. Returns an array of the same payloads as GET /clients/get/:email, since multiple clients can share a subscription ID. Includes disabled, expired and unattached clients. An unknown ID returns HTTP 200 with success:false, obj:null and a record-not-found message, matching the email lookup. Requires an admin token or a panel login session.",
+        "description": "Matches the exact subscription ID and orders results by client ID. Returns an array of the same payloads as GET /clients/get/:email, without tunnelEndpoints, since multiple clients can share a subscription ID. Includes disabled, expired and unattached clients. An unknown ID returns HTTP 200 with success:false, obj:null and a record-not-found message, matching the email lookup. Requires an admin token or a panel login session.",
         "parameters": [
           {
             "name": "subId",
@@ -14404,6 +14457,36 @@
                             "type": "object",
                             "additionalProperties": {
                               "type": "string"
+                            }
+                          },
+                          "tunnelPeers": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "object",
+                              "properties": {
+                                "privateKey": {
+                                  "type": "string"
+                                },
+                                "publicKey": {
+                                  "type": "string"
+                                },
+                                "preSharedKey": {
+                                  "type": "string"
+                                },
+                                "keepAlive": {
+                                  "oneOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "string"
+                                    }
+                                  ]
+                                },
+                                "password": {
+                                  "type": "string"
+                                }
+                              }
                             }
                           }
                         }
@@ -14540,7 +14623,7 @@
         ],
         "summary": "Create a new client and attach it to one or more inbounds in a single call. Body is JSON. Per-protocol secrets are generated server-side when omitted, so callers can send only the universal fields.",
         "operationId": "post_panel_api_clients_add",
-        "description": "Client email must not be exactly `.` or `..`. Existing reserved-name clients can be read, renamed to a valid name, or deleted using the query-parameter /get, /update and /del aliases. Fields the server fills in when they are omitted — a valid value sent by the caller is never overwritten. Re-adding an email that already exists, with its stored `subId`, reuses the stored `id`, `password`, `auth` and `secret` instead of minting new ones, so the identity stays in sync across its inbounds.\n\n- **VLESS / VMess** — `id`, a fresh UUID\n- **Trojan** — `password`\n- **Shadowsocks** — `password`. On a `2022-blake3-*` inbound a supplied password that does not base64-decode to the key length of the cipher (16 or 32 bytes) is replaced by a generated key and the call still succeeds, so read the client back if you did not let the server pick. Legacy ciphers keep any non-empty password\n- **Hysteria** — `auth`\n- **mtproto** — `secret`, a FakeTLS secret derived from the fronting domain of the inbound, or from `www.cloudflare.com` when it has none\n- **WireGuard** — `privateKey` and `publicKey` when both are blank, or `publicKey` alone when only a `privateKey` was sent, plus `allowedIPs`: one free `/32` taken from the /24 the existing peers of that inbound already sit in, or from `10.0.0.0/24` when it has none\n\nAccepted on the same body but never generated: `preSharedKey` and `keepAlive` (WireGuard), `adTag` (mtproto).\n\nWireGuard is the only one of these that can fail. Allocation widens the search to the containing /16 before giving up with `inbound <id>: wireguard: no free address available in <scope>`, and an `allowedIPs` supplied by the caller is validated instead of allocated: `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of that same inbound holds, or `... used by a client on <inbound>` when the holder sits on another WireGuard or AmneziaWG inbound. Ranges are compared, not strings, so `10.0.0.9/24` collides with `10.0.0.5/32`; a `/0` entry collides with every address of its family another client holds, and only a `0.0.0.0/0` or `::/0` default route that is already stored (legacy peers) keeps nobody out. Allocation likewise skips every address inside a prefix another client holds. The same validation runs on POST /panel/api/clients/{email}/attach, where a client that already carries an address brings it along.\n\nAn `inboundIds` entry that names no existing inbound rejects the whole call before anything is written. Past that, the inbounds are applied concurrently and independently: one that fails no longer stops the others, so a `success:false` response can still have created the client on the rest. Every error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. `limitHwid` is applied only when every inbound succeeded, so re-run the call after fixing the failure.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
+        "description": "Client email must not be exactly `.` or `..`. Existing reserved-name clients can be read, renamed to a valid name, or deleted using the query-parameter /get, /update and /del aliases. Fields the server fills in when they are omitted — a valid value sent by the caller is never overwritten. Re-adding an email that already exists, with its stored `subId`, is a re-add of the same client: the stored `id`, `password`, `auth` and `secret` are reused instead of minting new ones, and every other field that the body omits keeps its stored value. A limit or other shared field that the body does send (`enable`, `totalGB`, `expiryTime`, `limitIp`, `comment`, the renewal fields, …) is saved on the inbounds the client is already on first, as POST /panel/api/clients/update/{email} does, and then used for the new ones, so the client stays the same on all of them. When that first save fails, the client is not added to any further inbound.\n\n- **VLESS / VMess** — `id`, a fresh UUID\n- **Trojan** — `password`\n- **Shadowsocks** — `password`. On a `2022-blake3-*` inbound a supplied password that does not base64-decode to the key length of the cipher (16 or 32 bytes) is replaced by a generated key and the call still succeeds, so read the client back if you did not let the server pick. Legacy ciphers keep any non-empty password\n- **Hysteria** — `auth`\n- **mtproto** — `secret`, a FakeTLS secret derived from the fronting domain of the inbound, or from `www.cloudflare.com` when it has none\n- **WireGuard** — `privateKey` and `publicKey` when both are blank, or `publicKey` alone when only a `privateKey` was sent, plus `allowedIPs`: one free `/32` taken from the /24 the existing peers of that inbound already sit in, or from `10.0.0.0/24` when it has none\n\nAccepted on the same body but never generated: `preSharedKey` and `keepAlive` (WireGuard), `adTag` (mtproto).\n\nWireGuard is the only one of these that can fail. Allocation widens the search to the containing /16 before giving up with `inbound <id>: wireguard: no free address available in <scope>`, and an `allowedIPs` supplied by the caller is validated instead of allocated: `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of that same inbound holds, or `... used by a client on <inbound>` when the holder sits on another WireGuard or AmneziaWG inbound. Ranges are compared, not strings, so `10.0.0.9/24` collides with `10.0.0.5/32`; a `/0` entry collides with every address of its family another client holds, and only a `0.0.0.0/0` or `::/0` default route that is already stored (legacy peers) keeps nobody out. Allocation likewise skips every address inside a prefix another client holds. The same validation runs on POST /panel/api/clients/{email}/attach, where a client that already carries an address brings it along.\n\nAn `inboundIds` entry that names no existing inbound rejects the whole call before anything is written. Past that, the inbounds are applied concurrently and independently: one that fails no longer stops the others, so a `success:false` response can still have created the client on the rest. Every error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. `limitHwid` is applied only when every inbound succeeded, so re-run the call after fixing the failure.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
         "requestBody": {
           "required": true,
           "content": {
@@ -14732,13 +14815,22 @@
         ],
         "summary": "Update an existing client by email. Changes propagate to every attached inbound. Body is the JSON client payload: omitted fields keep their current values, and an explicit zero, empty or null value clears a field, except as noted below.",
         "operationId": "post_panel_api_clients_update_email",
-        "description": "An omitted `flow` leaves every attached inbound on its own flow. Send `\"reverse\": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
+        "description": "An omitted `flow` leaves every attached inbound on its own flow. Send `\"reverse\": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. An empty `preSharedKey` removes the WireGuard/AmneziaWG preshared key. On a client with several WireGuard/AmneziaWG inbounds, `privateKey`, `publicKey`, `preSharedKey` and `keepAlive` reach every one of them only when they differ from the stored client, so sending a client back unchanged leaves each peer its own values; to give one of them a value the stored client already has, name it in `inboundIds`. Set the address of one of them with `allowedIPsByInbound` (`{\"7\": [\"10.0.0.5/32\"]}`); a new `allowedIPs` alone is refused there. An edit with a new `email`, with a changed `privateKey`, `publicKey`, `preSharedKey` or `keepAlive`, or with `inboundIds` that leave out some inbounds of the client, is checked on all its inbounds first and refused before anything is written when one of them cannot take it. Otherwise the inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
         "parameters": [
           {
             "name": "email",
             "in": "path",
             "required": true,
             "description": "Current client email (unique identifier).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "inboundIds",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated ids of the inbounds to change what a client has separately on each: `flow`, `password`, `privateKey`, `publicKey`, `preSharedKey`, `allowedIPs`, `keepAlive`, `wgDeviceLimit` and `forwardedPorts`. The inbounds left out keep their own. Everything else (`email`, `enable`, `id`, quota, expiry and so on) is one value for the client and always reaches every inbound. Refused when the client is on none of the ids. The named inbounds take `privateKey`, `publicKey`, `preSharedKey`, `keepAlive` and `forwardedPorts` as sent, also when the value equals the stored client. `0` stands for the client itself, for one about to leave the inbounds that are not named: the ids can then name none of its inbounds, and a value that equals the stored client counts as unchanged.",
             "schema": {
               "type": "string"
             }
@@ -14820,7 +14912,7 @@
         ],
         "summary": "Update an existing client by email. Changes propagate to every attached inbound. Body is the JSON client payload: omitted fields keep their current values, and an explicit zero, empty or null value clears a field, except as noted below.",
         "operationId": "post_panel_api_clients_update",
-        "description": "Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. An omitted `flow` leaves every attached inbound on its own flow. Send `\"reverse\": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
+        "description": "Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. An omitted `flow` leaves every attached inbound on its own flow. Send `\"reverse\": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. An edit with a new `email`, or with a changed `privateKey`, `publicKey`, `preSharedKey` or `keepAlive`, is checked on all its inbounds first and refused before anything is written when one of them cannot take it. Otherwise the inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
         "parameters": [
           {
             "name": "email",
@@ -15223,7 +15315,7 @@
         ],
         "summary": "Attach an existing client to one or more additional inbounds. Body is JSON.",
         "operationId": "post_panel_api_clients_email_attach",
-        "description": "A WireGuard client brings its stored `allowedIPs` into the new inbound instead of being given a fresh address, so the call fails with `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of the target inbound holds. Free the address on that inbound first — see POST /panel/api/clients/add for the full rule. Inbounds are applied independently, so the remaining ones are still attached and a `success:false` response can be partial.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
+        "description": "A WireGuard client brings its stored `allowedIPs` into the new inbound instead of being given a fresh address, so the call fails with `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of the target inbound holds. Free the address on that inbound first — see POST /panel/api/clients/add for the full rule. Inbounds are applied independently, so the remaining ones are still attached and a `success:false` response can be partial. The new inbounds take the values of the stored client. `client` names other ones for what a client can have differently on each inbound: `flow`, `privateKey` and `publicKey`, `preSharedKey`, `keepAlive`, `wgDeviceLimit`, `forwardedPorts` and `allowedIPsByInbound`. Its other fields are ignored here: change them with POST /panel/api/clients/update/{email} first. Port forwards are never copied from the stored client.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
         "parameters": [
           {
             "name": "email",
@@ -15248,6 +15340,10 @@
                       "type": "integer"
                     },
                     "description": "Inbound IDs to attach."
+                  },
+                  "client": {
+                    "type": "object",
+                    "description": "Values for the new inbounds only, in place of the stored ones."
                   }
                 },
                 "required": [
@@ -16147,7 +16243,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Return every client as a {client, inboundIds, traffic} array — the shape /import accepts — so the payload round-trips straight back through /import. traffic carries the usage counters (up, down, resetCount, lastOnline, lastSubFetch) and is omitted for a client with no traffic row; the quota itself stays in client.totalGB. Clients with no inbound attachment are included with an empty inboundIds list. The UI shows this in a CodeMirror viewer (copy / download); programmatic callers get the array in obj.",
+        "summary": "Return every client as a {client, inboundIds, traffic, externalLinks, perInbound} array — the shape /import accepts — so the payload round-trips straight back through /import. traffic carries the usage counters (up, down, resetCount, lastOnline, lastSubFetch) and is omitted for a client with no traffic row; the quota itself stays in client.totalGB. externalLinks carries the external share links and subscriptions of the client and is omitted when there are none. perInbound, keyed by inbound ID, carries what an inbound has for the client where that is not what client says: flow, password (each Shadowsocks 2022 cipher needs a key of its own) and peer, the whole WireGuard or AmneziaWG peer with its keys, addresses, devices and forwarded ports; it is omitted when every inbound has the values of client. Clients with no inbound attachment are included with an empty inboundIds list. The UI shows this in a CodeMirror viewer (copy / download); programmatic callers get the array in obj.",
         "operationId": "get_panel_api_clients_export",
         "responses": {
           "200": {
@@ -16203,8 +16299,9 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Import clients from a JSON body { \"data\": \"<json>\" }, where data is a string-encoded array produced by /export ([{client, inboundIds, traffic}]). Items with inboundIds are created and attached to those inbounds; items with an empty inboundIds list are restored as unattached client records. An optional traffic object restores the usage counters, only for clients this import creates. Existing emails are never overwritten — they are returned in skipped, and their live counters are left untouched. Triggers a single Xray restart at the end if any target inbound was running; a failure while restoring counters still reports success=false after the clients were created.",
+        "summary": "Import clients from a JSON body { \"data\": \"<json>\" }, where data is a string-encoded array produced by /export ([{client, inboundIds, traffic, externalLinks, perInbound}]). Items with inboundIds are created and attached to those inbounds; items with an empty inboundIds list are restored as unattached client records. An optional traffic object restores the usage counters and an optional externalLinks list restores the external links and subscriptions, and an optional perInbound object gives each inbound its own flow, password and tunnel peer back, only for clients this import creates. A client whose email already exists, in any letter case, is never changed — it is returned in skipped. An item with an invalid external link is skipped too. Triggers a single Xray restart at the end if any target inbound was running; a failure while restoring counters or external links still reports success=false after the clients were created.",
         "operationId": "post_panel_api_clients_import",
+        "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue.",
         "requestBody": {
           "required": true,
           "content": {
@@ -16638,7 +16735,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Create many clients in one call. Use subIdPrefix to generate a subscription ID with an independent cryptographically random suffix. Omit client.subId or leave it empty on that item. The result includes per-email skip reasons.",
+        "summary": "Create many clients in one call. Use subIdPrefix to generate a subscription ID with an independent cryptographically random suffix. Omit client.subId or leave it empty on that item. An item with the email and the stored subId of an existing client adds that client to further inbounds with the re-add rules of /panel/api/clients/add. The result includes per-email skip reasons.",
         "operationId": "post_panel_api_clients_bulkCreate",
         "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue.",
         "requestBody": {
@@ -17443,7 +17540,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "List all client groups with their member counts and the host groups bound to each. Merges persisted groups (rows in client_groups, including empty placeholders) with the distinct group_name values currently set on clients. Sorted alphabetically (case-insensitive).",
+        "summary": "List all client groups with their member counts and the host groups bound to each. Merges persisted groups (rows in client_groups, including empty placeholders) with the distinct group_name values currently set on clients. Sorted alphabetically (case-insensitive). `up`, `down` and `trafficUsed` count what clients use while they are in the group: joining adds nothing of what a client used before, and what it used in the group stays after it leaves.",
         "operationId": "get_panel_api_clients_groups",
         "responses": {
           "200": {
@@ -17471,13 +17568,19 @@
                       "clientCount": 5,
                       "hostGroupIds": [
                         "cdn-front"
-                      ]
+                      ],
+                      "trafficUsed": 3221225472,
+                      "up": 1073741824,
+                      "down": 2147483648
                     },
                     {
                       "id": 2,
                       "name": "internal",
                       "clientCount": 0,
-                      "hostGroupIds": []
+                      "hostGroupIds": [],
+                      "trafficUsed": 0,
+                      "up": 0,
+                      "down": 0
                     }
                   ]
                 }
@@ -17815,7 +17918,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Rename a group and optionally replace its host rules in one transaction. The new name is applied to the client_groups row AND propagated to every matching client (both clients.group_name and the client entry inside every owning inbound's settings JSON). Omit hostGroupIds to leave the bindings unchanged; send an empty array to clear them. Returns the number of clients whose label was updated.",
+        "summary": "Rename a group and optionally replace its host rules in one transaction. The new name is applied to the client_groups row AND propagated to every matching client (both clients.group_name and the client entry inside every owning inbound's settings JSON). Omit hostGroupIds to leave the bindings unchanged; send an empty array to clear them. Returns the number of clients whose label was updated. Refused when no group has the old name or another one has the new name.",
         "operationId": "post_panel_api_clients_groups_rename",
         "requestBody": {
           "required": true,
@@ -17917,7 +18020,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Reset only the group-level traffic counter shown on the groups page. Snapshots the current up/down sum of the group's members as a baseline so the group total reads zero, while leaving each client's own counters (and their quotas) untouched. No Xray restart is triggered. Creates the client_groups row if the group exists only as a derived label.",
+        "summary": "Reset only the group-level traffic counter shown on the groups page. Snapshots the current up/down sum of the group's members as a baseline so the group total reads zero, while leaving each client's own counters (and their quotas) untouched. No Xray restart is triggered. Creates the client_groups row if the group exists only as a derived label; a name no group and no client has is refused.",
         "operationId": "post_panel_api_clients_groups_resetTraffic",
         "requestBody": {
           "required": true,
@@ -18009,7 +18112,7 @@
         ],
         "summary": "Manually adjust a client’s upload + download counters. Useful for migrations from external accounting systems.",
         "operationId": "post_panel_api_clients_updateTraffic_email",
-        "description": "The new usage holds on every server of the client: a node that counted more starts from zero again. A client its quota had switched off comes back when the new usage is below the quota.",
+        "description": "The new usage holds on every server of the client: a node that counted more starts from zero again. A client its quota had switched off comes back when the new usage is below the quota. Lowering it leaves the total of the client’s group as it is. Negative values and unknown clients are refused.",
         "parameters": [
           {
             "name": "email",
@@ -20428,7 +20531,7 @@
         "tags": [
           "Hosts"
         ],
-        "summary": "List every host across all inbounds, grouped by inbound then ordered by sort order.",
+        "summary": "List every host group, ordered by sort order, then remark, then group ID. A group's port is the one all its addresses share, or 0 when they differ; each address in hosts names its own port.",
         "operationId": "get_panel_api_hosts_list",
         "responses": {
           "200": {
@@ -20875,8 +20978,9 @@
         "tags": [
           "Hosts"
         ],
-        "summary": "Create a host group on inbounds.",
+        "summary": "Create a host group on inbounds. Refused when groupId is given and already in use, or when vlessRoute is not a number from 0 to 65535.",
         "operationId": "post_panel_api_hosts_add",
+        "description": "Once the host groups have a saved order, a group without a sortOrder goes last.",
         "requestBody": {
           "required": true,
           "content": {

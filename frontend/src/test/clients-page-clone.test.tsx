@@ -8,7 +8,7 @@ import '@/pages/clients/ClientFormModal';
 import '@/pages/clients/ClientInfoModal';
 import '@/pages/clients/ClientQrModal';
 import ClientsPage from '@/pages/clients/ClientsPage';
-import { HttpUtil, Msg } from '@/utils';
+import { ClipboardManager, HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
 const API = '/panel/api/clients';
@@ -40,7 +40,12 @@ function deferHydration() {
   return { promise, resolve, reject };
 }
 
-function renderPage(readClient: (email: string) => Promise<Msg>) {
+const vlessInbound = { id: 4, port: 443, tag: 'vless-4', protocol: 'vless', enable: true };
+
+function renderPage(
+  readClient: (email: string) => Promise<Msg>,
+  ...inbounds: Record<string, unknown>[]
+) {
   localStorage.removeItem('clientsFilterState');
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
     if (url.startsWith(API + '/list/paged?')) {
@@ -49,11 +54,8 @@ function renderPage(readClient: (email: string) => Promise<Msg>) {
     if (url.startsWith(API + '/get/'))
       return readClient(decodeURIComponent(url.split('/').at(-1)!));
     if (url === '/panel/api/setting/all') return new Msg(true, '', {});
-    if (url === '/panel/api/inbounds/options') {
-      return new Msg(true, '', [
-        { id: 4, port: 443, tag: 'vless-4', protocol: 'vless', enable: true },
-      ]);
-    }
+    if (url === '/panel/api/inbounds/options')
+      return new Msg(true, '', inbounds.length > 0 ? inbounds : [vlessInbound]);
     return new Msg(true, '', []);
   });
   const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
@@ -370,9 +372,11 @@ describe('Clients page dialog order', () => {
       const after = deferHydration();
       const readClient = vi
         .fn<(email: string) => Promise<Msg>>()
-        .mockReturnValueOnce(before.promise)
-        .mockResolvedValueOnce(hydrated(rows[0]!))
-        .mockReturnValueOnce(after.promise);
+        .mockReturnValueOnce(before.promise);
+      // The form reads its client; the enable switch does not.
+      if (mutation === 'an Edit save') readClient.mockResolvedValueOnce(hydrated(rows[0]!));
+      readClient.mockReturnValueOnce(after.promise);
+      const reads = mutation === 'an Edit save' ? 3 : 2;
       const post = renderPage(readClient);
       const saved = () => post.mock.calls.some(([url]) => url.startsWith(API + '/update/'));
       fireEvent.click(await rowAction(0, 'Client Information'));
@@ -391,13 +395,13 @@ describe('Clients page dialog order', () => {
       }
 
       fireEvent.click(await rowAction(0, 'Client Information'));
-      expect(readClient).toHaveBeenCalledTimes(3);
+      expect(readClient).toHaveBeenCalledTimes(reads);
       await act(async () => before.resolve(withComment('read before the change')));
       expect(screen.queryByRole('dialog')).toBeNull();
 
       // The older read settling must not drop the newer one, so this click joins it.
       fireEvent.click(await rowAction(0, 'Client Information'));
-      expect(readClient).toHaveBeenCalledTimes(3);
+      expect(readClient).toHaveBeenCalledTimes(reads);
       await act(async () => after.resolve(withComment('read after the change')));
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('read after the change')).toBeTruthy();
@@ -442,19 +446,270 @@ describe('Clients page dialog order', () => {
     expect(within(dialog).queryByText('read before the refresh')).toBeNull();
   });
 
-  it('lets the enable switch read the client itself while an Info read is pending', async () => {
-    const display = deferHydration();
-    const readClient = vi
-      .fn<(email: string) => Promise<Msg>>()
-      .mockReturnValueOnce(display.promise)
-      .mockResolvedValue(hydrated(rows[0]!));
-    const post = renderPage(readClient);
+  it('lets the enable switch save while an Info read is pending', async () => {
+    const post = renderPage(() => deferHydration().promise);
     fireEvent.click(await rowAction(0, 'Client Information'));
     const row = await screen.findByRole('row', { name: new RegExp(rows[0]!.email) });
     fireEvent.click(within(row).getByRole('switch'));
-    await waitFor(() => expect(readClient).toHaveBeenCalledTimes(2));
     await waitFor(() =>
-      expect(post.mock.calls.some(([url]) => url.startsWith(API + '/update/'))).toBe(true),
+      expect(post).toHaveBeenCalledWith(
+        `${API}/update/${encodeURIComponent(rows[0]!.email)}`,
+        { enable: false },
+        expect.anything(),
+      ),
     );
+  });
+});
+
+describe('Clients page tunnel configs', () => {
+  it.each(['Client Information', 'QR Code'] as const)(
+    '%s builds them for the hosts the server lists for the client',
+    async (view) => {
+      const client = {
+        ...rows[0]!,
+        privateKey: 'clientPrivateKey==',
+        publicKey: 'clientPublicKey==',
+        allowedIPs: '10.0.0.2/32',
+      };
+      const tunnelEndpoints = {
+        4: [
+          { dest: 'own.example.test', port: 443 },
+          { dest: 'second.example.test', port: 8443 },
+        ],
+      };
+      renderPage(async () => new Msg(true, '', { client, inboundIds: [4], tunnelEndpoints }), {
+        id: 4,
+        port: 51820,
+        tag: 'wg-4',
+        remark: 'WG',
+        protocol: 'wireguard',
+        enable: true,
+        wgPublicKey: 'serverPublicKey==',
+      });
+      fireEvent.click(await rowAction(0, view));
+      const dialog = await screen.findByRole('dialog');
+      expect(await within(dialog).findByText('WG - own.example.test:443')).toBeTruthy();
+      expect(within(dialog).getByText('WG - second.example.test:8443')).toBeTruthy();
+    },
+  );
+});
+
+describe('Clients page tunnel keys', () => {
+  it.each(['Client Information', 'QR Code'] as const)(
+    '%s offers the key of the tunnel, not the one of the record',
+    async (view) => {
+      const copied: string[] = [];
+      vi.spyOn(ClipboardManager, 'copyText').mockImplementation(async (text) => {
+        copied.push(String(text));
+        return true;
+      });
+      const client = { ...rows[0]!, privateKey: 'recordKey==', allowedIPs: '10.0.0.2/32' };
+      const tunnelPeers = { 4: { privateKey: 'tunnelKey==', publicKey: 'tunnelPublicKey==' } };
+      renderPage(async () => new Msg(true, '', { client, inboundIds: [4], tunnelPeers }), {
+        id: 4,
+        port: 51820,
+        tag: 'awg-4',
+        remark: 'AWG',
+        protocol: 'amneziawg',
+        enable: true,
+        awgServer: { publicKey: 'serverPublicKey==' },
+      });
+      fireEvent.click(await rowAction(0, view));
+      const dialog = await screen.findByRole('dialog');
+      // The QR canvas is a copy button too, and copies an image.
+      for (const copy of await within(dialog).findAllByRole('button', { name: 'Copy' })) {
+        if (copy.tagName === 'BUTTON') fireEvent.click(copy);
+      }
+      await waitFor(() => expect(copied.join('\n')).toContain('PrivateKey = '));
+      expect(copied.join('\n')).toContain('PrivateKey = tunnelKey==');
+    },
+  );
+});
+
+describe('Clients page save retry', () => {
+  // The links are saved in a request of their own, so it can fail after the client was saved.
+  function failFirstLinksSave(post: ReturnType<typeof renderPage>) {
+    const answer = post.getMockImplementation()!;
+    let failed = false;
+    post.mockImplementation(async (url, ...rest) => {
+      if (url.endsWith('/externalLinks') && !failed) {
+        failed = true;
+        return new Msg(false, 'links refused', null);
+      }
+      return answer(url, ...rest);
+    });
+  }
+
+  const writes = (post: ReturnType<typeof renderPage>) =>
+    post.mock.calls
+      .map(([url]) => decodeURIComponent(url.slice(API.length)))
+      .filter((path) => /^\/(add$|update\/)|\/(attach|detach|externalLinks)$/.test(path));
+
+  it('goes on under the new email after a rename', async () => {
+    const post = renderPage(async () => hydrated(rows[0]!));
+    failFirstLinksSave(post);
+    fireEvent.click(await rowAction(0, 'Edit'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByDisplayValue(rows[0]!.email), {
+      target: { value: 'renamed@example.test' },
+    });
+    const save = within(dialog).getByRole('button', { name: 'Save' });
+    fireEvent.click(save);
+    await waitFor(() => expect(writes(post)).toHaveLength(2));
+    await waitFor(() => expect(save.className).not.toContain('loading'));
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(writes(post)).toEqual([
+      '/update/first@example.test',
+      '/renamed@example.test/externalLinks',
+      '/update/renamed@example.test',
+      '/renamed@example.test/externalLinks',
+    ]);
+  });
+
+  it('does not create a client twice', async () => {
+    const post = renderPage(async () => hydrated(rows[0]!));
+    failFirstLinksSave(post);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Clients' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Email'), {
+      target: { value: 'new@example.test' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Links' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add External Subscription' }));
+    fireEvent.change(await within(dialog).findByPlaceholderText(/^https/), {
+      target: { value: 'https://example.test/token' },
+    });
+    const save = within(dialog).getByRole('button', { name: 'Create' });
+    fireEvent.click(save);
+    await waitFor(() => expect(writes(post)).toHaveLength(2));
+    await waitFor(() => expect(save.className).not.toContain('loading'));
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(writes(post)).toEqual([
+      '/add',
+      '/new@example.test/externalLinks',
+      '/update/new@example.test',
+      '/new@example.test/externalLinks',
+    ]);
+  });
+});
+
+describe('Clients page save into a new inbound', () => {
+  const amnezia = { id: 4, port: 51820, tag: 'awg-4', protocol: 'amneziawg', enable: true };
+  const vlessOn = (id: number) => ({ ...vlessInbound, id, port: 440 + id, tag: `vless-${id}` });
+
+  // The writes of a save: path, and what the body has of the values in question.
+  const saves = (post: ReturnType<typeof renderPage>) =>
+    post.mock.calls
+      .filter(([url]) => /\/(update\/|[^/]+\/(attach|detach)$)/.test(url))
+      .map(([url, body]) => {
+        const { client, inboundIds, ...own } = (body ?? {}) as Record<string, unknown>;
+        const { keepAlive, forwardedPorts } = (client ?? own) as Record<string, unknown>;
+        return [decodeURIComponent(url.slice(API.length)), inboundIds, keepAlive, forwardedPorts];
+      });
+
+  const openEdit = async (
+    client: Record<string, unknown>,
+    inboundIds: number[],
+    ...extra: Record<string, unknown>[]
+  ) => {
+    const post = renderPage(
+      async () =>
+        new Msg(true, '', { client: { ...rows[0]!, subId: 's1', ...client }, inboundIds }),
+      amnezia,
+      ...extra,
+    );
+    fireEvent.click(await rowAction(0, 'Edit'));
+    return { post, dialog: await screen.findByRole('dialog') };
+  };
+
+  const saveForm = async (dialog: HTMLElement) => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  };
+
+  // A new inbound checks the client as it is stored by then, so the edit that makes it fit has to be first.
+  it('saves the client before the new inbound gets it, with the values entered for it', async () => {
+    const { post, dialog } = await openEdit({}, []);
+    fireEvent.change(within(dialog).getByDisplayValue(rows[0]!.email), {
+      target: { value: 'renamed@example.test' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Credentials' }));
+    fireEvent.change(await within(dialog).findByLabelText('Keepalive (seconds)'), {
+      target: { value: '15' },
+    });
+    await saveForm(dialog);
+
+    expect(saves(post)).toEqual([
+      [`/update/${rows[0]!.email}`, undefined, 15, ''],
+      ['/renamed@example.test/attach', [4], 15, ''],
+    ]);
+  });
+
+  // 0 is the client without its inbounds: one it leaves must not refuse values meant for the others.
+  it('keeps an inbound the client leaves out of the edit', async () => {
+    const { post, dialog } = await openEdit({ keepAlive: 25 }, [7, 8], vlessOn(7), vlessOn(8));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    const picked = within(dialog).getByText(/vless-8/);
+    fireEvent.click(
+      picked
+        .closest('.ant-select-selection-item')!
+        .querySelector('.ant-select-selection-item-remove')!,
+    );
+    await saveForm(dialog);
+
+    expect(saves(post)).toEqual([
+      [`/update/${rows[0]!.email}?inboundIds=0,7`, undefined, 25, ''],
+      [`/${rows[0]!.email}/attach`, [4], 25, ''],
+      [`/${rows[0]!.email}/detach`, [8], undefined, undefined],
+    ]);
+  });
+});
+
+describe('Clients page port forwards', () => {
+  const awg = (id: number) => ({
+    id,
+    port: 51820 + id,
+    tag: `awg-${id}`,
+    protocol: 'amneziawg',
+    enable: true,
+  });
+
+  // The form shows the forwards of one of them only, so unchanged ones must not reach another.
+  it.each([
+    ['unchanged while an AmneziaWG inbound keeps its own', undefined, undefined],
+    ['changed for all of them', '9090', '9090'],
+  ])('sends them %s', async (_, typed, sent) => {
+    const post = renderPage(
+      async () =>
+        new Msg(true, '', {
+          client: { ...rows[0]!, subId: 's1', forwardedPorts: '8080' },
+          inboundIds: [1],
+        }),
+      awg(1),
+      awg(2),
+    );
+    fireEvent.click(await rowAction(0, 'Edit'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    if (typed) {
+      fireEvent.click(within(dialog).getByRole('tab', { name: 'Credentials' }));
+      fireEvent.change(await within(dialog).findByDisplayValue('8080'), {
+        target: { value: typed },
+      });
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    const bodies = post.mock.calls
+      .filter(([url]) => /\/(update\/|[^/]+\/attach$)/.test(url))
+      .map(([, body]) => body as Record<string, unknown>)
+      .map((body) => (body.client ?? body) as Record<string, unknown>);
+    expect(bodies.map((client) => client.forwardedPorts)).toEqual([sent, sent]);
   });
 });
