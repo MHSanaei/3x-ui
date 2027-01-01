@@ -6,6 +6,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 func TestParseVmessLink(t *testing.T) {
@@ -907,6 +911,113 @@ func TestParseLink_PutsUDPHopMaskLast(t *testing.T) {
 	want := `{"udp":[{"settings":{"password":"s3cr3t"},"type":"salamander"},{"settings":{"mode":"intervalRemote","remotePorts":"20000-30000"},"type":"udphop"}]}`
 	if string(got) != want {
 		t.Fatalf("imported finalmask\n got: %s\nwant: %s", got, want)
+	}
+}
+
+// Query-derived UDP masks (salamander, mport, mkcp-legacy) must not end up after a socket mask
+// from fm=, or the core refuses every dial with "incorrect index".
+func TestParseLink_KeepsSocketMaskLastWithQueryMasks(t *testing.T) {
+	const (
+		udphopFM       = `{"udp":[{"type":"udphop","settings":{"mode":"intervalRemote","remotePorts":"20000-30000"}}]}`
+		legacyUDPHopFM = `{"quicParams":{"udpHop":{"ports":"20000-30000","interval":"5-10"}}}`
+		turnFM         = `{"udp":[{"type":"turn","settings":{"timeout":1,"servers":[{"server":"127.0.0.1:1","username":"u","password":"p"}]}}]}`
+		upperUDPHopFM  = `{"udp":[{"type":"UDPHop","settings":{"mode":"intervalRemote","remotePorts":"20000-30000"}}]}`
+		xicmpFM        = `{"udp":[{"type":"xicmp","settings":{}}]}`
+	)
+	vmessJSON, _ := json.Marshal(map[string]any{
+		"v": "2", "ps": "vm-kcp", "add": "example.com", "port": "443", "id": "uuid",
+		"net": "kcp", "type": "dtls", "path": "myseed", "fm": udphopFM,
+	})
+
+	cases := []struct {
+		name string
+		link string
+		want string
+		dest net.Destination
+	}{
+		{
+			name: "hysteria2 obfs with fm udphop",
+			link: "hysteria2://auth@hy.example.com:443?sni=hy.example.com&obfs=salamander&obfs-password=s3cr3t&fm=" + url.QueryEscape(udphopFM) + "#hy",
+			want: `{"udp":[{"settings":{"password":"s3cr3t"},"type":"salamander"},{"settings":{"mode":"intervalRemote","remotePorts":"20000-30000"},"type":"udphop"}]}`,
+			dest: net.UDPDestination(net.LocalHostIP, 9),
+		},
+		{
+			name: "hysteria2 obfs with legacy fm quicParams.udpHop",
+			link: "hysteria2://auth@hy.example.com:443?sni=hy.example.com&obfs=salamander&obfs-password=s3cr3t&fm=" + url.QueryEscape(legacyUDPHopFM) + "#hy",
+			want: `{"udp":[{"settings":{"password":"s3cr3t"},"type":"salamander"},{"settings":{"interval":"5-10","mode":"intervalRemote","remotePorts":"20000-30000"},"type":"udphop"}]}`,
+			dest: net.UDPDestination(net.LocalHostIP, 9),
+		},
+		{
+			name: "hysteria2 obfs and multi-port with fm turn",
+			link: "hysteria2://auth@hy.example.com:443,20000-30000/?sni=hy.example.com&obfs=salamander&obfs-password=s3cr3t&fm=" + url.QueryEscape(turnFM) + "#hy",
+			want: `{"udp":[{"settings":{"password":"s3cr3t"},"type":"salamander"},{"settings":{"servers":[{"password":"p","server":"127.0.0.1:1","username":"u"}],"timeout":1},"type":"turn"}]}`,
+			dest: net.UDPDestination(net.LocalHostIP, 9),
+		},
+		{
+			name: "hysteria2 mport keeps case-folded fm udphop",
+			link: "hysteria2://auth@hy.example.com:443?sni=hy.example.com&mport=1000-2000&fm=" + url.QueryEscape(upperUDPHopFM) + "#hy",
+			want: `{"udp":[{"settings":{"mode":"intervalRemote","remotePorts":"20000-30000"},"type":"UDPHop"}]}`,
+			dest: net.UDPDestination(net.LocalHostIP, 9),
+		},
+		{
+			name: "vless kcp headerType and seed with fm udphop",
+			link: "vless://uuid@example.com:443?type=kcp&headerType=dtls&seed=myseed&fm=" + url.QueryEscape(udphopFM) + "#kcp",
+			want: `{"udp":[{"settings":{"header":"","value":"myseed"},"type":"mkcp-legacy"},{"settings":{"header":"dtls","value":""},"type":"mkcp-legacy"},{"settings":{"mode":"intervalRemote","remotePorts":"20000-30000"},"type":"udphop"}]}`,
+			dest: net.UDPDestination(net.LocalHostIP, 9),
+		},
+		{
+			name: "vless kcp headerType with fm xicmp",
+			link: "vless://uuid@example.com:443?type=kcp&headerType=dtls&fm=" + url.QueryEscape(xicmpFM) + "#kcp",
+			want: `{"udp":[{"settings":{"header":"dtls","value":""},"type":"mkcp-legacy"},{"settings":{},"type":"xicmp"}]}`,
+			dest: net.UDPDestination(net.DomainAddress("example.com"), 9),
+		},
+		{
+			name: "vmess kcp headerType and seed with fm udphop",
+			link: "vmess://" + base64.StdEncoding.EncodeToString(vmessJSON),
+			want: `{"udp":[{"settings":{"header":"","value":"myseed"},"type":"mkcp-legacy"},{"settings":{"header":"dtls","value":""},"type":"mkcp-legacy"},{"settings":{"mode":"intervalRemote","remotePorts":"20000-30000"},"type":"udphop"}]}`,
+			dest: net.UDPDestination(net.LocalHostIP, 9),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := ParseLink(tc.link)
+			if err != nil {
+				t.Fatalf("ParseLink: %v", err)
+			}
+			stream, _ := res.Outbound["streamSettings"].(map[string]any)
+			raw, err := json.Marshal(stream["finalmask"])
+			if err != nil {
+				t.Fatalf("marshal finalmask: %v", err)
+			}
+			if string(raw) != tc.want {
+				t.Fatalf("imported finalmask\n got: %s\nwant: %s", raw, tc.want)
+			}
+			assertCoreAcceptsUDPMaskOrder(t, raw, tc.dest)
+		})
+	}
+}
+
+func assertCoreAcceptsUDPMaskOrder(t *testing.T, raw []byte, dest net.Destination) {
+	t.Helper()
+	var fm conf.FinalMask
+	if err := json.Unmarshal(raw, &fm); err != nil {
+		t.Fatalf("decode finalmask: %v", err)
+	}
+	var masks []internet.UDPMask
+	for _, mask := range fm.Udp {
+		built, err := mask.Build(false)
+		if err != nil {
+			t.Fatalf("core refuses UDP mask %q: %v", mask.Type, err)
+		}
+		masks = append(masks, built.(internet.UDPMask))
+	}
+	conn, err := internet.NewFinalMask(nil, masks, nil).DialUDP(t.Context(), dest)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err != nil && strings.Contains(err.Error(), "incorrect index") {
+		t.Fatalf("core refused UDP mask order: %v", err)
 	}
 }
 

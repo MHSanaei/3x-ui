@@ -119,13 +119,16 @@ function linkMasks(finalmask: Raw, layer: Layer): Raw[] {
   });
 }
 
-// The core takes one socket-dialing mask, last in the list; a relay outranks a hop range,
-// which would bypass it.
+// The core takes one socket-dialing mask, last in the list; peer-required xicmp outranks
+// client-only turn, which outranks a hop range that would bypass it.
 function withSocketMaskLast(udp: unknown[]): unknown[] {
   const ofType = (type: string) => udp.filter((mask) => lowerType(mask) === type);
-  const socketMask = ofType('turn').at(-1) ?? ofType('udphop').at(-1);
+  const socketMask = ofType('xicmp').at(-1) ?? ofType('turn').at(-1) ?? ofType('udphop').at(-1);
   if (socketMask === undefined) return udp;
-  return [...udp.filter((mask) => !['turn', 'udphop'].includes(lowerType(mask))), socketMask];
+  return [
+    ...udp.filter((mask) => !['xicmp', 'turn', 'udphop'].includes(lowerType(mask))),
+    socketMask,
+  ];
 }
 
 function hasContent(value: unknown): boolean {

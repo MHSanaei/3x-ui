@@ -690,6 +690,7 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	applyFinalMask(stream, params)
 	applyHysteria2Obfs(stream, params)
 	applyHysteria2Hop(stream, params)
+	maskcompat.NormalizeSocketMask(stream["finalmask"])
 
 	identity := "hysteria2:" + auth + "@" + host + ":" + strconv.Itoa(port) + "?" + canonicalQuery(params)
 
@@ -1181,11 +1182,11 @@ func applyFinalMask(stream map[string]any, p url.Values) {
 			sanitizeFinalMaskQuicParams(parsed)
 			maskcompat.UpgradeLegacyXdns(parsed)
 			maskcompat.UpgradeLegacyUDPHop(parsed)
-			maskcompat.NormalizeSocketMask(parsed)
 			stream["finalmask"] = parsed
 		}
 	}
 	applyMkcpLegacyFromShare(stream, p)
+	maskcompat.NormalizeSocketMask(stream["finalmask"])
 	streamcompat.ReplaceRefusedValues(stream)
 }
 
@@ -1346,17 +1347,11 @@ func applyHysteria2Obfs(stream map[string]any, p url.Values) {
 // already supplied via fm= wins.
 func applyHysteria2Hop(stream map[string]any, p url.Values) {
 	ports := firstParam(p, "mport")
-	if ports == "" {
+	if ports == "" || maskcompat.HasUDPHopMask(stream["finalmask"]) {
 		return
 	}
 	finalmask := ensureChildMap(stream, "finalmask")
 	masks, _ := finalmask["udp"].([]any)
-	for _, rawMask := range masks {
-		mask, _ := rawMask.(map[string]any)
-		if maskType, _ := mask["type"].(string); maskType == "udphop" {
-			return
-		}
-	}
 	finalmask["udp"] = append(masks, map[string]any{
 		"type": "udphop",
 		"settings": map[string]any{
