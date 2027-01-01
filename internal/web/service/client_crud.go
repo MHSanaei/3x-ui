@@ -1448,8 +1448,8 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 	return s.update(inboundSvc, id, updated, limitHwid, clientUpdateScope{inboundIDs: inboundFilter})
 }
 
-// clientWithoutInbounds in the inbound ids of an update stands for the client itself, so that one about to
-// leave all its inbounds can be changed without them having a say.
+// clientWithoutInbounds in the inbound ids of an update stands for the client itself. The inbounds left out
+// then follow the record the core is built from, and keep the values a client has of its own on each.
 const clientWithoutInbounds = 0
 
 // clientUpdateScope says how much of a client an update reaches.
@@ -1466,6 +1466,15 @@ type clientUpdateScope struct {
 // mirrors one tunnel, so a value equal to its own says nothing about the others.
 func (scope clientUpdateScope) namesInbounds() bool {
 	return len(scope.inboundIDs) > 0 && !slices.Contains(scope.inboundIDs, clientWithoutInbounds)
+}
+
+// withValuesOf gives an edit the values a client can have differently on each inbound from the one it has there.
+func withValuesOf(own, edited model.Client) model.Client {
+	edited.PrivateKey, edited.PublicKey, edited.PreSharedKey = own.PrivateKey, own.PublicKey, own.PreSharedKey
+	edited.AllowedIPs, edited.AllowedIPsByInbound, edited.KeepAlive = own.AllowedIPs, nil, own.KeepAlive
+	edited.WireguardDevices, edited.WgDeviceLimit = model.CloneWireguardDevices(own.WireguardDevices), own.WgDeviceLimit
+	edited.ForwardedPorts = own.ForwardedPorts
+	return edited
 }
 
 // finishRename carries a client's new name to its inbounds that are still on the old one: those the edit was
@@ -1512,6 +1521,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// The rename rewrites the one shared client record, so every node holding
 	// this client goes stale — not just the ones an inboundIds filter applies.
 	attachedIds := append([]int(nil), inboundIds...)
+	var unnamedIds []int
 	if len(scope.inboundIDs) > 0 {
 		allow := make(map[int]struct{}, len(scope.inboundIDs))
 		for _, fid := range scope.inboundIDs {
@@ -1521,9 +1531,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		for _, ibId := range inboundIds {
 			if _, ok := allow[ibId]; ok {
 				filtered = append(filtered, ibId)
+			} else if !scope.namesInbounds() {
+				unnamedIds = append(unnamedIds, ibId)
 			}
 		}
-		if _, itself := allow[clientWithoutInbounds]; len(filtered) == 0 && !itself {
+		if len(filtered) == 0 && scope.namesInbounds() {
 			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, existing.Email)
 		}
 		inboundIds = filtered
@@ -1667,6 +1679,8 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	var inboundFlows map[int]string
 	if keepInboundFlows {
 		updated.Flow = existing.Flow
+	}
+	if keepInboundFlows || len(unnamedIds) > 0 {
 		if inboundFlows, err = inboundFlowOverrides(id); err != nil {
 			return false, err
 		}
@@ -1697,7 +1711,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
-	if tunnelCount == 0 && len(inboundIds) > 0 && existing.Email != "" && updated.Email == existing.Email {
+	if tunnelCount == 0 && len(inboundIds) > 0 && len(unnamedIds) == 0 && existing.Email != "" && updated.Email == existing.Email {
 		if nr, handled, bErr := s.updateBatchedNonTunnel(inboundSvc, id, existing, updated, limitHwid, keepInboundFlows, inboundFlows, inboundIds, attachedIds, noteSwitch); handled {
 			return nr, bErr
 		}
@@ -1715,7 +1729,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		return false, err
 	}
 	renamed := existing.Email != "" && updated.Email != existing.Email
-	reached := inboundIds
+	reached := slices.Concat(inboundIds, unnamedIds)
 	if renamed {
 		reached = attachedIds
 	}
@@ -1725,17 +1739,19 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	}
 	// Built before any inbound is written, as in Create: fillProtocolDefaults
 	// mints the shared credentials on the first inbound, later ones reuse them.
-	applies := make([]inboundApply, 0, len(inboundIds))
-	checks := make([]inboundApply, 0, len(inboundIds))
-	for _, ibId := range inboundIds {
+	targetIds := slices.Concat(inboundIds, unnamedIds)
+	applies := make([]inboundApply, 0, len(targetIds))
+	checks := make([]inboundApply, 0, len(targetIds))
+	for _, ibId := range targetIds {
+		unnamed := slices.Contains(unnamedIds, ibId)
 		requestedFlow := updated.Flow
-		if keepInboundFlows {
+		if keepInboundFlows || unnamed {
 			requestedFlow = inboundFlows[ibId]
 		}
 
 		var inbound *model.Inbound
 		var getErr error
-		if requestedFlow == "" {
+		if requestedFlow == "" && !unnamed {
 			inbound, getErr = getInboundForClientPreparation(ibId, updated.Secret == "")
 		} else {
 			inbound, getErr = inboundSvc.GetInbound(ibId)
@@ -1755,19 +1771,33 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			continue
 		}
 		clientForInbound := updated
-		s.keepInboundPassword(&clientForInbound, existing.Password, ownPasswords[ibId], shadowsocksMethodOf(inbound))
+		if unnamed {
+			clients, err := inboundSvc.GetClients(inbound)
+			if err != nil {
+				return needRestart, fmt.Errorf("inbound %d: %w", ibId, err)
+			}
+			existingClientsByInbound[ibId] = clients
+			if at := slices.IndexFunc(clients, func(c model.Client) bool { return strings.EqualFold(c.Email, existing.Email) }); at >= 0 {
+				clientForInbound = withValuesOf(clients[at], updated)
+			}
+		}
+		if own := ownPasswords[ibId]; unnamed && own != "" {
+			clientForInbound.Password = own
+		} else {
+			s.keepInboundPassword(&clientForInbound, existing.Password, own, shadowsocksMethodOf(inbound))
+		}
 		if err := s.fillProtocolDefaultsAgainstExisting(&clientForInbound, inbound, existingClientsByInbound[ibId], existing.Email); err != nil {
 			return needRestart, err
 		}
 		propagateMintedCredentials(&updated, clientForInbound)
-		if inbound.Protocol == model.WireGuard && tunnelCount > 1 {
+		if inbound.Protocol == model.WireGuard && tunnelCount > 1 && !unnamed {
 			clientForInbound.WireguardDevices = nil
 		}
 		clientForInbound.Flow = requestedFlow
 		isTunnel := inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG
 		if ips, ok := updated.AllowedIPsByInbound[ibId]; ok {
 			clientForInbound.AllowedIPs = ips
-		} else if (isTunnel && tunnelCount > 1) || !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
+		} else if (isTunnel && tunnelCount > 1 && !unnamed) || !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
 			// Blank keeps the address this inbound has: one address cannot serve two peers, and one
 			// from another subnet would leave this peer unreachable.
 			clientForInbound.AllowedIPs = nil
@@ -1777,7 +1807,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			return needRestart, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
 		var entry any = clientWithInboundFlow(clientForInbound, inbound)
-		if isTunnel && scope.dropPreSharedKey {
+		if isTunnel && scope.dropPreSharedKey && !unnamed {
 			entry = clientWithoutPreSharedKey{Client: clientWithInboundFlow(clientForInbound, inbound)}
 		}
 		settingsPayload, mErr := json.Marshal(map[string][]any{"clients": {entry}})
@@ -1796,7 +1826,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	}
 	// With one inbound done and another refusing, saving again would not finish these: the old name is gone,
 	// and a peer field that equals the record counts as unchanged.
-	if len(checks) > 1 && (renamed || changesPeers(updated, scope)) {
+	if len(checks) > 1 && (renamed || len(unnamedIds) > 0 || changesPeers(updated, scope)) {
 		if _, err := fanoutInboundApplies(checks); err != nil {
 			return needRestart, err
 		}

@@ -1892,7 +1892,7 @@ export const sections: readonly Section[] = [
             name: 'inboundIds',
             in: 'query',
             type: 'string',
-            desc: 'Comma-separated inbound ids to limit the edit to. Refused when the client is on none of them. These take `privateKey`, `publicKey`, `preSharedKey`, `keepAlive` and `forwardedPorts` as sent, also when the value equals the stored client. A new `email` still reaches every inbound of the client. `0` stands for the client itself: alone it changes the stored client and none of its inbounds, which is for a client about to move to inbounds its new values suit.',
+            desc: 'Comma-separated inbound ids to limit the edit to. Refused when the client is on none of them. These take `privateKey`, `publicKey`, `preSharedKey`, `keepAlive` and `forwardedPorts` as sent, also when the value equals the stored client. A new `email` still reaches every inbound of the client. `0` stands for the client itself, for one about to leave the inbounds that are not named: they take what a client has once for all its inbounds (email, switch, credentials, quota, expiry and so on) and keep their own flow, password, keys, addresses, keepalive and port forwards.',
             optional: true,
           },
         ],

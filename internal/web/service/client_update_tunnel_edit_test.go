@@ -362,3 +362,102 @@ func TestAnEditOfOneTunnelRemovesItsOwnPreSharedKey(t *testing.T) {
 		}
 	}
 }
+
+// An inbound an edit of the client itself does not name is one it is about to leave. Until then it has to
+// follow the record the core is built from, and keep what it has of its own.
+func TestAnEditOfTheClientItselfReachesTheInboundItLeaves(t *testing.T) {
+	const email, oldID, newID = "leaving@x", "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	const vision = "xtls-rprx-vision"
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	for _, tc := range []struct {
+		name, body     string
+		startsOff      bool
+		stays          bool
+		on             bool
+		id             string
+		removed, added int
+	}{
+		{"switched off", `{"enable":false}`, false, false, false, oldID, 1, 0},
+		{"switched off next to one that stays", `{"enable":false}`, false, true, false, oldID, 2, 0},
+		{"switched on", `{"enable":true}`, true, false, true, oldID, 0, 1},
+		{"a new UUID", `{"id":"` + newID + `"}`, false, false, true, newID, 1, 1},
+		{"a flow for the inbounds it names", `{"flow":"","totalGB":5000}`, false, false, true, oldID, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			core := &recordingBatchRuntime{}
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(core)
+			leaving := mkInboundStream(t, 51871, model.VLESS, `{"decryption":"none","clients":[]}`, `{"network":"tcp","security":"reality"}`)
+			ids, filter := []int{leaving.Id}, []int{clientWithoutInbounds}
+			if tc.stays {
+				staying := mkInbound(t, 51872, model.VLESS, `{"decryption":"none","clients":[]}`)
+				ids, filter = append(ids, staying.Id), append(filter, staying.Id)
+			}
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+				Client: model.Client{Email: email, ID: oldID, SubID: "sub-leaving", Flow: vision, Enable: true}, InboundIds: ids,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.startsOff {
+				if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"enable":false}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			core.resetCounts()
+			if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(tc.body), filter...); err != nil {
+				t.Fatal(err)
+			}
+			got, record := inboundClientByEmail(t, leaving.Id, email), lookupClientRecord(t, email)
+			if got.Enable != tc.on || got.ID != tc.id || got.Flow != vision {
+				t.Errorf("the inbound has on %t, UUID %s, flow %q; want %t, %s, %q", got.Enable, got.ID, got.Flow, tc.on, tc.id, vision)
+			}
+			if record.Enable != got.Enable || record.UUID != got.ID || record.TotalGB != got.TotalGB {
+				t.Errorf("the record has on %t, UUID %s, quota %d, the inbound %t, %s, %d", record.Enable, record.UUID, record.TotalGB, got.Enable, got.ID, got.TotalGB)
+			}
+			if len(core.removedEmails) != tc.removed || len(core.addedEmails) != tc.added {
+				t.Errorf("the core lost %v and got %v, want %d and %d", core.removedEmails, core.addedEmails, tc.removed, tc.added)
+			}
+		})
+	}
+}
+
+func TestAnEditOfTheClientItselfLeavesThePeersItDoesNotName(t *testing.T) {
+	setupBulkDB(t)
+	const email = "leaving@peers"
+	ids, peers := seedTunnelPeers(t, email, model.AmneziaWG)
+	priv, pub := wgTestKeypair(t, 0x71)
+	body := fmt.Sprintf(`{"totalGB":5000,"privateKey":%q,"publicKey":%q,"preSharedKey":"","keepAlive":"20-30","allowedIPsByInbound":{"%d":["10.8.1.9/32"]}}`, priv, pub, ids[1])
+	if _, err := (&ClientService{}).UpdateByEmailJSON(&InboundService{}, email, []byte(body), clientWithoutInbounds, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	keepAlive := model.KeepAliveValue("20-30")
+	for i, want := range []model.Client{peers[0], {PrivateKey: priv, PublicKey: pub, AllowedIPs: []string{"10.8.1.9/32"}, KeepAlive: &keepAlive}} {
+		if got := inboundClientByEmail(t, ids[i], email); peerFields(got) != peerFields(want) || got.TotalGB != 5000 {
+			t.Errorf("inbound %d has %s and quota %d, want %s and 5000", ids[i], peerFields(got), got.TotalGB, peerFields(want))
+		}
+	}
+}
+
+// A Shadowsocks 2022 inbound has a key of its own next to the password of the client.
+func TestAnEditOfTheClientItselfLeavesAnInboundItsOwnPassword(t *testing.T) {
+	setupBulkDB(t)
+	const email = "leaving@keys"
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	trojan := mkInbound(t, 51874, model.Trojan, `{"clients":[]}`)
+	leaving := mkInbound(t, 51875, model.Shadowsocks, `{"method":"2022-blake3-aes-128-gcm","password":"MTIzNDU2Nzg5MDEyMzQ1Ng==","clients":[]}`)
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client: model.Client{Email: email, SubID: "sub-keys", Password: "first", Enable: true}, InboundIds: []int{trojan.Id, leaving.Id},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	own := inboundClientByEmail(t, leaving.Id, email).Password
+	if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"password":"second"}`), clientWithoutInbounds, trojan.Id); err != nil {
+		t.Fatal(err)
+	}
+	if got := inboundClientByEmail(t, trojan.Id, email).Password; got != "second" {
+		t.Errorf("the named inbound has the password %q, want %q", got, "second")
+	}
+	if got := inboundClientByEmail(t, leaving.Id, email).Password; got != own || !validShadowsocksClientKey("2022-blake3-aes-128-gcm", got) {
+		t.Errorf("the inbound it leaves has the key %q, want its own %q", got, own)
+	}
+}
