@@ -244,13 +244,15 @@ func TestNodeResetBatchSettlementPreservesRequeuedRows(t *testing.T) {
 	}
 }
 
-// slowNode answers one reset per round, and refuses that of a client it does not know.
+// slowNode answers one reset per round, then ends the round's context on the
+// next request, and refuses that of a client it does not know.
 type slowNode struct {
 	fakeNodeRuntime
-	knows string
-	down  bool
-	left  int
-	taken []string
+	knows  string
+	down   bool
+	left   int
+	cancel context.CancelFunc
+	taken  []string
 }
 
 func (n *slowNode) ResetClientTraffic(ctx context.Context, _ *model.Inbound, email string) error {
@@ -258,7 +260,9 @@ func (n *slowNode) ResetClientTraffic(ctx context.Context, _ *model.Inbound, ema
 		return errors.New("node unreachable")
 	}
 	if n.left--; n.left < 0 {
-		<-ctx.Done()
+		if n.cancel != nil {
+			n.cancel()
+		}
 		return ctx.Err()
 	}
 	if email != n.knows {
@@ -306,9 +310,11 @@ func TestScheduledResetsOfClientsTheNodeNeverHad(t *testing.T) {
 			rt.down = false
 			for range 3 {
 				rt.left = 1
-				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				rt.cancel = cancel
 				_ = svc.DeliverNodeResets(ctx, node.Id, rt)
 				cancel()
+				rt.cancel = nil
 			}
 			if !slices.Contains(rt.taken, "served") {
 				t.Fatalf("the served client was never reset; still owed: %v", pendingResetEmails(t, node.Id))

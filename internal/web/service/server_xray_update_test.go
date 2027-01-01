@@ -55,6 +55,9 @@ func xrayReleaseZip(t *testing.T, core string) []byte {
 // matching .dgst, or a 404 when asset is nil.
 func xrayReleaseServer(t *testing.T, version string, asset []byte) {
 	t.Helper()
+	previousV3 := xrayHostSupportsAMD64V3
+	xrayHostSupportsAMD64V3 = func() bool { return false }
+	t.Cleanup(func() { xrayHostSupportsAMD64V3 = previousV3 })
 	sum := sha256.Sum256(asset)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/releases", func(w http.ResponseWriter, r *http.Request) {

@@ -104,6 +104,63 @@ arch() {
     esac
 }
 
+is_x86_64_v3() {
+    local flags="" line flag
+    [[ "$(arch)" == "amd64" ]] || return 1
+    [[ -r /proc/cpuinfo ]] || return 1
+    while IFS= read -r line; do
+        case "$line" in
+            flags*:*)
+                flags=" ${line#*:} "
+                break
+                ;;
+        esac
+    done < /proc/cpuinfo
+    [[ -n "$flags" ]] || return 1
+    # Mirrors Go's GOAMD64=v3 startup check; xsave covers the OS state check.
+    for flag in pni ssse3 cx16 sse4_1 sse4_2 popcnt lahf_lm avx avx2 bmi1 bmi2 f16c fma movbe xsave; do
+        [[ "$flags" == *" ${flag} "* ]] || return 1
+    done
+    [[ "$flags" == *" abm "* || "$flags" == *" lzcnt "* ]]
+}
+
+release_platforms() {
+    local platform
+    platform="$(arch)"
+    if [[ "${platform}" == "amd64" ]] && [[ "${XUI_AMD64_V3:-1}" != "0" ]] && is_x86_64_v3; then
+        printf '%s\n' "amd64-v3" "amd64"
+    else
+        printf '%s\n' "${platform}"
+    fi
+}
+
+download_release_archive() {
+    local tag="$1" archive="$2" platform url rc
+    release_archive_url=""
+    while IFS= read -r platform; do
+        url="https://github.com/MHSanaei/3x-ui/releases/download/${tag}/x-ui-linux-${platform}.tar.gz"
+        rm -f -- "${archive}"
+        rc=0
+        "${curl_cmd[@]}" -fLRo "${archive}" "${url}" 2> /dev/null || rc=$?
+        if [[ "${rc}" -eq 0 && -s "${archive}" ]]; then
+            release_archive_url="${url}"
+            if [[ "${platform}" == "amd64-v3" ]]; then
+                echo -e "${green}Using the amd64-v3 x-ui release archive${plain}"
+            fi
+            return 0
+        fi
+        if [[ "${platform}" == "amd64-v3" ]]; then
+            if [[ "${rc}" -eq 0 ]]; then
+                echo -e "${yellow}Downloaded amd64-v3 release archive for ${tag} is empty; falling back to amd64 (v1)${plain}" >&2
+            else
+                echo -e "${yellow}Failed to download the amd64-v3 release archive for ${tag} (curl exit ${rc}); falling back to amd64 (v1)${plain}" >&2
+            fi
+        fi
+    done < <(release_platforms)
+    rm -f -- "${archive}"
+    return 1
+}
+
 echo "Arch: $(arch)"
 
 gen_random_string() {
@@ -633,14 +690,10 @@ update_x-ui() {
     [[ $release == "alpine" ]] && require_repo_files "${script_ref}" "x-ui.rc"
     stage_dir="$(mktemp -d "${parent_dir}/.x-ui-update-stage.XXXXXX")" || _fail "ERROR: Failed to create staging directory in ${parent_dir}"
     archive="${stage_dir}/x-ui-linux-$(arch).tar.gz"
-    "${curl_cmd[@]}" -fLRo "${archive}" "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" 2> /dev/null
-    if [[ $? -ne 0 ]]; then
+    if ! download_release_archive "${tag_version}" "${archive}"; then
         _fail "ERROR: Failed to download x-ui, please be sure that your server can access GitHub"
     fi
-    if [[ ! -s "${archive}" ]]; then
-        _fail "ERROR: Downloaded x-ui release archive is empty, please be sure that your server can access GitHub"
-    fi
-    verify_release_checksum "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" "${archive}" "${requested_tag}" || _fail "ERROR: Release checksum verification failed. The current installation is untouched."
+    verify_release_checksum "${release_archive_url}" "${archive}" "${requested_tag}" || _fail "ERROR: Release checksum verification failed. The current installation is untouched."
 
     # Extract and verify the release archive in staging BEFORE stopping or
     # modifying the live installation, so corrupt downloads never brick the panel.
