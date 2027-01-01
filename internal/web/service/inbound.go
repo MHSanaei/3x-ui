@@ -1877,10 +1877,15 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if err := validateClientsKeepAlive(inbound.Protocol, clients); err != nil {
 		return inbound, false, err
 	}
-	// The names the client API refuses; a master's push may carry a legacy one.
+	// What the client API refuses; a master's push may carry a legacy name or limit.
 	if !s.FromNodeSync {
 		if err := validateClientsNames(clients); err != nil {
 			return inbound, false, err
+		}
+		for _, client := range clients {
+			if err := validateNewClientLimits(client); err != nil {
+				return inbound, false, fmt.Errorf("client %q: %w", client.Email, err)
+			}
 		}
 	}
 	if inbound.Protocol == model.WireGuard {

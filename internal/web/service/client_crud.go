@@ -127,6 +127,17 @@ func validateClientRenewal(client model.Client) error {
 
 var errNegativeQuota = errors.New("totalGB must be >= 0")
 
+// validateNewClientLimits refuses a limit that no job would ever act on.
+func validateNewClientLimits(client model.Client) error {
+	if client.TotalGB < 0 {
+		return errNegativeQuota
+	}
+	if err := validateClientResetMax(client.ResetMax); err != nil {
+		return err
+	}
+	return validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay)
+}
+
 // prepareNewClient checks and normalizes a client that a batch is about to create.
 func prepareNewClient(client *model.Client) error {
 	client.Email = strings.TrimSpace(client.Email)
@@ -139,13 +150,7 @@ func prepareNewClient(client *model.Client) error {
 	if err := validateClientRenewal(*client); err != nil {
 		return err
 	}
-	if client.TotalGB < 0 {
-		return errNegativeQuota
-	}
-	if err := validateClientResetMax(client.ResetMax); err != nil {
-		return err
-	}
-	if err := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); err != nil {
+	if err := validateNewClientLimits(*client); err != nil {
 		return err
 	}
 	normalizeClientTrafficReset(client)

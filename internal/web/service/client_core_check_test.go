@@ -420,3 +420,39 @@ func TestADroppedFlowIsLogged(t *testing.T) {
 		}
 	}
 }
+
+// An imported inbound stored limits the client API refuses: a negative quota reads as unlimited, and no
+// job ever renews or resets a client with the other two.
+func TestAddInboundRefusesTheLimitsTheClientAPIRefuses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spoil func(*model.Client)
+		want  string
+	}{
+		"negative quota":       {func(c *model.Client) { c.TotalGB = -1 }, `client "bad@x": totalGB must be >= 0`},
+		"negative renewal cap": {func(c *model.Client) { c.ResetMax = -1 }, `client "bad@x": client resetMax must not be negative, got: -1`},
+		"unknown reset cycle":  {func(c *model.Client) { c.TrafficReset = "yearly" }, `client "bad@x": client trafficReset must be never, hourly, daily, weekly or monthly, got: yearly`},
+	} {
+		for _, fromNodeSync := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/fromNodeSync=%v", name, fromNodeSync), func(t *testing.T) {
+				setupConflictDB(t)
+				client := model.Client{ID: coreCheckUUID, Email: "bad@x", SubID: "s-bad", Enable: true}
+				tc.spoil(&client)
+				inbound := &model.Inbound{
+					Tag: "import", Enable: true, Port: 51890, Protocol: model.VLESS,
+					Settings:       strings.Replace(clientsSettings(t, []model.Client{client}), "{", `{"decryption":"none",`, 1),
+					StreamSettings: `{"network":"tcp"}`,
+				}
+				_, _, err := (&InboundService{FromNodeSync: fromNodeSync}).AddInbound(inbound)
+				if fromNodeSync {
+					if err != nil {
+						t.Fatalf("a master's push of a stored client was refused: %v", err)
+					}
+					return
+				}
+				if err == nil || strings.TrimSpace(err.Error()) != tc.want {
+					t.Fatalf("AddInbound error = %v, want %s", err, tc.want)
+				}
+			})
+		}
+	}
+}
