@@ -73,6 +73,7 @@ interface ClientInfoModalProps {
   subSettings?: SubSettings;
   hosts?: HostRecord[];
   onOpenChange: (open: boolean) => void;
+  afterClose?: () => void;
 }
 
 const NO_HOSTS: HostRecord[] = [];
@@ -107,6 +108,7 @@ export default function ClientInfoModal({
   subSettings = DEFAULT_SUB,
   hosts = NO_HOSTS,
   onOpenChange,
+  afterClose,
 }: ClientInfoModalProps) {
   const { datepicker } = useDatepicker();
   const { t } = useTranslation();
@@ -355,6 +357,7 @@ export default function ClientInfoModal({
         width={640}
         classNames={{ body: 'client-info-body' }}
         onCancel={() => onOpenChange(false)}
+        afterClose={afterClose}
       >
         {client && (
           <>

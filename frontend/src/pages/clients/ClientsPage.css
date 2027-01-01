@@ -5,18 +5,10 @@
 .client-actions-cell-inner {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
 }
 
-.client-actions-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 22px);
-  gap: 1px 2px;
-  align-items: center;
-  justify-items: center;
-}
-
-.client-actions-grid .ant-btn.ant-btn-sm {
+.client-actions-cell-inner > .ant-btn.ant-btn-sm {
   width: 22px;
   height: 22px;
   padding: 0;

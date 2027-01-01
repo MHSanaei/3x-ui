@@ -309,6 +309,22 @@ function mockWorstCaseClientsApi(pinned: boolean, options: MockClientsApiOptions
   };
 }
 
+function expectClientActionsInOneLine(cell: HTMLElement) {
+  const cellRect = cell.getBoundingClientRect();
+  const buttons = Array.from(cell.querySelectorAll('.client-actions-cell-inner > button'));
+  expect(buttons).toHaveLength(4);
+  expect(buttons[3]).toBe(cell.querySelector('button[role="switch"]'));
+
+  const firstRect = buttons[0]!.getBoundingClientRect();
+  const centerY = firstRect.top + firstRect.height / 2;
+  for (const button of buttons) {
+    const rect = button.getBoundingClientRect();
+    expect(rect.left).toBeGreaterThanOrEqual(cellRect.left - 1);
+    expect(rect.right).toBeLessThanOrEqual(cellRect.right + 1);
+    expect(Math.abs(rect.top + rect.height / 2 - centerY)).toBeLessThanOrEqual(1);
+  }
+}
+
 async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
   const tableContent = canvasElement.querySelector<HTMLElement>('.ant-table-content');
   expect(tableContent).not.toBeNull();
@@ -325,23 +341,9 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
 
   const firstRow = tableContent!.querySelector<HTMLElement>('tbody tr.ant-table-row');
   expect(firstRow).not.toBeNull();
-  const actionsCell = firstRow!.querySelector<HTMLElement>('td:nth-child(2)');
+  const actionsCell = firstRow!.querySelector<HTMLElement>('td.client-actions-cell');
   expect(actionsCell).not.toBeNull();
-  const actionsCellRect = actionsCell!.getBoundingClientRect();
-  const actionButtons = Array.from(
-    actionsCell!.querySelectorAll<HTMLElement>('.client-actions-grid button'),
-  );
-  expect(actionButtons).toHaveLength(6);
-  for (const btn of actionButtons) {
-    const rect = btn.getBoundingClientRect();
-    expect(rect.left).toBeGreaterThanOrEqual(actionsCellRect.left - 1);
-    expect(rect.right).toBeLessThanOrEqual(actionsCellRect.right + 1);
-  }
-  const enableSwitch = actionsCell!.querySelector<HTMLElement>('button[role="switch"]');
-  expect(enableSwitch).not.toBeNull();
-  const switchRect = enableSwitch!.getBoundingClientRect();
-  expect(switchRect.left).toBeGreaterThanOrEqual(actionsCellRect.left - 1);
-  expect(switchRect.right).toBeLessThanOrEqual(actionsCellRect.right + 1);
+  expectClientActionsInOneLine(actionsCell!);
 
   for (const cell of Array.from(
     firstRow!.querySelectorAll<HTMLElement>(
@@ -755,21 +757,7 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
 
   const actionsCell = firstRow!.querySelector<HTMLElement>('td.client-actions-cell');
   expect(actionsCell).not.toBeNull();
-  const actionsRect = actionsCell!.getBoundingClientRect();
-  const actionButtons = Array.from(
-    actionsCell!.querySelectorAll<HTMLElement>('.client-actions-grid button'),
-  );
-  expect(actionButtons).toHaveLength(6);
-  for (const btn of actionButtons) {
-    const r = btn.getBoundingClientRect();
-    expect(r.left).toBeGreaterThanOrEqual(actionsRect.left - 1);
-    expect(r.right).toBeLessThanOrEqual(actionsRect.right + 1);
-  }
-  const enableSwitch = actionsCell!.querySelector<HTMLElement>('button[role="switch"]');
-  expect(enableSwitch).not.toBeNull();
-  const switchRect = enableSwitch!.getBoundingClientRect();
-  expect(switchRect.left).toBeGreaterThanOrEqual(actionsRect.left - 1);
-  expect(switchRect.right).toBeLessThanOrEqual(actionsRect.right + 1);
+  expectClientActionsInOneLine(actionsCell!);
 
   const trafficInner = firstRow!.querySelector<HTMLElement>('.client-traffic-cell');
   const trafficCell = trafficInner?.closest<HTMLElement>('td') ?? null;
@@ -951,6 +939,14 @@ async function closeDialogs() {
 }
 
 const infoTitle = (email: string) => `Client Information — ${email}`;
+async function clickRowMenuAction(
+  click: (element: HTMLElement) => Promise<unknown>,
+  row: HTMLElement,
+  name: string,
+) {
+  await click(within(row).getByRole('button', { name: 'Actions' }));
+  await click(await within(document.body).findByRole('menuitem', { name }));
+}
 
 export const DesktopRowClickOpensTheClickedClient: Story = {
   parameters: { a11y: { disable: true } },
@@ -967,13 +963,33 @@ export const DesktopRowClickOpensTheClickedClient: Story = {
     await expectOnlyDialog(infoTitle(ACTIVE));
     await closeDialogs();
 
-    await userEvent.click(
-      within(rowOf(EXPIRING)).getByRole('button', { name: 'Client Information' }),
+    const edit = within(rowOf(ACTIVE)).getByRole('button', { name: 'Edit' });
+    const actions = within(rowOf(EXPIRING)).getByRole('button', { name: 'Actions' });
+    edit.focus();
+    await userEvent.hover(actions);
+    const infoItem = await within(document.body).findByRole('menuitem', {
+      name: 'Client Information',
+    });
+    await expect(edit).toHaveFocus();
+    await expect(detailEmails()).toEqual([ACTIVE]);
+    await userEvent.click(actions);
+    await expect(actions).toHaveAttribute('aria-expanded', 'true');
+
+    const menu = infoItem.closest('[role="menu"]')!;
+    const nextRowActions = rowOf(DEPLETED).querySelector('.client-actions-cell-inner')!;
+    await waitFor(() =>
+      expect(menu.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        nextRowActions.getBoundingClientRect().right,
+      ),
     );
+
+    infoItem.focus();
+    fireEvent.keyDown(infoItem, { key: 'Enter', keyCode: 13, which: 13 });
     await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
     releaseDetail(EXPIRING);
     await expectOnlyDialog(infoTitle(EXPIRING));
     await closeDialogs();
+    await waitFor(() => expect(actions).toHaveFocus());
 
     const row = rowOf(ACTIVE);
     await userEvent.click(within(row).getByRole('checkbox'));
@@ -1072,7 +1088,7 @@ export const DesktopConfirmationsDropAPendingDetail: Story = {
     await canvas.findByText(ACTIVE);
 
     await userEvent.click(canvas.getByText(ACTIVE));
-    await userEvent.click(within(rowOf(EXPIRING)).getByRole('button', { name: /reset traffic/i }));
+    await clickRowMenuAction(userEvent.click, rowOf(EXPIRING), 'Reset Traffic');
     await expectOnlyDialog(`Reset Traffic — ${EXPIRING}`);
     releaseDetail(ACTIVE);
     await settle();
@@ -1083,7 +1099,7 @@ export const DesktopConfirmationsDropAPendingDetail: Story = {
     await expect(dialogTitles()).toEqual([]);
 
     await userEvent.click(canvas.getByText(DEPLETED));
-    await userEvent.click(within(rowOf(DEPLETED)).getByRole('button', { name: 'Delete' }));
+    await clickRowMenuAction(userEvent.click, rowOf(DEPLETED), 'Delete');
     const confirm = await screen.findByRole('dialog');
     await userEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(dialogTitles()).toEqual([]));

@@ -1,11 +1,12 @@
-import { memo, useSyncExternalStore } from 'react';
+import { memo, useContext, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Popover, Switch, Tag, Tooltip } from 'antd';
+import { Button, ConfigProvider, Dropdown, Popover, Switch, Tag, Tooltip } from 'antd';
 import {
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
+  EllipsisOutlined,
   InfoCircleOutlined,
   QrcodeOutlined,
   RetweetOutlined,
@@ -17,6 +18,8 @@ import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
 import { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 
 const ICON_BUTTON_STYLE = { fontSize: 15 } as const;
+// Clear the small enable switch and its gap beside the menu button.
+const ACTION_MENU_OFFSET = 36;
 
 interface ClientRowActionsProps {
   email: string;
@@ -24,7 +27,7 @@ interface ClientRowActionsProps {
   toggling?: boolean;
   onToggleEnable?: (email: string, next: boolean) => void;
   onShowQr: (email: string) => void;
-  onShowInfo: (email: string) => void;
+  onShowInfo: (email: string, returnFocus?: HTMLButtonElement | null) => void;
   onResetTraffic: (email: string) => void;
   onEdit: (email: string) => void;
   onClone: (email: string) => void;
@@ -46,71 +49,96 @@ export const ClientRowActions = memo(function ClientRowActions({
   onDelete,
 }: ClientRowActionsProps) {
   const { t } = useTranslation();
+  const { direction } = useContext(ConfigProvider.ConfigContext);
+  const rtl = direction === 'rtl';
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+
+  const runMenuAction = (action: (email: string) => void) => {
+    // Dialogs restore focus to the element active before they open.
+    menuButton.current?.focus({ preventScroll: true });
+    action(email);
+  };
+
   return (
     <div className="client-actions-cell-inner">
-      <div className="client-actions-grid">
-        <Tooltip title={t('pages.clients.qrCode')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<QrcodeOutlined aria-hidden />}
-            aria-label={t('pages.clients.qrCode')}
-            onClick={() => onShowQr(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.clients.clientInfo')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<InfoCircleOutlined aria-hidden />}
-            aria-label={t('pages.clients.clientInfo')}
-            onClick={() => onShowInfo(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.inbounds.clone')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<CopyOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.clone')}
-            onClick={() => onClone(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.inbounds.resetTraffic')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<RetweetOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.resetTraffic')}
-            onClick={() => onResetTraffic(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('edit')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<EditOutlined aria-hidden />}
-            aria-label={t('edit')}
-            onClick={() => onEdit(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('delete')}>
-          <Button
-            size="small"
-            type="text"
-            danger
-            style={ICON_BUTTON_STYLE}
-            icon={<DeleteOutlined aria-hidden />}
-            aria-label={t('delete')}
-            onClick={() => onDelete(email)}
-          />
-        </Tooltip>
-      </div>
+      <Tooltip title={t('pages.clients.qrCode')}>
+        <Button
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<QrcodeOutlined aria-hidden />}
+          aria-label={t('pages.clients.qrCode')}
+          onClick={() => onShowQr(email)}
+        />
+      </Tooltip>
+      <Tooltip title={t('edit')}>
+        <Button
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<EditOutlined aria-hidden />}
+          aria-label={t('edit')}
+          onClick={() => onEdit(email)}
+        />
+      </Tooltip>
+      <Dropdown
+        trigger={['hover', 'click']}
+        open={menuOpen}
+        onOpenChange={setMenuOpen}
+        mouseLeaveDelay={0.3}
+        align={{
+          points: rtl ? ['tr', 'tl'] : ['tl', 'tr'],
+          offset: [rtl ? -ACTION_MENU_OFFSET : ACTION_MENU_OFFSET, 0],
+          overflow: { shiftY: true },
+        }}
+        menu={{
+          items: [
+            {
+              key: 'info',
+              icon: <InfoCircleOutlined aria-hidden />,
+              label: t('pages.clients.clientInfo'),
+              onClick: () => onShowInfo(email, menuButton.current),
+            },
+            {
+              key: 'clone',
+              icon: <CopyOutlined aria-hidden />,
+              label: t('pages.inbounds.clone'),
+              onClick: () => runMenuAction(onClone),
+            },
+            {
+              key: 'reset',
+              icon: <RetweetOutlined aria-hidden />,
+              label: t('pages.inbounds.resetTraffic'),
+              onClick: () => runMenuAction(onResetTraffic),
+            },
+            { type: 'divider' },
+            {
+              key: 'delete',
+              icon: <DeleteOutlined aria-hidden />,
+              label: t('delete'),
+              danger: true,
+              onClick: () => runMenuAction(onDelete),
+            },
+          ],
+        }}
+      >
+        <Button
+          ref={menuButton}
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<EllipsisOutlined aria-hidden />}
+          aria-label={t('pages.clients.actions')}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClickCapture={(event) => {
+            // Opening on click must not toggle a menu already opened by hover.
+            event.stopPropagation();
+            setMenuOpen(true);
+          }}
+        />
+      </Dropdown>
       {onToggleEnable && (
         <Switch
           checked={enabled}
