@@ -1,9 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -11,6 +12,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type GroupSummary struct {
@@ -71,8 +73,8 @@ func (s *ClientService) ListGroups() ([]GroupSummary, error) {
 		}
 		out = append(out, GroupSummary{Id: groupIDs[name], Name: name, ClientCount: agg.count, HostGroupIds: hostGroupIDs, TrafficUsed: clampedTrafficAdd(up, down), Up: up, Down: down})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	slices.SortFunc(out, func(a, b GroupSummary) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.Name, b.Name))
 	})
 	return out, nil
 }
@@ -189,7 +191,10 @@ var (
 // too, and gets the row it lacks; any other name is a mistake, not a new group.
 func existingGroup(tx *gorm.DB, name string) (*model.ClientGroup, error) {
 	var group model.ClientGroup
-	err := tx.Where("LOWER(name) = LOWER(?)", name).Order("id ASC").First(&group).Error
+	// Older versions could store two names that differ only in case: the exact one is the one meant.
+	err := tx.Where("LOWER(name) = LOWER(?)", name).
+		Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN name = ? THEN 0 ELSE 1 END, id", Vars: []any{name}}}).
+		Take(&group).Error
 	if err == nil {
 		return &group, nil
 	}

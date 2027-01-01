@@ -116,3 +116,44 @@ func TestInboundFilterWithoutAUsableIdListsNobody(t *testing.T) {
 		}
 	}
 }
+
+// TestGroupWritesPreferTheExactName: older versions let a rename store "vip" beside "VIP", and
+// deleting the empty one took the clients of the other out of their group.
+func TestGroupWritesPreferTheExactName(t *testing.T) {
+	svc := &ClientService{}
+	for _, tc := range []struct {
+		name  string
+		write func() error
+		want  string
+	}{
+		{"delete", func() error { _, err := svc.DeleteGroup("vip"); return err }, "VIP"},
+		{"rename", func() error { _, err := svc.RenameGroup("vip", "staff"); return err }, "staff VIP"},
+		{"reset", func() error { return svc.ResetGroupTraffic("vip") }, "VIP vip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initTrafficTestDB(t)
+			for _, name := range []string{"VIP", "vip"} {
+				if err := database.GetDB().Create(&model.ClientGroup{Name: name}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedGroupedClient(t, "alice", "VIP", 10, 10)
+
+			if err := tc.write(); err != nil {
+				t.Fatal(err)
+			}
+			if got := groupNames(t, svc); got != tc.want {
+				t.Errorf("groups = %q, want %q", got, tc.want)
+			}
+			rows, err := svc.ListGroups()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row.Name == "VIP" && (row.ClientCount != 1 || row.TrafficUsed != 20) {
+					t.Errorf("VIP = %+v, want its client and its 20 bytes untouched", row)
+				}
+			}
+		})
+	}
+}
