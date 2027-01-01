@@ -4195,7 +4195,7 @@ export const sections: readonly Section[] = [
     id: 'sub-balancers',
     title: 'Subscription Balancers',
     description:
-      'Client-side balancers for the JSON subscription: each enabled balancer is emitted as one extra config document whose members are the proxy outbounds of the selected inbounds (routing.balancers + burstObservatory). Managed in Settings → Sub Balancers.',
+      'Client-side balancers for the subscription: each enabled balancer is emitted as one extra config document in the JSON subscription (proxy outbounds of the selected inbounds with routing.balancers + burstObservatory) and as a url-test or load-balance proxy group in Clash/Mihomo profiles. Managed in Settings → Sub Balancers.',
     endpoints: [
       {
         method: 'GET',
@@ -4210,7 +4210,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/sub-balancers',
         summary:
-          'Create a subscription balancer. It appears in the JSON subscription of every client that sits on at least one selected inbound.',
+          'Create a subscription balancer. It appears in the JSON subscription and Clash/Mihomo proxy-groups of every client that sits on at least one selected inbound.',
         params: subBalancerBodyParams,
         responseSchema: 'SubBalancer',
       },

@@ -636,7 +636,7 @@ func getEnabledSubBalancers(subReq *SubService) []model.SubBalancer {
 	if err := subReq.db().Model(&model.SubBalancer{}).
 		Where("enabled = ?", true).
 		Order("sort_order asc, id asc").Find(&balancers).Error; err != nil {
-		logger.Error("SubJsonService - getEnabledSubBalancers:", err)
+		logger.Error("getEnabledSubBalancers:", err)
 		return nil
 	}
 	return balancers

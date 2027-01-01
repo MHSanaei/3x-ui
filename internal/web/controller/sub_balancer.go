@@ -12,7 +12,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
-// SubBalancerController manages client-side JSON-subscription balancers.
+// SubBalancerController manages client-side subscription balancers.
 type SubBalancerController struct {
 	SubBalancerService service.SubBalancerService
 }

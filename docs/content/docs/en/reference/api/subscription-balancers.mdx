@@ -1,8 +1,9 @@
 ---
 title: Subscription Balancers
-description: 'Client-side balancers for the JSON subscription: each enabled
-  balancer is emitted as one extra config document whose members are the proxy
-  outbounds of the selected inbounds (routing.balancers + burstObservatory).
+description: 'Client-side balancers for the subscription: each enabled balancer
+  is emitted as one extra config document in the JSON subscription (proxy
+  outbounds of the selected inbounds with routing.balancers + burstObservatory)
+  and as a url-test or load-balance proxy group in Clash/Mihomo profiles.
   Managed in Settings → Sub Balancers.'
 full: true
 _openapi:
@@ -14,9 +15,10 @@ _openapi:
         advisories.
       url: '#list-all-subscription-balancers-in-sort-order-with-problems-advisories'
     - depth: 2
-      title: Create a subscription balancer. It appears in the JSON subscription of
-        every client that sits on at least one selected inbound.
-      url: '#create-a-subscription-balancer-it-appears-in-the-json-subscription-of-every-client-that-sits-on-at-least-one-selected-inbound'
+      title: Create a subscription balancer. It appears in the JSON subscription and
+        Clash/Mihomo proxy-groups of every client that sits on at least one
+        selected inbound.
+      url: '#create-a-subscription-balancer-it-appears-in-the-json-subscription-and-clashmihomo-proxy-groups-of-every-client-that-sits-on-at-least-one-selected-inbound'
     - depth: 2
       title: Update a balancer by id. Accepts the same form fields as create (full-row
         update); omitting memberWeights or observatory clears their stored
@@ -34,9 +36,10 @@ _openapi:
       - content: List all subscription balancers in sort order, with problems[]
           advisories.
         id: list-all-subscription-balancers-in-sort-order-with-problems-advisories
-      - content: Create a subscription balancer. It appears in the JSON subscription of
-          every client that sits on at least one selected inbound.
-        id: create-a-subscription-balancer-it-appears-in-the-json-subscription-of-every-client-that-sits-on-at-least-one-selected-inbound
+      - content: Create a subscription balancer. It appears in the JSON subscription and
+          Clash/Mihomo proxy-groups of every client that sits on at least one
+          selected inbound.
+        id: create-a-subscription-balancer-it-appears-in-the-json-subscription-and-clashmihomo-proxy-groups-of-every-client-that-sits-on-at-least-one-selected-inbound
       - content: Update a balancer by id. Accepts the same form fields as create
           (full-row update); omitting memberWeights or observatory clears their
           stored values, while omitting enabled keeps its current value.
