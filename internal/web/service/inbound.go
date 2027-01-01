@@ -3614,6 +3614,18 @@ func servedOutsideXray(protocol model.Protocol) bool {
 	return protocol == model.MTProto || protocol == model.TUIC || protocol == model.AmneziaWG
 }
 
+// applyLocalSidecar hands the manager of a servedOutsideXray inbound its current clients.
+func (s *InboundService) applyLocalSidecar(inboundID int, protocol model.Protocol) {
+	switch protocol {
+	case model.MTProto:
+		s.applyLocalMtproto(inboundID)
+	case model.AmneziaWG:
+		s.applyLocalAmneziaWG(inboundID)
+	case model.TUIC:
+		s.applyLocalTuic(inboundID)
+	}
+}
+
 // applyInboundUserOps handles client-only changes in place, or returns false
 // when the handler must be rebuilt.
 func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool {

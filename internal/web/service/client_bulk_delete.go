@@ -398,7 +398,9 @@ func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboun
 	// The per-node dirty generation and pending-delete ticket protect the
 	// committed detach during delivery. Only a final delete tombstones the email.
 	if inbound.NodeID == nil {
-		if len(removeEmails) > 0 {
+		if servedOutsideXray(inbound.Protocol) {
+			inboundSvc.applyLocalSidecar(inbound.Id, inbound.Protocol)
+		} else if len(removeEmails) > 0 {
 			rt, err := inboundSvc.runtimeFor(inbound)
 			if err != nil {
 				noteLocalXrayRevocation(inbound)

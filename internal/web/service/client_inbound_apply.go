@@ -385,20 +385,22 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		notDepleted bool
 		needApiDel  bool
 	}
+	usageOn := make(map[string]bool, len(removed))
+	for _, batch := range chunkStrings(wantedEmails, sqlInChunk) {
+		var emails []string
+		if err := db.Model(xray.ClientTraffic{}).Where("email IN ? AND enable = ?", batch, true).Pluck("email", &emails).Error; err != nil {
+			logger.Error("Get stats error")
+			return needRestart, err
+		}
+		for _, email := range emails {
+			usageOn[email] = true
+		}
+	}
 	targets := make([]delTarget, 0, len(removed))
 	for _, r := range removed {
 		email := r.email
 		emailShared := sharedSet[strings.ToLower(strings.TrimSpace(email))]
-		notDepleted := false
-		if len(email) > 0 {
-			var enables []bool
-			if err := db.Model(xray.ClientTraffic{}).Where("email = ?", email).Limit(1).Pluck("enable", &enables).Error; err != nil {
-				logger.Error("Get stats error")
-				return needRestart, err
-			}
-			notDepleted = len(enables) > 0 && enables[0]
-		}
-		targets = append(targets, delTarget{email: email, emailShared: emailShared, notDepleted: notDepleted, needApiDel: r.needApiDel})
+		targets = append(targets, delTarget{email: email, emailShared: emailShared, notDepleted: usageOn[email], needApiDel: r.needApiDel})
 	}
 
 	// Persist the batch deletion atomically, serialized against the traffic poll
@@ -450,6 +452,11 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		} else {
 			s.recordClientNodeDeferred(oldInbound.NodeID)
 		}
+		return needRestart, nil
+	}
+
+	if servedOutsideXray(oldInbound.Protocol) {
+		inboundSvc.applyLocalSidecar(oldInbound.Id, oldInbound.Protocol)
 		return needRestart, nil
 	}
 

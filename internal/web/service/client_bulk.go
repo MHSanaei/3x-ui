@@ -659,6 +659,26 @@ func (s *ClientService) BulkDetach(inboundSvc *InboundService, emails []string, 
 		requested[id] = struct{}{}
 	}
 
+	recordsByEmail, err := clientRecordsByEmail(nil, emails)
+	if err != nil {
+		return result, false, err
+	}
+	recordIDs := make([]int, 0, len(recordsByEmail))
+	for _, rec := range recordsByEmail {
+		recordIDs = append(recordIDs, rec.Id)
+	}
+	linkedTo := make(map[int][]int, len(recordIDs))
+	for _, batch := range chunkInts(recordIDs, sqlInChunk) {
+		var links []model.ClientInbound
+		if err := database.GetDB().Select("client_id", "inbound_id").Where("client_id IN ?", batch).
+			Order("inbound_id").Find(&links).Error; err != nil {
+			return result, false, err
+		}
+		for _, link := range links {
+			linkedTo[link.ClientId] = append(linkedTo[link.ClientId], link.InboundId)
+		}
+	}
+
 	recsByInbound := make(map[int][]*model.ClientRecord)
 	emailOrder := make([]string, 0, len(emails))
 	emailRepr := make(map[string]string, len(emails))
@@ -674,18 +694,13 @@ func (s *ClientService) BulkDetach(inboundSvc *InboundService, emails []string, 
 		}
 		seenEmail[key] = struct{}{}
 
-		rec, err := s.GetRecordByEmail(nil, email)
-		if err != nil {
-			recordErr("%s: %v", email, err)
-			continue
-		}
-		currentIds, err := s.GetInboundIdsForRecord(rec.Id)
-		if err != nil {
-			recordErr("%s: %v", email, err)
+		rec := recordsByEmail[email]
+		if rec == nil {
+			recordErr("%s: %v", email, gorm.ErrRecordNotFound)
 			continue
 		}
 		matched := false
-		for _, id := range currentIds {
+		for _, id := range linkedTo[rec.Id] {
 			if _, ok := requested[id]; ok {
 				recsByInbound[id] = append(recsByInbound[id], rec)
 				matched = true
@@ -3004,14 +3019,7 @@ type bulkSetEnableInboundResult struct {
 
 func applyBulkSidecar(inboundSvc *InboundService, inboundId int, protocol model.Protocol) {
 	defer lockInbound(inboundId).Unlock()
-	switch protocol {
-	case model.MTProto:
-		inboundSvc.applyLocalMtproto(inboundId)
-	case model.AmneziaWG:
-		inboundSvc.applyLocalAmneziaWG(inboundId)
-	case model.TUIC:
-		inboundSvc.applyLocalTuic(inboundId)
-	}
+	inboundSvc.applyLocalSidecar(inboundId, protocol)
 }
 
 func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, inboundId int, emails []string, scope *GroupBulkScope, enable bool) bulkSetEnableInboundResult {
