@@ -138,6 +138,7 @@ export class AllSetting {
   subHappPerAppMode = 'off';
   subHappPerAppList = '';
   subHappLocalProxyAuth = 'auto';
+  subHappCustomHeaders = '';
 
   subIncyAppAutoDetect = false;
   subIncyProfileDescription = '';

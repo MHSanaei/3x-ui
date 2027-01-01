@@ -154,6 +154,7 @@ export const AllSettingFieldsSchema = z
     subHappPerAppMode: z.string().optional(),
     subHappPerAppList: z.string().optional(),
     subHappLocalProxyAuth: z.string().optional(),
+    subHappCustomHeaders: z.string().optional(),
     subIncyAppAutoDetect: z.boolean().optional(),
     subIncyProfileDescription: z.string().optional(),
     subIncySortOrder: z.string().optional(),

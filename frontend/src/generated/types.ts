@@ -108,6 +108,7 @@ export interface AllSetting {
   subHappAutoConnectType: string;
   subHappAutoDetect: boolean;
   subHappColorProfile: string;
+  subHappCustomHeaders?: string | null;
   subHappExcludeApns: boolean;
   subHappExcludeRoutes: string;
   subHappFallbackUrl: string;
@@ -337,6 +338,7 @@ export interface AllSettingView {
   subHappAutoConnectType: string;
   subHappAutoDetect: boolean;
   subHappColorProfile: string;
+  subHappCustomHeaders?: string | null;
   subHappExcludeApns: boolean;
   subHappExcludeRoutes: string;
   subHappFallbackUrl: string;
