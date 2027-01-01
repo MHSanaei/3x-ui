@@ -12,6 +12,7 @@ const TROJAN = inbound(1, 'trojan');
 const SS_2022 = inbound(2, 'shadowsocks', { ssMethod: '2022-blake3-aes-128-gcm' });
 const REALITY = inbound(3, 'vless', { tlsFlowCapable: true });
 const AWG = inbound(4, 'amneziawg');
+const WG = inbound(5, 'wireguard');
 
 function renderForm(client: Partial<ClientRecord>, inbounds: InboundOption[]) {
   const save = vi.fn().mockResolvedValue({ success: false });
@@ -52,7 +53,26 @@ async function pickFlow(label: string) {
   fireEvent.click(option);
 }
 
+const activeTab = () => document.querySelector('.ant-tabs-tab-active')?.textContent;
+
 describe('ClientFormModal save', () => {
+  // The refused field sat on a tab out of sight, so the button looked dead.
+  it('opens the tab of the field that stops a save', async () => {
+    const save = renderForm({ privateKey: 'k', publicKey: 'p', keepAlive: '20-25' }, [AWG, WG]);
+    await screen.findByRole('tab', { name: 'Credentials' });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(activeTab()).toBe('Credentials'));
+    const keepAlive = await screen.findByLabelText('Keepalive (seconds)');
+    expect(keepAlive.getAttribute('aria-invalid')).toBe('true');
+
+    fireEvent.change(keepAlive, { target: { value: '25' } });
+    const limit = screen.getByLabelText('WireGuard · Device limit');
+    fireEvent.change(limit, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(activeTab()).toBe('Basics'));
+    expect(save).not.toHaveBeenCalled();
+  });
+
   // Trojan and Shadowsocks 2022 share the field, and the server gives the latter a key of its own.
   it('leaves the password of a client alone when one of its inbounds wants a 2022 key', async () => {
     const save = renderForm({ password: 'letters-of-alice' }, [TROJAN, SS_2022]);

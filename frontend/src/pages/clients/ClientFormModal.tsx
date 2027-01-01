@@ -741,7 +741,10 @@ export default function ClientFormModal({
   async function onSubmit() {
     await methods.trigger('externalLinks');
     const values = methods.getValues();
-    if (showWireguard && !(await methods.trigger('wgDeviceLimit'))) return;
+    if (showWireguard && !(await methods.trigger('wgDeviceLimit'))) {
+      setActiveTab('basic');
+      return;
+    }
     const externalValidation = ExternalLinksFormSchema.safeParse(values);
     if (!externalValidation.success) {
       for (const issue of externalValidation.error.issues) {
@@ -769,6 +772,7 @@ export default function ClientFormModal({
           type: 'validate',
           message: keepAliveResult.error.issues[0]?.message ?? 'validation.invalid',
         });
+        setActiveTab('config');
         return;
       }
       methods.clearErrors('wgKeepAlive');
