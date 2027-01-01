@@ -396,3 +396,58 @@ func TestAnEditClosesADriftTheSettingsAlreadyAnswer(t *testing.T) {
 		}
 	}
 }
+
+// TestSwitchingOnReachesTheCoreWhenTheSettingsAlreadySayOn: Xray was built without a client whose record is off,
+// so settings that need no change are no reason to leave it out.
+func TestSwitchingOnReachesTheCoreWhenTheSettingsAlreadySayOn(t *testing.T) {
+	const email = "answered@drift"
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	ons := map[string]func() (bool, error){
+		"bot": func() (bool, error) {
+			_, needRestart, err := svc.ToggleClientEnableByEmail(inboundSvc, email)
+			return needRestart, err
+		},
+		"panel": func() (bool, error) {
+			return svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"enable":true}`))
+		},
+	}
+	for name, switchOn := range ons {
+		for _, protocol := range []model.Protocol{model.VLESS, model.WireGuard} {
+			t.Run(name+" "+string(protocol), func(t *testing.T) {
+				setupBulkDB(t)
+				core := &recordingBatchRuntime{}
+				useTestRuntimeManager(t).SetLocalRuntimeOverride(core)
+				settings := `{"clients":[],"decryption":"none"}`
+				if protocol == model.WireGuard {
+					settings = wgServerSettings()
+				}
+				ib := mkInbound(t, 21261, protocol, settings)
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client: model.Client{Email: email, SubID: "sub-answered", Enable: true}, InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				// A save of its own brings the settings to the form the next one compares with.
+				if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"comment":"settled"}`)); err != nil {
+					t.Fatal(err)
+				}
+				for _, table := range []string{"clients", "client_traffics"} {
+					if err := database.GetDB().Table(table).Where("email = ?", email).Update("enable", false).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				core.resetCounts()
+				needRestart, err := switchOn()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if entry, record, usage := inboundClientByEmail(t, ib.Id, email), lookupClientRecord(t, email), trafficOf(t, email); !entry.Enable || !record.Enable || !usage.Enable {
+					t.Fatalf("switched on, but on in the settings %t, the record %t, the usage row %t", entry.Enable, record.Enable, usage.Enable)
+				}
+				if !needRestart && len(core.addedEmails) == 0 {
+					t.Error("the core neither got the client nor a new config")
+				}
+			})
+		}
+	}
+}

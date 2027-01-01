@@ -1406,7 +1406,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 
 	if string(newSettings) == oldInbound.Settings {
-		return false, s.followUnchangedSettings(inboundSvc, oldInbound, changedClients)
+		return s.followUnchangedSettings(inboundSvc, oldInbound, changedClients)
 	}
 
 	prevSettings := oldInbound.Settings
@@ -1717,8 +1717,13 @@ func (s *ClientService) renameInboundClient(inboundSvc *InboundService, inboundI
 
 // followUnchangedSettings gives the record and the usage row of a client what the settings already had: the
 // core is served by the record, so an edit that changes nothing here can still have to change those.
-func (s *ClientService) followUnchangedSettings(inboundSvc *InboundService, inbound *model.Inbound, edited []model.Client) error {
-	return runSerializedTx(func(tx *gorm.DB) error {
+func (s *ClientService) followUnchangedSettings(inboundSvc *InboundService, inbound *model.Inbound, edited []model.Client) (needRestart bool, err error) {
+	err = runSerializedTx(func(tx *gorm.DB) error {
+		email := []string{edited[0].Email}
+		served, err := xrayServesAny(tx, inbound, email)
+		if err != nil {
+			return err
+		}
 		var current string
 		if err := tx.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Select("settings").Take(&current).Error; err != nil {
 			return err
@@ -1729,8 +1734,15 @@ func (s *ClientService) followUnchangedSettings(inboundSvc *InboundService, inbo
 		if err := inboundSvc.UpdateClientStat(tx, edited[0].Email, &edited[0]); err != nil {
 			return err
 		}
-		return s.ApplyInboundClientDelta(tx, inbound.Id, edited, nil)
+		if err := s.ApplyInboundClientDelta(tx, inbound.Id, edited, nil); err != nil {
+			return err
+		}
+		// The core was built without a client whose rows were off; switching off is the caller's to report.
+		serves, err := xrayServesAny(tx, inbound, email)
+		needRestart = serves && !served
+		return err
 	})
+	return needRestart, err
 }
 
 func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (restartNeeded bool, saveErr error) {
