@@ -19,6 +19,7 @@ func TestInboundLookupFailureDoesNotAcknowledgeMutation(t *testing.T) {
 		body   string
 		want   string
 	}{
+		{"unauthorized", http.StatusUnauthorized, "", "HTTP 401"},
 		{"forbidden", http.StatusForbidden, "", "HTTP 403"},
 		{"unavailable", http.StatusServiceUnavailable, "", "HTTP 503"},
 		{"application error", http.StatusOK, `{"success":false,"msg":"node database unavailable"}`, "node database unavailable"},
