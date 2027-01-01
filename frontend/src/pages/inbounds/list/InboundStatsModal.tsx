@@ -129,7 +129,7 @@ export default function InboundStatsModal({
             </div>
           )}
           <div className="stat-row">
-            <span className="stat-label">{t('pages.inbounds.expireDate')}</span>
+            <span className="stat-label">{t('pages.clients.expires')}</span>
             {record.expiryTime > 0 ? (
               <Tag color={ColorUtils.usageColor(now, expireDiff, record._expiryTime)}>
                 {IntlUtil.formatRelativeTime(record.expiryTime)}

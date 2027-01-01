@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type Key } from 'react';
+import { useCallback, useMemo, useState, type HTMLAttributes, type Key } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
@@ -32,8 +32,15 @@ import { HttpUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { canMoveInbound } from '@/lib/xray/node-protocols';
 
+import ResizableHeaderCell from '@/pages/clients/ResizableHeaderCell';
 import { buildRowActionsMenu } from './RowActions';
 import { useInboundColumns } from './useInboundColumns';
+import {
+  INBOUND_COLUMN_SIZING,
+  MAX_INBOUND_COLUMN_WIDTH,
+  useInboundColumnWidths,
+  type InboundColumnKey,
+} from './useInboundColumnWidths';
 import { readInboundSort, writeInboundSort, type InboundSortState } from './sortState';
 import { buildHostRemarksByInboundId, formatHostRemarksLabel } from './helpers';
 import InboundStatsModal from './InboundStatsModal';
@@ -179,6 +186,24 @@ export default function InboundList({
     writeInboundSort(null);
   }, []);
 
+  const { hasCustomWidths, widthFor, commitColumnWidth, resetColumnWidth, resetAllWidths } =
+    useInboundColumnWidths(hasAnyRemark);
+
+  const headerCellFor = useCallback(
+    (key: InboundColumnKey, columnLabel: string) => () =>
+      ({
+        columnKey: key,
+        resizeLabel: t('pages.clients.resizeColumn', { column: columnLabel }),
+        minWidth: INBOUND_COLUMN_SIZING[key].minWidth,
+        maxWidth: MAX_INBOUND_COLUMN_WIDTH,
+        onResizeEnd: (width: number) => commitColumnWidth(key, width),
+        onResetWidth: () => resetColumnWidth(key),
+      }) as HTMLAttributes<HTMLElement>,
+    [t, commitColumnWidth, resetColumnWidth],
+  );
+
+  const tableComponents = useMemo(() => ({ header: { cell: ResizableHeaderCell } }), []);
+
   const columns = useInboundColumns({
     hasAnyRemark,
     hasAnySubSortIndex,
@@ -192,14 +217,24 @@ export default function InboundList({
     expireDiff,
     trafficDiff,
     sortState,
+    widthFor,
+    headerCellFor,
     onRowAction,
     onSwitchEnable,
   });
 
-  const tableScrollX = useMemo(
-    () => columns.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 0), 0),
-    [columns],
-  );
+  // Explicit numeric scroll.x preserves fixed table layout and local narrow-screen scrolling.
+  const tableScrollX = useMemo(() => {
+    let totalWidth = 32;
+    for (const c of columns) {
+      if (typeof c.width === 'number') {
+        totalWidth += c.width;
+      } else if (typeof c.key === 'string' && c.key in INBOUND_COLUMN_SIZING) {
+        totalWidth += INBOUND_COLUMN_SIZING[c.key as InboundColumnKey].minWidth;
+      }
+    }
+    return totalWidth;
+  }, [columns]);
 
   const paginationFor = (rows: DBInboundRecord[]) => {
     const size = pageSize > 0 ? pageSize : rows.length || 1;
@@ -283,6 +318,16 @@ export default function InboundList({
               data-testid="inbound-reset-sort"
             >
               {t('pages.inbounds.resetSortOrder')}
+            </Button>
+          )}
+          {!isMobile && hasCustomWidths && (
+            <Button
+              size="small"
+              icon={<ReloadOutlined aria-hidden />}
+              onClick={resetAllWidths}
+              data-testid="inbound-reset-widths"
+            >
+              {t('pages.clients.resetColumnWidths')}
             </Button>
           )}
           {selectedRowKeys.length > 0 && (
@@ -395,6 +440,7 @@ export default function InboundList({
       ) : (
         <Table
           columns={columns}
+          components={tableComponents}
           dataSource={visibleInbounds}
           rowKey={(r) => r.id}
           rowSelection={{
@@ -412,6 +458,7 @@ export default function InboundList({
             writeInboundSort(next);
           }}
           pagination={paginationFor(visibleInbounds)}
+          tableLayout="fixed"
           scroll={{ x: tableScrollX }}
           size="small"
           locale={{
