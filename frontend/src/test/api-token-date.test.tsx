@@ -44,6 +44,7 @@ describe('API token creation date', () => {
 
   it('creates a token with the selected scope', async () => {
     vi.spyOn(HttpUtil, 'get').mockResolvedValue({ success: true, msg: '', obj: [] });
+    vi.stubGlobal('X_UI_BASE_PATH', '/custom/');
     const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue({
       success: true,
       msg: '',
@@ -79,5 +80,21 @@ describe('API token creation date', () => {
         scope: 'node-admin',
       }),
     );
+
+    const toggle = await screen.findByRole('button', { name: 'Show QR code' });
+    const dialog = toggle.closest('[role="dialog"]')!;
+    expect(dialog.querySelector('.ant-qrcode')).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText(window.location.origin + '/custom/')).toBeTruthy();
+    expect(dialog.querySelector('.ant-qrcode svg')).toBeTruthy();
+    expect(screen.getByText('Scope · Node administrator')).toBeTruthy();
+    expect(screen.getByText(/Anyone who scans/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide QR code' }));
+    expect(dialog.querySelector('.ant-qrcode')).toBeNull();
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: /Done/i }));
+    await waitFor(() => expect(screen.queryByText('created-token')).toBeNull());
+    expect(document.querySelector('.ant-qrcode')).toBeNull();
+    vi.unstubAllGlobals();
   });
 });

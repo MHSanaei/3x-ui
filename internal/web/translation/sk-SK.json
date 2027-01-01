@@ -1968,6 +1968,9 @@
         "apiTokenEmpty": "Zatiaľ nie sú vytvorené žiadne tokeny. Vytvorte token na overovanie botov alebo vzdialených panelov.",
         "apiTokenDeleteWarning": "Každý, kto používa tento token, okamžite stratí možnosť overenia.",
         "apiTokenCreatedTitle": "Token bol vytvorený",
+        "showTokenQr": "Zobraziť QR kód",
+        "hideTokenQr": "Skryť QR kód",
+        "tokenQrWarning": "Skontrolujte adresu panela. Každý, kto naskenuje tento kód, získa oprávnenia tokenu.",
         "apiTokenCreatedNotice": "Token si teraz skopírujte. Z bezpečnostných dôvodov sa neukladá v čitateľnej podobe a už sa znova nezobrazí."
       },
       "toasts": {

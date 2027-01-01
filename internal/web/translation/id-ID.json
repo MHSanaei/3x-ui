@@ -1835,6 +1835,9 @@
         "apiTokenEmpty": "Belum ada token — buat satu untuk mengautentikasi bot atau panel jarak jauh.",
         "apiTokenDeleteWarning": "Setiap pemanggil yang menggunakan token ini akan berhenti terautentikasi segera.",
         "apiTokenCreatedTitle": "Token dibuat",
+        "showTokenQr": "Tampilkan kode QR",
+        "hideTokenQr": "Sembunyikan kode QR",
+        "tokenQrWarning": "Periksa alamat panel. Siapa pun yang memindai kode ini akan mendapatkan izin token.",
         "apiTokenCreatedNotice": "Salin token ini sekarang. Demi keamanan, token tidak disimpan dalam bentuk yang dapat dibaca dan tidak akan ditampilkan lagi."
       },
       "toasts": {

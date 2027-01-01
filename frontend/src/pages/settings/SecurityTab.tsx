@@ -6,6 +6,7 @@ import {
   Form,
   Input,
   Modal,
+  QRCode,
   Select,
   Space,
   Spin,
@@ -22,6 +23,7 @@ import { SettingListItem } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { catTabLabel } from './catTabLabel';
+import { fitsInQrCode } from '../inbounds/qr/capacity';
 import TwoFactorModal from './TwoFactorModal';
 import './SecurityTab.css';
 
@@ -54,6 +56,44 @@ const UNIX_MILLISECONDS_THRESHOLD = 100_000_000_000;
 // The panel serves MCP under its URI path, so the bare /panel/api/mcp is wrong there.
 function mcpEndpointUrl(): string {
   return new URL(`${window.X_UI_BASE_PATH || '/'}panel/api/mcp`, window.location.origin).href;
+}
+
+function TokenQr({ token, scope }: { token: string; scope: string }) {
+  const { t } = useTranslation();
+  const [visible, setVisible] = useState(false);
+  const panel = new URL(window.location.origin);
+  panel.pathname = window.X_UI_BASE_PATH || '/';
+  const value = JSON.stringify({ type: '3x-ui', version: 1, url: panel.href, token });
+
+  return (
+    <div className="api-token-qr">
+      <Button size="small" aria-expanded={visible} onClick={() => setVisible(!visible)}>
+        {visible
+          ? t('pages.settings.security.hideTokenQr')
+          : t('pages.settings.security.showTokenQr')}
+      </Button>
+      {visible &&
+        (fitsInQrCode(value) ? (
+          <>
+            <strong>
+              {t('pages.settings.security.apiTokenScope')} · {scope}
+            </strong>
+            <span>{t('pages.settings.security.tokenQrWarning')}</span>
+            <code dir="ltr">{panel.href}</code>
+            <QRCode
+              value={value}
+              type="svg"
+              size={224}
+              errorLevel="L"
+              color="#000000"
+              bgColor="#ffffff"
+            />
+          </>
+        ) : (
+          <span>{t('qrTooLong')}</span>
+        ))}
+    </div>
+  );
 }
 
 function apiTokenCreatedAtMilliseconds(createdAt: number): number {
@@ -114,7 +154,11 @@ export default function SecurityTab({
   const [createName, setCreateName] = useState('');
   const [createScope, setCreateScope] = useState<ApiTokenScope>('admin');
   const [creating, setCreating] = useState(false);
-  const [createdToken, setCreatedToken] = useState<{ name: string; token: string } | null>(null);
+  const [createdToken, setCreatedToken] = useState<{
+    name: string;
+    token: string;
+    scope: ApiTokenScope;
+  } | null>(null);
 
   const openTfa = useCallback((opts: Omit<TfaState, 'open'>) => {
     setTfa({ ...opts, open: true });
@@ -228,7 +272,7 @@ export default function SecurityTab({
         setCreateOpen(false);
         await loadApiTokens();
         if (msg.obj?.token) {
-          setCreatedToken({ name, token: msg.obj.token });
+          setCreatedToken({ name, token: msg.obj.token, scope: createScope });
         }
       }
     } finally {
@@ -543,29 +587,28 @@ export default function SecurityTab({
         </Form>
       </Modal>
 
-      <Modal
-        open={!!createdToken}
-        title={t('pages.settings.security.apiTokenCreatedTitle') || 'Token created'}
-        okText={t('done')}
-        onOk={() => setCreatedToken(null)}
-        onCancel={() => setCreatedToken(null)}
-        cancelButtonProps={{ style: { display: 'none' } }}
-      >
-        <p className="api-token-created-notice">
-          {t('pages.settings.security.apiTokenCreatedNotice') ||
-            'Copy this token now. For security it is not stored in readable form and will not be shown again.'}
-        </p>
-        <div className="api-token-value-wrap">
-          <code className="api-token-value">{createdToken?.token}</code>
-          <Button
-            size="small"
-            type="primary"
-            onClick={() => createdToken && copyText(createdToken.token)}
-          >
-            {t('copy')}
-          </Button>
-        </div>
-      </Modal>
+      {createdToken && (
+        <Modal
+          open
+          title={t('pages.settings.security.apiTokenCreatedTitle') || 'Token created'}
+          okText={t('done')}
+          onOk={() => setCreatedToken(null)}
+          onCancel={() => setCreatedToken(null)}
+          cancelButtonProps={{ style: { display: 'none' } }}
+        >
+          <p className="api-token-created-notice">
+            {t('pages.settings.security.apiTokenCreatedNotice') ||
+              'Copy this token now. For security it is not stored in readable form and will not be shown again.'}
+          </p>
+          <div className="api-token-value-wrap">
+            <code className="api-token-value">{createdToken.token}</code>
+            <Button size="small" type="primary" onClick={() => copyText(createdToken.token)}>
+              {t('copy')}
+            </Button>
+          </div>
+          <TokenQr token={createdToken.token} scope={scopeMeta[createdToken.scope].label} />
+        </Modal>
+      )}
 
       <TwoFactorModal
         open={tfa.open}
