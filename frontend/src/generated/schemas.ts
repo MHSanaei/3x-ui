@@ -4901,6 +4901,16 @@ export const SCHEMAS: Record<string, unknown> = {
           }
         ]
       },
+      "peerEndpoints": {
+        "additionalProperties": {
+          "items": {
+            "$ref": "#/components/schemas/TunnelEndpoint"
+          },
+          "type": "array"
+        },
+        "description": "The hosts that the rules of a tunnel peer choose, by email: none for a peer they close, no entry\nfor one that uses the hosts of the inbound.",
+        "type": "object"
+      },
       "peerOffset": {
         "example": 50,
         "type": "integer"
@@ -8441,6 +8451,45 @@ export const SCHEMAS: Record<string, unknown> = {
       "private_key",
       "udp_relay_mode",
       "zero_rtt_handshake"
+    ],
+    "type": "object"
+  },
+  "TunnelEndpoint": {
+    "description": "TunnelEndpoint is one address of a tunnel config the panel builds for a client, with what its host\noverrides there.",
+    "properties": {
+      "allowInsecure": {
+        "type": "boolean"
+      },
+      "alpn": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "dest": {
+        "example": "edge.example.com",
+        "type": "string"
+      },
+      "finalMask": {
+        "type": "string"
+      },
+      "keepSniBlank": {
+        "type": "boolean"
+      },
+      "port": {
+        "example": 443,
+        "type": "integer"
+      },
+      "remark": {
+        "type": "string"
+      },
+      "sni": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "dest",
+      "port"
     ],
     "type": "object"
   },

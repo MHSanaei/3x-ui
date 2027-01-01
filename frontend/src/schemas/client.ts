@@ -212,6 +212,7 @@ export const TunnelEndpointSchema = z.object({
   keepSniBlank: z.boolean().optional(),
   alpn: z.array(z.string()).optional(),
   allowInsecure: z.boolean().optional(),
+  finalMask: z.string().optional(),
 });
 export type TunnelEndpoint = z.infer<typeof TunnelEndpointSchema>;
 

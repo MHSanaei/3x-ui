@@ -4927,6 +4927,16 @@
               }
             ]
           },
+          "peerEndpoints": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/TunnelEndpoint"
+              },
+              "type": "array"
+            },
+            "description": "The hosts that the rules of a tunnel peer choose, by email: none for a peer they close, no entry\nfor one that uses the hosts of the inbound.",
+            "type": "object"
+          },
           "peerOffset": {
             "example": 50,
             "type": "integer"
@@ -8470,6 +8480,45 @@
         ],
         "type": "object"
       },
+      "TunnelEndpoint": {
+        "description": "TunnelEndpoint is one address of a tunnel config the panel builds for a client, with what its host\noverrides there.",
+        "properties": {
+          "allowInsecure": {
+            "type": "boolean"
+          },
+          "alpn": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dest": {
+            "example": "edge.example.com",
+            "type": "string"
+          },
+          "finalMask": {
+            "type": "string"
+          },
+          "keepSniBlank": {
+            "type": "boolean"
+          },
+          "port": {
+            "example": 443,
+            "type": "integer"
+          },
+          "remark": {
+            "type": "string"
+          },
+          "sni": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dest",
+          "port"
+        ],
+        "type": "object"
+      },
       "User": {
         "description": "User represents a user account in the 3x-ui panel.",
         "properties": {
@@ -10438,7 +10487,7 @@
         ],
         "summary": "Load inbound information and the first compatible client or a page of up to 50 tunnel peers.",
         "operationId": "get_panel_api_inbounds_id_info",
-        "description": "Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset.",
+        "description": "Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset. peerEndpoints lists, by email, the hosts that the host rules of a client or its group choose for a tunnel peer: an empty list closes the inbound to that peer, and a peer without an entry uses the hosts of the inbound.",
         "parameters": [
           {
             "name": "id",
@@ -10483,6 +10532,7 @@
                   "success": true,
                   "obj": {
                     "inbound": null,
+                    "peerEndpoints": {},
                     "peerOffset": 50,
                     "totalPeers": 120
                   }

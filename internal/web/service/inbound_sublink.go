@@ -24,19 +24,26 @@ type ClientBatchLinkProvider interface {
 // TunnelEndpoint is one address of a tunnel config the panel builds for a client, with what its host
 // overrides there.
 type TunnelEndpoint struct {
-	Dest          string   `json:"dest"`
-	Port          int      `json:"port"`
+	Dest          string   `json:"dest" example:"edge.example.com"`
+	Port          int      `json:"port" example:"443"`
 	Remark        string   `json:"remark,omitempty"`
 	Sni           string   `json:"sni,omitempty"`
 	KeepSniBlank  bool     `json:"keepSniBlank,omitempty"`
 	Alpn          []string `json:"alpn,omitempty"`
 	AllowInsecure bool     `json:"allowInsecure,omitempty"`
+	FinalMask     string   `json:"finalMask,omitempty"`
 }
 
 // TunnelEndpointProvider lists the hosts the subscription of a client uses on each tunnel inbound: none
 // for an inbound closed to it, no entry for one that has no hosts.
 type TunnelEndpointProvider interface {
 	TunnelEndpointsForClient(host string, inbounds []*model.Inbound, rec *model.ClientRecord) (map[int][]TunnelEndpoint, error)
+}
+
+// PeerEndpointProvider prepares one tunnel inbound and lists, by email, the hosts that the rules of its
+// clients choose there. A client without such a rule has no entry: it uses the hosts of the inbound.
+type PeerEndpointProvider interface {
+	RuledPeerEndpoints(host string, inbound *model.Inbound) func(clients []model.Client) (map[string][]TunnelEndpoint, error)
 }
 
 var (

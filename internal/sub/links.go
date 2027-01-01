@@ -102,13 +102,35 @@ func (p *LinkProvider) TunnelEndpointsForClient(host string, inbounds []*model.I
 		if len(eps) == 0 && !chosen {
 			continue
 		}
-		endpoints := make([]service.TunnelEndpoint, len(eps))
-		for i, ep := range eps {
-			endpoints[i] = tunnelEndpoint(ep)
-		}
-		out[inbound.Id] = endpoints
+		out[inbound.Id] = tunnelEndpoints(eps)
 	}
 	return out, nil
+}
+
+// RuledPeerEndpoints reads the hosts as the raw subscription does, the one that carries these peers.
+func (p *LinkProvider) RuledPeerEndpoints(host string, inbound *model.Inbound) func([]model.Client) (map[string][]service.TunnelEndpoint, error) {
+	svc := p.build(host)
+	return func(clients []model.Client) (map[string][]service.TunnelEndpoint, error) {
+		out := make(map[string][]service.TunnelEndpoint)
+		for _, client := range clients {
+			eps, ruled := svc.selectHostEndpoints(inbound, client, "raw", nil)
+			if err := svc.requestErr(); err != nil {
+				return nil, err
+			}
+			if ruled {
+				out[client.Email] = tunnelEndpoints(eps)
+			}
+		}
+		return out, nil
+	}
+}
+
+func tunnelEndpoints(eps []map[string]any) []service.TunnelEndpoint {
+	out := make([]service.TunnelEndpoint, len(eps))
+	for i, ep := range eps {
+		out[i] = tunnelEndpoint(ep)
+	}
+	return out
 }
 
 func tunnelEndpoint(ep map[string]any) service.TunnelEndpoint {
@@ -116,6 +138,7 @@ func tunnelEndpoint(ep map[string]any) service.TunnelEndpoint {
 	out := service.TunnelEndpoint{Dest: strings.Trim(e.Address, "[]"), Port: e.Port, Remark: e.Remark, AllowInsecure: endpointAllowsInsecure(e)}
 	out.Sni, _ = externalProxySNI(ep)
 	out.KeepSniBlank, _ = ep["keepSniBlank"].(bool)
+	out.FinalMask, _ = ep["finalMask"].(string)
 	if alpn, ok := externalProxyALPN(ep["alpn"]); ok {
 		out.Alpn = strings.Split(alpn, ",")
 	}

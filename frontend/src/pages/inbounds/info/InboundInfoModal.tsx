@@ -34,6 +34,7 @@ export default function InboundInfoModal({
   dbInbound,
   clientIndex = 0,
   peerOffset = 0,
+  peerEndpoints,
   peerTools,
   feedback,
   loading = false,
@@ -120,6 +121,7 @@ export default function InboundInfoModal({
     dbInbound: typeof dbInbound;
     clientIndex: typeof clientIndex;
     peerOffset: typeof peerOffset;
+    peerEndpoints: typeof peerEndpoints;
     nodeAddress: typeof nodeAddress;
     subSettings: typeof subSettings;
     hosts: typeof hosts;
@@ -132,6 +134,7 @@ export default function InboundInfoModal({
       syncedProps.dbInbound !== dbInbound ||
       syncedProps.clientIndex !== clientIndex ||
       syncedProps.peerOffset !== peerOffset ||
+      syncedProps.peerEndpoints !== peerEndpoints ||
       syncedProps.nodeAddress !== nodeAddress ||
       syncedProps.subSettings !== subSettings ||
       syncedProps.hosts !== hosts ||
@@ -141,6 +144,7 @@ export default function InboundInfoModal({
       dbInbound,
       clientIndex,
       peerOffset,
+      peerEndpoints,
       nodeAddress,
       subSettings,
       hosts,
@@ -159,7 +163,14 @@ export default function InboundInfoModal({
       : null;
     setClientStats(stats);
 
-    const input = infoLinkInput(dbInbound, hosts, nodeAddress, subSettings?.publicHost, peerOffset);
+    const input = infoLinkInput(
+      dbInbound,
+      hosts,
+      nodeAddress,
+      subSettings?.publicHost,
+      peerOffset,
+      peerEndpoints,
+    );
     const outputs = tunnelInfoOutputs(input);
     setPeerConfigs(outputs.configs);
     setPeerLinks(outputs.links);

@@ -604,7 +604,7 @@ export const sections: readonly Section[] = [
         summary:
           'Load inbound information and the first compatible client or a page of up to 50 tunnel peers.',
         description:
-          'Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset.',
+          'Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset. peerEndpoints lists, by email, the hosts that the host rules of a client or its group choose for a tunnel peer: an empty list closes the inbound to that peer, and a peer without an entry uses the hosts of the inbound.',
         params: [
           { name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' },
           { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },

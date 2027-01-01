@@ -33,6 +33,7 @@ import {
   genWireguardConfigs,
   genWireguardLinks,
   preferPublicHost,
+  type GenTunnelFanoutInput,
 } from '@/lib/xray/inbound-link';
 import { inboundFromDb } from '@/lib/xray/inbound-from-db';
 import { Protocols } from '@/schemas/primitives';
@@ -52,6 +53,7 @@ const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 
 import { useInbounds } from './useInbounds';
 import { summaryTableState } from './summaryQuery';
+import { fetchInboundPeerEndpoints } from './info/peerPages';
 import { InboundList } from './list';
 import type { GeneralAction, RowAction } from './list/types';
 import HeldInboundsNotice from './HeldInboundsNotice';
@@ -367,6 +369,17 @@ function InboundsPageView({
         openText({ title, content: '', fileName });
         return;
       }
+      let peerEndpoints: GenTunnelFanoutInput['peerEndpoints'];
+      const { clients } = coerceInboundJsonField(dbInbound.settings);
+      if (Array.isArray(clients) && clients.length > 0) {
+        try {
+          peerEndpoints = await fetchInboundPeerEndpoints(dbInbound.id);
+        } catch {
+          HttpUtil._handleMsg(new Msg(false, t('somethingWentWrong')));
+          return;
+        }
+        if (superseded()) return;
+      }
       const genInput = {
         inbound: withHostEndpoints(
           baseInbound,
@@ -378,6 +391,7 @@ function InboundsPageView({
         remark: dbInbound.remark,
         hostOverride,
         fallbackHostname,
+        peerEndpoints,
       };
       const content = isAmneziaWG ? genAmneziaWGConfigs(genInput) : genWireguardConfigs(genInput);
       const tabs: TextModalTab[] = [
