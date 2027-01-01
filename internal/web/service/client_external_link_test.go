@@ -93,30 +93,41 @@ func TestSetExternalLinksPreservesFetchStatus(t *testing.T) {
 	}
 }
 
-func TestSetExternalLinksRejectsNegativeExpiry(t *testing.T) {
-	setupBulkDB(t)
-	db := database.GetDB()
-	svc := &ClientService{}
+// A refused row is named by its position: the value holds what opens the link, and errors are logged.
+func TestSetExternalLinksNamesARefusedRowByPosition(t *testing.T) {
+	good := ExternalLinkInput{Kind: model.ExternalLinkKindLink, Value: "trojan://pw@example.com:443#good"}
+	for _, tc := range []struct {
+		name string
+		row  ExternalLinkInput
+		want string
+	}{
+		{
+			"negative expiry",
+			ExternalLinkInput{Kind: model.ExternalLinkKindLink, Value: "trojan://pw@example.com:443#neg", ExpiryTime: -86400000},
+			"external link #2: expiryTime must be 0 (never) or a future unix millisecond timestamp",
+		},
+		{
+			"subscription without a web address",
+			ExternalLinkInput{Kind: model.ExternalLinkKindSubscription, Value: "ftp://user:pw@example.com/sub"},
+			"external subscription #2 must be an http(s) URL",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			svc := &ClientService{}
+			rec := model.ClientRecord{Email: "refused@example.com", SubID: "sub-refused", UUID: "uuid", Enable: true}
+			if err := database.GetDB().Create(&rec).Error; err != nil {
+				t.Fatal(err)
+			}
 
-	rec := model.ClientRecord{Email: "negative@example.com", SubID: "sub-negative", UUID: "uuid", Enable: true}
-	if err := db.Create(&rec).Error; err != nil {
-		t.Fatalf("create client: %v", err)
-	}
-
-	err := svc.SetExternalLinksForRecord(rec.Id, []ExternalLinkInput{
-		{Kind: model.ExternalLinkKindLink, Value: "trojan://pw@example.com:443#neg", ExpiryTime: -86400000},
-	})
-	want := "external link expiryTime must be 0 (never) or a future unix millisecond timestamp: trojan://pw@example.com:443#neg\n"
-	if err == nil || err.Error() != want {
-		t.Fatalf("err = %v, want %q", err, want)
-	}
-
-	rows, err := svc.GetExternalLinksForRecord(rec.Id)
-	if err != nil {
-		t.Fatalf("get external links: %v", err)
-	}
-	if len(rows) != 0 {
-		t.Fatalf("rows = %d, want the rejected save to persist nothing", len(rows))
+			err := svc.SetExternalLinksForRecord(rec.Id, []ExternalLinkInput{good, tc.row})
+			if err == nil || strings.TrimSpace(err.Error()) != tc.want {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+			if rows, err := svc.GetExternalLinksForRecord(rec.Id); err != nil || len(rows) != 0 {
+				t.Errorf("rows = %+v, %v; want the refused save to store nothing", rows, err)
+			}
+		})
 	}
 }
 

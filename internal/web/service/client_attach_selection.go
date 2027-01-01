@@ -305,7 +305,7 @@ func (s *ClientService) BulkAttachSelection(ctx context.Context, inboundSvc *Inb
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	result, restart, err := s.bulkAttachRecords(inboundSvc, records, targets, &BulkAttachResult{}, generation)
+	result, restart, err := s.bulkAttachRecords(inboundSvc, records, targets, &BulkAttachResult{}, newClientAttachBindings(generation, records))
 	if err != nil {
 		return nil, restart, err
 	}

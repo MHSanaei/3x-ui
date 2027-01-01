@@ -1,4 +1,5 @@
 import ClientWireguardDevices from './ClientWireguardDevices';
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -28,13 +29,9 @@ import {
   findWireguardInbounds,
   isWireguardClient,
 } from './wireguardConfig';
-import {
-  buildAmneziaWGClientConfig,
-  findAmneziaWGInbounds,
-  isAmneziaWGClient,
-} from './amneziawgConfig';
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
-import type { HostRecord } from '@/schemas/api/host';
+import { buildAmneziaWGConfigs } from './amneziawgConfig';
+import { buildTuicConfigs } from './tuicConfig';
+import type { TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 import './ClientInfoModal.css';
 
 const INBOUND_PROTOCOL_COLORS: Record<string, string> = {
@@ -71,11 +68,10 @@ interface ClientInfoModalProps {
   tunnelAllowedIPs?: Record<number, string>;
   isOnline: boolean;
   subSettings?: SubSettings;
-  hosts?: HostRecord[];
+  tunnelEndpoints?: TunnelEndpoints;
+  tunnelPeers?: TunnelPeers;
   onOpenChange: (open: boolean) => void;
 }
-
-const NO_HOSTS: HostRecord[] = [];
 
 interface ApiMsg<T = unknown> {
   success?: boolean;
@@ -98,14 +94,20 @@ const SUBSCRIPTION_DOWNLOAD_NAMES = {
   clash: 'subscription-clash.yaml',
 } as const;
 
-export default function ClientInfoModal({
+// What the dialog loads belongs to one client, so a reply for the client before it has no place to go.
+export default function ClientInfoModal(props: ClientInfoModalProps) {
+  return <ClientInfoModalContent key={props.client?.email ?? ''} {...props} />;
+}
+
+function ClientInfoModalContent({
   open,
   client,
   inboundsById,
   tunnelAllowedIPs,
   isOnline,
   subSettings = DEFAULT_SUB,
-  hosts = NO_HOSTS,
+  tunnelEndpoints,
+  tunnelPeers,
   onOpenChange,
 }: ClientInfoModalProps) {
   const { datepicker } = useDatepicker();
@@ -195,15 +197,13 @@ export default function ClientInfoModal({
   }, [totalBytes, used]);
 
   const subId = client?.subId;
-  const subLink = subId && subSettings?.subURI ? subSettings.subURI + subId : '';
-  const subJsonLink =
-    subId && subSettings?.subJsonEnable && subSettings?.subJsonURI
-      ? subSettings.subJsonURI + subId
-      : '';
-  const subClashLink =
-    subId && subSettings?.subClashEnable && subSettings?.subClashURI
-      ? subSettings.subClashURI + subId
-      : '';
+  const subLink = subscriptionUrl(subSettings?.subURI, subId);
+  const subJsonLink = subSettings?.subJsonEnable
+    ? subscriptionUrl(subSettings.subJsonURI, subId)
+    : '';
+  const subClashLink = subSettings?.subClashEnable
+    ? subscriptionUrl(subSettings.subClashURI, subId)
+    : '';
 
   const showSubscription = !!(subSettings?.enable && client?.subId);
   // Same rule as the client editor's Flow field, so the tag never asks for a flow
@@ -230,32 +230,39 @@ export default function ClientInfoModal({
       wgInbounds,
       wireguardDevices.data,
       tunnelAllowedIPs,
-      hosts,
+      tunnelEndpoints,
       window.location.hostname,
       subSettings.publicHost ?? '',
       true,
+      tunnelPeers,
     );
-  }, [client, wgInbounds, wireguardDevices.data, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  }, [
+    client,
+    wgInbounds,
+    wireguardDevices.data,
+    tunnelAllowedIPs,
+    subSettings.publicHost,
+    tunnelEndpoints,
+    tunnelPeers,
+  ]);
 
-  const awgInbounds = useMemo(
-    () => findAmneziaWGInbounds(client, inboundsById),
-    [client, inboundsById],
+  const awgConfigs = useMemo(
+    () =>
+      buildAmneziaWGConfigs(
+        client,
+        inboundsById,
+        tunnelAllowedIPs,
+        tunnelEndpoints,
+        subSettings.publicHost,
+        tunnelPeers,
+      ),
+    [client, inboundsById, tunnelAllowedIPs, tunnelEndpoints, subSettings.publicHost, tunnelPeers],
   );
-  const awgConfigs = useMemo(() => {
-    if (!client || !isAmneziaWGClient(client)) return [];
-    const host = window.location.hostname;
-    const publicHost = subSettings.publicHost ?? '';
-    return awgInbounds
-      .flatMap((ib) => {
-        const address = tunnelAllowedIPs?.[ib.id] ?? '';
-        return tunnelConfigEndpoints(ib, hosts, host, publicHost).map((ep) => ({
-          inbound: ib,
-          endpoint: tunnelEndpointLabel(ep),
-          text: buildAmneziaWGClientConfig(client, ib, host, publicHost, address, ep),
-        }));
-      })
-      .filter((c) => !!c.text);
-  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  const tuicConfigs = useMemo(
+    () =>
+      buildTuicConfigs(client, inboundsById, tunnelEndpoints, subSettings.publicHost, tunnelPeers),
+    [client, inboundsById, tunnelEndpoints, subSettings.publicHost, tunnelPeers],
+  );
 
   async function copyValue(text: string) {
     if (!text) return;
@@ -825,6 +832,31 @@ export default function ClientInfoModal({
                       fileName={meta.fileName}
                       qrRemark={meta.qrRemark}
                       tagColor="purple"
+                    />
+                  );
+                })}
+              </>
+            )}
+
+            {tuicConfigs.length > 0 && (
+              <>
+                <Divider>{t('pages.clients.tuicConfig')}</Divider>
+                {tuicConfigs.map(({ inbound, endpoint, text }) => {
+                  const meta = formatTunnelConfigMeta(
+                    inbound,
+                    client.email,
+                    tuicConfigs.length,
+                    endpoint,
+                    'yaml',
+                  );
+                  return (
+                    <ConfigBlock
+                      key={`tuic-${inbound.id}-${endpoint}`}
+                      label={meta.label || t('pages.clients.config')}
+                      text={text}
+                      fileName={meta.fileName}
+                      qrRemark={meta.qrRemark}
+                      tagColor="orange"
                     />
                   );
                 })}

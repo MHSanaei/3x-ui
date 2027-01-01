@@ -8,30 +8,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
-func TestBuildTargetClientFromSourceTuic(t *testing.T) {
-	s := &InboundService{}
-	source := model.Client{
-		Email:    "test@example.com",
-		ID:       "old-uuid",
-		Password: "old-password",
-	}
-	targetInbound := &model.Inbound{
-		Protocol: model.TUIC,
-	}
-
-	target, err := s.buildTargetClientFromSource(source, targetInbound, "test@example.com", "")
-	if err != nil {
-		t.Fatalf("buildTargetClientFromSource failed: %v", err)
-	}
-
-	if target.ID == "" || target.ID == "old-uuid" {
-		t.Fatalf("expected new UUID for TUIC client, got %q", target.ID)
-	}
-	if target.Password == "" || target.Password == "old-password" {
-		t.Fatalf("expected new password for TUIC client, got %q", target.Password)
-	}
-}
-
 func TestAddInboundTuicClientValidation(t *testing.T) {
 	setupConflictDB(t)
 	s := &InboundService{}

@@ -1877,10 +1877,15 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if err := validateClientsKeepAlive(inbound.Protocol, clients); err != nil {
 		return inbound, false, err
 	}
-	// The names the client API refuses; a master's push may carry a legacy one.
+	// What the client API refuses; a master's push may carry a legacy name or limit.
 	if !s.FromNodeSync {
 		if err := validateClientsNames(clients); err != nil {
 			return inbound, false, err
+		}
+		for _, client := range clients {
+			if err := validateNewClientLimits(client); err != nil {
+				return inbound, false, fmt.Errorf("client %q: %w", client.Email, err)
+			}
 		}
 	}
 	if inbound.Protocol == model.WireGuard {
@@ -2044,6 +2049,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return wirecodec.WithInboundConfigRejection(common.NewError(conflict.String()), wirecodec.InboundPortConflict)
 		}
 		markDirty := false
+		inbound.Up, inbound.Down = clampTrafficCounter(inbound.Up), clampTrafficCounter(inbound.Down)
 		if err := tx.Omit("ClientStats").Save(inbound).Error; err != nil {
 			return err
 		}
@@ -2104,6 +2110,8 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			statEmails[inbound.ClientStats[i].Email] = true
 			inbound.ClientStats[i].Id = 0
 			inbound.ClientStats[i].InboundId = inbound.Id
+			inbound.ClientStats[i].Up = clampTrafficCounter(inbound.ClientStats[i].Up)
+			inbound.ClientStats[i].Down = clampTrafficCounter(inbound.ClientStats[i].Down)
 			if err := tx.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "email"}},
 				DoNothing: true,
@@ -3612,6 +3620,18 @@ func inboundSettingsWithoutClientsEqual(a, b string) bool {
 // reconfigures in place where a Del+Add would drop every live session.
 func servedOutsideXray(protocol model.Protocol) bool {
 	return protocol == model.MTProto || protocol == model.TUIC || protocol == model.AmneziaWG
+}
+
+// applyLocalSidecar hands the manager of a servedOutsideXray inbound its current clients.
+func (s *InboundService) applyLocalSidecar(inboundID int, protocol model.Protocol) {
+	switch protocol {
+	case model.MTProto:
+		s.applyLocalMtproto(inboundID)
+	case model.AmneziaWG:
+		s.applyLocalAmneziaWG(inboundID)
+	case model.TUIC:
+		s.applyLocalTuic(inboundID)
+	}
 }
 
 // applyInboundUserOps handles client-only changes in place, or returns false

@@ -65,6 +65,15 @@ func NormalizeHostForCompare(host string) string {
 	return addr.String()
 }
 
+// SubscriptionURL appends subID to base, escaped so that it is valid both as a path
+// segment and as the value of a base that ends in a query (".../?token=").
+func SubscriptionURL(base, subID string) string {
+	if !strings.HasSuffix(base, "/") && !strings.Contains(base, "?") {
+		base += "/"
+	}
+	return base + strings.ReplaceAll(url.QueryEscape(subID), "+", "%20")
+}
+
 // FormatAuthority formats a URL host with a port when requested, bracketing IPv6 authority hosts.
 func FormatAuthority(host string, port int, includePort bool) string {
 	host = strings.TrimSpace(host)

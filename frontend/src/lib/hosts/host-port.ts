@@ -4,8 +4,8 @@ export function splitHostEntry(entry: string): { address: string; port: number }
   if (value.startsWith('[')) {
     const close = value.indexOf(']');
     if (close === -1) return { address: value, port: 0 };
-    const port = /^:(\d+)$/.exec(value.slice(close + 1));
-    return { address: value.slice(1, close), port: port ? Number(port[1]) : 0 };
+    const [, prefix = '', port = ''] = /^(\/\d+)?(?::(\d+))?$/.exec(value.slice(close + 1)) ?? [];
+    return { address: value.slice(1, close) + prefix, port: Number(port) };
   }
   if (value.split(':').length > 2) return { address: value, port: 0 };
   const colon = value.lastIndexOf(':');

@@ -16,8 +16,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/sub"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -281,5 +283,59 @@ func TestClientGetMatchesSubIdAndTgIdPayloadShape(t *testing.T) {
 	allowed, _ := singleObj["tunnelAllowedIPs"].(map[string]any)
 	if len(allowed) != 1 {
 		t.Fatalf("tunnelAllowedIPs = %v, want 1 case-insensitive match", singleObj["tunnelAllowedIPs"])
+	}
+}
+
+// TestClientGetListsItsTunnelEndpoints: the clients page builds the WireGuard configs from this answer, so
+// it must hold the host the rules of the client choose.
+func TestClientGetListsItsTunnelEndpoints(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "client_tunnel_endpoints.db"))
+	db := database.GetDB()
+	service.RegisterSubLinkProvider(sub.NewLinkProvider())
+	t.Cleanup(func() { service.RegisterSubLinkProvider(nil) })
+
+	wg := model.Inbound{Tag: "wg", Port: 25002, Enable: true, Protocol: model.WireGuard, Settings: `{"secretKey":"k","clients":[]}`}
+	bare := model.Inbound{Tag: "bare", Port: 25003, Enable: true, Protocol: model.WireGuard, Settings: `{"secretKey":"k","clients":[]}`}
+	for _, inbound := range []*model.Inbound{&wg, &bare} {
+		if err := db.Create(inbound).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := model.Host{InboundId: wg.Id, GroupId: "own", Address: "own.example", Port: 443}
+	other := model.Host{InboundId: wg.Id, GroupId: "other", Address: "other.example"}
+	for _, host := range []*model.Host{&own, &other} {
+		if err := db.Create(host).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := model.ClientRecord{Email: "tunnel@example.com", SubID: "tunnel", Enable: true, ClientHostRuleIds: []int{own.Id}}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{wg.Id, bare.Id} {
+		if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: id}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
+		c.Next()
+	})
+	NewClientController(router.Group("/panel/api/clients"))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/panel/api/clients/get/"+url.PathEscape(rec.Email), nil))
+	var answer struct {
+		Obj struct {
+			TunnelEndpoints map[int][]service.TunnelEndpoint `json:"tunnelEndpoints"`
+		} `json:"obj"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int][]service.TunnelEndpoint{wg.Id: {{Dest: "own.example", Port: 443}}}
+	if !reflect.DeepEqual(answer.Obj.TunnelEndpoints, want) {
+		t.Fatalf("tunnelEndpoints = %v, want %v; body = %s", answer.Obj.TunnelEndpoints, want, w.Body.String())
 	}
 }

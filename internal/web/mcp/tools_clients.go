@@ -16,7 +16,7 @@ type listClientsInput struct {
 	Filter     string `json:"filter,omitempty" jsonschema:"comma-separated statuses from active, deactive, depleted, expiring, online"`
 	Protocol   string `json:"protocol,omitempty" jsonschema:"comma-separated inbound protocols, e.g. vless,trojan"`
 	InboundIDs string `json:"inbound_ids,omitempty" jsonschema:"comma-separated inbound IDs, e.g. 3,5"`
-	Group      string `json:"group,omitempty" jsonschema:"group name, e.g. vip"`
+	Group      string `json:"group,omitempty" jsonschema:"group names, comma-separated, e.g. vip; put a name that has a comma in double quotes"`
 	Sort       string `json:"sort,omitempty" jsonschema:"one of enable, email, inboundIds, traffic, remaining, expiryTime, createdAt, updatedAt, lastOnline"`
 	Order      string `json:"order,omitempty" jsonschema:"asc or desc"`
 }
@@ -34,7 +34,7 @@ type clientEmailsInput struct {
 type saveClientInput struct {
 	Client     map[string]any `json:"client" jsonschema:"client fields: email, totalGB (bytes, 0 = unlimited), expiryTime (Unix ms, e.g. 1767225600000; 0 = never), limitIp, limitHwid, tgId, subId, comment, group, enable, flow, and the credential: id (VLESS/VMess UUID) or password. Create generates omitted credentials; update needs only the fields that change"`
 	Email      string         `json:"email,omitempty" jsonschema:"current email of the client to update; omit to create"`
-	InboundIDs []int          `json:"inbound_ids,omitempty" jsonschema:"create: inbounds to attach to (required); update: limit the edit to these inbounds"`
+	InboundIDs []int          `json:"inbound_ids,omitempty" jsonschema:"create: inbounds to attach to (required); update: the inbounds that take a changed flow, password, WireGuard key or address, default all; other fields always reach every inbound of the client"`
 }
 
 type clientCreatePayload struct {

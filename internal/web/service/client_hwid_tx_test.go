@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,6 +232,111 @@ func TestSetClientLimitHwidIsSerializedWithSyncInbound(t *testing.T) {
 		t.Fatalf("set limit: %v", err)
 	}
 	assertHwidState(t, db, rec.Email, 1, 1)
+}
+
+// Each case starts a second writer while the first is about to add its device row.
+func TestClientHwidWritersTakeTurnsPostgres(t *testing.T) {
+	db := durablePostgresDB(t)
+	StartTrafficWriter()
+	t.Cleanup(StopTrafficWriter)
+	svc := &ClientService{}
+	enforce := func(hwid string) error {
+		_, err := svc.EnforceHwidForSubID("sub-hwid", HwidRequest{Hwid: hwid})
+		return err
+	}
+
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		seeded int
+		banned bool
+		second func(seeded int) error
+		want   error
+	}{
+		{"another device", 1, 0, false, func(int) error { return enforce("device-two") }, nil},
+		{"a new limit", 0, 1, false, func(int) error { return svc.setClientLimitHwidByEmail("hwid@example.com", 1) }, nil},
+		{"an unblocked device", 1, 1, true, func(id int) error {
+			return svc.SetClientHwidBlocked("hwid@example.com", id, false)
+		}, errHwidUnblockNoFreeSlot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := db.Exec("TRUNCATE client_hwids, clients RESTART IDENTITY CASCADE").Error; err != nil {
+				t.Fatalf("reset tables: %v", err)
+			}
+			rec := seedHwidClient(t, tc.limit)
+			var seeded model.ClientHwid
+			if tc.seeded > 0 {
+				seedHwids(t, db, rec.SubID, tc.seeded)
+				if err := db.First(&seeded).Error; err != nil {
+					t.Fatalf("read seeded device: %v", err)
+				}
+			}
+			if tc.banned {
+				if err := svc.SetClientHwidBlocked(rec.Email, seeded.Id, true); err != nil {
+					t.Fatalf("block seeded device: %v", err)
+				}
+			}
+
+			adding, secondDone := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			if err := db.Callback().Create().Before("gorm:create").Register("t:hwid:turn", func(tx *gorm.DB) {
+				if tx.Statement.Table != "client_hwids" {
+					return
+				}
+				once.Do(func() {
+					close(adding)
+					select {
+					case <-secondDone:
+					case <-time.After(500 * time.Millisecond):
+					}
+				})
+			}); err != nil {
+				t.Fatalf("register callback: %v", err)
+			}
+			defer func() { _ = db.Callback().Create().Remove("t:hwid:turn") }()
+
+			first := make(chan error, 1)
+			go func() { first <- enforce("device-one") }()
+			<-adding
+			secondErr := tc.second(seeded.Id)
+			close(secondDone)
+			if err := <-first; err != nil {
+				t.Fatalf("first writer: %v", err)
+			}
+			if !errors.Is(secondErr, tc.want) {
+				t.Fatalf("second writer = %v, want %v", secondErr, tc.want)
+			}
+			var registered int64
+			if err := db.Model(&model.ClientHwid{}).Where("blocked = ?", false).Count(&registered).Error; err != nil {
+				t.Fatalf("count devices: %v", err)
+			}
+			if registered != 1 {
+				t.Fatalf("registered devices = %d, want 1", registered)
+			}
+		})
+	}
+}
+
+// The server has a fixed number of lock entries for all transactions together.
+func TestClientHwidLocksOfOneWriteAreBoundedPostgres(t *testing.T) {
+	db := durablePostgresDB(t)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		for i := range 3000 {
+			if err := lockHwidsForSubID(tx, fmt.Sprintf("bulk-sub-%d", i)); err != nil {
+				return err
+			}
+		}
+		var held int64
+		if err := tx.Raw("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = ? AND pid = pg_backend_pid()", hwidLockClass).Scan(&held).Error; err != nil {
+			return err
+		}
+		if held == 0 || held > 1024 {
+			t.Errorf("3000 subscriptions hold %d locks, want 1 to 1024", held)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func BenchmarkSetClientLimitHwidSerialized(b *testing.B) {

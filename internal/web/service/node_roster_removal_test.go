@@ -79,6 +79,14 @@ func TestRemovingANodeClientRecordsIt(t *testing.T) {
 			_, err := c.Update(i, rec.Id, *updated, rec.LimitHwid)
 			return err
 		},
+		"rename by an edit of another inbound": func(t *testing.T, c *ClientService, i *InboundService, _ *model.Inbound) error {
+			other := mkInbound(t, 42103, model.VLESS, `{"decryption":"none","clients":[]}`)
+			if _, err := c.AttachByEmail(i, "gone@x", []int{other.Id}); err != nil {
+				return err
+			}
+			_, err := c.UpdateByEmailJSON(i, "gone@x", []byte(`{"email":"renamed@x"}`), other.Id)
+			return err
+		},
 	}
 	for name, remove := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -150,6 +150,8 @@ export default function HostAddressSelect({
         tagRender={(tag) => {
           if (tag.isMaxTag || tag.disabled) return selectTagRender(tag);
           const address = String(tag.value);
+          if (address === '')
+            return selectTagRender({ ...tag, label: t('pages.hosts.fields.inheritAddress') });
           const editLabel = t('pages.hosts.addressActions.edit', { address });
           return selectTagRender({
             ...tag,

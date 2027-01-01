@@ -57,23 +57,7 @@ export function mixedNetworkLabel(settings: unknown): string {
   return st.udp ? 'TCP,UDP' : 'TCP';
 }
 
-export function isInboundMultiUser(record: { protocol: string }): boolean {
-  switch (record.protocol) {
-    case 'vmess':
-    case 'vless':
-    case 'trojan':
-    case 'shadowsocks':
-    case 'hysteria':
-    case 'mtproto':
-    case 'wireguard':
-    case 'amneziawg':
-    case 'tuic':
-    case 'masque':
-      return true;
-    default:
-      return false;
-  }
-}
+export { isInboundMultiUser } from '@/lib/inbounds/client-options';
 
 /** Max host remarks shown inline before truncating with "+N". */
 export const HOST_REMARK_VISIBLE_LIMIT = 2;

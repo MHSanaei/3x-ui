@@ -7,9 +7,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// xray reads the route from UUID bytes 6-7 (net.PortFromBytes) and masks them to
-// zero before auth, so baking a 0-65535 value into the 3rd group routes without
-// breaking the user match. Empty/invalid/non-UUID input is returned unchanged.
+// xray reads the route from UUID bytes 6-7 and masks them before auth, so writing it into the 3rd group
+// keeps the user match. Invalid input is returned unchanged.
 func applyVlessRoute(id, route string) string {
 	route = strings.TrimSpace(route)
 	if route == "" {

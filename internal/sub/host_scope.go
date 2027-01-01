@@ -24,6 +24,7 @@ func (s *SubService) ensureClientGroupIndex() {
 	var groups []model.ClientGroup
 	if err := db.Select("id", "name").Order("id ASC").Find(&groups).Error; err != nil {
 		logger.Warning("SubService - ensureClientGroupIndex:", err)
+		s.hostRulesErr = err
 		return
 	}
 	canonicalByID := make(map[int]int, len(groups))
@@ -39,6 +40,7 @@ func (s *SubService) ensureClientGroupIndex() {
 	var bindings []model.HostGroupClientGroup
 	if err := db.Find(&bindings).Error; err != nil {
 		logger.Warning("SubService - ensureClientGroupIndex:", err)
+		s.hostRulesErr = err
 		return
 	}
 	for _, binding := range bindings {
@@ -75,6 +77,7 @@ func (s *SubService) hostsForInbound(inbound *model.Inbound) []*model.Host {
 	if err := s.db().Where("inbound_id = ?", inbound.Id).
 		Order("sort_order asc, id asc").Find(&hosts).Error; err != nil {
 		logger.Warning("SubService - hostsForInbound:", err)
+		s.hostRulesErr = err
 		return nil
 	}
 	s.hostsByInbound[inbound.Id] = hosts
@@ -89,6 +92,9 @@ func (s *SubService) clientGroupHostBinding(inbound *model.Inbound, client model
 		return hostBindingNone, nil
 	}
 	s.ensureClientGroupIndex()
+	if s.hostRulesErr != nil {
+		return hostBindingClosed, nil
+	}
 	groupID, ok := s.clientGroupIDsByName[name]
 	if !ok {
 		return hostBindingNone, nil
@@ -133,8 +139,11 @@ func (s *SubService) selectHostEndpoints(inbound *model.Inbound, client model.Cl
 		return eps, true
 	}
 	state, hosts := s.clientGroupHostBinding(inbound, client)
-	if state != hostBindingBound {
+	switch state {
+	case hostBindingNone:
 		return baseEps, false
+	case hostBindingClosed:
+		return nil, true
 	}
 	eps := s.hostEndpointsForHosts(inbound, hosts, format)
 	if len(eps) == 0 {
@@ -154,7 +163,10 @@ func (s *SubService) selectHostVariants(inbound *model.Inbound, client model.Cli
 		return s.clientHostVariants(inbound, client, format)
 	}
 	groupState, groupHosts := s.clientGroupHostBinding(inbound, client)
-	if groupState == hostBindingBound {
+	switch groupState {
+	case hostBindingClosed:
+		return nil, true
+	case hostBindingBound:
 		variants := s.hostVariantsForHosts(inbound, groupHosts, format)
 		return variants, len(variants) == 0
 	}
