@@ -77,8 +77,8 @@ func TestBulkAdjustKeepsLimitsTogetherWhenOneInboundFails(t *testing.T) {
 	const email = "two@adjust"
 	client, inbounds := seedLimitedClient(t, email, 40020, 2)
 	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", inbounds[1].Id).
-		Update("settings", `{"clients":[]}`).Error; err != nil {
-		t.Fatalf("drop the client from the second inbound: %v", err)
+		Update("settings", `{"clients":[`).Error; err != nil {
+		t.Fatalf("break the second inbound: %v", err)
 	}
 	res, _, err := (&ClientService{}).BulkAdjust(&InboundService{}, []string{email}, 1, 500, "", nil, "")
 	if err != nil {

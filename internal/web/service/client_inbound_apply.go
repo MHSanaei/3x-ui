@@ -296,6 +296,10 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		}
 	}
 
+	wantedEmails := slices.Sorted(maps.Keys(wanted))
+	// The links go with or without an entry in the settings, see unlinkAbsentClient.
+	unlink := func(tx *gorm.DB) error { return s.ApplyInboundClientDelta(tx, inboundId, nil, wantedEmails) }
+
 	type removedClient struct {
 		email      string
 		needApiDel bool
@@ -305,7 +309,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	var newSettingsStr string
 	if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, wanted); ok {
 		if len(fastRemoved) == 0 {
-			return false, nil
+			return false, runSerializedTx(unlink)
 		}
 		removed = make([]removedClient, len(fastRemoved))
 		for i, r := range fastRemoved {
@@ -338,7 +342,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 			newClients = append(newClients, client)
 		}
 		if len(removed) == 0 {
-			return false, nil
+			return false, runSerializedTx(unlink)
 		}
 		newClients = compactOrphans(db, newClients)
 		if newClients == nil {
@@ -419,16 +423,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
 			return e
 		}
-		detached := make([]string, 0, len(targets))
-		for _, t := range targets {
-			if t.email != "" {
-				detached = append(detached, t.email)
-			}
-		}
-		if err := s.ApplyInboundClientDelta(tx, inboundId, nil, detached); err != nil {
-			return err
-		}
-		return nil
+		return unlink(tx)
 	}); txErr != nil {
 		return needRestart, txErr
 	}
@@ -1615,6 +1610,24 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 	return s.delInboundClientByEmail(context.Background(), inboundSvc, inboundId, email, keepTraffic, fullDelete, nil)
 }
 
+// unlinkAbsentClient answers for a client the settings of its inbound do not hold. A link to it that is
+// left is dropped: nothing else would ever take the client off that inbound.
+func (s *ClientService) unlinkAbsentClient(inboundID int, email string, target *clientDeleteTarget) error {
+	if target == nil || target.id != 0 {
+		if err := runSerializedTx(func(tx *gorm.DB) error {
+			if target != nil {
+				if err := target.check(tx, email); err != nil {
+					return err
+				}
+			}
+			return s.ApplyInboundClientDelta(tx, inboundID, nil, []string{email})
+		}); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
+}
+
 func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, target *clientDeleteTarget) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(inboundId)
@@ -1638,7 +1651,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 	if !boundLegacy {
 		if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, map[string]struct{}{email: {}}); ok {
 			if len(fastRemoved) == 0 && (!fullDelete || oldInbound.NodeID == nil) {
-				return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
+				return false, s.unlinkAbsentClient(inboundId, email, target)
 			}
 			for _, r := range fastRemoved {
 				if r.enable {
@@ -1684,7 +1697,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 			}
 		}
 		if !found && (!fullDelete || oldInbound.NodeID == nil) {
-			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
+			return false, s.unlinkAbsentClient(inboundId, email, target)
 		}
 		if !boundLegacy {
 			newClients = compactOrphansByEmail(db, newClients, func(c storedClient) string { return c.email })

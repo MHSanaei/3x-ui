@@ -1,0 +1,129 @@
+package service
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// seedDriftedClient links one client to two inbounds and replaces the settings of the second.
+func seedDriftedClient(t *testing.T, email string, port int, onNode bool, secondSettings string) (model.ClientRecord, [2]int) {
+	t.Helper()
+	client := model.Client{Email: email, ID: "11111111-1111-1111-1111-111111111111", SubID: "sub-" + email, Enable: true}
+	settings := clientsSettings(t, []model.Client{client})
+	first := mkInbound(t, port, model.VLESS, settings)
+	second := mkInbound(t, port+1, model.VLESS, settings)
+	if onNode {
+		second = mkNodeInbound(t, port+2, model.VLESS, settings)
+	}
+	for _, ib := range []*model.Inbound{first, second} {
+		if err := (&ClientService{}).SyncInbound(nil, ib.Id, []model.Client{client}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkTraffic(t, first.Id, email, 1, 1, 0, 0, true)
+	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", second.Id).Update("settings", secondSettings).Error; err != nil {
+		t.Fatal(err)
+	}
+	return lookupClientRecord(t, email), [2]int{first.Id, second.Id}
+}
+
+func TestAClientMissingFromTheSettingsOfAnInboundCanBeTakenOffIt(t *testing.T) {
+	removals := map[string]func(rec model.ClientRecord, inboundID int) error{
+		"detach": func(rec model.ClientRecord, inboundID int) error {
+			_, err := (&ClientService{}).Detach(&InboundService{}, rec.Id, []int{inboundID})
+			return err
+		},
+		"bulk detach": func(rec model.ClientRecord, inboundID int) error {
+			res, _, err := (&ClientService{}).BulkDetach(&InboundService{}, []string{rec.Email}, []int{inboundID})
+			if err == nil && (len(res.Detached) != 1 || len(res.Errors) != 0) {
+				err = fmt.Errorf("result %+v", res)
+			}
+			return err
+		},
+	}
+	for name, remove := range removals {
+		for _, onNode := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s node=%t", name, onNode), func(t *testing.T) {
+				setupBulkDB(t)
+				rec, ids := seedDriftedClient(t, "drift@detach", 21100, onNode, `{"clients":[],"decryption":"none"}`)
+				if err := remove(rec, ids[1]); err != nil {
+					t.Fatal(err)
+				}
+				left, err := (&ClientService{}).GetInboundIdsForRecord(rec.Id)
+				if err != nil || len(left) != 1 || left[0] != ids[0] {
+					t.Fatalf("still on inbounds %v (%v), want only %d", left, err, ids[0])
+				}
+			})
+		}
+	}
+
+	t.Run("delete", func(t *testing.T) {
+		setupBulkDB(t)
+		rec, _ := seedDriftedClient(t, "drift@delete", 21110, false, `{"clients":[],"decryption":"none"}`)
+		if _, err := (&ClientService{}).Delete(&InboundService{}, rec.Id, false); err != nil {
+			t.Fatal(err)
+		}
+		var rows int64
+		if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", rec.Email).Count(&rows).Error; err != nil || rows != 0 {
+			t.Fatalf("%d records left (%v) of a deleted client", rows, err)
+		}
+	})
+}
+
+// The switch belongs to the client, so its usage row and record follow it once any inbound did.
+func TestBulkEnableKeepsTheClientAndItsInboundsTogether(t *testing.T) {
+	for _, onNode := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, second string
+			changed      int
+		}{
+			{"missing from one inbound", `{"clients":[],"decryption":"none"}`, 1},
+			{"one inbound fails", `{"clients":"broken","decryption":"none"`, 0},
+		} {
+			t.Run(fmt.Sprintf("%s node=%t", tc.name, onNode), func(t *testing.T) {
+				setupBulkDB(t)
+				svc, inboundSvc := &ClientService{}, &InboundService{}
+				rec, ids := seedDriftedClient(t, "switch@drift", 21120, onNode, tc.second)
+				for _, enable := range []bool{false, true} {
+					res, _, err := svc.BulkSetEnable(inboundSvc, []string{rec.Email}, enable)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if res.Changed != tc.changed || len(res.Skipped) != 1-tc.changed {
+						t.Errorf("enable=%t: result %+v, want %d changed", enable, res, tc.changed)
+					}
+					inbound := jsonClientEnable(t, inboundSvc, ids[0], rec.Email)
+					usage := trafficOf(t, rec.Email).Enable
+					record := recordEnableOf(t, svc, rec.Email)
+					if inbound != enable || usage != enable || record != enable {
+						t.Fatalf("enable=%t: inbound %t, usage row %t, record %t", enable, inbound, usage, record)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestBulkAdjustReachesAClientMissingFromOneInbound(t *testing.T) {
+	setupBulkDB(t)
+	svc := &ClientService{}
+	rec, ids := seedDriftedClient(t, "adjust@drift", 21140, false, `{"clients":[],"decryption":"none"}`)
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Update("total_gb", 1000).Error; err != nil {
+		t.Fatal(err)
+	}
+	limitHwid := 3
+	res, _, err := svc.BulkAdjust(&InboundService{}, []string{rec.Email}, 0, 500, "", &limitHwid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Adjusted != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("result %+v, want one adjusted client and none skipped", res)
+	}
+	got := lookupClientRecord(t, rec.Email)
+	if peer := inboundClientByEmail(t, ids[0], rec.Email); peer.TotalGB != 1500 || got.TotalGB != 1500 || got.LimitHwid != 3 {
+		t.Fatalf("quota %d on the inbound and %d on the record, device limit %d; want 1500, 1500, 3", peer.TotalGB, got.TotalGB, got.LimitHwid)
+	}
+}
