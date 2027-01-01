@@ -1442,6 +1442,10 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 	return s.update(inboundSvc, id, updated, limitHwid, clientUpdateScope{inboundIDs: inboundFilter})
 }
 
+// clientWithoutInbounds in the inbound ids of an update stands for the client itself, so that one about to
+// leave all its inbounds can be changed without them having a say.
+const clientWithoutInbounds = 0
+
 // clientUpdateScope says how much of a client an update reaches.
 type clientUpdateScope struct {
 	inboundIDs []int // empty reaches every inbound of the client
@@ -1507,7 +1511,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 				filtered = append(filtered, ibId)
 			}
 		}
-		if len(filtered) == 0 {
+		if _, itself := allow[clientWithoutInbounds]; len(filtered) == 0 && !itself {
 			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, existing.Email)
 		}
 		inboundIds = filtered
@@ -1541,9 +1545,10 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if err := validateClientTrafficReset(updated.TrafficReset, updated.TrafficResetDay); err != nil {
 		return false, err
 	}
-	existingClientsByInbound := make(map[int][]model.Client, len(attachedIds))
-	if updated.KeepAlive != nil {
-		for _, inboundID := range attachedIds {
+	existingClientsByInbound := make(map[int][]model.Client, len(inboundIds))
+	// The record's own value sent back is no edit: each tunnel keeps the one it has.
+	if updated.KeepAlive != nil && (s.FromNodeSync || *updated.KeepAlive != existing.KeepAlive) {
+		for _, inboundID := range inboundIds {
 			inbound, getErr := inboundSvc.GetInbound(inboundID)
 			if getErr != nil {
 				return false, fmt.Errorf("inbound %d: %w", inboundID, getErr)
@@ -1780,6 +1785,20 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	}
 	applyRestart, applyErr := fanoutInboundApplies(applies)
 	needRestart = needRestart || applyRestart
+	// UpdateInboundClient renames the record atomically with each inbound's
+	// settings JSON; this direct write only covers an update that reached no inbound.
+	if applyErr == nil && updated.Email != existing.Email {
+		// Zero rows when the inbound fan-out above already renamed the record and its history.
+		applyErr = runSerializedTx(func(tx *gorm.DB) error {
+			renamed := tx.Model(&model.ClientRecord{}).
+				Where("id = ? AND email = ?", id, existing.Email).
+				Update("email", updated.Email)
+			if renamed.Error != nil || renamed.RowsAffected == 0 {
+				return renamed.Error
+			}
+			return renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel, true)
+		})
+	}
 	if renamed {
 		renameRestart, renameErr := s.finishRename(inboundSvc, id, existing.Email, attachedIds)
 		needRestart = needRestart || renameRestart
@@ -1791,23 +1810,6 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if !updated.Enable && len(onlyInCore) > 0 {
 		noteLocalXrayRevocations(onlyInCore)
 		needRestart = true
-	}
-
-	// UpdateInboundClient renames the record atomically with each inbound's
-	// settings JSON; this direct write only covers records with no inbound left.
-	if updated.Email != existing.Email {
-		// Zero rows when the inbound fan-out above already renamed the record and its history.
-		if err := runSerializedTx(func(tx *gorm.DB) error {
-			renamed := tx.Model(&model.ClientRecord{}).
-				Where("id = ? AND email = ?", id, existing.Email).
-				Update("email", updated.Email)
-			if renamed.Error != nil || renamed.RowsAffected == 0 {
-				return renamed.Error
-			}
-			return renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel, true)
-		}); err != nil {
-			return needRestart, err
-		}
 	}
 
 	if len(inboundIds) == 0 {
@@ -2760,10 +2762,37 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 	if err != nil {
 		return false, err
 	}
-	return s.attachRecord(inboundSvc, existing, inboundIds, generation)
+	return s.attachRecord(inboundSvc, existing, inboundIds, generation, nil)
 }
 
-func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model.ClientRecord, inboundIds []int, generation uint64) (bool, error) {
+// newInboundValues is what an attach names for the new inbounds: the values a client can have differently on
+// each. The rest is the client's own and comes from its record.
+type newInboundValues struct {
+	sent model.Client
+	keys payloadKeys
+}
+
+func (v *newInboundValues) putOn(client *model.Client) {
+	if v.keys.has("flow") {
+		client.Flow = v.sent.Flow
+	}
+	if v.sent.PrivateKey != "" || v.sent.PublicKey != "" {
+		client.PrivateKey, client.PublicKey = v.sent.PrivateKey, v.sent.PublicKey
+	}
+	if v.keys.has("preSharedKey") {
+		client.PreSharedKey = v.sent.PreSharedKey
+	}
+	if v.sent.KeepAlive != nil {
+		client.KeepAlive = v.sent.KeepAlive
+	}
+	if v.keys.has("wgDeviceLimit") {
+		client.WgDeviceLimit = v.sent.WgDeviceLimit
+	}
+	client.ForwardedPorts = v.sent.ForwardedPorts
+	client.AllowedIPsByInbound = v.sent.AllowedIPsByInbound
+}
+
+func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model.ClientRecord, inboundIds []int, generation uint64, named *newInboundValues) (bool, error) {
 	inboundIds = uniqueInts(inboundIds)
 	currentIds, err := s.GetInboundIdsForRecord(existing.Id)
 	if err != nil {
@@ -2790,7 +2819,12 @@ func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model
 	}
 	clientWire.Flow = flow
 	clientWire.UpdatedAt = time.Now().UnixMilli()
+	// A forward is a listener on the target inbound's host, so only one named for it counts: carried
+	// over, it would let a node-reported client choose ports on this host.
 	clientWire.ForwardedPorts = nil
+	if named != nil {
+		named.putOn(clientWire)
+	}
 	bindings := newClientAttachBindings(generation, []*model.ClientRecord{existing})
 	bindings.prepare(clientWire)
 
@@ -2814,9 +2848,6 @@ func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model
 			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
 		}
 		copyClient := *clientWire
-		// A forward is a listener on the target inbound's host, set per inbound: carried over, it
-		// would let a node-reported client choose ports on this host.
-		copyClient.ForwardedPorts = nil
 		prepareWireguardDeviceAddresses(&copyClient, inbound)
 		placeTunnelAddresses(&copyClient, inbound)
 		if err := s.fillAttachProtocolDefaults(&copyClient, inbound); err != nil {
@@ -3101,6 +3132,11 @@ func (s *ClientService) DetachByEmail(inboundSvc *InboundService, inboundId int,
 }
 
 func (s *ClientService) AttachByEmail(inboundSvc *InboundService, email string, inboundIds []int) (bool, error) {
+	return s.AttachByEmailJSON(inboundSvc, email, inboundIds, nil)
+}
+
+// AttachByEmailJSON attaches a client with the values its JSON names for the new inbounds, if there is one.
+func (s *ClientService) AttachByEmailJSON(inboundSvc *InboundService, email string, inboundIds []int, client []byte) (bool, error) {
 	if email == "" {
 		return false, common.NewError("client email is required")
 	}
@@ -3109,7 +3145,14 @@ func (s *ClientService) AttachByEmail(inboundSvc *InboundService, email string, 
 	if err != nil {
 		return false, err
 	}
-	return s.attachRecord(inboundSvc, rec, inboundIds, generation)
+	if len(client) == 0 {
+		return s.attachRecord(inboundSvc, rec, inboundIds, generation, nil)
+	}
+	named := &newInboundValues{keys: clientPayloadKeys(client)}
+	if err := json.Unmarshal(client, &named.sent); err != nil {
+		return false, err
+	}
+	return s.attachRecord(inboundSvc, rec, inboundIds, generation, named)
 }
 
 func (s *ClientService) DetachByEmailMany(inboundSvc *InboundService, email string, inboundIds []int) (bool, error) {

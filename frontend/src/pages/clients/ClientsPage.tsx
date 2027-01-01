@@ -235,6 +235,9 @@ const INBOUND_CHIP_LIMIT = 1;
 // every unattached client on every render.
 const EMPTY_INBOUND_IDS: number[] = [];
 
+// Among the inbound ids of an update, the client itself: no inbound has this id.
+const CLIENT_WITHOUT_INBOUNDS = 0;
+
 function readFilterState(): PersistedFilterState {
   try {
     const raw = JSON.parse(localStorage.getItem(FILTER_STATE_KEY) || '{}');
@@ -1162,20 +1165,24 @@ export default function ClientsPage() {
         email: saved?.email ?? meta.email,
         inboundIds: saved?.inboundIds ?? opened,
       };
-      // Attached first: the update reaches the inbounds the client is on, and the form may hold a flow or
-      // tunnel keys meant for the new one.
+      const staying = progress.inboundIds.filter((id) => wanted.includes(id));
       const toAttach = wanted.filter((id) => !progress.inboundIds.includes(id));
-      if (toAttach.length > 0) {
-        const r = await attach(progress.email, toAttach);
-        if (!r?.success) return r;
-        progress.inboundIds = [...progress.inboundIds, ...toAttach];
-        savedState.current = progress;
-      }
-      const updateMsg = await update(progress.email, client);
+      const toDetach = progress.inboundIds.filter((id) => !wanted.includes(id));
+      // The client is saved first, as a new inbound checks what is stored, and without the inbounds it
+      // leaves, which may refuse values meant for the others.
+      const updateMsg = await update(
+        progress.email,
+        client,
+        toDetach.length > 0 ? [CLIENT_WITHOUT_INBOUNDS, ...staying] : undefined,
+      );
       if (!updateMsg?.success) return updateMsg;
       progress.email = client.email?.trim() || progress.email;
       savedState.current = progress;
-      const toDetach = progress.inboundIds.filter((id) => !wanted.includes(id));
+      if (toAttach.length > 0) {
+        const r = await attach(progress.email, toAttach, client);
+        if (!r?.success) return r;
+        progress.inboundIds = [...progress.inboundIds, ...toAttach];
+      }
       if (toDetach.length > 0) {
         const r = await detach(progress.email, toDetach);
         if (!r?.success) return r;

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -370,5 +371,39 @@ func TestClientUpdateGrandfathersOnlyUnchangedLegacyKeepAlive(t *testing.T) {
 	}
 	if stored.KeepAlive != "70000" {
 		t.Fatalf("record after rejected changed legacy value = %q, want 70000", stored.KeepAlive)
+	}
+}
+
+// A range only one of a client's two tunnels can use must not stand in the way of its other edits: sent back
+// unchanged, it leaves each tunnel its own value.
+func TestKeepAliveRangeOfOneTunnelLeavesTheOthersEditable(t *testing.T) {
+	setupBulkDB(t)
+	inboundSvc, clientSvc := &InboundService{}, &ClientService{}
+	// The record shows the peer of the first tunnel.
+	amnezia := keepAliveTestAWGInbound(t, 51885)
+	wireguard := mkInbound(t, 51884, model.WireGuard, `{"clients":[]}`)
+	client := newKeepAliveRangeClient(t, "both@tunnels", "25")
+	client.SubID = "sub-both"
+	if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{Client: client, InboundIds: []int{wireguard.Id, amnezia.Id}}); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(body string, only ...int) {
+		t.Helper()
+		if _, err := clientSvc.UpdateByEmailJSON(inboundSvc, client.Email, []byte(body), only...); err != nil {
+			t.Fatalf("update %s: %v", body, err)
+		}
+	}
+	edit(`{"email":"both@tunnels","keepAlive":"20-30"}`, amnezia.Id)
+	edit(`{"email":"both@tunnels","keepAlive":"20-30","comment":"later"}`)
+
+	for id, want := range map[int]string{wireguard.Id: "25", amnezia.Id: "20-30"} {
+		stored, ok := settingsClient(t, id, client.Email)
+		if !ok || stored.KeepAlive == nil || stored.KeepAlive.String() != want || stored.Comment != "later" {
+			t.Errorf("inbound %d holds %+v, want keepAlive %s and the new comment", id, stored, want)
+		}
+	}
+	if _, err := clientSvc.UpdateByEmailJSON(inboundSvc, client.Email, []byte(`{"email":"both@tunnels","keepAlive":"10-20"}`)); err == nil ||
+		!strings.Contains(err.Error(), fmt.Sprintf("inbound %d", wireguard.Id)) {
+		t.Errorf("a new range for both tunnels: error %v, want WireGuard's refusal", err)
 	}
 }

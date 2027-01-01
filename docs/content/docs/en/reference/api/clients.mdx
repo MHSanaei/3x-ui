@@ -1089,7 +1089,14 @@ _openapi:
           different client of the target inbound holds. Free the address on that
           inbound first — see POST /panel/api/clients/add for the full rule.
           Inbounds are applied independently, so the remaining ones are still
-          attached and a `success:false` response can be partial.
+          attached and a `success:false` response can be partial. The new
+          inbounds take the values of the stored client. `client` names other
+          ones for what a client can have differently on each inbound: `flow`,
+          `privateKey` and `publicKey`, `preSharedKey`, `keepAlive`,
+          `wgDeviceLimit`, `forwardedPorts` and `allowedIPsByInbound`. Its other
+          fields are ignored here: change them with POST
+          /panel/api/clients/update/{email} first. Port forwards are never
+          copied from the stored client.
 
 
           For node-backed inbounds, `obj.nodeResults` reports each affected

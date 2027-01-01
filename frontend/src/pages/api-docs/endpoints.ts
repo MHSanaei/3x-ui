@@ -1892,7 +1892,7 @@ export const sections: readonly Section[] = [
             name: 'inboundIds',
             in: 'query',
             type: 'string',
-            desc: 'Comma-separated inbound ids to limit the edit to. Refused when the client is on none of them. A new `email` still reaches every inbound of the client.',
+            desc: 'Comma-separated inbound ids to limit the edit to. Refused when the client is on none of them. A new `email` still reaches every inbound of the client. `0` stands for the client itself: alone it changes the stored client and none of its inbounds, which is for a client about to move to inbounds its new values suit.',
             optional: true,
           },
         ],
@@ -2014,7 +2014,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/:email/attach',
         summary: 'Attach an existing client to one or more additional inbounds. Body is JSON.',
         description:
-          'A WireGuard client brings its stored `allowedIPs` into the new inbound instead of being given a fresh address, so the call fails with `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of the target inbound holds. Free the address on that inbound first — see POST /panel/api/clients/add for the full rule. Inbounds are applied independently, so the remaining ones are still attached and a `success:false` response can be partial.' +
+          'A WireGuard client brings its stored `allowedIPs` into the new inbound instead of being given a fresh address, so the call fails with `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of the target inbound holds. Free the address on that inbound first — see POST /panel/api/clients/add for the full rule. Inbounds are applied independently, so the remaining ones are still attached and a `success:false` response can be partial. The new inbounds take the values of the stored client. `client` names other ones for what a client can have differently on each inbound: `flow`, `privateKey` and `publicKey`, `preSharedKey`, `keepAlive`, `wgDeviceLimit`, `forwardedPorts` and `allowedIPsByInbound`. Its other fields are ignored here: change them with POST /panel/api/clients/update/{email} first. Port forwards are never copied from the stored client.' +
           clientNodeApplyDescription,
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
@@ -2023,6 +2023,13 @@ export const sections: readonly Section[] = [
             in: 'body (json)',
             type: 'integer[]',
             desc: 'Inbound IDs to attach.',
+          },
+          {
+            name: 'client',
+            in: 'body (json)',
+            type: 'object',
+            desc: 'Values for the new inbounds only, in place of the stored ones.',
+            optional: true,
           },
         ],
         body: '{\n  "inboundIds": [7, 9]\n}',

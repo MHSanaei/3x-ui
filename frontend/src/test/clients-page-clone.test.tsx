@@ -44,7 +44,7 @@ const vlessInbound = { id: 4, port: 443, tag: 'vless-4', protocol: 'vless', enab
 
 function renderPage(
   readClient: (email: string) => Promise<Msg>,
-  inbound: Record<string, unknown> = vlessInbound,
+  ...inbounds: Record<string, unknown>[]
 ) {
   localStorage.removeItem('clientsFilterState');
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
@@ -54,7 +54,8 @@ function renderPage(
     if (url.startsWith(API + '/get/'))
       return readClient(decodeURIComponent(url.split('/').at(-1)!));
     if (url === '/panel/api/setting/all') return new Msg(true, '', {});
-    if (url === '/panel/api/inbounds/options') return new Msg(true, '', [inbound]);
+    if (url === '/panel/api/inbounds/options')
+      return new Msg(true, '', inbounds.length > 0 ? inbounds : [vlessInbound]);
     return new Msg(true, '', []);
   });
   const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
@@ -598,29 +599,42 @@ describe('Clients page save retry', () => {
 });
 
 describe('Clients page save into a new inbound', () => {
-  // The server has each save reach the inbounds the client is on by then, and an attach copies no keepalive.
-  it('gives the new inbound the values entered with it', async () => {
+  const amnezia = { id: 4, port: 51820, tag: 'awg-4', protocol: 'amneziawg', enable: true };
+  const vlessOn = (id: number) => ({ ...vlessInbound, id, port: 440 + id, tag: `vless-${id}` });
+
+  // The writes of a save: path, and what the body has of the values in question.
+  const saves = (post: ReturnType<typeof renderPage>) =>
+    post.mock.calls
+      .filter(([url]) => /\/(update\/|[^/]+\/(attach|detach)$)/.test(url))
+      .map(([url, body]) => {
+        const { client, inboundIds, ...own } = (body ?? {}) as Record<string, unknown>;
+        const { keepAlive, forwardedPorts } = (client ?? own) as Record<string, unknown>;
+        return [decodeURIComponent(url.slice(API.length)), inboundIds, keepAlive, forwardedPorts];
+      });
+
+  const openEdit = async (
+    client: Record<string, unknown>,
+    inboundIds: number[],
+    ...extra: Record<string, unknown>[]
+  ) => {
     const post = renderPage(
-      async () => new Msg(true, '', { client: { ...rows[0]!, subId: 's1' }, inboundIds: [] }),
-      { id: 4, port: 51820, tag: 'awg-4', protocol: 'amneziawg', enable: true },
+      async () =>
+        new Msg(true, '', { client: { ...rows[0]!, subId: 's1', ...client }, inboundIds }),
+      amnezia,
+      ...extra,
     );
-    const answer = post.getMockImplementation()!;
-    const server = { email: rows[0]!.email, peers: new Map<number, unknown>() };
-    post.mockImplementation(async (url, body, ...rest) => {
-      const path = decodeURIComponent(url.slice(API.length));
-      if (path === `/${server.email}/attach`) {
-        for (const id of (body as { inboundIds: number[] }).inboundIds) server.peers.set(id, null);
-      } else if (path === `/update/${server.email}`) {
-        const client = body as { email: string; keepAlive?: unknown };
-        server.email = client.email;
-        for (const id of server.peers.keys()) server.peers.set(id, client.keepAlive);
-      } else if (/^\/(update\/|.*\/attach$)/.test(path)) {
-        return new Msg(false, 'client not found', null);
-      }
-      return answer(url, body, ...rest);
-    });
     fireEvent.click(await rowAction(0, 'Edit'));
-    const dialog = await screen.findByRole('dialog');
+    return { post, dialog: await screen.findByRole('dialog') };
+  };
+
+  const saveForm = async (dialog: HTMLElement) => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  };
+
+  // A new inbound checks the client as it is stored by then, so the edit that makes it fit has to be first.
+  it('saves the client before the new inbound gets it, with the values entered for it', async () => {
+    const { post, dialog } = await openEdit({}, []);
     fireEvent.change(within(dialog).getByDisplayValue(rows[0]!.email), {
       target: { value: 'renamed@example.test' },
     });
@@ -629,10 +643,73 @@ describe('Clients page save into a new inbound', () => {
     fireEvent.change(await within(dialog).findByLabelText('Keepalive (seconds)'), {
       target: { value: '15' },
     });
+    await saveForm(dialog);
+
+    expect(saves(post)).toEqual([
+      [`/update/${rows[0]!.email}`, undefined, 15, ''],
+      ['/renamed@example.test/attach', [4], 15, ''],
+    ]);
+  });
+
+  // 0 is the client without its inbounds: one it leaves must not refuse values meant for the others.
+  it('keeps an inbound the client leaves out of the edit', async () => {
+    const { post, dialog } = await openEdit({ keepAlive: 25 }, [7, 8], vlessOn(7), vlessOn(8));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    const picked = within(dialog).getByText(/vless-8/);
+    fireEvent.click(
+      picked
+        .closest('.ant-select-selection-item')!
+        .querySelector('.ant-select-selection-item-remove')!,
+    );
+    await saveForm(dialog);
+
+    expect(saves(post)).toEqual([
+      [`/update/${rows[0]!.email}?inboundIds=0,7`, undefined, 25, ''],
+      [`/${rows[0]!.email}/attach`, [4], 25, ''],
+      [`/${rows[0]!.email}/detach`, [8], undefined, undefined],
+    ]);
+  });
+});
+
+describe('Clients page port forwards', () => {
+  const awg = (id: number) => ({
+    id,
+    port: 51820 + id,
+    tag: `awg-${id}`,
+    protocol: 'amneziawg',
+    enable: true,
+  });
+
+  // The form shows the forwards of one of them only, so unchanged ones must not reach another.
+  it.each([
+    ['unchanged while an AmneziaWG inbound keeps its own', undefined, undefined],
+    ['changed for all of them', '9090', '9090'],
+  ])('sends them %s', async (_, typed, sent) => {
+    const post = renderPage(
+      async () =>
+        new Msg(true, '', {
+          client: { ...rows[0]!, subId: 's1', forwardedPorts: '8080' },
+          inboundIds: [1],
+        }),
+      awg(1),
+      awg(2),
+    );
+    fireEvent.click(await rowAction(0, 'Edit'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    if (typed) {
+      fireEvent.click(within(dialog).getByRole('tab', { name: 'Credentials' }));
+      fireEvent.change(await within(dialog).findByDisplayValue('8080'), {
+        target: { value: typed },
+      });
+    }
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    expect(server.email).toBe('renamed@example.test');
-    expect([...server.peers]).toEqual([[4, 15]]);
+    const bodies = post.mock.calls
+      .filter(([url]) => /\/(update\/|[^/]+\/attach$)/.test(url))
+      .map(([, body]) => body as Record<string, unknown>)
+      .map((body) => (body.client ?? body) as Record<string, unknown>);
+    expect(bodies.map((client) => client.forwardedPorts)).toEqual([sent, sent]);
   });
 });

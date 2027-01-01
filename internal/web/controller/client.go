@@ -594,13 +594,18 @@ type attachDetachBody struct {
 	InboundIds []int `json:"inboundIds"`
 }
 
+type attachBody struct {
+	InboundIds []int           `json:"inboundIds"`
+	Client     json.RawMessage `json:"client"`
+}
+
 type externalLinksBody struct {
 	ExternalLinks []service.ExternalLinkInput `json:"externalLinks"`
 }
 
 func (a *ClientController) attach(c *gin.Context) {
 	email := c.Param("email")
-	var body attachDetachBody
+	var body attachBody
 	if err := c.ShouldBindJSON(&body); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
@@ -612,7 +617,7 @@ func (a *ClientController) attach(c *gin.Context) {
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
-	needRestart, err := clientSvc.AttachByEmail(&a.inboundService, email, body.InboundIds)
+	needRestart, err := clientSvc.AttachByEmailJSON(&a.inboundService, email, body.InboundIds, body.Client)
 	a.afterClientWrite(needRestart, err)
 	if err != nil {
 		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), clientSvc.NodeApplyResponse(), err)

@@ -358,8 +358,19 @@ export function useClients(options: UseClientsOptions = {}) {
   });
 
   const updateMut = useMutation({
-    mutationFn: ({ email, client }: { email: string; client: unknown }) =>
-      HttpUtil.post(clientManagementPath('update', email), client, JSON_HEADERS),
+    mutationFn: ({
+      email,
+      client,
+      inboundIds,
+    }: {
+      email: string;
+      client: unknown;
+      inboundIds?: number[];
+    }) => {
+      let url = clientManagementPath('update', email);
+      if (inboundIds) url += `${url.includes('?') ? '&' : '?'}inboundIds=${inboundIds.join(',')}`;
+      return HttpUtil.post(url, client, JSON_HEADERS);
+    },
     onSuccess: (msg) => {
       if (msg?.success) invalidateAll();
     },
@@ -439,10 +450,10 @@ export function useClients(options: UseClientsOptions = {}) {
   });
 
   const attachMut = useMutation({
-    mutationFn: ({ email, inboundIds }: { email: string; inboundIds: number[] }) =>
+    mutationFn: (payload: { email: string; inboundIds: number[]; client?: unknown }) =>
       HttpUtil.post(
-        `/panel/api/clients/${encodeURIComponent(email)}/attach`,
-        { inboundIds },
+        `/panel/api/clients/${encodeURIComponent(payload.email)}/attach`,
+        { inboundIds: payload.inboundIds, client: payload.client },
         { ...JSON_HEADERS, silentSuccess: true },
       ),
     onSuccess: (msg) => {
@@ -556,9 +567,9 @@ export function useClients(options: UseClientsOptions = {}) {
 
   const create = useCallback((payload: unknown) => createMut.mutateAsync(payload), [createMut]);
   const update = useCallback(
-    (email: string, client: unknown) => {
+    (email: string, client: unknown, inboundIds?: number[]) => {
       if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return updateMutate({ email, client });
+      return updateMutate({ email, client, inboundIds });
     },
     [updateMutate],
   );
@@ -645,9 +656,9 @@ export function useClients(options: UseClientsOptions = {}) {
     [bulkRemoveFromGroupMut],
   );
   const attach = useCallback(
-    (email: string, inboundIds: number[]) => {
+    (email: string, inboundIds: number[], client?: unknown) => {
       if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return attachMut.mutateAsync({ email, inboundIds });
+      return attachMut.mutateAsync({ email, inboundIds, client });
     },
     [attachMut],
   );

@@ -872,7 +872,18 @@ export default function ClientFormModal({
       // Port-forwarding has no WireGuard equivalent — Xray-native WireGuard
       // has no host-level iptables layer to hang per-client DNAT off of.
       if (showAmneziawg) {
-        clientPayload.forwardedPorts = values.awgForwardedPorts.trim();
+        const forwardedPorts = values.awgForwardedPorts.trim();
+        // The form shows those of one inbound: unchanged, they are not for the others while one keeps its own.
+        const staysOnAmneziawg = values.inboundIds.some(
+          (id) => amneziawgIds.has(id) && attachedIds.includes(id),
+        );
+        if (
+          !isEdit ||
+          !staysOnAmneziawg ||
+          forwardedPorts !== (client?.forwardedPorts || '') ||
+          'forwardedPorts' in sentPayload.current
+        )
+          clientPayload.forwardedPorts = forwardedPorts;
       }
     }
 
