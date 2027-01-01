@@ -1402,6 +1402,12 @@ func keepUnchangedPeerFields(updated *model.Client, rec *model.ClientRecord) {
 	}
 }
 
+// changesPeers reports an edit that gives the tunnel peers of a client a key, preshared key or keepalive.
+func changesPeers(updated model.Client, scope clientUpdateScope) bool {
+	return updated.PublicKey != "" || updated.PrivateKey != "" || updated.PreSharedKey != "" || scope.dropPreSharedKey ||
+		updated.KeepAlive != nil
+}
+
 // checkSharedAddressEdit refuses a new address for a client on several tunnel inbounds that does not
 // say which of them it is for. An address one of them already has is a client sent back unchanged.
 func checkSharedAddressEdit(inboundSvc *InboundService, rec *model.ClientRecord, updated model.Client, inboundIDs []int) error {
@@ -1456,8 +1462,14 @@ type clientUpdateScope struct {
 	dropPreSharedKey bool
 }
 
+// namesInbounds: the edit is for these inbounds alone, which take a peer field as it was sent. The record
+// mirrors one tunnel, so a value equal to its own says nothing about the others.
+func (scope clientUpdateScope) namesInbounds() bool {
+	return len(scope.inboundIDs) > 0 && !slices.Contains(scope.inboundIDs, clientWithoutInbounds)
+}
+
 // finishRename carries a client's new name to its inbounds that are still on the old one: those the edit was
-// not for, and those that refused it. Record and usage row are one for all, so they would count for nobody.
+// not for, and those where it failed. Record and usage row are one for all, so they would count for nobody.
 func (s *ClientService) finishRename(inboundSvc *InboundService, id int, oldEmail string, inboundIDs []int) (bool, error) {
 	record, err := s.GetByID(id)
 	if err != nil || record.Email == oldEmail {
@@ -1547,7 +1559,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	}
 	existingClientsByInbound := make(map[int][]model.Client, len(inboundIds))
 	// The record's own value sent back is no edit: each tunnel keeps the one it has.
-	if updated.KeepAlive != nil && (s.FromNodeSync || *updated.KeepAlive != existing.KeepAlive) {
+	if updated.KeepAlive != nil && (s.FromNodeSync || scope.namesInbounds() || *updated.KeepAlive != existing.KeepAlive) {
 		for _, inboundID := range inboundIds {
 			inbound, getErr := inboundSvc.GetInbound(inboundID)
 			if getErr != nil {
@@ -1670,11 +1682,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 	// A master names the peer it wants on this one inbound, whatever the record here says.
-	if tunnelCount > 1 || tunnelCount == 1 && !s.FromNodeSync {
+	if !scope.namesInbounds() && (tunnelCount > 1 || tunnelCount == 1 && !s.FromNodeSync) {
 		keepUnchangedPeerFields(&updated, existing)
 		scope.dropPreSharedKey = scope.dropPreSharedKey && existing.PreSharedKey != ""
 	}
-	if updated.ForwardedPorts != nil && updated.ForwardedPortsSpec() == existing.ForwardedPorts {
+	if !scope.namesInbounds() && updated.ForwardedPorts != nil && updated.ForwardedPortsSpec() == existing.ForwardedPorts {
 		amneziaCount, err := inboundCountOf(inboundIds, model.AmneziaWG)
 		if err != nil {
 			return false, err
@@ -1716,6 +1728,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// Built before any inbound is written, as in Create: fillProtocolDefaults
 	// mints the shared credentials on the first inbound, later ones reuse them.
 	applies := make([]inboundApply, 0, len(inboundIds))
+	checks := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
 		requestedFlow := updated.Flow
 		if keepInboundFlows {
@@ -1774,9 +1787,21 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			return needRestart, mErr
 		}
 		data := &model.Inbound{Id: ibId, Settings: string(settingsPayload)}
+		checks = append(checks, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (_ bool, err error) {
+			defer s.recordClientNodeFailure(inbound.NodeID, &err)
+			_, err = s.checkInboundClientEdit(inboundSvc, data, existing.Email)
+			return false, err
+		}})
 		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			return s.updateInboundClient(inboundSvc, data, existing.Email, forceRuntimeSync)
 		}})
+	}
+	// With one inbound done and another refusing, saving again would not finish these: the old name is gone,
+	// and a peer field that equals the record counts as unchanged.
+	if len(checks) > 1 && (renamed || changesPeers(updated, scope)) {
+		if _, err := fanoutInboundApplies(checks); err != nil {
+			return needRestart, err
+		}
 	}
 	// Each apply marks only its OWN node dirty, so between the first and last
 	// one a merge could resurrect the pre-edit email as a second client.

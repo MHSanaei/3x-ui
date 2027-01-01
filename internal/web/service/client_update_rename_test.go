@@ -497,7 +497,7 @@ func TestRenameReachesEveryInboundOfTheClientOrNone(t *testing.T) {
 		{"edit limited to one inbound", `{"email":"robert","totalGB":5000}`, model.VLESS, true, "robert", 5000, ""},
 		{"only the case changes", `{"email":"Bob"}`, model.VLESS, true, "Bob", 1000, ""},
 		{"a name one inbound refuses", `{"email":"bo:b"}`, model.MASQUE, false, "bob", 1000, `client email "bo:b" cannot contain ":"`},
-		{"another field one inbound refuses", refusedTag, model.MTProto, false, "robert", 5000, "ad tag must be 32 hex characters"},
+		{"another field one inbound refuses", refusedTag, model.MTProto, false, "bob", 1000, "ad tag must be 32 hex characters"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupBulkDB(t)

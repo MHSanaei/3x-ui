@@ -1101,41 +1101,50 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 	return s.updateInboundClient(inboundSvc, data, oldEmail, false)
 }
 
-func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string, forceRuntimeSync bool) (restartNeeded bool, saveErr error) {
-	defer InvalidateSubData()
-	mutation := beginInboundClientMutation(data.Id)
-	defer mutation.close()
+// inboundClientEdit is an edit of one client on one inbound that passed every check, ready to be written.
+type inboundClientEdit struct {
+	inbound        *model.Inbound
+	clients        []model.Client
+	oldClients     []model.Client
+	index          int
+	oldEmail       string
+	entries        []any
+	checkAddresses bool
+}
 
+// checkInboundClientEdit judges an edit and fills in what it leaves out, writing nothing. A refusal comes
+// with the edit too once its inbound is known, for the node that is to be named.
+func (s *ClientService) checkInboundClientEdit(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (edit *inboundClientEdit, err error) {
 	clients, err := inboundSvc.GetClients(data)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := validateClientsRenewal(clients); err != nil {
-		return false, err
+		return nil, err
 	}
 	oldInbound, err := inboundSvc.GetInbound(data.Id)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := validateVlessTestseed(string(oldInbound.Protocol), data.Settings); err != nil {
-		return false, err
+		return nil, err
 	}
 	var settings map[string]any
 	err = json.Unmarshal([]byte(data.Settings), &settings)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	interfaceClients := settings["clients"].([]any)
 
-	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
+	edit = &inboundClientEdit{inbound: oldInbound}
 	if err := validateTuicClientEmails(oldInbound.Protocol, clients); err != nil {
-		return false, err
+		return edit, err
 	}
 
 	oldClients, err := inboundSvc.GetClients(oldInbound)
 	if err != nil {
-		return false, err
+		return edit, err
 	}
 	for i, client := range clients {
 		identityEmail := client.Email
@@ -1143,7 +1152,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			identityEmail = oldEmail
 		}
 		if err := validateClientKeepAliveAgainstExisting(oldInbound.Protocol, client, oldClients, identityEmail); err != nil {
-			return false, fmt.Errorf("client %q: %w", client.Email, err)
+			return edit, fmt.Errorf("client %q: %w", client.Email, err)
 		}
 	}
 
@@ -1174,33 +1183,33 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 
 	if newClientId == "" || clientIndex == -1 {
-		return false, common.NewError("empty client ID")
+		return edit, common.NewError("empty client ID")
 	}
 	if strings.TrimSpace(clients[0].Email) == "" {
-		return false, common.NewError("client email is required")
+		return edit, common.NewError("client email is required")
 	}
 	if oldInbound.Protocol == model.MTProto && clients[0].AdTag != "" && !model.ValidMtprotoAdTag(clients[0].AdTag) {
-		return false, common.NewError("mtproto client ad tag must be 32 hex characters")
+		return edit, common.NewError("mtproto client ad tag must be 32 hex characters")
 	}
 
 	if !strings.EqualFold(clients[0].Email, oldEmail) {
 		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients, "")
 		if err != nil {
-			return false, err
+			return edit, err
 		}
 		if existEmail != "" {
-			return false, common.NewError("Duplicate email:", existEmail)
+			return edit, common.NewError("Duplicate email:", existEmail)
 		}
 	}
 
 	if clients[0].ID != oldClients[clientIndex].ID {
 		if err := checkNewClientID(oldInbound.Protocol, clients[0]); err != nil {
-			return false, err
+			return edit, err
 		}
 	}
 	if clients[0].Flow != oldClients[clientIndex].Flow && !s.FromNodeSync {
 		if err := checkNewClientFlow(oldInbound.Protocol, clients[0]); err != nil {
-			return false, err
+			return edit, err
 		}
 	}
 
@@ -1218,7 +1227,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			if clients[0].PrivateKey == "" || clients[0].PrivateKey == old.PrivateKey {
 				clients[0].PublicKey = old.PublicKey
 			} else if err := defaultTunnelPeerKeypair(&clients[0]); err != nil {
-				return false, err
+				return edit, err
 			}
 		}
 		if clients[0].PrivateKey == "" {
@@ -1229,7 +1238,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		} else {
 			normalized, nErr := normalizeWireguardAllowedIPs(clients[0].AllowedIPs)
 			if nErr != nil {
-				return false, nErr
+				return edit, nErr
 			}
 			if len(normalized) == 0 {
 				clients[0].AllowedIPs = old.AllowedIPs
@@ -1242,7 +1251,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 					peers = append(peers, model.WireguardAllowedIPs(oldClients[i])...)
 				}
 				if entry, taken := wireguardAllowedIPsOverlap(withoutKeptDefaultRoutes(normalized, old.AllowedIPs), peers); taken != "" {
-					return false, common.NewError("wireguard: allowedIPs entry", entry, "overlaps", taken, "used by another client")
+					return edit, common.NewError("wireguard: allowedIPs entry", entry, "overlaps", taken, "used by another client")
 				}
 				clients[0].AllowedIPs = normalized
 			}
@@ -1262,13 +1271,13 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	checkAddresses := !s.FromNodeSync && (oldInbound.Protocol == model.WireGuard || oldInbound.Protocol == model.AmneziaWG)
 	if checkAddresses {
 		if err := s.checkAddedTunnelAddresses(database.GetDB(), inboundSvc, oldInbound.Id, oldEmail, clients[0].AllowedIPs, oldClients[clientIndex].AllowedIPs); err != nil {
-			return false, err
+			return edit, err
 		}
 	}
 	if oldInbound.Protocol == model.WireGuard {
 		crossUsed, err := s.otherTunnelAllowedIPs(database.GetDB(), inboundSvc, oldInbound.Id, map[string]struct{}{strings.ToLower(oldEmail): {}})
 		if err != nil {
-			return false, err
+			return edit, err
 		}
 		peers := make([]model.Client, 0, len(oldClients))
 		for i := range oldClients {
@@ -1277,27 +1286,48 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 		}
 		if err := validateWireguardDevices(oldInbound.Settings, peers, &clients[0], crossUsed); err != nil {
-			return false, err
+			return edit, err
 		}
 		old := oldClients[clientIndex]
 		if clients[0].PublicKey != old.PublicKey || clients[0].PreSharedKey != old.PreSharedKey {
 			if err := checkWireguardPeer(clients[0]); err != nil {
-				return false, err
+				return edit, err
 			}
 		}
 	}
 	if err := validateAmneziaWGClientWrite(oldInbound, clients, oldEmail); err != nil {
-		return false, err
+		return edit, err
 	}
 	if oldInbound.Protocol == model.AmneziaWG {
 		portCtx, err := inboundSvc.loadPortConflictContext(database.GetDB(), oldInbound.NodeID, oldInbound.Id)
 		if err != nil {
-			return false, err
+			return edit, err
 		}
 		if hit := inboundSvc.checkForwardedPortsConflict(portCtx, clients[0].ForwardedPortsSpec()); hit != "" {
-			return false, common.NewError("amneziawg: forwardedPorts collides with", hit)
+			return edit, common.NewError("amneziawg: forwardedPorts collides with", hit)
 		}
 	}
+
+	edit.clients, edit.oldClients, edit.index, edit.oldEmail = clients, oldClients, clientIndex, oldEmail
+	edit.entries, edit.checkAddresses = interfaceClients, checkAddresses
+	return edit, nil
+}
+
+func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string, forceRuntimeSync bool) (restartNeeded bool, saveErr error) {
+	defer InvalidateSubData()
+	mutation := beginInboundClientMutation(data.Id)
+	defer mutation.close()
+
+	edit, err := s.checkInboundClientEdit(inboundSvc, data, oldEmail)
+	if edit != nil {
+		defer s.recordClientNodeFailure(edit.inbound.NodeID, &saveErr)
+	}
+	if err != nil {
+		return false, err
+	}
+	oldInbound, clients, oldClients, clientIndex := edit.inbound, edit.clients, edit.oldClients, edit.index
+	interfaceClients, checkAddresses := edit.entries, edit.checkAddresses
+	oldEmail = edit.oldEmail
 
 	var oldSettings map[string]any
 	err = json.Unmarshal([]byte(oldInbound.Settings), &oldSettings)

@@ -260,3 +260,105 @@ func TestRemovedPreSharedKeyReachesANodeThatKeepsIt(t *testing.T) {
 		t.Errorf("the node was left with %s, want the preshared key gone", delivered)
 	}
 }
+
+// A new key reaches every tunnel inbound or none: with one of them done, the record holds the new key, and the
+// next save would take it for the unchanged one.
+func TestAPeerEditOneTunnelRefusesCanBeSavedAgain(t *testing.T) {
+	for _, second := range []model.Protocol{model.WireGuard, model.AmneziaWG} {
+		t.Run(string(second), func(t *testing.T) {
+			setupBulkDB(t)
+			const email = "refused@peers"
+			ids, peers := seedTunnelPeers(t, email, second)
+			priv, pub := wgTestKeypair(t, 0x23)
+			other := model.Client{Email: "other@peers", SubID: "sub-other", Enable: true, PrivateKey: priv, PublicKey: pub, AllowedIPs: []string{"10.9.0.9/32"}}
+			third := mkInbound(t, 51871, model.WireGuard, clientsSettings(t, []model.Client{other}))
+			svc := &ClientService{}
+			if err := svc.SyncInbound(nil, third.Id, []model.Client{other}); err != nil {
+				t.Fatal(err)
+			}
+
+			newPriv, newPub := wgTestKeypair(t, 0x66)
+			newPSK, _ := wgTestKeypair(t, 0x77)
+			save := func(address string) error {
+				_, err := svc.UpdateByEmailJSON(&InboundService{}, email, fmt.Appendf(nil,
+					`{"privateKey":%q,"publicKey":%q,"preSharedKey":%q,"keepAlive":7,"comment":"edited","allowedIPsByInbound":{"%d":[%q]}}`,
+					newPriv, newPub, newPSK, ids[1], address))
+				return err
+			}
+			if err := save("10.9.0.9/32"); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("inbound %d:", ids[1])) {
+				t.Fatalf("save error = %v, want one that names inbound %d", err, ids[1])
+			}
+			for i, id := range ids {
+				if got := inboundClientByEmail(t, id, email); peerFields(got) != peerFields(peers[i]) || got.Comment != "" {
+					t.Errorf("after the refusal inbound %d has %s and comment %q, want the peer it had", id, peerFields(got), got.Comment)
+				}
+			}
+			if err := save("10.8.1.77/32"); err != nil {
+				t.Fatal(err)
+			}
+			keepAlive := model.KeepAliveValue("7")
+			for i, address := range []string{peers[0].AllowedIPs[0], "10.8.1.77/32"} {
+				want := model.Client{PrivateKey: newPriv, PublicKey: newPub, PreSharedKey: newPSK, KeepAlive: &keepAlive, AllowedIPs: []string{address}}
+				if got := inboundClientByEmail(t, ids[i], email); peerFields(got) != peerFields(want) {
+					t.Errorf("after the second save inbound %d has %s, want %s", ids[i], peerFields(got), peerFields(want))
+				}
+			}
+		})
+	}
+}
+
+// The record mirrors one tunnel, so for an edit of the other it says nothing about what is unchanged there.
+func TestAnEditOfOneTunnelWritesWhatItSends(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		onlyRecord bool
+		want       func(own, record model.Client) model.Client
+	}{
+		{"the keepalive of the record", `{"keepAlive":20}`, false, func(own, record model.Client) model.Client {
+			own.KeepAlive = record.KeepAlive
+			return own
+		}},
+		{"the preshared key of the record", `{"preSharedKey":"RECORD"}`, false, func(own, record model.Client) model.Client {
+			own.PreSharedKey = record.PreSharedKey
+			return own
+		}},
+		{"nothing of the peer", `{"comment":"edited"}`, false, func(own, _ model.Client) model.Client { return own }},
+		{"the record itself named too", `{"keepAlive":20,"preSharedKey":"RECORD"}`, true, func(own, _ model.Client) model.Client { return own }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			const email = "limited@peers"
+			ids, peers := seedTunnelPeers(t, email, model.WireGuard)
+			filter := []int{ids[1]}
+			if tc.onlyRecord {
+				filter = append(filter, clientWithoutInbounds)
+			}
+			body := strings.ReplaceAll(tc.body, "RECORD", peers[0].PreSharedKey)
+			if _, err := (&ClientService{}).UpdateByEmailJSON(&InboundService{}, email, []byte(body), filter...); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := inboundClientByEmail(t, ids[1], email), tc.want(peers[1], peers[0]); peerFields(got) != peerFields(want) {
+				t.Errorf("the named inbound has %s, want %s", peerFields(got), peerFields(want))
+			}
+			if got := inboundClientByEmail(t, ids[0], email); peerFields(got) != peerFields(peers[0]) {
+				t.Errorf("the other inbound has %s, want its own %s", peerFields(got), peerFields(peers[0]))
+			}
+		})
+	}
+}
+
+// A preshared key only the second tunnel has can be removed there, although the record has none.
+func TestAnEditOfOneTunnelRemovesItsOwnPreSharedKey(t *testing.T) {
+	setupBulkDB(t)
+	const email = "unshared@peers"
+	ids, _ := seedTunnelPeers(t, email, model.WireGuard)
+	svc := &ClientService{}
+	for _, id := range ids {
+		if _, err := svc.UpdateByEmailJSON(&InboundService{}, email, []byte(`{"preSharedKey":""}`), id); err != nil {
+			t.Fatal(err)
+		}
+		if got := inboundClientByEmail(t, id, email).PreSharedKey; got != "" {
+			t.Errorf("inbound %d still has the preshared key %q", id, got)
+		}
+	}
+}

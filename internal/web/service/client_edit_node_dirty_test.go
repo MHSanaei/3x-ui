@@ -65,7 +65,7 @@ func TestEditFlagsOtherNodesBeforeApplying(t *testing.T) {
 
 	rec := lookupClientRecord(t, "carol")
 	if _, err := (&ClientService{}).Update(&InboundService{}, rec.Id, model.Client{
-		Email: "carol-renamed", ID: uuid, SubID: "sub-carol", Enable: true,
+		Email: "carol", ID: uuid, SubID: "sub-carol", Enable: true, TotalGB: 1 << 30,
 	}, 0); err == nil {
 		t.Fatal("Update on a corrupted inbound should report the failure")
 	}
@@ -74,7 +74,7 @@ func TestEditFlagsOtherNodesBeforeApplying(t *testing.T) {
 		t.Fatal("the healthy inbound never pushed, so the ordering was never observed")
 	}
 	if !probe.sawSet.Load() {
-		t.Fatal("a node was still clean while another inbound of the same edit was applying: a snapshot merge in that gap would resurrect the pre-edit email")
+		t.Fatal("a node was still clean while another inbound of the same edit was applying: a snapshot merge in that gap would bring the client back as it was before the edit")
 	}
 }
 
