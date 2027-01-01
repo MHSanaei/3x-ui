@@ -406,6 +406,19 @@ func hostSecurityToForceTls(security string) string {
 	}
 }
 
+// forcedSecurity is the security an endpoint puts in place of the inbound's. Hysteria, MASQUE and TUIC have
+// no form without TLS, so "none" changes nothing for them.
+func forcedSecurity(inbound *model.Inbound, ep map[string]any) string {
+	forced, _ := ep["forceTls"].(string)
+	if forced == "none" {
+		switch inbound.Protocol {
+		case model.Hysteria, model.MASQUE, model.TUIC:
+			return "same"
+		}
+	}
+	return forced
+}
+
 func stringsToAnySlice(in []string) []any {
 	out := make([]any, 0, len(in))
 	for _, s := range in {
@@ -461,7 +474,7 @@ func (s *SubService) renderHostRemark(inbound *model.Inbound, client model.Clien
 	}
 	tmpl, _ := ep["remark"].(string)
 	security := inboundSecurity(inbound)
-	if forced, _ := ep["forceTls"].(string); forced == "tls" || forced == "none" {
+	if forced := forcedSecurity(inbound, ep); forced == "tls" || forced == "none" {
 		security = forced
 	}
 	ep["remark"] = s.genHostRemark(inbound, client, tmpl, transport, security)

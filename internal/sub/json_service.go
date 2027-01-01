@@ -846,7 +846,7 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 		if !ok {
 			continue
 		}
-		forceTls, _ := extPrxy["forceTls"].(string)
+		forceTls := forcedSecurity(inbound, extPrxy)
 		if inbound.Protocol == model.Shadowsocks && originalSecurity == "reality" && (forceTls == "none" || forceTls == "tls") {
 			continue
 		}
