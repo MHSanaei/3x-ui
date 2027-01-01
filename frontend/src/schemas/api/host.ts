@@ -11,7 +11,7 @@ export const SubTypeSchema = z.enum(['raw', 'json', 'clash']);
 const HostTagSchema = z
   .string()
   .regex(/^[A-Z0-9_:]+$/, 'pages.hosts.toasts.badTag')
-  .max(36);
+  .max(36, 'pages.hosts.toasts.badTag');
 
 export const HostFormSchema = z.object({
   id: z.number().optional(),
@@ -68,7 +68,6 @@ export const HostFormSchema = z.object({
     MihomoIpVersionSchema.optional(),
   ),
   mihomoX25519: z.boolean().default(false),
-  shuffleHost: z.boolean().default(false),
   randomCount: z.number().int().min(1).max(100).default(1),
 });
 export type HostFormValues = z.infer<typeof HostFormSchema>;
@@ -111,7 +110,6 @@ export const HostRecordSchema = z
     nodeGuids: z.array(z.string()).nullish(),
     mihomoIpVersion: z.string().optional(),
     mihomoX25519: z.boolean().optional(),
-    shuffleHost: z.boolean().optional(),
     randomCount: z.number().optional(),
   })
   .loose();

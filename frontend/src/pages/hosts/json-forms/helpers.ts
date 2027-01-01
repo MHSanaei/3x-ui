@@ -1,7 +1,4 @@
-// Shared helpers for the host's structured JSON-override editors. Each host
-// override is persisted as a JSON string (muxParams / sockoptParams /
-// finalMask); these convert between that string and the object the reused
-// outbound/sub-JSON forms edit.
+// Convert between a host override as stored (a JSON string) and the object its form edits.
 
 export function parseJsonObject(raw: string): Record<string, unknown> {
   if (!raw) return {};
@@ -13,9 +10,8 @@ export function parseJsonObject(raw: string): Record<string, unknown> {
   }
 }
 
-// Recursively drop '', null, undefined, and empty arrays/objects so an override
-// stays sparse — only the keys the operator actually set are emitted and merged
-// into the inbound stream. 0 and false are kept (meaningful sockopt/mux values).
+// Drops empty strings, null, arrays and objects so an override holds only what was set.
+// 0 and false are kept: they mean something in sockopt and mux.
 export function pruneEmptyDeep(value: unknown): unknown {
   if (Array.isArray(value)) {
     const arr = value.map(pruneEmptyDeep).filter((v) => v !== undefined);

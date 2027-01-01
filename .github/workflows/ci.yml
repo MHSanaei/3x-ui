@@ -152,12 +152,12 @@ jobs:
       - name: PostgreSQL durable-first tests
         run: |
           set -o pipefail
-          go test ./internal/web/service -run 'PostgresCommitFailure|^TestSyncInboundClientsOnPostgres$|^TestSetClientLimitHwidIsSerializedWithSyncInbound$|^TestVlessManagedFallbackConflictPostgres$' -count=1 -v | tee /tmp/postgres-durable-first.log
+          go test ./internal/web/service -run 'PostgresCommitFailure|^TestSyncInboundClientsOnPostgres$|^TestSetClientLimitHwidIsSerializedWithSyncInbound$|^TestUnlimitedHwidTrackingCannotLandBehindNewLimit$|^TestClientHwidWritersTakeTurnsPostgres$|^TestClientHwidLocksOfOneWriteAreBoundedPostgres$|^TestVlessManagedFallbackConflictPostgres$' -count=1 -v | tee /tmp/postgres-durable-first.log
           # Count passes rather than assert no SKIP: a renamed or deleted test
           # prints "no tests to run" and exits 0, leaving the step green for nothing.
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-durable-first.log || true)
-          if [ "$passed" -lt 5 ]; then
-            echo "expected at least 5 passing durable-first tests, got $passed" >&2
+          if [ "$passed" -lt 10 ]; then
+            echo "expected at least 10 passing durable-first tests, got $passed" >&2
             exit 1
           fi
 
@@ -207,6 +207,16 @@ jobs:
           go test ./internal/web/service -run '^TestClientTrafficLifecyclePostgres$' -count=1 -v | tee /tmp/postgres-client-traffic-lifecycle.log
           if ! grep -q -- '^--- PASS: TestClientTrafficLifecyclePostgres ' /tmp/postgres-client-traffic-lifecycle.log; then
             echo "expected the PostgreSQL client traffic lifecycle suite to pass" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL traffic counters at their cap
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(CountersAtTheCapKeepTheClientsReadable|NodeCountersPastTheCapStillCutTheClientOff)$' -count=1 -v | tee /tmp/postgres-traffic-cap.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-traffic-cap.log || true)
+          if [ "$passed" -ne 2 ]; then
+            echo "expected 2 passing PostgreSQL traffic cap tests, got $passed" >&2
             exit 1
           fi
 

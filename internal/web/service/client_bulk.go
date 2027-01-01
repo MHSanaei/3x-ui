@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -50,10 +48,8 @@ type BulkAttachResult struct {
 	Errors   []string `json:"errors"`
 }
 
-// BulkAttach attaches the given existing clients (by email) to each target inbound,
-// reusing their identity (email/UUID/password/subId) and a shared traffic row. It adds
-// all clients to a target in a single AddInboundClient call, and reports clients already
-// present on a target as skipped.
+// BulkAttach attaches existing clients to each target inbound with one AddInboundClient call per target.
+// Clients already on a target are reported as skipped.
 func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, inboundIds []int) (*BulkAttachResult, bool, error) {
 	generation := database.ConnectionGeneration()
 	inboundIds = uniqueInts(inboundIds)
@@ -98,7 +94,7 @@ func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, 
 		records = append(records, rec)
 	}
 
-	return s.bulkAttachRecords(inboundSvc, records, inboundIds, result, generation)
+	return s.bulkAttachRecords(inboundSvc, records, inboundIds, result, newClientAttachBindings(generation, records))
 }
 
 func logAttachError(result *BulkAttachResult, format string, args ...any) {
@@ -107,8 +103,7 @@ func logAttachError(result *BulkAttachResult, format string, args ...any) {
 	logger.Warningf("[BulkAttach] %s", msg)
 }
 
-func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []*model.ClientRecord, inboundIds []int, result *BulkAttachResult, generation uint64) (*BulkAttachResult, bool, error) {
-	bindings := newClientAttachBindings(generation, records)
+func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []*model.ClientRecord, inboundIds []int, result *BulkAttachResult, bindings *clientAttachBindings) (*BulkAttachResult, bool, error) {
 	// Same rule as Attach (#4834): clients.flow is unreliable when a non-flow
 	// inbound synced last, so seed from EffectiveFlow before clientWithInboundFlow.
 	emailsForFlow := make([]string, 0, len(records))
@@ -128,11 +123,19 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 		}
 	}
 
+	recordIDs := make([]int, 0, len(records))
+	for _, rec := range records {
+		recordIDs = append(recordIDs, rec.Id)
+	}
+	onTunnel, err := clientsOnTunnels(recordIDs)
+	if err != nil {
+		return result, false, err
+	}
+
 	needRestart := false
 	// Prepared in order first, as in Create: fillProtocolDefaults mints the
 	// shared credentials, so only the node pushes below may overlap.
 	attachIds := make([]int, 0, len(inboundIds))
-	attachPayloads := make([]string, 0, len(inboundIds))
 	attachClients := make([][]model.Client, 0, len(inboundIds))
 	attachAnyTunnel := false
 	trafficDisabledByEmail := make(map[string]bool)
@@ -185,10 +188,15 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 			bindings.prepare(&client)
 			// Forwards are set per inbound; see Attach.
 			client.ForwardedPorts = nil
+			if !onTunnel[rec.Id] {
+				dropTunnelAddresses(&client)
+			}
 			prepareWireguardDeviceAddresses(&client, inbound)
+			placeTunnelAddresses(&client, inbound)
 			if flow, ok := flowsByEmail[rec.Email]; ok && flow != "" {
 				client.Flow = flow
 			}
+			bindings.keepLinked(&client, ibId)
 			client.UpdatedAt = time.Now().UnixMilli()
 			if err := s.fillAttachProtocolDefaults(&client, inbound); err != nil {
 				logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
@@ -205,19 +213,21 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 			continue
 		}
 
-		payload, err := json.Marshal(map[string][]model.Client{"clients": clientsToAdd})
-		if err != nil {
-			logAttachError(result, "inbound %d: %v", ibId, err)
-			continue
-		}
 		attachIds = append(attachIds, ibId)
-		attachPayloads = append(attachPayloads, string(payload))
 		attachClients = append(attachClients, clientsToAdd)
 	}
 
+	refused := make([]map[int]error, len(attachIds))
 	attachResults, attachPanics := fanoutClientInboundResults(attachIds, addFanoutLimit(attachAnyTunnel), func(i int) inboundApplyOutcome {
-		nr, err := s.addInboundClient(inboundSvc, &model.Inbound{Id: attachIds[i], Settings: attachPayloads[i]}, false, nil, bindings)
-		return inboundApplyOutcome{needRestart: nr, err: err}
+		var nr bool
+		nr, refused[i] = s.addWithoutRefused(inboundSvc, attachIds[i], attachClients[i], func(picked []int) (bool, error) {
+			payload, err := json.Marshal(map[string][]model.Client{"clients": pick(attachClients[i], picked)})
+			if err != nil {
+				return false, err
+			}
+			return s.addInboundClient(inboundSvc, &model.Inbound{Id: attachIds[i], Settings: string(payload)}, false, nil, bindings)
+		})
+		return inboundApplyOutcome{needRestart: nr}
 	})
 	for i, out := range attachResults {
 		err := out.err
@@ -234,12 +244,103 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 		if out.needRestart {
 			needRestart = true
 		}
-		for _, c := range attachClients[i] {
+		for j, c := range attachClients[i] {
+			if err := refused[i][j]; err != nil {
+				logAttachError(result, "%s -> inbound %d: %v", c.Email, attachIds[i], err)
+				continue
+			}
 			result.Attached = append(result.Attached, c.Email)
 		}
 	}
 
 	return result, needRestart, nil
+}
+
+func pick[T any](from []T, indexes []int) []T {
+	picked := make([]T, len(indexes))
+	for i, index := range indexes {
+		picked[i] = from[index]
+	}
+	return picked
+}
+
+// addWithoutRefused adds clients through add, which writes all it is given or nothing. A refused batch
+// is halved until only the refused clients are left out; those come back by index.
+func (s *ClientService) addWithoutRefused(inboundSvc *InboundService, inboundID int, clients []model.Client, add func(picked []int) (bool, error)) (needRestart bool, refused map[int]error) {
+	refused = make(map[int]error)
+	var poolFull error
+	var run func(picked []int)
+	run = func(picked []int) {
+		if poolFull != nil {
+			picked = slices.DeleteFunc(picked, func(i int) bool {
+				if len(clients[i].AllowedIPs) > 0 {
+					return false
+				}
+				refused[i] = poolFull
+				return true
+			})
+		}
+		if len(picked) == 0 {
+			return
+		}
+		restart, err := add(picked)
+		needRestart = needRestart || restart
+		if err == nil {
+			return
+		}
+		if len(picked) == 1 {
+			refused[picked[0]] = err
+			if errors.Is(err, errTunnelPoolFull) && len(clients[picked[0]].AllowedIPs) == 0 {
+				poolFull = err
+			}
+			return
+		}
+		if len(picked) == len(clients) {
+			if err := s.checkInboundTakesWrites(inboundSvc, inboundID); err != nil {
+				for _, i := range picked {
+					refused[i] = err
+				}
+				return
+			}
+		}
+		half := len(picked) / 2
+		run(picked[:half])
+		run(picked[half:])
+	}
+	all := make([]int, len(clients))
+	for i := range all {
+		all[i] = i
+	}
+	run(all)
+	return needRestart, refused
+}
+
+// checkInboundTakesWrites tells an inbound that refuses every client from one that refuses some: it
+// writes the settings back as they are, and takes that back again.
+func (s *ClientService) checkInboundTakesWrites(inboundSvc *InboundService, inboundID int) error {
+	mutation := beginInboundClientMutation(inboundID)
+	defer mutation.close()
+	inbound, err := inboundSvc.GetInbound(inboundID)
+	if err != nil {
+		return err
+	}
+	if _, err := inboundSvc.GetClients(inbound); err != nil {
+		return err
+	}
+	if _, _, _, err := inboundSvc.nodePushPlan(inbound); err != nil {
+		return err
+	}
+	errTaken := errors.New("taken")
+	err = mutation.commit(inbound, nodeClientDelta, func(tx *gorm.DB) error {
+		if err := commitInboundClientSettings(tx, inbound, inbound.Settings); err != nil {
+			return err
+		}
+		return errTaken
+	})
+	if errors.Is(err, errTaken) {
+		return nil
+	}
+	return err
 }
 
 func (s *ClientService) bulkAttachBatchedNonTunnel(
@@ -285,6 +386,10 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 		if cErr != nil {
 			return cErr
 		}
+		gate, gErr := s.newProtocolGate(tx, inboundsByID)
+		if gErr != nil {
+			return gErr
+		}
 
 		for _, batch := range chunkStrings(emailsForFlow, sqlInChunk) {
 			var rows []struct {
@@ -323,6 +428,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 					if flow, hasFlow := flowsByEmail[rec.Email]; hasFlow && flow != "" {
 						client.Flow = flow
 					}
+					bindings.keepLinked(&client, ibId)
 					client.UpdatedAt = nowMs
 					if err := s.fillProtocolDefaultsWithIdx(&client, ib, idx); err != nil {
 						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
@@ -339,10 +445,14 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 						continue
 					}
 					if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
-						logAttachError(result, "inbound %d: %v", ibId, err)
-						clientsToAdd = nil
-						break
+						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+						continue
 					}
+					if err := gate.check(ib, finalClient); err != nil {
+						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+						continue
+					}
+					gate.admit(ibId, finalClient)
 					clientsToAdd = append(clientsToAdd, finalClient)
 				}
 				if len(clientsToAdd) == 0 {
@@ -433,6 +543,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 				if flow, hasFlow := flowsByEmail[rec.Email]; hasFlow && flow != "" {
 					client.Flow = flow
 				}
+				bindings.keepLinked(&client, ibId)
 				client.UpdatedAt = nowMs
 				if err := s.fillProtocolDefaults(&client, ib); err != nil {
 					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
@@ -449,10 +560,14 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 					continue
 				}
 				if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
-					logAttachError(result, "inbound %d: %v", ibId, err)
-					clientsToAdd = nil
-					break
+					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+					continue
 				}
+				if err := gate.check(ib, finalClient); err != nil {
+					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+					continue
+				}
+				gate.admit(ibId, finalClient)
 				clientsToAdd = append(clientsToAdd, finalClient)
 			}
 			if len(clientsToAdd) == 0 {
@@ -596,11 +711,8 @@ type BulkDetachResult struct {
 	Errors   []string `json:"errors"`
 }
 
-// BulkDetach detaches the given existing clients (by email) from each target inbound.
-// (email, inbound) pairs where the client is not currently attached are silently skipped
-// at the inbound level; emails that aren't attached to any of the requested inbounds
-// are reported under skipped. ClientRecord rows are kept even when they become orphaned
-// (matches single-client detach semantics); callers should use bulkDelete for full removal.
+// BulkDetach detaches clients from each target inbound; one on none of them is reported as skipped. Records
+// stay even when orphaned, as with a single detach.
 func (s *ClientService) BulkDetach(inboundSvc *InboundService, emails []string, inboundIds []int) (*BulkDetachResult, bool, error) {
 	result := &BulkDetachResult{}
 	if len(emails) == 0 || len(inboundIds) == 0 {
@@ -618,6 +730,26 @@ func (s *ClientService) BulkDetach(inboundSvc *InboundService, emails []string, 
 		requested[id] = struct{}{}
 	}
 
+	recordsByEmail, err := clientRecordsByEmail(nil, emails)
+	if err != nil {
+		return result, false, err
+	}
+	recordIDs := make([]int, 0, len(recordsByEmail))
+	for _, rec := range recordsByEmail {
+		recordIDs = append(recordIDs, rec.Id)
+	}
+	linkedTo := make(map[int][]int, len(recordIDs))
+	for _, batch := range chunkInts(recordIDs, sqlInChunk) {
+		var links []model.ClientInbound
+		if err := database.GetDB().Select("client_id", "inbound_id").Where("client_id IN ?", batch).
+			Order("inbound_id").Find(&links).Error; err != nil {
+			return result, false, err
+		}
+		for _, link := range links {
+			linkedTo[link.ClientId] = append(linkedTo[link.ClientId], link.InboundId)
+		}
+	}
+
 	recsByInbound := make(map[int][]*model.ClientRecord)
 	emailOrder := make([]string, 0, len(emails))
 	emailRepr := make(map[string]string, len(emails))
@@ -633,18 +765,13 @@ func (s *ClientService) BulkDetach(inboundSvc *InboundService, emails []string, 
 		}
 		seenEmail[key] = struct{}{}
 
-		rec, err := s.GetRecordByEmail(nil, email)
-		if err != nil {
-			recordErr("%s: %v", email, err)
-			continue
-		}
-		currentIds, err := s.GetInboundIdsForRecord(rec.Id)
-		if err != nil {
-			recordErr("%s: %v", email, err)
+		rec := recordsByEmail[email]
+		if rec == nil {
+			recordErr("%s: %v", email, gorm.ErrRecordNotFound)
 			continue
 		}
 		matched := false
-		for _, id := range currentIds {
+		for _, id := range linkedTo[rec.Id] {
 			if _, ok := requested[id]; ok {
 				recsByInbound[id] = append(recsByInbound[id], rec)
 				matched = true
@@ -738,13 +865,13 @@ type bulkAdjustEntry struct {
 // client. The vision values are the only positive flows xray accepts.
 const bulkFlowClear = "none"
 
-var errGroupAdjustLimitsChanged = errors.New("client limits changed during the group adjustment")
+var errAdjustClientChanged = errors.New("client changed during the adjustment")
 
-// bulkFlowAllowed whitelists the flow directives BulkAdjust accepts. Anything
-// outside this set is treated as "" (leave flow untouched) so a malformed or
-// hostile value can never be injected into a client's settings. The dropdown in
-// ClientBulkAdjustModal.tsx offers the same set ("" / "none" / TLS_FLOW_CONTROL);
-// keep the two in sync.
+// errAdjustStaleClients rolls an inbound write back so it can run again without the clients that changed.
+var errAdjustStaleClients = errors.New("clients of the adjustment changed")
+
+// bulkFlowAllowed is what BulkAdjust accepts as flow; anything else leaves flow untouched. Keep it in sync
+// with the dropdown in ClientBulkAdjustModal.tsx.
 var bulkFlowAllowed = map[string]struct{}{
 	"":                        {},
 	bulkFlowClear:             {},
@@ -752,23 +879,14 @@ var bulkFlowAllowed = map[string]struct{}{
 	"xtls-rprx-vision-udp443": {},
 }
 
-// BulkAdjust shifts ExpiryTime by addDays (days) and TotalGB by addBytes
-// for every email in the list. Clients whose corresponding field is
-// unlimited (0) are skipped — bulk extend should not accidentally
-// limit an unlimited client. addDays and addBytes may be negative.
-// flow sets the XTLS flow, limitHwid the max registered devices (0 = unlimited)
-// and adTag the MTProto sponsor channel; "none" clears flow or adTag.
-//
-// Like BulkDelete, the work is grouped by inbound so each inbound's
-// settings JSON is parsed and written exactly once regardless of how
-// many target emails it contains.
+// BulkAdjust shifts expiry and quota, skipping a field that is unlimited (0), and sets flow, HWID limit and
+// ad-tag; "none" clears flow or ad-tag. Each inbound's settings are written once.
 func (s *ClientService) BulkAdjust(inboundSvc *InboundService, emails []string, addDays int, addBytes int64, flow string, limitHwid *int, adTag string) (BulkAdjustResult, bool, error) {
 	return s.bulkAdjust(inboundSvc, emails, nil, addDays, addBytes, flow, limitHwid, adTag)
 }
 
 func (s *ClientService) BulkAdjustGroup(inboundSvc *InboundService, scope *GroupBulkScope, addDays int, addBytes int64, flow string, limitHwid *int, adTag string) (BulkAdjustResult, bool, error) {
 	operation := *scope
-	operation.committedAdjustments = make(map[string]bool)
 	return s.bulkAdjust(inboundSvc, scope.emails, &operation, addDays, addBytes, flow, limitHwid, adTag)
 }
 
@@ -806,9 +924,16 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 
 	db := database.GetDB()
 
+	if scope != nil {
+		scope.committedAdjustments = make(map[string]bool)
+	}
 	recordsByEmail, err := scope.records(db, cleanEmails, false)
 	if err != nil {
 		return result, false, err
+	}
+	if scope == nil {
+		scope = emailBulkScope(recordsByEmail)
+		scope.committedAdjustments = make(map[string]bool)
 	}
 
 	skippedReasons := map[string]string{}
@@ -896,11 +1021,13 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		mappings = append(mappings, rows...)
 	}
 	emailsByInbound := map[int][]string{}
+	attached := make(map[string]bool, len(plan))
 	for _, m := range mappings {
 		email, ok := recordIdToEmail[m.ClientId]
 		if !ok {
 			continue
 		}
+		attached[email] = true
 		emailsByInbound[m.InboundId] = append(emailsByInbound[m.InboundId], email)
 	}
 
@@ -910,7 +1037,17 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	adTagHonored := map[string]bool{}
 	adTagIneligible := map[string]bool{}
 	execFailed := map[string]bool{}
+	found := map[string]bool{}
 	wasDisabledDepleted := map[string]struct{}{}
+	failOn := func(email, reason string) {
+		execFailed[email] = true
+		if scope.committedAdjustments[email] {
+			reason = "adjusted, but not on every inbound: " + reason
+		}
+		if _, already := skippedReasons[email]; !already {
+			skippedReasons[email] = reason
+		}
+	}
 	adjustIds := sortedInboundIds(emailsByInbound)
 	adjustResults, adjustPanics := fanoutClientInboundResults(adjustIds, inboundFanoutConcurrency, func(i int) bulkInboundAdjustResult {
 		return s.bulkAdjustInboundClients(inboundSvc, adjustIds[i], emailsByInbound[adjustIds[i]], plan, scope, flow, adTag)
@@ -919,10 +1056,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		if adjustPanics[i] != nil {
 			needRestart = true
 			for _, email := range emailsByInbound[adjustIds[i]] {
-				execFailed[email] = true
-				if _, already := skippedReasons[email]; !already {
-					skippedReasons[email] = adjustPanics[i].Error()
-				}
+				failOn(email, adjustPanics[i].Error())
 			}
 			continue
 		}
@@ -930,6 +1064,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 			needRestart = true
 		}
 		maps.Copy(wasDisabledDepleted, ibRes.disabledDepleted)
+		maps.Copy(found, ibRes.found)
 		for email := range ibRes.flowHonored {
 			flowHonored[email] = true
 		}
@@ -943,123 +1078,131 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 			adTagIneligible[email] = true
 		}
 		for email, reason := range ibRes.perEmailSkipped {
-			execFailed[email] = true
-			if _, already := skippedReasons[email]; !already {
-				skippedReasons[email] = reason
+			failOn(email, reason)
+		}
+		for email, reason := range ibRes.stale {
+			// Limits written here and replaced since are the later edit's: nothing is left to adjust.
+			if !scope.committedAdjustments[email] || adjustFlow || adjustAdTag {
+				failOn(email, reason.Error())
 			}
 		}
 	}
-
-	candidateEmails := make([]string, 0, len(plan))
-	for email, entry := range plan {
-		if (entry.applyExpiry || entry.applyTotal) && (scope == nil || !scope.committedAdjustments[email]) {
-			candidateEmails = append(candidateEmails, email)
+	for email := range attached {
+		if !found[email] && !execFailed[email] {
+			execFailed[email] = true
+			skippedReasons[email] = "Client Not Found In Inbound"
 		}
 	}
-	disabled, err := depletedClientEmails(db, candidateEmails, true)
-	if err != nil {
-		return result, needRestart, err
-	}
-	maps.Copy(wasDisabledDepleted, disabled)
 
-	wantAdTag := ""
-	if adjustAdTag && adTag != bulkFlowClear {
+	wantFlow, wantAdTag := "", ""
+	if flow != bulkFlowClear {
+		wantFlow = flow
+	}
+	if adTag != bulkFlowClear {
 		wantAdTag = strings.ToLower(adTag)
 	}
 
 	adjusted := map[string]struct{}{}
-	if scope != nil {
-		for email := range scope.committedAdjustments {
-			adjusted[email] = struct{}{}
-		}
+	for email := range scope.committedAdjustments {
+		adjusted[email] = struct{}{}
 	}
-	apply := func(tx *gorm.DB, email string) (bool, error) {
-		entry := plan[email]
+	// A client without an inbound has only its record, which no inbound write above has touched.
+	applyUnattached := func(tx *gorm.DB, current *model.ClientRecord) error {
+		entry := plan[current.Email]
 		updates := map[string]any{}
 		if entry.applyExpiry {
 			updates["expiry_time"] = entry.newExpiry
 		}
 		if entry.applyTotal {
-			updates["total"] = entry.newTotal
+			updates["total_gb"] = entry.newTotal
 		}
-		if len(updates) > 0 && (scope == nil || !scope.committedAdjustments[email]) {
-			if err := tx.Model(xray.ClientTraffic{}).Where("email = ?", email).Updates(updates).Error; err != nil {
-				return false, err
-			}
+		if adjustFlow {
+			updates["flow"] = wantFlow
 		}
-		if adjustHwid {
-			var err error
-			if scope == nil {
-				err = s.setClientLimitHwidByEmail(email, *limitHwid)
-			} else {
-				err = s.setClientLimitHwidByEmailTx(tx, email, *limitHwid)
-			}
-			if err != nil {
-				return false, err
-			}
+		if adjustAdTag {
+			updates["ad_tag"] = wantAdTag
 		}
-		if adjustAdTag && adTagHonored[email] {
-			q := tx.Model(&model.ClientRecord{}).Where("email = ?", email)
-			if scope != nil {
-				q = q.Where("id = ?", entry.record.Id)
-			}
-			if err := q.UpdateColumn("ad_tag", wantAdTag).Error; err != nil {
-				return false, err
-			}
+		if len(updates) == 0 {
+			return nil
 		}
-		return len(updates) > 0 || flowHonored[email] || adTagHonored[email] || adjustHwid, nil
+		if (entry.applyTotal && current.TotalGB != entry.record.TotalGB) || (entry.applyExpiry && current.ExpiryTime != entry.record.ExpiryTime) {
+			return errAdjustClientChanged
+		}
+		var links int64
+		if err := tx.Model(&model.ClientInbound{}).Where("client_id = ?", current.Id).Count(&links).Error; err != nil {
+			return err
+		}
+		if links > 0 {
+			return errAdjustClientChanged
+		}
+		updates["updated_at"] = time.Now().UnixMilli()
+		if err := tx.Model(&model.ClientRecord{}).Where("id = ?", current.Id).UpdateColumns(updates).Error; err != nil {
+			return err
+		}
+		if !entry.applyExpiry && !entry.applyTotal {
+			return nil
+		}
+		off, err := depletedClientEmails(tx, []string{current.Email}, true)
+		if err != nil {
+			return err
+		}
+		maps.Copy(wasDisabledDepleted, off)
+		return writeBulkAdjustTrafficLimits(tx, []string{current.Email}, plan)
 	}
 	var candidates []string
 	for email := range plan {
-		if !execFailed[email] && (scope == nil || !scope.committedAdjustments[email] || adjustHwid || adTagHonored[email]) {
+		if !execFailed[email] && (!attached[email] || adjustHwid || adTagHonored[email]) {
 			candidates = append(candidates, email)
 		}
 	}
-	if scope == nil {
-		for _, email := range candidates {
-			changed, err := apply(db, email)
+	slices.SortFunc(candidates, func(a, b string) int { return cmp.Compare(scope.ids[a], scope.ids[b]) })
+	for _, batch := range chunkStrings(candidates, sqlInChunk) {
+		var changed []string
+		refused := map[string]string{}
+		err := runSerializedTx(func(tx *gorm.DB) error {
+			records, err := scope.records(tx, batch, true)
 			if err != nil {
-				if _, already := skippedReasons[email]; !already {
-					skippedReasons[email] = err.Error()
-				}
-			} else if changed {
-				adjusted[email] = struct{}{}
+				return err
 			}
-		}
-	} else {
-		slices.SortFunc(candidates, func(a, b string) int { return cmp.Compare(scope.ids[a], scope.ids[b]) })
-		for _, batch := range chunkStrings(candidates, sqlInChunk) {
-			var changed []string
-			err := runSerializedTx(func(tx *gorm.DB) error {
-				records, err := scope.records(tx, batch, true)
-				if err != nil {
-					return err
+			for _, email := range batch {
+				current := records[email]
+				if current == nil {
+					refused[email] = scope.skipReason()
+					continue
 				}
-				for _, email := range batch {
-					if records[email] == nil {
-						skippedReasons[email] = scope.skipReason()
+				if !attached[email] {
+					if err := applyUnattached(tx, current); errors.Is(err, errAdjustClientChanged) {
+						refused[email] = err.Error()
 						continue
-					}
-					applied, err := apply(tx, email)
-					if err != nil {
+					} else if err != nil {
 						return err
 					}
-					if applied {
-						changed = append(changed, email)
+				}
+				if adjustHwid {
+					if err := s.setClientLimitHwidByEmailTx(tx, email, *limitHwid); err != nil {
+						return err
 					}
 				}
-				return nil
-			})
-			if err != nil {
-				for _, email := range batch {
-					skippedReasons[email] = err.Error()
+				if adTagHonored[email] {
+					if err := tx.Model(&model.ClientRecord{}).Where("id = ?", current.Id).
+						UpdateColumn("ad_tag", wantAdTag).Error; err != nil {
+						return err
+					}
 				}
-				continue
+				changed = append(changed, email)
 			}
-			for _, email := range changed {
-				adjusted[email] = struct{}{}
-				scope.committedAdjustments[email] = true
+			return nil
+		})
+		if err != nil {
+			for _, email := range batch {
+				skippedReasons[email] = err.Error()
 			}
+			continue
+		}
+		maps.Copy(skippedReasons, refused)
+		for _, email := range changed {
+			adjusted[email] = struct{}{}
+			scope.committedAdjustments[email] = true
 		}
 	}
 
@@ -1068,9 +1211,8 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	for email, reason := range skippedReasons {
 		result.Skipped = append(result.Skipped, BulkAdjustReport{Email: email, Reason: reason})
 	}
-	// Report a flow directive that no inbound could carry — only when it was not
-	// honored anywhere and the client has no other (expiry/total) skip reason.
-	// The expiry/total part, if any, has already been applied and counted above.
+	// Report a flow no inbound could carry only when it was honored nowhere and nothing else was skipped for
+	// this client; expiry and total are already applied and counted.
 	for email := range flowIneligible {
 		if flowHonored[email] {
 			continue
@@ -1098,22 +1240,22 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		reEnable := make([]string, 0, len(wasDisabledDepleted))
 		for e := range wasDisabledDepleted {
 			_, wasAdjusted := adjusted[e]
-			if _, still := stillDepleted[e]; !still && (scope == nil || wasAdjusted) {
+			if _, still := stillDepleted[e]; !still && wasAdjusted {
 				reEnable = append(reEnable, e)
 			}
 		}
 		if len(reEnable) > 0 {
-			reenabled, nr, err := s.bulkSetEnable(inboundSvc, reEnable, scope, true, stampClientSwitch)
-			for _, skip := range reenabled.Skipped {
-				if scope != nil {
-					result.Skipped = append(result.Skipped, BulkAdjustReport(skip))
-				}
+			enableScope := scope
+			if scope.byEmail {
+				enableScope = nil // lets the clients of local inbounds take the batched path
 			}
+			reenabled, nr, err := s.bulkSetEnable(inboundSvc, reEnable, enableScope, true, stampClientSwitch)
+			for _, skip := range reenabled.Skipped {
+				result.Skipped = append(result.Skipped, BulkAdjustReport(skip))
+			}
+			needRestart = needRestart || nr
 			if err != nil {
 				return result, needRestart, err
-			}
-			if nr {
-				needRestart = true
 			}
 		}
 	}
@@ -1123,26 +1265,48 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 
 type bulkInboundAdjustResult struct {
 	perEmailSkipped  map[string]string
+	stale            map[string]error // changed since the plan, so left out of the write
+	found            map[string]bool  // in the settings of this inbound
 	disabledDepleted map[string]struct{}
 	flowHonored      map[string]bool
-	// flowIneligible is tracked apart from perEmailSkipped: a flow directive
-	// that an inbound cannot carry must not suppress the expiry/total write for
-	// the same client (which would diverge the inbound JSON / ClientRecord from
-	// ClientTraffic). It only feeds the final Skipped report.
+	// flowIneligible is apart from perEmailSkipped because a flow an inbound cannot carry must not stop the
+	// expiry/total write, which would leave the records out of step.
 	flowIneligible  map[string]bool
 	adTagHonored    map[string]bool
 	adTagIneligible map[string]bool
 	needRestart     bool
 }
 
-// bulkAdjustInboundClients applies expiry/total deltas to multiple clients
-// inside a single inbound's settings JSON. The xray runtime is updated
-// only for remote-node inbounds; local nodes do not need a notification
-// because the AddUser payload does not include totalGB/expiryTime —
-// changing those fields is identity-preserving and the panel's traffic
-// enforcement loop picks up the new limits from ClientTraffic directly.
+// bulkAdjustInboundClients applies the deltas to one inbound's settings. Only node inbounds are pushed: the
+// local AddUser payload has no quota or expiry, and enforcement reads ClientTraffic.
 func (s *ClientService) bulkAdjustInboundClients(
 	inboundSvc *InboundService,
+	inboundId int,
+	emails []string,
+	plan map[string]*bulkAdjustEntry,
+	scope *GroupBulkScope,
+	flow string,
+	adTag string,
+) bulkInboundAdjustResult {
+	mutation := beginInboundClientMutation(inboundId)
+	defer mutation.close()
+
+	stale := map[string]error{}
+	for {
+		res := s.tryAdjustInboundClients(inboundSvc, mutation, inboundId, emails, plan, scope, flow, adTag)
+		if len(res.stale) == 0 {
+			res.stale = stale
+			return res
+		}
+		maps.Copy(stale, res.stale)
+		emails = slices.DeleteFunc(slices.Clone(emails), func(email string) bool { return res.stale[email] != nil })
+	}
+}
+
+// tryAdjustInboundClients writes nothing when it returns stale clients.
+func (s *ClientService) tryAdjustInboundClients(
+	inboundSvc *InboundService,
+	mutation *inboundClientMutation,
 	inboundId int,
 	emails []string,
 	plan map[string]*bulkAdjustEntry,
@@ -1157,9 +1321,6 @@ func (s *ClientService) bulkAdjustInboundClients(
 		adTagHonored:    map[string]bool{},
 		adTagIneligible: map[string]bool{},
 	}
-
-	mutation := beginInboundClientMutation(inboundId)
-	defer mutation.close()
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
@@ -1190,9 +1351,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 		wantedEmails[email] = struct{}{}
 	}
 
-	// Flow eligibility is a property of the inbound (protocol + transport), so
-	// resolve it once. Clearing flow is always allowed; setting a vision flow
-	// is only honored on an inbound that can carry it.
+	// Whether a flow fits depends on the inbound, so resolve it once. Clearing is always allowed.
 	flowEligible := flow == bulkFlowClear ||
 		(!oldInbound.DisableFlow &&
 			inboundCanEnableTlsFlow(string(oldInbound.Protocol), oldInbound.StreamSettings, oldInbound.Settings))
@@ -1267,12 +1426,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 		foundEmails[targetEmail] = true
 	}
 
-	for email := range wantedEmails {
-		if !foundEmails[email] {
-			res.perEmailSkipped[email] = "Client Not Found In Inbound"
-		}
-	}
-
+	res.found = foundEmails
 	if len(foundEmails) == 0 || !hasInboundChanges {
 		return res
 	}
@@ -1296,9 +1450,8 @@ func (s *ClientService) bulkAdjustInboundClients(
 		return res
 	}
 
-	// A flow change rewrites the user's xray config, which the lightweight
-	// UpdateUser push below does not carry. Local nodes reload via restart;
-	// remote nodes get a full reconcile (MarkNodeDirty) instead of a per-user push.
+	// A flow change rewrites the user's xray config, which UpdateUser does not carry: local inbounds restart,
+	// nodes get a full reconcile.
 	if flowChanged && oldInbound.NodeID == nil {
 		res.needRestart = true
 	}
@@ -1308,12 +1461,17 @@ func (s *ClientService) bulkAdjustInboundClients(
 	var limited []string
 	var previouslyDepleted map[string]struct{}
 	txErr := mutation.commitThen(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
-		records, err := scope.inboundRecords(tx, inboundId, emails)
+		records, err := scope.linkedRecords(tx, inboundId, emails)
 		if err != nil {
 			return err
 		}
-		for email, current := range records {
-			entry := plan[email]
+		res.stale = map[string]error{}
+		for _, email := range emails {
+			entry, current := plan[email], records[email]
+			if current == nil {
+				res.stale[email] = scope.staleError()
+				continue
+			}
 			total, expiry := entry.record.TotalGB, entry.record.ExpiryTime
 			if scope.committedAdjustments[email] {
 				if entry.applyTotal {
@@ -1324,17 +1482,17 @@ func (s *ClientService) bulkAdjustInboundClients(
 				}
 			}
 			if (entry.applyTotal && current.TotalGB != total) || (entry.applyExpiry && current.ExpiryTime != expiry) {
-				return errGroupAdjustLimitsChanged
+				res.stale[email] = errAdjustClientChanged
 			}
 		}
-		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
+		if len(res.stale) > 0 {
+			return errAdjustStaleClients
+		}
+		if err := commitEditedClients(tx, oldInbound, prevSettings, changedClients); err != nil {
 			return err
 		}
 		if err := s.ApplyInboundClientDelta(tx, inboundId, changedClients, nil); err != nil {
 			return err
-		}
-		if scope == nil {
-			return nil
 		}
 		for email := range foundEmails {
 			entry := plan[email]
@@ -1352,9 +1510,6 @@ func (s *ClientService) bulkAdjustInboundClients(
 		}
 		return writeBulkAdjustTrafficLimits(tx, limited, plan)
 	}, func() {
-		if scope == nil || scope.committedAdjustments == nil {
-			return
-		}
 		for email := range foundEmails {
 			entry := plan[email]
 			if entry.applyExpiry || entry.applyTotal || res.flowHonored[email] || res.adTagHonored[email] {
@@ -1362,10 +1517,12 @@ func (s *ClientService) bulkAdjustInboundClients(
 			}
 		}
 	})
+	if errors.Is(txErr, errAdjustStaleClients) {
+		return res
+	}
 	if txErr != nil {
-		if !errors.Is(txErr, errGroupSelectionStale) && !errors.Is(txErr, errGroupAdjustLimitsChanged) {
-			s.recordClientNodeFailure(oldInbound.NodeID, &txErr)
-		}
+		res.stale = nil
+		s.recordClientNodeFailure(oldInbound.NodeID, &txErr)
 		for email := range foundEmails {
 			if _, skip := res.perEmailSkipped[email]; !skip {
 				res.perEmailSkipped[email] = txErr.Error()
@@ -1459,8 +1616,8 @@ func allocateBulkSubIDs(payloads []ClientCreatePayload) ([]ClientCreatePayload, 
 	return payloads, nil
 }
 
-// bulkCreate also returns the payload indexes that inserted a new client record;
-// a Created payload whose email already existed only reused that client.
+// bulkCreate also returns the payload indexes that inserted a new client record; a Created payload
+// whose email already existed only reused that client, which an import must never do.
 func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, []int, bool, error) {
 	result := BulkCreateResult{}
 	if len(payloads) == 0 {
@@ -1473,6 +1630,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		}
 		result.Skipped = append(result.Skipped, BulkCreateReport{Email: email, Reason: reason})
 	}
+	reuseExisting := s.WriteOrigin != ClientWriteOriginLocalImport
 
 	type prepared struct {
 		client       model.Client
@@ -1494,48 +1652,14 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 	for i := range payloads {
 		client := payloads[i].Client
-		email := strings.TrimSpace(client.Email)
-		if email == "" {
-			skip("", "client email is required")
+		if err := prepareNewClient(&client); err != nil {
+			skip(client.Email, err.Error())
 			continue
 		}
-		if verr := validateClientEmail(email); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientSubID(client.SubID); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientRenewal(client); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if client.TotalGB < 0 {
-			skip(email, "totalGB must be >= 0")
-			continue
-		}
-		if verr := validateClientResetMax(client.ResetMax); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		normalizeClientTrafficReset(&client)
-		if client.ForwardedPortsSpec() == "" {
-			client.ForwardedPorts = nil
-		}
-		client.ClientHostRuleIds = model.NormalizeClientHostRuleIds(client.ClientHostRuleIds)
+		email := client.Email
 		if len(payloads[i].InboundIds) == 0 {
 			skip(email, "at least one inbound is required")
 			continue
-		}
-
-		client.Email = email
-		if client.SubID == "" {
-			client.SubID = uuid.NewString()
 		}
 		// Preserve enable (omit→true in UnmarshalJSON; explicit false kept) (#6478).
 		rawCreatedAt := client.CreatedAt
@@ -1572,6 +1696,40 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 	if len(prep) == 0 {
 		return result, nil, false, nil
+	}
+
+	needRestart := false
+	if reuseExisting && !s.FromNodeSync {
+		stored, err := clientRecordsByFoldedEmail(database.GetDB(), emails...)
+		if err != nil {
+			return result, nil, false, err
+		}
+		storedEmails := make([]string, 0, len(stored))
+		for _, rec := range stored {
+			storedEmails = append(storedEmails, rec.Email)
+		}
+		flows, err := s.EffectiveFlowsByEmails(nil, storedEmails)
+		if err != nil {
+			return result, nil, false, err
+		}
+		kept := 0
+		for idx, p := range prep {
+			if rec := stored[lowerEmails[idx]]; readdable(rec, p.client.SubID) {
+				var restart bool
+				p.limitHwid, restart, err = s.readd(inboundSvc, &payloads[p.payloadIdx], &p.client, rec, flows[rec.Email])
+				needRestart = needRestart || restart
+				if err != nil {
+					skip(p.client.Email, err.Error())
+					continue
+				}
+			}
+			prep[kept], lowerEmails[kept] = p, lowerEmails[idx]
+			kept++
+		}
+		prep, lowerEmails = prep[:kept], lowerEmails[:kept]
+		if kept == 0 {
+			return result, nil, needRestart, nil
+		}
 	}
 
 	// Keep remote node creates on the per-inbound ordered dispatcher (#7314/#7308).
@@ -1622,16 +1780,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			txReused := make([]bool, len(prep))
 			txExistingLimitHwid := make([]int, len(prep))
 
-			existingByEmail := make(map[string]model.ClientRecord, len(lowerEmails))
-			for start := 0; start < len(lowerEmails); start += lookupChunk {
-				end := min(start+lookupChunk, len(lowerEmails))
-				var rows []model.ClientRecord
-				if e := tx.Where("LOWER(email) IN ?", lowerEmails[start:end]).Find(&rows).Error; e != nil {
-					return e
-				}
-				for i := range rows {
-					existingByEmail[strings.ToLower(rows[i].Email)] = rows[i]
-				}
+			existingByEmail, e := clientRecordsByFoldedEmail(tx, emails...)
+			if e != nil {
+				return e
 			}
 			existingSubOwners := make(map[string]map[string]struct{}, len(subIDs))
 			for start := 0; start < len(subIDs); start += lookupChunk {
@@ -1653,7 +1804,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			for idx := range prep {
 				le := lowerEmails[idx]
 				if rec, ok := existingByEmail[le]; ok {
-					if rec.SubID == "" || rec.SubID != txClients[idx].SubID {
+					if !reuseExisting || !readdable(rec, txClients[idx].SubID) {
 						txFailed[idx] = true
 						txReason[idx] = "email already in use: " + txClients[idx].Email
 						continue
@@ -1662,18 +1813,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					txExistingLimitHwid[idx] = rec.LimitHwid
 					txClients[idx].Email = rec.Email
 					txClients[idx].CreatedAt = resolveCreateClientCreatedAt(rec.CreatedAt, prep[idx].rawCreatedAt, batchNow, !s.FromNodeSync)
-					if txClients[idx].ID == "" {
-						txClients[idx].ID = rec.UUID
-					}
-					if txClients[idx].Password == "" {
-						txClients[idx].Password = rec.Password
-					}
-					if txClients[idx].Auth == "" {
-						txClients[idx].Auth = rec.Auth
-					}
-					if txClients[idx].Secret == "" {
-						txClients[idx].Secret = rec.Secret
-					}
+					s.reuseStored(&txClients[idx], rec)
 				} else {
 					txClients[idx].CreatedAt = resolveCreateClientCreatedAt(0, prep[idx].rawCreatedAt, batchNow, false)
 				}
@@ -1701,6 +1841,10 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			if cErr != nil {
 				return cErr
 			}
+			gate, gErr := s.newProtocolGate(tx, inboundsByID)
+			if gErr != nil {
+				return gErr
+			}
 
 			nowMs := time.Now().UnixMilli()
 			var nilPortCtx portConflictContext
@@ -1709,12 +1853,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			docCache := make(map[int]*rawSettingsDoc)
 			existingInDocCache := make(map[int]map[string]struct{})
 			tunnelClientsCache := make(map[int][]model.Client)
-			type batchTunnelAlloc struct {
-				owner string
-				label string
-				addrs []string
-			}
-			batchTunnelAllocs := make(map[int][]batchTunnelAlloc)
+			// Read once for the batch, which adds its own as it goes.
+			var tunnelClaims []tunnelClaim
+			tunnelClaimsLoaded := false
 
 			loadDocInbound := func(ib *model.Inbound) (*rawSettingsDoc, map[string]struct{}, error) {
 				if doc, ok := docCache[ib.Id]; ok {
@@ -1790,6 +1931,12 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					fIdx := idxByID[ibId]
 
 					clientForInbound := candidate
+					if txReused[idx] {
+						s.reusePassword(&clientForInbound, ib, existingByEmail[le])
+					}
+					if !reuseExisting {
+						payloads[prep[idx].payloadIdx].PerInbound[ibId].restore(&clientForInbound)
+					}
 					if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, fIdx); err != nil {
 						failClient(err)
 						clientOK = false
@@ -1813,6 +1960,11 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 							break
 						}
 						if err := s.validateNewClient(ib.Protocol, c); err != nil {
+							failClient(err)
+							clientOK = false
+							break
+						}
+						if err := gate.check(ib, c); err != nil {
 							failClient(err)
 							clientOK = false
 							break
@@ -1853,11 +2005,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					}
 					c := clientWithInboundFlow(clientForInbound, ib)
 					c.WireguardDevices = model.CloneWireguardDevices(c.WireguardDevices)
-					if ips, hasIPs := clientForInbound.AllowedIPsByInbound[ibId]; hasIPs {
-						c.AllowedIPs = ips
-					} else if !addressesFitAmneziaWGInbound(c.AllowedIPs, ib) {
-						c.AllowedIPs = nil
-					}
+					placeTunnelAddresses(&c, ib)
 					if err := validateTuicClientEmails(ib.Protocol, []model.Client{c}); err != nil {
 						failClient(err)
 						clientOK = false
@@ -1895,26 +2043,14 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 							clientOK = false
 							break
 						}
-						selfEmails := map[string]struct{}{le: {}}
-						crossUsed, cErr := s.otherTunnelAllowedIPs(tx, inboundSvc, ib.Id, selfEmails)
-						if cErr != nil {
-							failClient(cErr)
-							clientOK = false
-							break
-						}
-						for otherIbID, allocs := range batchTunnelAllocs {
-							if otherIbID == ibId {
-								continue
+						if !tunnelClaimsLoaded {
+							var cErr error
+							if tunnelClaims, cErr = loadTunnelClaims(tx, inboundSvc, 0); cErr != nil {
+								return cErr
 							}
-							for _, alloc := range allocs {
-								if alloc.owner == le {
-									continue
-								}
-								for _, addr := range alloc.addrs {
-									crossUsed[addr] = alloc.label
-								}
-							}
+							tunnelClaimsLoaded = true
 						}
+						crossUsed := addressesClaimedElsewhere(tunnelClaims, ib.Id, map[string]struct{}{le: {}})
 						if ib.Protocol == model.WireGuard {
 							if dErr := defaultWireguardClients(ib.Settings, existingClients, []model.Client{finalClient}, interfaceClients, crossUsed); dErr != nil {
 								failClient(dErr)
@@ -1946,6 +2082,11 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 						}
 					}
 					if err := s.validateNewClient(ib.Protocol, finalClient); err != nil {
+						failClient(err)
+						clientOK = false
+						break
+					}
+					if err := gate.check(ib, finalClient); err != nil {
 						failClient(err)
 						clientOK = false
 						break
@@ -1989,6 +2130,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					if _, seen := byInbound[st.ibId]; !seen {
 						inboundOrder = append(inboundOrder, st.ibId)
 					}
+					gate.admit(st.ibId, st.client)
 					byInbound[st.ibId] = append(byInbound[st.ibId], st.client)
 					idxByInbound[st.ibId] = append(idxByInbound[st.ibId], idx)
 					if st.isSplice {
@@ -2002,15 +2144,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 						ib := inboundsByID[st.ibId]
 						if ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG {
 							tunnelClientsCache[st.ibId] = append(tunnelClientsCache[st.ibId], st.client)
-							name := ib.Remark
-							if name == "" {
-								name = ib.Tag
-							}
-							batchTunnelAllocs[st.ibId] = append(batchTunnelAllocs[st.ibId], batchTunnelAlloc{
-								owner: le,
-								label: fmt.Sprintf("inbound '%s' (#%d)", name, ib.Id),
-								addrs: model.WireguardAllowedIPs(st.client),
-							})
+							tunnelClaims = append(tunnelClaims, newTunnelClaim(ib, st.client))
 						}
 					}
 				}
@@ -2184,7 +2318,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			return nil
 		}); txErr != nil {
 			if !errors.Is(txErr, errFallbackSlowPath) {
-				return result, nil, false, txErr
+				return result, nil, needRestart, txErr
 			}
 			// The per-inbound fallback takes these same locks itself.
 			unlock()
@@ -2194,7 +2328,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					lk.orphanOffset = next
 				}
 			}
-			needRestart := false
+			unsaved := slices.Clone(failed)
 			if len(plans) > 0 {
 				planIDs := make([]int, len(plans))
 				for i := range plans {
@@ -2263,14 +2397,14 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 			inserted := make([]int, 0, len(prep))
 			for idx := range prep {
+				if !unsaved[idx] && !reused[idx] {
+					inserted = append(inserted, prep[idx].payloadIdx)
+				}
 				if failed[idx] {
 					skip(committedClients[idx].Email, reason[idx])
 					continue
 				}
 				result.Created++
-				if !reused[idx] {
-					inserted = append(inserted, prep[idx].payloadIdx)
-				}
 			}
 			return result, inserted, needRestart, nil
 		}
@@ -2278,23 +2412,16 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 	db := database.GetDB()
 	const lookupChunk = 400
-	existingByEmail := make(map[string]model.ClientRecord, len(emails))
-	for start := 0; start < len(lowerEmails); start += lookupChunk {
-		end := min(start+lookupChunk, len(lowerEmails))
-		var rows []model.ClientRecord
-		if e := db.Where("LOWER(email) IN ?", lowerEmails[start:end]).Find(&rows).Error; e != nil {
-			return result, nil, false, e
-		}
-		for i := range rows {
-			existingByEmail[strings.ToLower(rows[i].Email)] = rows[i]
-		}
+	existingByEmail, err := clientRecordsByFoldedEmail(db, emails...)
+	if err != nil {
+		return result, nil, needRestart, err
 	}
 	existingSubOwner := make(map[string]string, len(subIDs))
 	for start := 0; start < len(subIDs); start += lookupChunk {
 		end := min(start+lookupChunk, len(subIDs))
 		var rows []model.ClientRecord
 		if e := db.Where("sub_id IN ?", subIDs[start:end]).Find(&rows).Error; e != nil {
-			return result, nil, false, e
+			return result, nil, needRestart, e
 		}
 		for i := range rows {
 			existingSubOwner[rows[i].SubID] = strings.ToLower(rows[i].Email)
@@ -2324,7 +2451,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	for idx := range prep {
 		le := strings.ToLower(prep[idx].client.Email)
 		if rec, ok := existingByEmail[le]; ok {
-			if rec.SubID == "" || rec.SubID != prep[idx].client.SubID {
+			if !reuseExisting || !readdable(rec, prep[idx].client.SubID) {
 				failed[idx] = true
 				reason[idx] = "email already in use: " + prep[idx].client.Email
 				continue
@@ -2334,18 +2461,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				prep[idx].client.Email = rec.Email
 			}
 			prep[idx].client.CreatedAt = resolveCreateClientCreatedAt(rec.CreatedAt, prep[idx].rawCreatedAt, batchNow, !s.FromNodeSync)
-			if prep[idx].client.ID == "" {
-				prep[idx].client.ID = rec.UUID
-			}
-			if prep[idx].client.Password == "" {
-				prep[idx].client.Password = rec.Password
-			}
-			if prep[idx].client.Auth == "" {
-				prep[idx].client.Auth = rec.Auth
-			}
-			if prep[idx].client.Secret == "" {
-				prep[idx].client.Secret = rec.Secret
-			}
+			s.reuseStored(&prep[idx].client, rec)
 		} else {
 			prep[idx].client.CreatedAt = resolveCreateClientCreatedAt(0, prep[idx].rawCreatedAt, batchNow, false)
 		}
@@ -2369,6 +2485,12 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				createAnyTunnel = true
 			}
 			c := prep[idx].client
+			if prep[idx].reused {
+				s.reusePassword(&c, ib, existingByEmail[le])
+			}
+			if !reuseExisting {
+				payloads[prep[idx].payloadIdx].PerInbound[ibId].restore(&c)
+			}
 			if e := s.fillProtocolDefaults(&c, ib); e != nil {
 				failed[idx] = true
 				reason[idx] = e.Error()
@@ -2376,6 +2498,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				break
 			}
 			propagateMintedCredentials(&prep[idx].client, c)
+			placeTunnelAddresses(&c, ib)
 			perInbound = append(perInbound, clientWithInboundFlow(c, ib))
 		}
 		if !ok {
@@ -2390,20 +2513,30 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		}
 	}
 
-	needRestart := false
+	saved := make([]bool, len(prep))
+	refused := make([]map[int]error, len(inboundOrder))
 	createResults, createPanics := fanoutClientInboundResults(inboundOrder, addFanoutLimit(createAnyTunnel), func(i int) inboundApplyOutcome {
 		ibId := inboundOrder[i]
-		payload, e := json.Marshal(map[string][]model.Client{"clients": byInbound[ibId]})
-		if e != nil {
-			return inboundApplyOutcome{err: e}
-		}
 		rawCreated := make([]int64, len(idxByInbound[ibId]))
 		for j, prepIdx := range idxByInbound[ibId] {
 			rawCreated[j] = prep[prepIdx].rawCreatedAt
 		}
-		nr, e := s.addInboundClientWithCreated(inboundSvc, &model.Inbound{Id: ibId, Settings: string(payload)}, false, nil, nil, rawCreated, batchNow)
-		return inboundApplyOutcome{needRestart: nr, err: e}
+		var nr bool
+		nr, refused[i] = s.addWithoutRefused(inboundSvc, ibId, byInbound[ibId], func(picked []int) (bool, error) {
+			payload, e := json.Marshal(map[string][]model.Client{"clients": pick(byInbound[ibId], picked)})
+			if e != nil {
+				return false, e
+			}
+			return s.addInboundClientWithCreated(inboundSvc, &model.Inbound{Id: ibId, Settings: string(payload)}, false, nil, nil, pick(rawCreated, picked), batchNow)
+		})
+		return inboundApplyOutcome{needRestart: nr}
 	})
+	refuse := func(idx int, e error) {
+		failed[idx] = true
+		if reason[idx] == "" {
+			reason[idx] = e.Error()
+		}
+	}
 	for i, out := range createResults {
 		e := out.err
 		if createPanics[i] != nil {
@@ -2413,12 +2546,16 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		}
 		if e != nil {
 			for _, idx := range idxByInbound[inboundOrder[i]] {
-				failed[idx] = true
-				if reason[idx] == "" {
-					reason[idx] = e.Error()
-				}
+				refuse(idx, e)
 			}
 			continue
+		}
+		for j, idx := range idxByInbound[inboundOrder[i]] {
+			if e := refused[i][j]; e != nil {
+				refuse(idx, e)
+			} else {
+				saved[idx] = true
+			}
 		}
 		if out.needRestart {
 			needRestart = true
@@ -2427,17 +2564,22 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 	inserted := make([]int, 0, len(prep))
 	for idx := range prep {
-		if failed[idx] {
-			skip(prep[idx].client.Email, reason[idx])
+		email := prep[idx].client.Email
+		if !saved[idx] {
+			skip(email, reason[idx])
 			continue
 		}
-		if err := s.setClientLimitHwidByEmail(prep[idx].client.Email, prep[idx].limitHwid); err != nil {
-			skip(prep[idx].client.Email, err.Error())
-			continue
-		}
-		result.Created++
 		if !prep[idx].reused {
 			inserted = append(inserted, prep[idx].payloadIdx)
+		}
+		limitErr := s.setClientLimitHwidByEmail(email, prep[idx].limitHwid)
+		switch {
+		case failed[idx]:
+			skip(email, "created, but not on every inbound: "+reason[idx])
+		case limitErr != nil:
+			skip(email, limitErr.Error())
+		default:
+			result.Created++
 		}
 	}
 	return result, inserted, needRestart, nil
@@ -2553,6 +2695,31 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 		}
 	}
 
+	// Xray reads its users from the records. One that flips while the settings of a local inbound lack the
+	// client, or had it switched so already, reaches the core only with a new config.
+	changedOn := make(map[int][]string)
+	coreMissedSwitch := func() bool {
+		metas, _ := inboundSvc.GetInboundMetaBatch(slices.Collect(maps.Keys(emailsByInbound)))
+		missed := false
+		for id, linked := range emailsByInbound {
+			meta := metas[id]
+			if meta == nil || meta.NodeID != nil || servedOutsideXray(meta.Protocol) {
+				continue
+			}
+			changed := make(map[string]bool, len(changedOn[id]))
+			for _, email := range changedOn[id] {
+				changed[email] = true
+			}
+			if slices.ContainsFunc(linked, func(email string) bool { return !changed[email] && recordsByEmail[email].Enable != enable }) {
+				missed = true
+				if !enable {
+					noteLocalXrayRevocation(meta.ToInboundShell())
+				}
+			}
+		}
+		return missed
+	}
+
 	enableIds := sortedInboundIds(emailsByInbound)
 	hasRemoteEnable := false
 	for _, batch := range chunkInts(enableIds, sqlInChunk) {
@@ -2570,12 +2737,13 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 	}
 	// Frozen group operations recheck both client identity and links as they write.
 	if scope == nil && !hasRemoteEnable {
-		if nr, handled, bErr := s.bulkSetEnableBatchedLocal(inboundSvc, enableIds, emailsByInbound, recordsByEmail, skippedReasons, enable, noteSwitch, &result); handled {
-			return result, nr, bErr
+		if nr, handled, bErr := s.bulkSetEnableBatchedLocal(inboundSvc, enableIds, emailsByInbound, recordsByEmail, skippedReasons, enable, noteSwitch, changedOn, &result); handled {
+			return result, bErr == nil && coreMissedSwitch() || nr, bErr
 		}
 	}
 
 	needRestart := false
+	switched := make(map[string]bool)
 	enableResults, enablePanics := fanoutClientInboundResults(enableIds, inboundFanoutConcurrency, func(i int) bulkSetEnableInboundResult {
 		return s.bulkSetEnableInboundClients(inboundSvc, enableIds[i], emailsByInbound[enableIds[i]], scope, enable)
 	})
@@ -2597,26 +2765,24 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 				skippedReasons[email] = reason
 			}
 		}
+		for _, email := range ibRes.switched {
+			switched[email] = true
+		}
+		changedOn[enableIds[i]] = ibRes.changed
 	}
 
-	successEmails := make([]string, 0, len(recordsByEmail))
-	for email := range recordsByEmail {
-		if _, skipped := skippedReasons[email]; skipped {
-			continue
-		}
-		successEmails = append(successEmails, email)
-	}
+	switchedEmails := emailsToSwitch(recordsByEmail, skippedReasons, switched)
 
 	var trafficErr error
-	if len(successEmails) > 0 {
+	if len(switchedEmails) > 0 {
 		now := time.Now().UnixMilli()
 		trafficErr = runSerializedTx(func(tx *gorm.DB) error {
 			if scope != nil {
-				current, err := scope.records(tx, successEmails, true)
+				current, err := scope.records(tx, switchedEmails, true)
 				if err != nil {
 					return err
 				}
-				successEmails = slices.DeleteFunc(successEmails, func(email string) bool {
+				switchedEmails = slices.DeleteFunc(switchedEmails, func(email string) bool {
 					if current[email] != nil {
 						return false
 					}
@@ -2624,16 +2790,10 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 					return true
 				})
 			}
-			for _, batch := range chunkStrings(successEmails, sqlInChunk) {
-				if e := tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Update("enable", enable).Error; e != nil {
-					return e
-				}
-				if e := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).
-					Updates(map[string]any{"enable": enable, "updated_at": now}).Error; e != nil {
-					return e
-				}
+			if e := switchClientRows(tx, switchedEmails, enable, now); e != nil {
+				return e
 			}
-			return noteSwitch(tx, successEmails, enable)
+			return noteSwitch(tx, switchedEmails, enable)
 		})
 	}
 	// Sidecars serve by the traffic rows, so push them only after the rows flip;
@@ -2647,11 +2807,44 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 		return result, needRestart, trafficErr
 	}
 
-	result.Changed = len(successEmails)
-	for email, reason := range skippedReasons {
-		result.Skipped = append(result.Skipped, BulkSetEnableReport{Email: email, Reason: reason})
+	result.report(switchedEmails, skippedReasons)
+	return result, coreMissedSwitch() || needRestart, nil
+}
+
+// emailsToSwitch returns the clients whose usage row and record follow the switch: those nothing went
+// wrong for, and those at least one inbound took it for. Left behind, a row would undo that inbound.
+func emailsToSwitch(records map[string]*model.ClientRecord, skipped map[string]string, switched map[string]bool) []string {
+	emails := make([]string, 0, len(records))
+	for email := range records {
+		if _, failed := skipped[email]; !failed || switched[email] {
+			emails = append(emails, email)
+		}
 	}
-	return result, needRestart, nil
+	return emails
+}
+
+func switchClientRows(tx *gorm.DB, emails []string, enable bool, now int64) error {
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		if err := tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Update("enable", enable).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).
+			Updates(map[string]any{"enable": enable, "updated_at": now}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *BulkSetEnableResult) report(switched []string, skipped map[string]string) {
+	for _, email := range switched {
+		if _, failed := skipped[email]; !failed {
+			r.Changed++
+		}
+	}
+	for email, reason := range skipped {
+		r.Skipped = append(r.Skipped, BulkSetEnableReport{Email: email, Reason: reason})
+	}
 }
 
 func (s *ClientService) bulkSetEnableBatchedLocal(
@@ -2662,6 +2855,7 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 	skippedReasons map[string]string,
 	enable bool,
 	noteSwitch clientSwitchNote,
+	changedOn map[int][]string,
 	result *BulkSetEnableResult,
 ) (bool, bool, error) {
 	defer InvalidateSubData()
@@ -2682,7 +2876,7 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 	}
 
 	var enablePlans []enableInboundPlan
-	var successEmails []string
+	var switchedEmails []string
 	nowMs := time.Now().UnixMilli()
 
 	txErr := runSerializedTx(func(tx *gorm.DB) error {
@@ -2703,6 +2897,7 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 			}
 		}
 
+		switched := make(map[string]bool)
 		enablePlans = make([]enableInboundPlan, 0, len(enableIds))
 		settingsUpdates := make([]inboundSettingsUpdate, 0, len(enableIds))
 		deltas := make([]inboundClientDelta, 0, len(enableIds))
@@ -2735,26 +2930,15 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 				seenInIb := make(map[string]struct{}, len(ibEmails))
 				replacements := make([]clientReplacement, 0, len(ibEmails))
 				for _, email := range ibEmails {
-					if email == "" {
-						if _, already := skippedReasons[email]; !already {
-							skippedReasons[email] = "Client Not Found In Inbound"
-						}
-						continue
-					}
 					if _, dup := seenInIb[email]; dup {
 						continue
 					}
 					seenInIb[email] = struct{}{}
-					positions := idx.findExactPositions(email)
-					if len(positions) == 0 {
-						if _, already := skippedReasons[email]; !already {
-							skippedReasons[email] = "Client Not Found In Inbound"
-						}
-						continue
-					}
-					for _, pos := range positions {
+					// An inbound whose settings lack the client has nothing to switch.
+					for _, pos := range idx.findExactPositions(email) {
 						sp := idx.spans[pos]
 						if sp.enable == enable {
+							switched[email] = true
 							continue
 						}
 						encoded, _, newClient, newSpan, patched, pErr := patchClientSlice(idx.raw[sp.start:sp.end], nowMs, func(entry map[string]any) (bool, error) {
@@ -2821,16 +3005,15 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 					cipher = doc.topString("method")
 				}
 
-				found := make(map[string]bool, len(wanted))
 				for i := range doc.rawClients {
 					hdr := doc.clientHeaderAt(i)
 					email := hdr.Email
 					if _, want := wanted[email]; !want || email == "" {
 						continue
 					}
-					found[email] = true
 					prev := hdr.Enable
 					if prev == enable {
+						switched[email] = true
 						continue
 					}
 					entry, mErr := doc.clientMapAt(i)
@@ -2856,14 +3039,6 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 					changedModels = append(changedModels, parsed)
 				}
 
-				for email := range wanted {
-					if !found[email] {
-						if _, already := skippedReasons[email]; !already {
-							skippedReasons[email] = "Client Not Found In Inbound"
-						}
-					}
-				}
-
 				if len(changed) == 0 {
 					continue
 				}
@@ -2880,6 +3055,9 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 				}
 			}
 
+			for _, ch := range changed {
+				switched[ch.email] = true
+			}
 			settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
 				inboundId:   oldInbound.Id,
 				newSettings: newSettings,
@@ -2911,32 +3089,22 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 			return e
 		}
 
-		successEmails = make([]string, 0, len(recordsByEmail))
-		for email := range recordsByEmail {
-			if _, skipped := skippedReasons[email]; skipped {
-				continue
-			}
-			successEmails = append(successEmails, email)
+		switchedEmails = emailsToSwitch(recordsByEmail, skippedReasons, switched)
+		if e := switchClientRows(tx, switchedEmails, enable, nowMs); e != nil {
+			return e
 		}
-
-		if len(successEmails) > 0 {
-			for _, batch := range chunkStrings(successEmails, sqlInChunk) {
-				if e := tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Update("enable", enable).Error; e != nil {
-					return e
-				}
-				if e := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).
-					Updates(map[string]any{"enable": enable, "updated_at": nowMs}).Error; e != nil {
-					return e
-				}
-			}
-		}
-		return noteSwitch(tx, successEmails, enable)
+		return noteSwitch(tx, switchedEmails, enable)
 	})
 	if errors.Is(txErr, errFallbackSlowPath) {
 		return false, false, nil
 	}
 	if txErr != nil {
 		return false, true, txErr
+	}
+	for i := range enablePlans {
+		for _, ch := range enablePlans[i].changed {
+			changedOn[enablePlans[i].inbound.Id] = append(changedOn[enablePlans[i].inbound.Id], ch.email)
+		}
 	}
 	needRestart := false
 	if len(enablePlans) > 0 {
@@ -3028,29 +3196,21 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 		}
 	}
 
-	result.Changed = len(successEmails)
-	for email, reason := range skippedReasons {
-		result.Skipped = append(result.Skipped, BulkSetEnableReport{Email: email, Reason: reason})
-	}
+	result.report(switchedEmails, skippedReasons)
 	return needRestart, true, nil
 }
 
 type bulkSetEnableInboundResult struct {
 	perEmailSkipped map[string]string
+	switched        []string // took the switch here, or already stood that way
+	changed         []string // those among switched whose settings changed
 	needRestart     bool
 	sidecar         model.Protocol // local sidecar inbound to push after the traffic rows
 }
 
 func applyBulkSidecar(inboundSvc *InboundService, inboundId int, protocol model.Protocol) {
 	defer lockInbound(inboundId).Unlock()
-	switch protocol {
-	case model.MTProto:
-		inboundSvc.applyLocalMtproto(inboundId)
-	case model.AmneziaWG:
-		inboundSvc.applyLocalAmneziaWG(inboundId)
-	case model.TUIC:
-		inboundSvc.applyLocalTuic(inboundId)
-	}
+	inboundSvc.applyLocalSidecar(inboundId, protocol)
 }
 
 func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, inboundId int, emails []string, scope *GroupBulkScope, enable bool) bulkSetEnableInboundResult {
@@ -3092,7 +3252,6 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		client    model.Client
 	}
 	var changed []changedClient
-	found := map[string]bool{}
 	nowMs := time.Now().UnixMilli()
 
 	interfaceClients, _ := settings["clients"].([]any)
@@ -3105,17 +3264,16 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		if _, want := wanted[email]; !want || email == "" {
 			continue
 		}
-		found[email] = true
 		prev, _ := entry["enable"].(bool)
 		if prev == enable {
+			res.switched = append(res.switched, email)
 			continue
 		}
 		entry["enable"] = enable
 		entry["updated_at"] = nowMs
 		interfaceClients[i] = entry
-		// Build the pushed client from the inbound JSON (the per-inbound source of
-		// truth), so a remote UpdateUser carries every field and never zeroes
-		// subId/totalGB/expiry from drifting ClientRecord columns (#4628/#4792).
+		// Built from the inbound JSON, the per-inbound source of truth, so a remote UpdateUser never zeroes fields
+		// from drifted ClientRecord columns (#4628, #4792).
 		var parsed model.Client
 		if b, mErr := json.Marshal(entry); mErr == nil {
 			_ = json.Unmarshal(b, &parsed)
@@ -3123,12 +3281,6 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		parsed.Email = email
 		parsed.Enable = enable
 		changed = append(changed, changedClient{email: email, wasEnable: prev, client: parsed})
-	}
-
-	for email := range wanted {
-		if !found[email] {
-			res.perEmailSkipped[email] = "Client Not Found In Inbound"
-		}
 	}
 
 	if len(changed) == 0 {
@@ -3166,13 +3318,13 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		if _, err := scope.inboundRecords(tx, inboundId, emails); err != nil {
 			return err
 		}
-		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
+		if e := commitEditedClients(tx, oldInbound, prevSettings, changedClients); e != nil {
 			return e
 		}
-		if err := s.ApplyInboundClientDelta(tx, inboundId, changedClients, nil); err != nil {
-			return err
+		for i := range changed {
+			changed[i].client = changedClients[i]
 		}
-		return nil
+		return s.ApplyInboundClientDelta(tx, inboundId, changedClients, nil)
 	})
 	if txErr != nil {
 		if !errors.Is(txErr, errGroupSelectionStale) {
@@ -3183,6 +3335,10 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		}
 		return res
 	}
+	for _, ch := range changed {
+		res.changed = append(res.changed, ch.email)
+	}
+	res.switched = append(res.switched, res.changed...)
 
 	if oldInbound.NodeID == nil {
 		if !push {

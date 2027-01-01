@@ -2,7 +2,7 @@ import type { HostRecord } from '@/schemas/api/host';
 import { hostLinksClosed, withHostEndpoints } from '@/lib/hosts/host-link';
 import { inboundFromDb } from '@/lib/xray/inbound-from-db';
 import {
-  type GenWireguardFanoutInput,
+  type GenTunnelFanoutInput,
   genAmneziaWGPeerConfigs,
   genAmneziaWGPeerLinks,
   genWireguardPeerConfigs,
@@ -18,7 +18,8 @@ export function infoLinkInput(
   nodeAddress = '',
   publicHost = '',
   peerOffset = 0,
-): GenWireguardFanoutInput | undefined {
+  peerEndpoints?: GenTunnelFanoutInput['peerEndpoints'],
+): GenTunnelFanoutInput | undefined {
   const baseInbound = inboundFromDb(dbInbound);
   if (hostLinksClosed(baseInbound, dbInbound.id, hosts)) return undefined;
   const fallbackHostname = preferPublicHost(window.location.hostname, publicHost);
@@ -28,10 +29,11 @@ export function infoLinkInput(
     hostOverride: nodeAddress,
     fallbackHostname,
     peerOffset,
+    peerEndpoints,
   };
 }
 
-export function tunnelInfoOutputs(input?: GenWireguardFanoutInput) {
+export function tunnelInfoOutputs(input?: GenTunnelFanoutInput) {
   switch (input?.inbound.protocol) {
     case 'wireguard':
       return { configs: genWireguardPeerConfigs(input), links: genWireguardPeerLinks(input) };

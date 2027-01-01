@@ -170,8 +170,8 @@ func TestClashTrojanRealitySendsServerName(t *testing.T) {
 	}
 }
 
-// mihomo has no finalmask, XHTTP only for VLESS, and no transport or TLS for Shadowsocks outside
-// a plugin. A node it would dial without them can never connect, so it is left out.
+// mihomo has no finalmask, XHTTP only for VLESS, TLS on every Trojan, and no transport or TLS for
+// Shadowsocks outside a plugin. A node it would dial in another way can never connect, so it is left out.
 func TestClashListsOnlyNodesMihomoCanDial(t *testing.T) {
 	const (
 		ss      = `{"method":"aes-256-gcm","password":"server"}`
@@ -180,6 +180,8 @@ func TestClashListsOnlyNodesMihomoCanDial(t *testing.T) {
 		xhttp   = `{"network":"xhttp","security":"none","xhttpSettings":{"path":"/x"}}`
 		sudoku  = `{"type":"sudoku","settings":{"password":"p"}}`
 		headers = `{"type":"header-custom","settings":{"clients":[],"servers":[]}}`
+
+		trojanTLS = `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"a.example.test"}}`
 	)
 	mask := func(network, layer, masks string) string {
 		return `{"network":"` + network + `","security":"none","finalmask":{"` + layer + `":[` + masks + `]}}`
@@ -197,6 +199,10 @@ func TestClashListsOnlyNodesMihomoCanDial(t *testing.T) {
 		{"vless xhttp", model.VLESS, `{}`, xhttp, nil, 1},
 		{"vmess xhttp", model.VMESS, `{}`, xhttp, nil, 0},
 		{"trojan xhttp", model.Trojan, `{}`, xhttp, nil, 0},
+		{"trojan tcp tls", model.Trojan, `{}`, trojanTLS, nil, 1},
+		{"trojan tcp without tls", model.Trojan, `{}`, `{"network":"tcp","security":"none"}`, nil, 0},
+		{"trojan ws without a security key", model.Trojan, `{}`, `{"network":"ws","wsSettings":{"path":"/"}}`, nil, 0},
+		{"trojan tls dropped by a host", model.Trojan, `{}`, trojanTLS, map[string]any{"forceTls": "none"}, 0},
 		{"shadowsocks xhttp", model.Shadowsocks, ss, xhttp, nil, 0},
 		{"shadowsocks grpc", model.Shadowsocks, ss, `{"network":"grpc","security":"none"}`, nil, 0},
 		{"shadowsocks tcp", model.Shadowsocks, ss, `{"network":"tcp","security":"none"}`, nil, 1},

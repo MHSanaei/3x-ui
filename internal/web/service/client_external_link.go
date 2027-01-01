@@ -33,10 +33,8 @@ func (s *ClientService) GetExternalLinksForRecord(id int) ([]model.ClientExterna
 	return rows, nil
 }
 
-// normalizeExternalLinks validates and orders the incoming rows. A "link" must
-// parse to a supported share-link scheme; a "subscription" must be an http(s)
-// URL. Blank values are dropped; an invalid value is a hard error so the
-// operator gets immediate feedback instead of a silently missing config.
+// normalizeExternalLinks drops blank rows and refuses the rest when one is invalid. Errors name a row
+// by its position: the value holds the credentials of its link, and errors reach the panel log.
 func normalizeExternalLinks(inputs []ExternalLinkInput) ([]model.ClientExternalLink, error) {
 	out := make([]model.ClientExternalLink, 0, len(inputs))
 	for i, in := range inputs {
@@ -48,11 +46,10 @@ func normalizeExternalLinks(inputs []ExternalLinkInput) ([]model.ClientExternalL
 		switch kind {
 		case model.ExternalLinkKindSubscription:
 			if !isHTTPURL(value) {
-				return nil, common.NewError("external subscription must be an http(s) URL: " + value)
+				return nil, common.NewErrorf("external subscription #%d must be an http(s) URL", i+1)
 			}
 		case model.ExternalLinkKindLink, "":
 			kind = model.ExternalLinkKindLink
-			// Named by position: the link itself carries credentials, and the error reaches the panel log.
 			if _, err := link.ParseLink(value); err != nil {
 				return nil, common.NewErrorf("unsupported or invalid share link #%d: %v", i+1, err)
 			}
@@ -60,7 +57,7 @@ func normalizeExternalLinks(inputs []ExternalLinkInput) ([]model.ClientExternalL
 			return nil, common.NewError("unknown external link kind: " + kind)
 		}
 		if in.ExpiryTime < 0 {
-			return nil, common.NewError("external link expiryTime must be 0 (never) or a future unix millisecond timestamp: " + value)
+			return nil, common.NewErrorf("external link #%d: expiryTime must be 0 (never) or a future unix millisecond timestamp", i+1)
 		}
 		enable := true
 		if in.Enable != nil {

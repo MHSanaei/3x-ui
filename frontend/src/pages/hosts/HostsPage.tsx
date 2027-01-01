@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Button,
   Card,
   Col,
@@ -25,6 +26,10 @@ import { setMessageInstance } from '@/utils/messageBus';
 import type { BulkAddHostValues } from '@/schemas/api/host';
 import HostList, { sortHosts } from './HostList';
 import HostFormModal from './HostFormModal';
+import type { InboundOption } from '@/schemas/client';
+
+// One empty list: a fresh one per render would rebuild the table's lookups each time.
+const NO_INBOUNDS: InboundOption[] = [];
 
 export default function HostsPage() {
   const { t } = useTranslation();
@@ -36,17 +41,31 @@ export default function HostsPage() {
     setMessageInstance(messageApi);
   }, [messageApi]);
 
-  const { hosts, loading, fetched, fetchError, refetch } = useHostsQuery();
+  const hostsQuery = useHostsQuery();
+  const { hosts } = hostsQuery;
   const { bulkCreate, update, remove, setEnable, reorder, bulkSetEnable, bulkDel } =
     useHostMutations();
-  const { data: inboundOptions = [] } = useInboundOptions();
+  // Without the inbounds the form would offer none to put a host on.
+  const inboundsQuery = useInboundOptions();
+  const inboundOptions = inboundsQuery.data ?? NO_INBOUNDS;
+  const loading = hostsQuery.loading || inboundsQuery.isFetching;
+  const fetched = hostsQuery.fetched || inboundsQuery.isLoadingError;
+  const fetchError =
+    hostsQuery.fetchError || (inboundsQuery.isLoadingError ? inboundsQuery.error.message : '');
+  const refreshError =
+    hostsQuery.refreshError || (inboundsQuery.isRefetchError ? inboundsQuery.error.message : '');
+  const refetch = () => Promise.all([hostsQuery.refetch(), inboundsQuery.refetch()]);
 
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
   const [formHost, setFormHost] = useState<HostRecord | null>(null);
-  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [selection, setSelection] = useState<string[]>([]);
   const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
   const savingOrder = useRef(false);
+  const selectedGroupIds = useMemo(() => {
+    const existing = new Set(hosts.map((h) => h.groupId));
+    return selection.filter((id) => existing.has(id));
+  }, [hosts, selection]);
   const visibleHosts = useMemo(
     () =>
       pendingOrder
@@ -62,17 +81,13 @@ export default function HostsPage() {
       savingOrder.current = true;
       setPendingOrder(groupIds);
       try {
-        const msg = await reorder(groupIds);
-        if (msg?.success) messageApi.success(t('pages.hosts.toasts.update'));
-        else messageApi.error(msg?.msg || t('somethingWentWrong'));
-      } catch {
-        messageApi.error(t('somethingWentWrong'));
+        await reorder(groupIds);
       } finally {
         savingOrder.current = false;
         setPendingOrder(null);
       }
     },
-    [hosts, reorder, messageApi, t],
+    [hosts, reorder],
   );
 
   const onAdd = useCallback(() => {
@@ -104,13 +119,10 @@ export default function HostsPage() {
         okText: t('delete'),
         okType: 'danger',
         cancelText: t('cancel'),
-        onOk: async () => {
-          const msg = await remove(host.groupId);
-          if (msg?.success) messageApi.success(t('pages.hosts.toasts.delete'));
-        },
+        onOk: () => remove(host.groupId),
       });
     },
-    [modal, t, remove, messageApi],
+    [modal, t, remove],
   );
 
   const onToggleEnable = useCallback(
@@ -137,7 +149,7 @@ export default function HostsPage() {
     async (enable: boolean) => {
       if (selectedGroupIds.length === 0) return;
       const msg = await bulkSetEnable(selectedGroupIds, enable);
-      if (msg?.success) setSelectedGroupIds([]);
+      if (msg?.success) setSelection([]);
     },
     [selectedGroupIds, bulkSetEnable],
   );
@@ -151,13 +163,10 @@ export default function HostsPage() {
       cancelText: t('cancel'),
       onOk: async () => {
         const msg = await bulkDel(selectedGroupIds);
-        if (msg?.success) {
-          messageApi.success(t('pages.hosts.toasts.delete'));
-          setSelectedGroupIds([]);
-        }
+        if (msg?.success) setSelection([]);
       },
     });
-  }, [selectedGroupIds, modal, t, bulkDel, messageApi]);
+  }, [selectedGroupIds, modal, t, bulkDel]);
 
   const summary = useMemo(() => {
     const total = hosts.length;
@@ -196,6 +205,20 @@ export default function HostsPage() {
                 />
               ) : (
                 <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
+                  {refreshError && (
+                    <Col span={24}>
+                      <Alert
+                        type="warning"
+                        showIcon
+                        title={refreshError}
+                        action={
+                          <Button size="small" loading={loading} onClick={() => refetch()}>
+                            {t('refresh')}
+                          </Button>
+                        }
+                      />
+                    </Col>
+                  )}
                   <Col span={24}>
                     <Card size="small" hoverable className="summary-card">
                       <Row gutter={[16, 12]}>
@@ -241,7 +264,7 @@ export default function HostsPage() {
                       loading={loading}
                       isMobile={isMobile}
                       selectedGroupIds={selectedGroupIds}
-                      onSelectionChange={setSelectedGroupIds}
+                      onSelectionChange={setSelection}
                       onAdd={onAdd}
                       onEdit={onEdit}
                       onDelete={onDelete}

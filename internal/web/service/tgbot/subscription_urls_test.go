@@ -99,3 +99,28 @@ func TestBuildSubscriptionURLsFormatsIPv6Authorities(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildSubscriptionURLsEscapesSubId(t *testing.T) {
+	tb, _ := newLinksCallbackTgbot(t, ownerMail)
+	db := database.GetDB()
+	if err := db.Model(&model.Inbound{}).Where("remark = ?", "in").
+		Update("settings", `{"clients":[{"email":"`+ownerMail+`","tgId":4242,"subId":"vip#1"}]}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", ownerMail).Update("sub_id", "vip#1").Error; err != nil {
+		t.Fatal(err)
+	}
+	setSubscriptionURLSetting(t, "subURI", "https://proxy.example/base")
+	setSubscriptionURLSetting(t, "subDomain", "sub.example.com")
+	setSubscriptionURLSetting(t, "subPort", "2096")
+	setSubscriptionURLSetting(t, "subJsonPath", "/json/")
+	setSubscriptionURLSetting(t, "subJsonEnable", "true")
+
+	subURL, jsonURL, err := tb.buildSubscriptionURLs(ownerMail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subURL != "https://proxy.example/base/vip%231" || jsonURL != "http://sub.example.com:2096/json/vip%231" {
+		t.Fatalf("URLs = %q, %q", subURL, jsonURL)
+	}
+}

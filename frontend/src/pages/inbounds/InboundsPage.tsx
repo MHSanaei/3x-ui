@@ -15,6 +15,7 @@ import {
   message,
 } from 'antd';
 
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import { setMessageInstance } from '@/utils/messageBus';
 import {
   ArrowUpOutlined,
@@ -32,6 +33,7 @@ import {
   genWireguardConfigs,
   genWireguardLinks,
   preferPublicHost,
+  type GenTunnelFanoutInput,
 } from '@/lib/xray/inbound-link';
 import { inboundFromDb } from '@/lib/xray/inbound-from-db';
 import { Protocols } from '@/schemas/primitives';
@@ -51,6 +53,7 @@ const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 
 import { useInbounds } from './useInbounds';
 import { summaryTableState } from './summaryQuery';
+import { fetchInboundPeerEndpoints } from './info/peerPages';
 import { InboundList } from './list';
 import type { GeneralAction, RowAction } from './list/types';
 import HeldInboundsNotice from './HeldInboundsNotice';
@@ -149,9 +152,11 @@ function InboundsPageView({
     hosts,
     fetched: hostsFetched,
     loading: hostsLoading,
-    fetchError: hostsError,
+    fetchError: hostsFetchError,
+    refreshError: hostsRefreshError,
     refetch: refetchHosts,
   } = useHostsQuery();
+  const hostsError = hostsFetchError || hostsRefreshError;
   const hostsReady = hostsFetched && !hostsLoading && !hostsError;
   const nodesReady = nodesFetched && !nodesLoading && !nodesError;
   const tableState = summaryTableState(fetched && !fetchError, !fetched, !!fetchError);
@@ -364,6 +369,17 @@ function InboundsPageView({
         openText({ title, content: '', fileName });
         return;
       }
+      let peerEndpoints: GenTunnelFanoutInput['peerEndpoints'];
+      const { clients } = coerceInboundJsonField(dbInbound.settings);
+      if (Array.isArray(clients) && clients.length > 0) {
+        try {
+          peerEndpoints = await fetchInboundPeerEndpoints(dbInbound.id);
+        } catch {
+          HttpUtil._handleMsg(new Msg(false, t('somethingWentWrong')));
+          return;
+        }
+        if (superseded()) return;
+      }
       const genInput = {
         inbound: withHostEndpoints(
           baseInbound,
@@ -375,6 +391,7 @@ function InboundsPageView({
         remark: dbInbound.remark,
         hostOverride,
         fallbackHostname,
+        peerEndpoints,
       };
       const content = isAmneziaWG ? genAmneziaWGConfigs(genInput) : genWireguardConfigs(genInput);
       const tabs: TextModalTab[] = [
@@ -410,7 +427,7 @@ function InboundsPageView({
       const subLinks: string[] = [];
       for (const c of clients) {
         if (c.subId && subSettings.subURI) {
-          subLinks.push(subSettings.subURI + c.subId);
+          subLinks.push(subscriptionUrl(subSettings.subURI, c.subId));
         }
       }
       openText({
@@ -460,7 +477,7 @@ function InboundsPageView({
           if (!Array.isArray(clients)) continue;
           for (const client of clients) {
             if (typeof client?.subId === 'string' && client.subId && subSettings.subURI)
-              links.add(subSettings.subURI + client.subId);
+              links.add(subscriptionUrl(subSettings.subURI, client.subId));
           }
         }
       }

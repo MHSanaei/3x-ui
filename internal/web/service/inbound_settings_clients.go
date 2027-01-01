@@ -77,9 +77,8 @@ func rewriteSettingsClients(settings string, edit func(clients []any) bool) (str
 	return string(out), true
 }
 
-// settingsEntriesToClients decodes the wire entries a caller has already
-// stamped, so a delta carries the persisted created_at / updated_at / subId
-// rather than the pre-stamp values the request was parsed into.
+// settingsEntriesToClients decodes entries the caller has stamped, so a delta carries the stored
+// created_at, updated_at and subId and not those of the request.
 func settingsEntriesToClients(entries []any) ([]model.Client, error) {
 	if len(entries) == 0 {
 		return nil, nil

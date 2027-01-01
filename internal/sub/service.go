@@ -111,6 +111,11 @@ type SubService struct {
 	clientGroupIDsByName    map[string]int
 	hostGroupsByClientGroup map[int]map[string]struct{}
 	clientGroupIndexLoaded  bool
+	// boundHosts (nil for a deleted one) and deletedHostInbound hold the host rows client rules name.
+	boundHosts         map[int]*model.Host
+	deletedHostInbound map[int]int
+	// hostRulesErr is a failed read of the rules that choose a client's hosts: the request fails on it.
+	hostRulesErr error
 	// tuicByInbound and amneziaWGServerByInbound are the typed equivalents of
 	// settingsByInbound: one decode per request, not one per link of a subId.
 	tuicByInbound            map[int]*tuicLinkInstance
@@ -197,6 +202,9 @@ func (s *SubService) requestErr() error {
 	if err := s.contextErr(); err != nil {
 		return err
 	}
+	if s.hostRulesErr != nil {
+		return s.hostRulesErr
+	}
 	return s.strictBudgetError()
 }
 
@@ -271,6 +279,9 @@ func (s *SubService) prepareForRequest(host string) error {
 	s.clientGroupIDsByName = nil
 	s.hostGroupsByClientGroup = nil
 	s.clientGroupIndexLoaded = false
+	s.boundHosts = nil
+	s.deletedHostInbound = nil
+	s.hostRulesErr = nil
 	s.rendered = 0
 	s.linkFilter = nil
 	s.omittedOwners = nil
@@ -340,20 +351,35 @@ func (s *SubService) clientForLink(inbound *model.Inbound, email string) (model.
 	return model.Client{}, false
 }
 
-// clientsForLinkExport returns the clients used to build share / QR / allLinks
-// exports for one inbound. UUID-bearing protocols prefer the normalized clients
-// table so the link matches the running Xray identity when settings JSON is
-// stale (#6436). When that list is empty or unavailable (settings-only inbounds,
-// unsynced rows, unit tests without a DB), fall back to GetClients so links
-// still generate from the embedded settings JSON (#6458). WireGuard and
-// AmneziaWG always keep the inbound's own settings JSON: private key,
-// AllowedIPs, and related tunnel fields are deliberately per-inbound there,
-// while the shared clients.wg_* columns collapse to whichever tunnel inbound
-// synced last (see TunnelAllowedIPsByInbound / amneziaWGClientAddresses).
+// clientsForLinkExport prefers the clients table, which is what Xray runs (#6436), and falls back to
+// the settings (#6458). A WireGuard or AmneziaWG peer keeps the tunnel fields its own inbound holds.
 func (s *SubService) clientsForLinkExport(inbound *model.Inbound) ([]model.Client, error) {
-	if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
-		return s.inboundService.GetClients(inbound)
+	recorded, err := s.recordedClients(inbound)
+	if err != nil {
+		return nil, err
 	}
+	tunnel := inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG
+	if len(recorded) > 0 && !tunnel {
+		return recorded, nil
+	}
+	clients, err := s.inboundService.GetClients(inbound)
+	if err != nil || len(recorded) == 0 {
+		return clients, err
+	}
+	byEmail := make(map[string]model.Client, len(recorded))
+	for _, client := range recorded {
+		byEmail[strings.ToLower(client.Email)] = client
+	}
+	for i, peer := range clients {
+		if client, ok := byEmail[strings.ToLower(peer.Email)]; ok {
+			clients[i] = withTunnelIdentity(client, peer)
+		}
+	}
+	return clients, nil
+}
+
+// recordedClients lists the clients the tables link to an inbound, none when they cannot be read.
+func (s *SubService) recordedClients(inbound *model.Inbound) ([]model.Client, error) {
 	if s.db() != nil {
 		var clients []model.Client
 		var err error
@@ -369,7 +395,7 @@ func (s *SubService) clientsForLinkExport(inbound *model.Inbound) ([]model.Clien
 			return nil, s.contextErr()
 		}
 	}
-	return s.inboundService.GetClients(inbound)
+	return nil, nil
 }
 
 // linkSettings returns the inbound's settings decoded once per request with
@@ -644,21 +670,25 @@ func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, client
 		if !ok {
 			continue
 		}
-		client.PrivateKey = peer.PrivateKey
-		client.PublicKey = peer.PublicKey
-		client.PreSharedKey = peer.PreSharedKey
-		client.WireguardDevices = peer.WireguardDevices
-		// append onto nil copies a non-empty list and clears a shared address when settings omit one.
-		client.AllowedIPs = append([]string(nil), peer.AllowedIPs...)
-		if peer.KeepAlive == nil {
-			client.KeepAlive = nil
-		} else {
-			keepalive := *peer.KeepAlive
-			client.KeepAlive = &keepalive
-		}
-		out = append(out, client)
+		out = append(out, withTunnelIdentity(client, peer))
 	}
 	return out, nil
+}
+
+// withTunnelIdentity gives a client the tunnel fields of the peer one inbound holds for it, the empty
+// ones included: the record mirrors whichever tunnel was saved last.
+func withTunnelIdentity(client, peer model.Client) model.Client {
+	client.PrivateKey = peer.PrivateKey
+	client.PublicKey = peer.PublicKey
+	client.PreSharedKey = peer.PreSharedKey
+	client.WireguardDevices = peer.WireguardDevices
+	client.AllowedIPs = append([]string(nil), peer.AllowedIPs...)
+	client.KeepAlive = nil
+	if peer.KeepAlive != nil {
+		keepalive := *peer.KeepAlive
+		client.KeepAlive = &keepalive
+	}
+	return client
 }
 
 // GetSubs retrieves subscription links for a given subscription ID and host.
@@ -1360,9 +1390,7 @@ func (s *SubService) genTuicLink(inbound *model.Inbound, email string) string {
 				continue
 			}
 			epParams := cloneStringMap(params)
-			if sni, ok := externalProxySNI(ep); ok {
-				epParams["sni"] = sni
-			}
+			overrideSNI(ep, epParams, "sni")
 			if alpn, ok := externalProxyALPN(ep["alpn"]); ok {
 				epParams["alpn"] = alpn
 			}
@@ -1706,6 +1734,15 @@ func linkFlow(inbound *model.Inbound, flow, network, security string, settings m
 	return flow
 }
 
+// servedFlow is the flow the server runs a VLESS client with, which its own security decides before any
+// host puts another one in front.
+func servedFlow(subReq *SubService, inbound *model.Inbound, flow, network, security string) string {
+	if inbound.Protocol != model.VLESS || flow == "" {
+		return flow
+	}
+	return linkFlow(inbound, flow, network, security, subReq.linkSettings(inbound))
+}
+
 func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 	if inbound.Protocol != model.VLESS {
 		return ""
@@ -1865,6 +1902,8 @@ func escapeLinkHost(host string) string {
 	return sb.String()
 }
 
+func httpObfsPlugin(host string) string { return "obfs-local;obfs=http;obfs-host=" + host }
+
 func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) string {
 	if inbound.Protocol != model.Shadowsocks {
 		return ""
@@ -1907,7 +1946,7 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 		delete(params, "headerType")
 		delete(params, "host")
 		delete(params, "path")
-		params["plugin"] = "obfs-local;obfs=http;obfs-host=" + host
+		params["plugin"] = httpObfsPlugin(host)
 	}
 
 	// SIP002 userinfo is base64(method:password). For SIP022 (2022-blake3-*) the
@@ -2611,7 +2650,7 @@ func cloneVmessShareObj(baseObj map[string]any, newSecurity string) map[string]a
 		}
 		if newSecurity == "none" {
 			switch key {
-			case "alpn", "sni", "fp", "pcs", "cs":
+			case "alpn", "sni", "fp", "pcs", "cs", "ech", "vcn":
 				continue
 			}
 		}
@@ -2624,9 +2663,7 @@ func applyExternalProxyTLSObj(ep map[string]any, obj map[string]any, security st
 	if security != "tls" {
 		return
 	}
-	if sni, ok := externalProxySNI(ep); ok {
-		obj["sni"] = sni
-	}
+	overrideSNI(ep, obj, "sni")
 	if fp, ok := ep["fingerprint"].(string); ok && fp != "" {
 		obj["fp"] = fp
 	}
@@ -2651,9 +2688,7 @@ func applyExternalProxyTLSParams(ep map[string]any, params map[string]string, se
 	if security != "tls" {
 		return
 	}
-	if sni, ok := externalProxySNI(ep); ok {
-		params["sni"] = sni
-	}
+	overrideSNI(ep, params, "sni")
 	if fp, ok := ep["fingerprint"].(string); ok && fp != "" {
 		params["fp"] = fp
 	}
@@ -2715,9 +2750,7 @@ func applyExternalProxyTLSToStream(ep map[string]any, stream map[string]any, sec
 		tlsSettings = map[string]any{}
 		stream["tlsSettings"] = tlsSettings
 	}
-	if sni, ok := externalProxySNI(ep); ok {
-		tlsSettings["serverName"] = sni
-	}
+	overrideSNI(ep, tlsSettings, "serverName")
 	if fp, ok := ep["fingerprint"].(string); ok && fp != "" {
 		tlsSettings["fingerprint"] = fp
 	}
@@ -2773,6 +2806,18 @@ func externalProxySNI(ep map[string]any) (string, bool) {
 		return sni, true
 	}
 	return "", false
+}
+
+// overrideSNI puts the server name of an endpoint over the inbound's; a host that keeps the SNI
+// blank takes the inbound's away as well.
+func overrideSNI[V any](ep map[string]any, target map[string]V, key string) {
+	if blank, _ := ep["keepSniBlank"].(bool); blank {
+		delete(target, key)
+		return
+	}
+	if sni, ok := externalProxySNI(ep); ok {
+		target[key], _ = any(sni).(V)
+	}
 }
 
 func externalProxyALPN(value any) (string, bool) {
@@ -2914,7 +2959,7 @@ func appendQueryAndFragment(link string, params map[string]string, fragment, sec
 			if securityOverride != "" && k == "security" {
 				v = securityOverride
 			}
-			if omitTLSFields && (k == "alpn" || k == "sni" || k == "fp" || k == "pcs" || k == "cs") {
+			if omitTLSFields && slices.Contains([]string{"alpn", "sni", "fp", "pcs", "cs", "ech", "vcn"}, k) {
 				continue
 			}
 			q.Set(k, v)
@@ -3838,9 +3883,9 @@ func (s *SubService) extractBaseFromURI(uri string) string {
 func (s *SubService) buildSingleURL(configuredURI, base, basePath, subId string) string {
 	var result string
 	if configuredURI != "" {
-		result = s.joinPathWithID(configuredURI, subId)
+		result = common.SubscriptionURL(configuredURI, subId)
 	} else {
-		result = s.joinPathWithID(base+basePath, subId)
+		result = common.SubscriptionURL(base+basePath, subId)
 	}
 	if s.wireguardDevice == "" {
 		return result
@@ -3853,14 +3898,6 @@ func (s *SubService) buildSingleURL(configuredURI, base, basePath, subId string)
 	query.Set("wgDevice", s.wireguardDevice)
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
-}
-
-// joinPathWithID safely joins a base path with a subscription ID
-func (s *SubService) joinPathWithID(basePath, subId string) string {
-	if strings.HasSuffix(basePath, "/") {
-		return basePath + subId
-	}
-	return basePath + "/" + subId
 }
 
 // BuildPageData parses header and prepares the template view model.

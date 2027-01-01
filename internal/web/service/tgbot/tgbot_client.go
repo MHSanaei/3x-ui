@@ -194,7 +194,11 @@ func (t *Tgbot) handleDraftSubmit(q *telego.CallbackQuery, actor chatUser, draft
 	draft.enable = q.Data == "add_client_submit_enable"
 	requested := draft.flow
 	email := draft.email
-	if _, err := t.submitAddClient(draft, snap); err != nil {
+	needRestart, err := t.submitAddClient(draft, snap)
+	if needRestart {
+		t.xrayService.SetToNeedRestart()
+	}
+	if err != nil {
 		t.sendNotice(chatID, t.I18nBot("tgbot.messages.error_add_client", "error=="+err.Error()))
 		t.sendCallbackAnswerTgBot(q.ID, t.I18nBot("tgbot.answers.errorOperation"))
 		if len(draft.receiverInboundIDs) > 0 && isDraftSubmitValidationError(err) {
@@ -282,37 +286,19 @@ func (t *Tgbot) buildSubscriptionURLs(email string) (string, string, error) {
 	if !strings.HasPrefix(subPath, "/") {
 		subPath = "/" + subPath
 	}
-	if !strings.HasSuffix(subPath, "/") {
-		subPath = subPath + "/"
-	}
 	if !strings.HasPrefix(subJsonPath, "/") {
 		subJsonPath = "/" + subJsonPath
 	}
-	if !strings.HasSuffix(subJsonPath, "/") {
-		subJsonPath = subJsonPath + "/"
-	}
 
-	var subURL string
-	var subJsonURL string
-
-	// If pre-configured URIs are available, use them directly
-	if subURI != "" {
-		if !strings.HasSuffix(subURI, "/") {
-			subURI = subURI + "/"
-		}
-		subURL = fmt.Sprintf("%s%s", subURI, client.SubID)
-	} else {
-		subURL = fmt.Sprintf("%s://%s%s%s", scheme, host, subPath, client.SubID)
+	// Pre-configured URIs win over the ones built here.
+	if subURI == "" {
+		subURI = scheme + "://" + host + subPath
 	}
-
-	if subJsonURI != "" {
-		if !strings.HasSuffix(subJsonURI, "/") {
-			subJsonURI = subJsonURI + "/"
-		}
-		subJsonURL = fmt.Sprintf("%s%s", subJsonURI, client.SubID)
-	} else {
-		subJsonURL = fmt.Sprintf("%s://%s%s%s", scheme, host, subJsonPath, client.SubID)
+	if subJsonURI == "" {
+		subJsonURI = scheme + "://" + host + subJsonPath
 	}
+	subURL := common.SubscriptionURL(subURI, client.SubID)
+	subJsonURL := common.SubscriptionURL(subJsonURI, client.SubID)
 
 	if !subJsonEnable {
 		subJsonURL = ""

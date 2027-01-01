@@ -86,9 +86,9 @@ func TestBulkAppendExternalLinksValidatesAllInputsBeforeWriting(t *testing.T) {
 		want  string
 	}{
 		{"link", ExternalLinkInput{Kind: "link", Value: "https://wrong.example"}, "unsupported or invalid share link #2: unsupported link scheme"},
-		{"subscription", ExternalLinkInput{Kind: "subscription", Value: "ftp://wrong.example"}, "external subscription must be an http(s) URL: ftp://wrong.example\n"},
+		{"subscription", ExternalLinkInput{Kind: "subscription", Value: "ftp://wrong.example"}, "external subscription #2 must be an http(s) URL"},
 		{"kind", ExternalLinkInput{Kind: "unknown", Value: "value"}, "unknown external link kind: unknown\n"},
-		{"expiry", ExternalLinkInput{Kind: "subscription", Value: "https://provider.example/sub", ExpiryTime: -1}, "external link expiryTime must be 0 (never) or a future unix millisecond timestamp: https://provider.example/sub\n"},
+		{"expiry", ExternalLinkInput{Kind: "subscription", Value: "https://provider.example/sub", ExpiryTime: -1}, "external link #2: expiryTime must be 0 (never) or a future unix millisecond timestamp"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setupBulkDB(t)

@@ -988,11 +988,10 @@ export const DesktopRowClickOpensTheClickedClient: Story = {
     await userEvent.click(within(row).getByRole('button', { name: WORST_CASE_GROUPS[0] }));
     await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
 
-    // The enable switch reads the full record too, then saves it without the info.
+    // The enable switch saves its one field: it reads no full record and opens no info.
     await userEvent.click(within(rowOf(ACTIVE)).getByRole('switch'));
-    await waitFor(() => expect(detailEmails()).toEqual([ACTIVE, EXPIRING, ACTIVE]));
-    releaseDetail(ACTIVE);
     await settle();
+    await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
     await expect(dialogTitles()).toEqual([]);
   },
 };

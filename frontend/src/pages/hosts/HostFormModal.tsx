@@ -25,7 +25,7 @@ import {
   DeploymentUnitOutlined,
   RocketOutlined,
 } from '@ant-design/icons';
-import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
+import { Controller, FormProvider, useForm, useWatch, type FieldErrors } from 'react-hook-form';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { defaultSettingsQuery, publicHostOf } from '@/api/queries/defaultSettings';
@@ -62,6 +62,12 @@ interface HostFormModalProps {
 
 const asString = (v: unknown): string => (typeof v === 'string' ? v : '');
 
+// A blank entry inherits the inbound's address. Alone it is what an empty field means.
+function namedAddresses(hosts: string[]): string[] {
+  const entries = [...new Set(hosts.map((h) => h.trim()))];
+  return entries.some(Boolean) ? entries : [];
+}
+
 function defaultsFor(host: HostRecord | null): FormShape {
   const initialSnis =
     host?.snis && host.snis.length > 0
@@ -72,7 +78,7 @@ function defaultsFor(host: HostRecord | null): FormShape {
 
   return {
     inboundIds: host?.inboundIds ?? [],
-    hosts: (host?.hosts || []).filter((h) => h && h.trim() !== ''),
+    hosts: namedAddresses(host?.hosts ?? []),
     sortOrder: host?.sortOrder ?? 0,
     remark: host?.remark ?? '',
     serverDescription: host?.serverDescription ?? '',
@@ -104,7 +110,6 @@ function defaultsFor(host: HostRecord | null): FormShape {
     nodeGuids: host?.nodeGuids ?? [],
     mihomoIpVersion: host?.mihomoIpVersion as BulkAddHostValues['mihomoIpVersion'],
     mihomoX25519: host?.mihomoX25519 ?? false,
-    shuffleHost: host?.shuffleHost ?? false,
     randomCount: host?.randomCount ?? 1,
   };
 }
@@ -138,7 +143,7 @@ function resolveHostCertPinPlan(
   if (!supportsTcpTlsCertProbe(inbound.protocol, inbound.network, alpn))
     return { fetchable: false };
 
-  const entries = (values.hosts ?? []).map((h) => h.trim()).filter(Boolean);
+  const entries = namedAddresses(values.hosts ?? []);
   if (entries.length > 1 || entries.some((h) => h.includes('/'))) return { fetchable: false };
 
   const cleanedSnis = (values.snis ?? []).map((s) => s.trim()).filter(Boolean);
@@ -178,8 +183,9 @@ function resolveHostEffectiveSni(
   plan: Extract<HostCertPinPlan, { fetchable: true }>,
   resolvedAddress: string,
 ): string {
+  if (plan.keepSniBlank) return '';
   const hostSni = plan.overrideSniFromAddress ? resolvedAddress : plan.hostSni;
-  return (!plan.keepSniBlank && hostSni) || plan.inbound.tlsServerName || '';
+  return hostSni || plan.inbound.tlsServerName || '';
 }
 
 function hostCertPinScopeKey(values: Partial<FormShape>, inboundOptions: InboundOption[]): string {
@@ -233,10 +239,19 @@ function HostFormSession({
   const uid = useId();
   const { isMobile } = useMediaQuery();
   const methods = useForm<FormShape>({ defaultValues: defaultsFor(mode === 'edit' ? host : null) });
+  // Tags stored before the rule stay as they are: judging them would refuse every other edit of the host.
+  const validateNewTags = (tags: string[]) => {
+    const stored = methods.formState.defaultValues?.tags ?? [];
+    return rhfZodValidate(BulkAddHostSchema.shape.tags)(
+      tags.filter((tag) => !stored.includes(tag)),
+    );
+  };
   const [messageApi, messageContextHolder] = message.useMessage();
   const [modal, modalContextHolder] = Modal.useModal();
   const [loading, setLoading] = useState(false);
   const [fetchingPin, setFetchingPin] = useState(false);
+  const [tab, setTab] = useState('basic');
+  const [advancedTab, setAdvancedTab] = useState('adv-general');
   const queryClient = useQueryClient();
   const active = useRef(false);
   const commitAddressEdit = useRef<(() => boolean) | null>(null);
@@ -427,7 +442,7 @@ function HostFormSession({
     const cleanedSnis = (rest.snis || []).map((s) => s.trim()).filter(Boolean);
     const payload: BulkAddHostValues = {
       ...rest,
-      hosts: (rest.hosts || []).filter((h) => h && h.trim() !== ''),
+      hosts: namedAddresses(rest.hosts ?? []),
       sni: cleanedSnis[0] ?? '',
       snis: cleanedSnis,
       sniSharedRandom: cleanedSnis.length > 1 && Boolean(rest.sniSharedRandom),
@@ -436,19 +451,20 @@ function HostFormSession({
     setLoading(true);
     try {
       const res = await save(payload);
-      if (!active.current) return;
-      if (res?.success) {
-        messageApi.success(
-          t(mode === 'add' ? 'pages.hosts.toasts.add' : 'pages.hosts.toasts.update'),
-        );
-        onOpenChange(false);
-      } else if (res?.msg) {
-        messageApi.error(res.msg);
-      }
+      if (active.current && res?.success) onOpenChange(false);
     } catch (err) {
       console.error(err);
     } finally {
       if (active.current) setLoading(false);
+    }
+  };
+
+  const showFirstError = (errors: FieldErrors<FormShape>) => {
+    if (errors.remark || errors.inboundIds || errors.hosts || errors.tags) setTab('basic');
+    else if (errors.snis) setTab('security');
+    else if (errors.vlessRoute) {
+      setTab('advanced');
+      setAdvancedTab('adv-general');
     }
   };
 
@@ -458,7 +474,7 @@ function HostFormSession({
       title={t(mode === 'add' ? 'pages.hosts.addHost' : 'pages.hosts.editHost')}
       onOk={(event) => {
         if (commitAddressEdit.current?.() === false) return;
-        void methods.handleSubmit(onFinish)(event);
+        void methods.handleSubmit(onFinish, showFirstError)(event);
       }}
       onCancel={() => onOpenChange(false)}
       confirmLoading={loading}
@@ -478,7 +494,8 @@ function HostFormSession({
           labelWrap
         >
           <Tabs
-            defaultActiveKey="basic"
+            activeKey={tab}
+            onChange={setTab}
             items={[
               {
                 key: 'basic',
@@ -552,9 +569,11 @@ function HostFormSession({
                       name="tags"
                       label={t('pages.hosts.fields.tags')}
                       tooltip={t('pages.hosts.hints.tags')}
+                      rules={{ validate: validateNewTags }}
                     >
                       <Select
                         mode="tags"
+                        maxCount={10}
                         tagRender={selectTagRender}
                         allowClear
                         tokenSeparators={[',']}
@@ -763,7 +782,8 @@ function HostFormSession({
                 children: (
                   <Tabs
                     size="small"
-                    defaultActiveKey="adv-general"
+                    activeKey={advancedTab}
+                    onChange={setAdvancedTab}
                     items={[
                       {
                         key: 'adv-general',
@@ -785,6 +805,9 @@ function HostFormSession({
                               name="vlessRoute"
                               label={t('pages.hosts.fields.vlessRoute')}
                               tooltip={t('pages.hosts.hints.vlessRoute')}
+                              rules={{
+                                validate: rhfZodValidate(BulkAddHostSchema.shape.vlessRoute),
+                              }}
                             >
                               <Input placeholder="443" />
                             </FormField>
@@ -894,13 +917,6 @@ function HostFormSession({
                       name="mihomoX25519"
                       label={t('pages.hosts.fields.mihomoX25519')}
                       tooltip={t('pages.hosts.hints.mihomoX25519')}
-                      valueProp="checked"
-                    >
-                      <Switch />
-                    </FormField>
-                    <FormField
-                      name="shuffleHost"
-                      label={t('pages.hosts.fields.shuffleHost')}
                       valueProp="checked"
                     >
                       <Switch />

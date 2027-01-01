@@ -27,7 +27,8 @@ export function useHostsQuery() {
     hosts,
     loading: query.isFetching,
     fetched: query.data !== undefined || query.isError,
-    fetchError: query.error ? (query.error as Error).message : '',
+    fetchError: query.isLoadingError ? query.error.message : '',
+    refreshError: query.isRefetchError ? query.error.message : '',
     refetch: query.refetch,
   };
 }
