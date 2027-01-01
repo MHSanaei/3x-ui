@@ -27,7 +27,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
-	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -1378,18 +1377,17 @@ type clientWithoutPreSharedKey struct {
 	PreSharedKey string `json:"preSharedKey"`
 }
 
-// keepUnchangedPeerFields blanks the peer fields that are still those of the record, so each of
-// several tunnel inbounds keeps its own. A changed one is meant for the client and reaches them all.
-func keepUnchangedPeerFields(updated *model.Client, rec *model.ClientRecord) error {
-	if updated.PrivateKey != "" && updated.PrivateKey != rec.PrivateKey && updated.PublicKey == "" {
-		publicKey, err := wgutil.PublicKeyFromPrivate(updated.PrivateKey)
-		if err != nil {
-			return err
-		}
-		updated.PublicKey = publicKey
+// keepUnchangedPeerFields blanks the peer fields that are still those of the record, so each tunnel
+// inbound keeps its own. A changed one is meant for the client and reaches them all.
+func keepUnchangedPeerFields(updated *model.Client, rec *model.ClientRecord) {
+	if updated.PublicKey == rec.PublicKey {
+		updated.PublicKey = ""
 	}
-	if (updated.PrivateKey == "" || updated.PrivateKey == rec.PrivateKey) && (updated.PublicKey == "" || updated.PublicKey == rec.PublicKey) {
-		updated.PrivateKey, updated.PublicKey = "", ""
+	if updated.PublicKey == "" && updated.PrivateKey == rec.PrivateKey {
+		updated.PrivateKey = ""
+	}
+	if strings.Join(updated.AllowedIPs, ",") == rec.AllowedIPs {
+		updated.AllowedIPs = nil
 	}
 	if updated.PreSharedKey == rec.PreSharedKey {
 		updated.PreSharedKey = ""
@@ -1397,7 +1395,6 @@ func keepUnchangedPeerFields(updated *model.Client, rec *model.ClientRecord) err
 	if updated.KeepAlive != nil && *updated.KeepAlive == rec.KeepAlive {
 		updated.KeepAlive = nil
 	}
-	return nil
 }
 
 // checkSharedAddressEdit refuses a new address for a client on several tunnel inbounds that does not
@@ -1644,9 +1641,10 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		if err := checkSharedAddressEdit(inboundSvc, existing, updated, inboundIds); err != nil {
 			return false, err
 		}
-		if err := keepUnchangedPeerFields(&updated, existing); err != nil {
-			return false, err
-		}
+	}
+	// A master names the peer it wants on this one inbound, whatever the record here says.
+	if tunnelCount > 1 || tunnelCount == 1 && !s.FromNodeSync {
+		keepUnchangedPeerFields(&updated, existing)
 		scope.dropPreSharedKey = scope.dropPreSharedKey && existing.PreSharedKey != ""
 	}
 	if updated.ForwardedPorts != nil && updated.ForwardedPortsSpec() == existing.ForwardedPorts {

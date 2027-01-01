@@ -1170,7 +1170,8 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		}
 	}
 
-	// An edit never rotates tunnel keys: when the payload leaves them out, the stored ones are carried forward.
+	// An edit never rotates tunnel keys: what the payload leaves out is carried forward, except the public
+	// half of a new private key.
 	if (oldInbound.Protocol == model.WireGuard || oldInbound.Protocol == model.AmneziaWG) && clientIndex >= 0 && clientIndex < len(oldClients) {
 		old := oldClients[clientIndex]
 		if clients[0].WireguardDevices == nil {
@@ -1179,11 +1180,15 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		if clients[0].WgDeviceLimit == 0 {
 			clients[0].WgDeviceLimit = old.WgDeviceLimit
 		}
+		if clients[0].PublicKey == "" {
+			if clients[0].PrivateKey == "" || clients[0].PrivateKey == old.PrivateKey {
+				clients[0].PublicKey = old.PublicKey
+			} else if err := defaultTunnelPeerKeypair(&clients[0]); err != nil {
+				return false, err
+			}
+		}
 		if clients[0].PrivateKey == "" {
 			clients[0].PrivateKey = old.PrivateKey
-		}
-		if clients[0].PublicKey == "" {
-			clients[0].PublicKey = old.PublicKey
 		}
 		if len(clients[0].AllowedIPs) == 0 {
 			clients[0].AllowedIPs = old.AllowedIPs

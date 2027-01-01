@@ -15,6 +15,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -538,6 +539,11 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	if err := settleRecordPasswords(tx, relinked, offered); err != nil {
 		return err
 	}
+	for i := range deltas {
+		if err := handOverTunnelFields(tx, deltas[i].inboundId, metaByInbound[deltas[i].inboundId], detached); err != nil {
+			return err
+		}
+	}
 	if node == nil {
 		asked := slices.DeleteFunc(slices.Clone(relinked), func(id int) bool { return slices.Contains(detached, id) })
 		if err := settlePasswordsOnOldNodes(tx, inboundIDs, allWantedIDs, asked); err != nil {
@@ -961,18 +967,8 @@ func resolveTunnelClientOwners(tx *gorm.DB, deltas []inboundClientDelta, metaByI
 		}
 	}
 	for _, batch := range chunkInts(clientIDs, sqlInChunk) {
-		var links []struct {
-			ClientID  int
-			InboundID int
-			NodeID    *int
-			Protocol  model.Protocol
-		}
-		if err := tx.Table("client_inbounds").
-			Select("client_inbounds.client_id, inbounds.id AS inbound_id, inbounds.node_id, inbounds.protocol").
-			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
-			Where("client_inbounds.client_id IN ? AND inbounds.protocol IN ?",
-				batch, []model.Protocol{model.WireGuard, model.AmneziaWG}).
-			Scan(&links).Error; err != nil {
+		links, err := tunnelLinksOf(tx, batch)
+		if err != nil {
 			return nil, err
 		}
 		for _, link := range links {
@@ -987,6 +983,100 @@ func resolveTunnelClientOwners(tx *gorm.DB, deltas []inboundClientDelta, metaByI
 		}
 	}
 	return owners, nil
+}
+
+type tunnelLink struct {
+	ClientID  int
+	InboundID int
+	NodeID    *int
+	Protocol  model.Protocol
+}
+
+func tunnelLinksOf(tx *gorm.DB, clientIDs []int) ([]tunnelLink, error) {
+	var links []tunnelLink
+	err := tx.Table("client_inbounds").
+		Select("client_inbounds.client_id, inbounds.id AS inbound_id, inbounds.node_id, inbounds.protocol").
+		Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+		Where("client_inbounds.client_id IN ? AND inbounds.protocol IN ?",
+			clientIDs, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+		Scan(&links).Error
+	return links, err
+}
+
+// handOverTunnelFields gives the records of clients that left a tunnel the fields of the one next in
+// rank. Without another tunnel they keep what they have, for the day the client is attached again.
+func handOverTunnelFields(tx *gorm.DB, leftID int, meta inboundClientMeta, clientIDs []int) error {
+	if meta.protocol != model.WireGuard && meta.protocol != model.AmneziaWG {
+		return nil
+	}
+	left := tunnelClientOwners{}.consider(leftID, meta)
+	entries := make(map[int]map[string]*model.Client)
+	entryOf := func(inboundID int, email string) (*model.Client, error) {
+		if entries[inboundID] == nil {
+			var inbound model.Inbound
+			if err := tx.Select("id", "settings").Where("id = ?", inboundID).Take(&inbound).Error; err != nil {
+				return nil, err
+			}
+			clients, err := ParseInboundSettingsClients(inbound.Settings)
+			if err != nil {
+				logger.Warning("the clients of inbound", inboundID, "are unreadable:", err)
+			}
+			entries[inboundID] = make(map[string]*model.Client, len(clients))
+			for i := range clients {
+				entries[inboundID][strings.ToLower(clients[i].Email)] = &clients[i]
+			}
+		}
+		return entries[inboundID][strings.ToLower(email)], nil
+	}
+	for _, batch := range chunkInts(uniqueInts(clientIDs), sqlInChunk) {
+		links, err := tunnelLinksOf(tx, batch)
+		if err != nil {
+			return err
+		}
+		next := make(map[int]tunnelClientOwners)
+		for _, link := range links {
+			next[link.ClientID] = next[link.ClientID].consider(link.InboundID, inboundClientMeta{protocol: link.Protocol, nodeID: link.NodeID})
+		}
+		if len(next) == 0 {
+			continue
+		}
+		var records []model.ClientRecord
+		if err := tx.Where("id IN ?", slices.Collect(maps.Keys(next))).Find(&records).Error; err != nil {
+			return err
+		}
+		for i := range records {
+			record, before := &records[i], records[i]
+			owners := next[record.Id]
+			for _, field := range []struct {
+				left, next tunnelOwner
+				keep       tunnelOwnership
+			}{
+				{left.peer, owners.peer, tunnelOwnership{devices: true, forwards: true}},
+				{left.devices, owners.devices, tunnelOwnership{peer: true, forwards: true}},
+				{left.forwards, owners.forwards, tunnelOwnership{peer: true, devices: true}},
+			} {
+				// A tunnel that ranks above the one left, or the left one itself when still linked, already owns it.
+				if field.left.inboundID == 0 || field.next.inboundID == 0 || !field.left.outranks(field.next) {
+					continue
+				}
+				entry, err := entryOf(field.next.inboundID, record.Email)
+				if err != nil {
+					return err
+				}
+				if entry != nil {
+					keepTunnelOwnedFields(record, entry.ToRecord(), field.keep)
+				}
+			}
+			if reflect.DeepEqual(*record, before) {
+				continue
+			}
+			save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(record.UpdatedAt) }})
+			if err := save.Save(record).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // settleRecordFlows sets the record flow of each still-linked client to its
@@ -1107,13 +1197,13 @@ func (s *ClientService) DetachInbound(tx *gorm.DB, inboundId int) error {
 	}
 	var ib model.Inbound
 	var nodeID int
-	if err := tx.Select("node_id").Where("id = ?", inboundId).Take(&ib).Error; err == nil && ib.NodeID != nil {
+	if err := tx.Select("node_id", "protocol").Where("id = ?", inboundId).Take(&ib).Error; err == nil && ib.NodeID != nil {
 		nodeID = *ib.NodeID
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 	var detachedIDs []int
-	if nodeID > 0 {
+	if nodeID > 0 || ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG {
 		if err := tx.Model(&model.ClientInbound{}).Where("inbound_id = ?", inboundId).Pluck("client_id", &detachedIDs).Error; err != nil {
 			return err
 		}
@@ -1123,6 +1213,9 @@ func (s *ClientService) DetachInbound(tx *gorm.DB, inboundId int) error {
 		return err
 	}
 	if err := tx.Where("inbound_id = ?", inboundId).Delete(&model.ClientInbound{}).Error; err != nil {
+		return err
+	}
+	if err := handOverTunnelFields(tx, inboundId, inboundClientMeta{protocol: ib.Protocol, nodeID: ib.NodeID}, detachedIDs); err != nil {
 		return err
 	}
 	if err := database.ClearInboundNodeStateTx(tx, inboundId); err != nil {
