@@ -964,18 +964,32 @@ export const DesktopRowClickOpensTheClickedClient: Story = {
     await closeDialogs();
 
     const edit = within(rowOf(ACTIVE)).getByRole('button', { name: 'Edit' });
+    const actions = within(rowOf(EXPIRING)).getByRole('button', { name: 'Actions' });
     edit.focus();
-    await userEvent.hover(within(rowOf(EXPIRING)).getByRole('button', { name: 'Actions' }));
+    await userEvent.hover(actions);
     const infoItem = await within(document.body).findByRole('menuitem', {
       name: 'Client Information',
     });
     await expect(edit).toHaveFocus();
     await expect(detailEmails()).toEqual([ACTIVE]);
-    await userEvent.click(infoItem);
+    await userEvent.click(actions);
+    await expect(actions).toHaveAttribute('aria-expanded', 'true');
+
+    const menu = infoItem.closest('[role="menu"]')!;
+    const nextRowActions = rowOf(DEPLETED).querySelector('.client-actions-cell-inner')!;
+    await waitFor(() =>
+      expect(menu.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        nextRowActions.getBoundingClientRect().right,
+      ),
+    );
+
+    infoItem.focus();
+    fireEvent.keyDown(infoItem, { key: 'Enter', keyCode: 13, which: 13 });
     await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
     releaseDetail(EXPIRING);
     await expectOnlyDialog(infoTitle(EXPIRING));
     await closeDialogs();
+    await waitFor(() => expect(actions).toHaveFocus());
 
     const row = rowOf(ACTIVE);
     await userEvent.click(within(row).getByRole('checkbox'));

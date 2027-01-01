@@ -421,6 +421,7 @@ export default function ClientsPage() {
   }>({ id: 0, mode: 'add', client: null });
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoClient, setInfoClient] = useState<ClientRecord | null>(null);
+  const infoReturnFocus = useRef<{ button: HTMLButtonElement; turn: number } | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrClient, setQrClient] = useState<ClientRecord | null>(null);
   const [viewingTunnelAllowedIPs, setViewingTunnelAllowedIPs] = useState<Record<number, string>>(
@@ -853,18 +854,25 @@ export default function ClientsPage() {
   );
 
   const onShowInfo = useCallback(
-    async (email: string) => {
+    async (email: string, returnFocus?: HTMLButtonElement | null) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
       const turn = claimDialogTurn(true);
       const full = await readClientDetail(row.email);
       if (turn !== dialogTurn.current) return;
+      infoReturnFocus.current = returnFocus ? { button: returnFocus, turn } : null;
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setInfoOpen(true);
     },
     [readClientDetail, claimDialogTurn],
   );
+
+  const restoreInfoFocus = useCallback(() => {
+    const target = infoReturnFocus.current;
+    infoReturnFocus.current = null;
+    if (target?.turn === dialogTurn.current) target.button.focus({ preventScroll: true });
+  }, []);
 
   const onShowQr = useCallback(
     async (email: string) => {
@@ -2235,6 +2243,7 @@ export default function ClientsPage() {
             subSettings={subSettings}
             hosts={hosts}
             onOpenChange={setInfoOpen}
+            afterClose={restoreInfoFocus}
           />
         </LazyMount>
         <LazyMount when={qrOpen}>

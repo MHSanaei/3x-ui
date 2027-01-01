@@ -1,7 +1,7 @@
-import { memo, useSyncExternalStore } from 'react';
+import { memo, useContext, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dropdown, Popover, Switch, Tag, Tooltip } from 'antd';
+import { Button, ConfigProvider, Dropdown, Popover, Switch, Tag, Tooltip } from 'antd';
 import {
   CopyOutlined,
   DeleteOutlined,
@@ -18,6 +18,8 @@ import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
 import { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 
 const ICON_BUTTON_STYLE = { fontSize: 15 } as const;
+// Clear the small enable switch and its gap beside the menu button.
+const ACTION_MENU_OFFSET = 36;
 
 interface ClientRowActionsProps {
   email: string;
@@ -25,7 +27,7 @@ interface ClientRowActionsProps {
   toggling?: boolean;
   onToggleEnable?: (email: string, next: boolean) => void;
   onShowQr: (email: string) => void;
-  onShowInfo: (email: string) => void;
+  onShowInfo: (email: string, returnFocus?: HTMLButtonElement | null) => void;
   onResetTraffic: (email: string) => void;
   onEdit: (email: string) => void;
   onClone: (email: string) => void;
@@ -47,6 +49,17 @@ export const ClientRowActions = memo(function ClientRowActions({
   onDelete,
 }: ClientRowActionsProps) {
   const { t } = useTranslation();
+  const { direction } = useContext(ConfigProvider.ConfigContext);
+  const rtl = direction === 'rtl';
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+
+  const runMenuAction = (action: (email: string) => void) => {
+    // Dialogs restore focus to the element active before they open.
+    menuButton.current?.focus({ preventScroll: true });
+    action(email);
+  };
+
   return (
     <div className="client-actions-cell-inner">
       <Tooltip title={t('pages.clients.qrCode')}>
@@ -71,25 +84,33 @@ export const ClientRowActions = memo(function ClientRowActions({
       </Tooltip>
       <Dropdown
         trigger={['hover', 'click']}
+        open={menuOpen}
+        onOpenChange={setMenuOpen}
+        mouseLeaveDelay={0.3}
+        align={{
+          points: rtl ? ['tr', 'tl'] : ['tl', 'tr'],
+          offset: [rtl ? -ACTION_MENU_OFFSET : ACTION_MENU_OFFSET, 0],
+          overflow: { shiftY: true },
+        }}
         menu={{
           items: [
             {
               key: 'info',
               icon: <InfoCircleOutlined aria-hidden />,
               label: t('pages.clients.clientInfo'),
-              onClick: () => onShowInfo(email),
+              onClick: () => onShowInfo(email, menuButton.current),
             },
             {
               key: 'clone',
               icon: <CopyOutlined aria-hidden />,
               label: t('pages.inbounds.clone'),
-              onClick: () => onClone(email),
+              onClick: () => runMenuAction(onClone),
             },
             {
               key: 'reset',
               icon: <RetweetOutlined aria-hidden />,
               label: t('pages.inbounds.resetTraffic'),
-              onClick: () => onResetTraffic(email),
+              onClick: () => runMenuAction(onResetTraffic),
             },
             { type: 'divider' },
             {
@@ -97,18 +118,25 @@ export const ClientRowActions = memo(function ClientRowActions({
               icon: <DeleteOutlined aria-hidden />,
               label: t('delete'),
               danger: true,
-              onClick: () => onDelete(email),
+              onClick: () => runMenuAction(onDelete),
             },
           ],
         }}
       >
         <Button
+          ref={menuButton}
           size="small"
           type="text"
           style={ICON_BUTTON_STYLE}
           icon={<EllipsisOutlined aria-hidden />}
           aria-label={t('pages.clients.actions')}
           aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClickCapture={(event) => {
+            // Opening on click must not toggle a menu already opened by hover.
+            event.stopPropagation();
+            setMenuOpen(true);
+          }}
         />
       </Dropdown>
       {onToggleEnable && (

@@ -134,12 +134,13 @@ describe('clients table row cells', () => {
     ]);
     await userEvent.click(screen.getByRole('button', { name: 'QR Code' }));
     await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Actions' }));
+    const actions = screen.getByRole('button', { name: 'Actions' });
+    await userEvent.click(actions);
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Client Information' }));
 
     expect(onShowQr).toHaveBeenCalledExactlyOnceWith('alice@x');
     expect(onEdit).toHaveBeenCalledExactlyOnceWith('alice@x');
-    expect(onShowInfo).toHaveBeenCalledExactlyOnceWith('alice@x');
+    expect(onShowInfo).toHaveBeenCalledExactlyOnceWith('alice@x', actions);
   });
 
   it('re-renders only the ClientStatusSpeedCell whose client speed actually changed', () => {
