@@ -326,8 +326,8 @@ func applyPortableTraffic(tx *gorm.DB, inboundSvc *InboundService, item ClientCr
 		}
 	}
 	return tx.Model(&xray.ClientTraffic{}).Where("email = ?", client.Email).Updates(map[string]any{
-		"up":             item.Traffic.Up,
-		"down":           item.Traffic.Down,
+		"up":             clampTrafficCounter(item.Traffic.Up),
+		"down":           clampTrafficCounter(item.Traffic.Down),
 		"reset_count":    item.Traffic.ResetCount,
 		"last_online":    item.Traffic.LastOnline,
 		"last_sub_fetch": item.Traffic.LastSubFetch,

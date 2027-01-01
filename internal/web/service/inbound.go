@@ -2044,6 +2044,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return wirecodec.WithInboundConfigRejection(common.NewError(conflict.String()), wirecodec.InboundPortConflict)
 		}
 		markDirty := false
+		inbound.Up, inbound.Down = clampTrafficCounter(inbound.Up), clampTrafficCounter(inbound.Down)
 		if err := tx.Omit("ClientStats").Save(inbound).Error; err != nil {
 			return err
 		}
@@ -2104,6 +2105,8 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			statEmails[inbound.ClientStats[i].Email] = true
 			inbound.ClientStats[i].Id = 0
 			inbound.ClientStats[i].InboundId = inbound.Id
+			inbound.ClientStats[i].Up = clampTrafficCounter(inbound.ClientStats[i].Up)
+			inbound.ClientStats[i].Down = clampTrafficCounter(inbound.ClientStats[i].Down)
 			if err := tx.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "email"}},
 				DoNothing: true,

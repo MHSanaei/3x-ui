@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 
@@ -625,5 +626,44 @@ func TestImportUnattachedFollowsCreateRules(t *testing.T) {
 	}
 	if got := lookupClientRecord(t, "member@import").Group; got != "VIP" {
 		t.Fatalf("group of the imported client = %q, want the existing VIP", got)
+	}
+}
+
+// TestImportHoldsCountersWithinTheirRange: a counter past the cap makes sums overflow, and a
+// negative one hands out traffic nobody granted. Every other writer clamps both.
+func TestImportHoldsCountersWithinTheirRange(t *testing.T) {
+	setupBulkDB(t)
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	if _, _, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+		Client:  model.Client{Email: "client", SubID: "client", Enable: true},
+		Traffic: &ClientPortableTraffic{Up: math.MaxInt64, Down: -500},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	inbound := &model.Inbound{
+		Up: math.MaxInt64, Down: -500, Enable: true, Port: 42001, Protocol: model.VLESS, Tag: "in-42001",
+		Settings:    `{"decryption":"none","clients":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","email":"inbound-client","enable":true}]}`,
+		ClientStats: []xray.ClientTraffic{{Email: "inbound-client", Enable: true, Up: math.MaxInt64, Down: -500}},
+	}
+	if _, _, err := inboundSvc.AddInbound(inbound); err != nil {
+		t.Fatal(err)
+	}
+
+	db := database.GetDB()
+	for _, email := range []string{"client", "inbound-client"} {
+		var row xray.ClientTraffic
+		if err := db.Where("email = ?", email).First(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.Up != database.TrafficMax || row.Down != 0 {
+			t.Errorf("%s counts %d up, %d down; want %d and 0", email, row.Up, row.Down, database.TrafficMax)
+		}
+	}
+	var stored model.Inbound
+	if err := db.First(&stored, inbound.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Up != database.TrafficMax || stored.Down != 0 {
+		t.Errorf("the inbound counts %d up, %d down; want %d and 0", stored.Up, stored.Down, database.TrafficMax)
 	}
 }

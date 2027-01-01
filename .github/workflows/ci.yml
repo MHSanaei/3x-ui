@@ -210,6 +210,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL traffic counters at their cap
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(CountersAtTheCapKeepTheClientsReadable|NodeCountersPastTheCapStillCutTheClientOff)$' -count=1 -v | tee /tmp/postgres-traffic-cap.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-traffic-cap.log || true)
+          if [ "$passed" -ne 2 ]; then
+            echo "expected 2 passing PostgreSQL traffic cap tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL bulk delete accounting
         run: |
           set -o pipefail
