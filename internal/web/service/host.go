@@ -21,7 +21,19 @@ import (
 
 type HostService struct{}
 
+// bareHostAddr drops the brackets of an IPv6 address, also those closed in front of its /prefix.
+func bareHostAddr(addr string) string {
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		addr = addr[1 : len(addr)-1]
+	}
+	if inner, prefix, ok := strings.Cut(addr, "]/"); ok && strings.HasPrefix(inner, "[") {
+		return inner[1:] + "/" + prefix
+	}
+	return addr
+}
+
 func formatHostAddr(addr string, port int) string {
+	addr = bareHostAddr(addr)
 	if port <= 0 {
 		return addr
 	}
@@ -295,14 +307,18 @@ func adoptedHostRows(groups []*entity.HostGroup, groupIds map[string]string, nod
 
 // adoptedHostIds tells which of rows, created for centralInboundId, stands for which host row of the node.
 func adoptedHostIds(groups []*entity.HostGroup, groupIds map[string]string, nodeInboundId int, rows []*model.Host, into map[int]int) {
-	type place struct{ group, host string }
+	type place struct {
+		group, addr string
+		port        int
+	}
 	created := make(map[place]int, len(rows))
 	for _, row := range rows {
-		created[place{row.GroupId, formatHostAddr(row.Address, row.Port)}] = row.Id
+		created[place{row.GroupId, row.Address, row.Port}] = row.Id
 	}
 	for _, g := range groups {
 		for _, there := range g.Rows {
-			if id, ok := created[place{groupIds[g.GroupId], there.Host}]; ok && there.InboundId == nodeInboundId {
+			addr, port := parseHostAndPort(there.Host, 0)
+			if id, ok := created[place{groupIds[g.GroupId], addr, port}]; ok && there.InboundId == nodeInboundId {
 				into[there.Id] = id
 			}
 		}
@@ -479,7 +495,7 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 		}
 		byKey := make(map[hostKey][]*model.Host)
 		for _, h := range existing {
-			k := hostKey{h.InboundId, h.Address, h.Port}
+			k := hostKey{h.InboundId, bareHostAddr(h.Address), h.Port}
 			byKey[k] = append(byKey[k], h)
 		}
 		var toInsert, toUpdate []*model.Host
@@ -719,18 +735,10 @@ func parseHostAndPort(hostStr string, defaultPort int) (string, int) {
 	if lastColon != -1 && lastColon < len(hostStr)-1 {
 		pStr := hostStr[lastColon+1:]
 		if p, err := strconv.Atoi(pStr); err == nil && p >= 0 && p <= 65535 {
-			addr := hostStr[:lastColon]
-			if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
-				addr = addr[1 : len(addr)-1]
-			}
-			return addr, p
+			return bareHostAddr(hostStr[:lastColon]), p
 		}
 	}
-	addr := hostStr
-	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
-		addr = addr[1 : len(addr)-1]
-	}
-	return addr, defaultPort
+	return bareHostAddr(hostStr), defaultPort
 }
 
 func clampRandomCount(n int) int {

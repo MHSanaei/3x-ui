@@ -219,3 +219,36 @@ func TestHostGroupRefusesAVlessRouteNoLinkCanCarry(t *testing.T) {
 		}
 	}
 }
+
+// A range bracketed around its address alone is the same range: it was stored with the brackets and came
+// back inside a second pair, which the next port change cut in the middle.
+func TestHostGroupReturnsABracketedRangeItCanRead(t *testing.T) {
+	setupConflictDB(t)
+	ib := mkInbound(t, 47310, model.VLESS, `{"clients":[]}`)
+	svc := &HostService{}
+	const want = "[2001:db8::/64]:443"
+	rows, err := svc.AddHostGroup(&entity.HostGroup{InboundIds: []int{ib.Id}, Remark: "range", Hosts: []string{"[2001:db8::]/64:443"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hostGroup(t, rows[0].GroupId).Hosts; !slices.Equal(got, []string{want}) {
+		t.Errorf("hosts = %q, want %q", got, want)
+	}
+
+	// A row an older build stored is the same place: saving the group keeps its id.
+	if err := database.GetDB().Model(rows[0]).Update("address", "[2001:db8::]/64").Error; err != nil {
+		t.Fatal(err)
+	}
+	group := hostGroup(t, rows[0].GroupId)
+	if !slices.Equal(group.Hosts, []string{want}) {
+		t.Errorf("hosts of an older row = %q, want %q", group.Hosts, want)
+	}
+	group.Hosts = []string{"new.example:443", want}
+	if _, err := svc.UpdateHostGroup(group.GroupId, group); err != nil {
+		t.Fatal(err)
+	}
+	var kept model.Host
+	if err := database.GetDB().First(&kept, rows[0].Id).Error; err != nil || kept.Address != "2001:db8::/64" {
+		t.Errorf("row %d is now %q (%v), want it to stay the range", rows[0].Id, kept.Address, err)
+	}
+}
