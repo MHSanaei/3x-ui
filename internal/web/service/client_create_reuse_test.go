@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -273,4 +274,73 @@ func TestNegativeCreatedAtLegacyCompatibilityAndFailClosedIdentity(t *testing.T)
 	if recRecv := lookupClientRecord(t, negEmail); recRecv.CreatedAt != negTs || recRecv.ClientDeleteIdentity() != "" {
 		t.Fatalf("receiver record = (createdAt=%d, identity=%q), want fail-closed", recRecv.CreatedAt, recRecv.ClientDeleteIdentity())
 	}
+}
+
+// Links its owner already holds stop working when a client that is added again changes credentials.
+func TestReaddKeepsTheCredentialsOfTheClient(t *testing.T) {
+	const email, subID = "again@x", "sub-again"
+	stored := model.Client{Email: email, SubID: subID, Enable: true, ID: "aaaaaaaa-1111-2222-3333-444444444444", Password: "stored-password", Auth: "stored-auth"}
+	sent := model.Client{Email: email, SubID: subID, Enable: true, ID: "bbbbbbbb-1111-2222-3333-444444444444", Password: "sent-password", Auth: "sent-auth"}
+	adds := map[string]func(targets []int) error{
+		"create": func(targets []int) error {
+			_, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: sent, InboundIds: targets})
+			return err
+		},
+		"bulk create": func(targets []int) error {
+			res, _, err := (&ClientService{}).BulkCreate(&InboundService{}, []ClientCreatePayload{{Client: sent, InboundIds: targets}})
+			if err == nil && res.Created != 1 {
+				err = fmt.Errorf("result %+v", res)
+			}
+			return err
+		},
+	}
+	for name, add := range adds {
+		for _, withNode := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s node=%t", name, withNode), func(t *testing.T) {
+				setupBulkDB(t)
+				first := mkInbound(t, 21021, model.VLESS, `{"clients":[]}`)
+				if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: stored, InboundIds: []int{first.Id}}); err != nil {
+					t.Fatal(err)
+				}
+				targets := []int{
+					mkInbound(t, 21022, model.VLESS, `{"clients":[]}`).Id,
+					mkInbound(t, 21023, model.Trojan, `{"clients":[]}`).Id,
+					mkInbound(t, 21024, model.Hysteria, `{"clients":[]}`).Id,
+				}
+				if withNode {
+					targets = append(targets, mkNodeInbound(t, 21025, model.VLESS, `{"clients":[]}`).Id)
+				}
+				if err := add(targets); err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range targets {
+					c := inboundClientByEmail(t, id, email)
+					if c.ID != stored.ID || c.Password != stored.Password || c.Auth != stored.Auth {
+						t.Errorf("inbound %d has %s / %s / %s, want the stored credentials", id, c.ID, c.Password, c.Auth)
+					}
+				}
+				if rec := lookupClientRecord(t, email); rec.UUID != stored.ID || rec.Password != stored.Password || rec.Auth != stored.Auth {
+					t.Errorf("record has %s / %s / %s, want the stored credentials", rec.UUID, rec.Password, rec.Auth)
+				}
+			})
+		}
+	}
+
+	t.Run("a stored password the cipher cannot use", func(t *testing.T) {
+		setupBulkDB(t)
+		first := mkInbound(t, 21026, model.VLESS, `{"clients":[]}`)
+		if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: stored, InboundIds: []int{first.Id}}); err != nil {
+			t.Fatal(err)
+		}
+		const method = "2022-blake3-aes-128-gcm"
+		ss := mkInbound(t, 21027, model.Shadowsocks, fmt.Sprintf(`{"method":%q,"password":%q,"clients":[]}`, method, randomShadowsocksClientKey(method)))
+		keyed := sent
+		keyed.Password = randomShadowsocksClientKey(method)
+		if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: keyed, InboundIds: []int{ss.Id}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := inboundClientByEmail(t, ss.Id, email).Password; got != keyed.Password {
+			t.Fatalf("password = %q, want the key that was sent", got)
+		}
+	})
 }

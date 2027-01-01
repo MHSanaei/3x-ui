@@ -1670,18 +1670,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					txExistingLimitHwid[idx] = rec.LimitHwid
 					txClients[idx].Email = rec.Email
 					txClients[idx].CreatedAt = resolveCreateClientCreatedAt(rec.CreatedAt, prep[idx].rawCreatedAt, batchNow, !s.FromNodeSync)
-					if txClients[idx].ID == "" {
-						txClients[idx].ID = rec.UUID
-					}
-					if txClients[idx].Password == "" {
-						txClients[idx].Password = rec.Password
-					}
-					if txClients[idx].Auth == "" {
-						txClients[idx].Auth = rec.Auth
-					}
-					if txClients[idx].Secret == "" {
-						txClients[idx].Secret = rec.Secret
-					}
+					s.reuseCredentials(&txClients[idx], rec)
 				} else {
 					txClients[idx].CreatedAt = resolveCreateClientCreatedAt(0, prep[idx].rawCreatedAt, batchNow, false)
 				}
@@ -1795,6 +1784,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					fIdx := idxByID[ibId]
 
 					clientForInbound := candidate
+					if txReused[idx] {
+						s.reusePassword(&clientForInbound, ib, existingByEmail[le])
+					}
 					if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, fIdx); err != nil {
 						failClient(err)
 						clientOK = false
@@ -2308,18 +2300,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				prep[idx].client.Email = rec.Email
 			}
 			prep[idx].client.CreatedAt = resolveCreateClientCreatedAt(rec.CreatedAt, prep[idx].rawCreatedAt, batchNow, !s.FromNodeSync)
-			if prep[idx].client.ID == "" {
-				prep[idx].client.ID = rec.UUID
-			}
-			if prep[idx].client.Password == "" {
-				prep[idx].client.Password = rec.Password
-			}
-			if prep[idx].client.Auth == "" {
-				prep[idx].client.Auth = rec.Auth
-			}
-			if prep[idx].client.Secret == "" {
-				prep[idx].client.Secret = rec.Secret
-			}
+			s.reuseCredentials(&prep[idx].client, rec)
 		} else {
 			prep[idx].client.CreatedAt = resolveCreateClientCreatedAt(0, prep[idx].rawCreatedAt, batchNow, false)
 		}
@@ -2343,6 +2324,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				createAnyTunnel = true
 			}
 			c := prep[idx].client
+			if prep[idx].reused {
+				s.reusePassword(&c, ib, existingByEmail[le])
+			}
 			if e := s.fillProtocolDefaults(&c, ib); e != nil {
 				failed[idx] = true
 				reason[idx] = e.Error()

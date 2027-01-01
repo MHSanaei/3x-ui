@@ -383,20 +383,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 			return false, common.NewError("email already in use:", client.Email)
 		}
 		client.Email = existing.Email
-		// Reuse stored credentials when re-adding an existing identity, or
-		// fillProtocolDefaults mints a fresh UUID that desyncs other inbounds.
-		if client.ID == "" {
-			client.ID = existing.UUID
-		}
-		if client.Password == "" {
-			client.Password = existing.Password
-		}
-		if client.Auth == "" {
-			client.Auth = existing.Auth
-		}
-		if client.Secret == "" {
-			client.Secret = existing.Secret
-		}
+		s.reuseCredentials(&client, existing)
 	}
 	client.CreatedAt = resolveCreateClientCreatedAt(existing.CreatedAt, requestedCreatedAt, now, emailTaken && !s.FromNodeSync)
 
@@ -422,6 +409,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
 		}
 		clientForInbound := client
+		s.reusePassword(&clientForInbound, inbound, existing)
 		if err := s.fillProtocolDefaults(&clientForInbound, inbound); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
@@ -618,18 +606,7 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				return common.NewError("email already in use:", client.Email)
 			}
 			client.Email = existing.Email
-			if client.ID == "" {
-				client.ID = existing.UUID
-			}
-			if client.Password == "" {
-				client.Password = existing.Password
-			}
-			if client.Auth == "" {
-				client.Auth = existing.Auth
-			}
-			if client.Secret == "" {
-				client.Secret = existing.Secret
-			}
+			s.reuseCredentials(&client, existing)
 		}
 		client.CreatedAt = resolveCreateClientCreatedAt(existing.CreatedAt, requestedCreatedAt, now, emailTaken && !s.FromNodeSync)
 
@@ -688,12 +665,10 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				}
 				// A concurrent create or edit can establish credentials after preparation.
 				clientForInbound.ID = cmp.Or(existing.UUID, clientForInbound.ID)
-				if !s.FromNodeSync && validShadowsocksClientKey(shadowsocksMethodOf(ib), existing.Password) {
-					clientForInbound.Password = existing.Password
-				}
 				clientForInbound.Auth = cmp.Or(existing.Auth, clientForInbound.Auth)
 				clientForInbound.Secret = cmp.Or(existing.Secret, clientForInbound.Secret)
 			}
+			s.reusePassword(&clientForInbound, ib, existing)
 			if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, idx); err != nil {
 				if batch == nil {
 					return fmt.Errorf("inbound %d: %w", ibId, err)
@@ -2554,6 +2529,28 @@ func addressesFitAmneziaWGInbound(addrs []string, ib *model.Inbound) bool {
 		}
 	}
 	return true
+}
+
+// reuseCredentials gives a client that is added again the credentials it has, so the links its owner
+// holds go on working. What a master sends stands: only its blanks are filled.
+func (s *ClientService) reuseCredentials(client *model.Client, stored *model.ClientRecord) {
+	for _, credential := range []struct {
+		sent   *string
+		stored string
+	}{{&client.ID, stored.UUID}, {&client.Auth, stored.Auth}, {&client.Secret, stored.Secret}} {
+		if *credential.sent == "" || (!s.FromNodeSync && credential.stored != "") {
+			*credential.sent = credential.stored
+		}
+	}
+	client.Password = cmp.Or(client.Password, stored.Password)
+}
+
+// reusePassword is the part of reuseCredentials that depends on the inbound: a Shadowsocks 2022 cipher
+// takes only keys of its own size.
+func (s *ClientService) reusePassword(client *model.Client, inbound *model.Inbound, stored *model.ClientRecord) {
+	if !s.FromNodeSync && validShadowsocksClientKey(shadowsocksMethodOf(inbound), stored.Password) {
+		client.Password = stored.Password
+	}
 }
 
 func propagateMintedCredentials(dst *model.Client, src model.Client) {
