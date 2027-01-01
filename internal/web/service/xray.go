@@ -3268,6 +3268,7 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 			return hotApplyFailure{step: "prepare_routing", err: err}
 		}
 	}
+	served := servedHysteriaUsers(hotAPI, diff.AddedUsers)
 	// Removals first so changed handlers and port swaps never collide with
 	// the additions that follow.
 	for _, u := range diff.RemovedUsers {
@@ -3281,7 +3282,7 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 			confirmRemoval = process.ConfirmUserRemoval(u.Tag, u.Email)
 			if u.Protocol == string(model.WireGuard) {
 				err = hotAPI.RemoveWireguardUsers(u.Tag, u.Email)
-			} else {
+			} else if !served[taggedEmail{u.Tag, u.Email}] {
 				err = hotAPI.RemoveUser(u.Tag, u.Email)
 				if xray.UserRemovalConfirmed(err) {
 					err = nil
@@ -3315,7 +3316,10 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 		}
 	}
 	for _, u := range diff.AddedUsers {
-		err := addUserReconciling(process, hotAPI, u)
+		var err error
+		if !served[taggedEmail{u.Tag, u.Email}] {
+			err = addUserReconciling(process, hotAPI, u)
+		}
 		if xray.UserAddMayHaveApplied(err) {
 			process.RecordServedUser(u.Tag, u.Protocol, u.User)
 		}
@@ -3337,6 +3341,34 @@ func persistHotConfig(process *xray.Process) {
 	if err := process.PersistConfig(); err != nil {
 		logger.Warning("hot apply: failed to update config.json:", err)
 	}
+}
+
+type taggedEmail struct{ tag, email string }
+
+// servedHysteriaUsers finds the added users whose only live account is already the wanted one.
+// Hysteria accepts a repeated add, and the sessions of the first then outlive the user (#7923).
+func servedHysteriaUsers(api *xray.XrayAPI, added []xray.UserOp) map[taggedEmail]bool {
+	served := make(map[taggedEmail]bool)
+	live := make(map[string]map[string][]xray.HysteriaUser)
+	for _, u := range added {
+		// Elsewhere the repeated add also brings back a client whose shared login went with another one.
+		if u.Protocol != string(model.Hysteria) {
+			continue
+		}
+		users, listed := live[u.Tag]
+		if !listed {
+			var err error
+			if users, err = api.HysteriaUsers(u.Tag); err != nil {
+				logger.Warning("hot apply: cannot tell which clients the core already serves:", err)
+				users = nil
+			}
+			live[u.Tag] = users
+		}
+		if slices.Equal(users[u.Email], []xray.HysteriaUser{xray.WantedHysteriaUser(u.User)}) {
+			served[taggedEmail{u.Tag, u.Email}] = true
+		}
+	}
+	return served
 }
 
 // addUserReconciling adds a user, and on an email conflict (the user was
