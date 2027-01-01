@@ -7,9 +7,11 @@ import (
 	"maps"
 	"math/big"
 	"slices"
+	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 )
 
@@ -30,46 +32,72 @@ func (s *SubService) clientHostBinding(inbound *model.Inbound, client model.Clie
 	if len(ids) == 0 || db == nil {
 		return hostBindingNone, nil
 	}
-	var rows []model.Host
-	if err := db.Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := s.loadBoundHosts(ids); err != nil {
 		logger.Warning("SubService - clientHostBinding:", err)
+		s.hostRulesErr = err
 		return hostBindingClosed, nil
-	}
-	byId := make(map[int]*model.Host, len(rows))
-	for i := range rows {
-		byId[rows[i].Id] = &rows[i]
 	}
 	var here []*model.Host
-	var gone []int
+	known, servedHere := false, false
 	for _, id := range ids {
-		h, ok := byId[id]
-		switch {
-		case !ok:
-			gone = append(gone, id)
-		case h.InboundId == inbound.Id:
-			here = append(here, h)
+		if h := s.boundHosts[id]; h != nil {
+			known = true
+			if h.InboundId == inbound.Id {
+				here = append(here, h)
+			}
+		} else if inboundId, deleted := s.deletedHostInbound[id]; deleted {
+			known = true
+			servedHere = servedHere || inboundId == inbound.Id
 		}
 	}
-	if len(here) > 0 {
+	switch {
+	case len(here) > 0:
 		return hostBindingBound, here
-	}
-	if len(gone) == 0 {
-		return hostBindingNone, nil
-	}
-	var tombstones []model.HostTombstone
-	if err := db.Where("host_id IN ?", gone).Find(&tombstones).Error; err != nil {
-		logger.Warning("SubService - clientHostBinding:", err)
+	case !known || servedHere:
 		return hostBindingClosed, nil
-	}
-	if len(rows) == 0 && len(tombstones) == 0 {
-		return hostBindingClosed, nil
-	}
-	for _, tomb := range tombstones {
-		if tomb.InboundId == inbound.Id {
-			return hostBindingClosed, nil
-		}
 	}
 	return hostBindingNone, nil
+}
+
+// loadBoundHosts reads the host rows of ids this request has not read yet, and for a deleted one
+// the inbound it served.
+func (s *SubService) loadBoundHosts(ids []int) error {
+	var missing []int
+	for _, id := range ids {
+		if _, read := s.boundHosts[id]; !read {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	var rows []*model.Host
+	if err := s.db().Where("id IN ?", missing).Find(&rows).Error; err != nil {
+		return err
+	}
+	read := make(map[int]*model.Host, len(missing))
+	for _, row := range rows {
+		read[row.Id] = row
+	}
+	gone := slices.DeleteFunc(missing, func(id int) bool { return read[id] != nil })
+	var tombstones []model.HostTombstone
+	if len(gone) > 0 {
+		if err := s.db().Where("host_id IN ?", gone).Find(&tombstones).Error; err != nil {
+			return err
+		}
+	}
+	if s.boundHosts == nil {
+		s.boundHosts = map[int]*model.Host{}
+		s.deletedHostInbound = map[int]int{}
+	}
+	maps.Copy(s.boundHosts, read)
+	for _, id := range gone {
+		s.boundHosts[id] = nil
+	}
+	for _, tomb := range tombstones {
+		s.deletedHostInbound[tomb.HostId] = tomb.InboundId
+	}
+	return nil
 }
 
 // clientHostEndpoints returns the endpoints of the client's usable bound hosts on this inbound, or
@@ -117,7 +145,7 @@ func (s *SubService) clientHostVariants(inbound *model.Inbound, client model.Cli
 func (s *SubService) hostEndpoints(inbound *model.Inbound, format string) (eps []map[string]any, closed bool) {
 	hosts := s.hostsForInbound(inbound)
 	if len(hosts) == 0 {
-		return nil, false
+		return nil, s.hostRulesErr != nil
 	}
 	defaultDest := s.resolveInboundAddress(inbound)
 	enabled := 0
@@ -176,16 +204,13 @@ func endpointSni(h *model.Host, shared string) string {
 	return h.Sni
 }
 
-// sharedHostSni picks one SNI of a shared pool per host group and request, so every endpoint of
-// the group carries the same one; "" when h does not share.
+// sharedHostSni picks one SNI per host group, pool and request, so every endpoint of the group with
+// that pool carries the same one; "" when h does not share.
 func (s *SubService) sharedHostSni(h *model.Host) string {
 	if !h.SniSharedRandom || len(h.Snis) < 2 {
 		return ""
 	}
-	key := h.GroupId
-	if key == "" {
-		key = fmt.Sprintf("host-%d", h.Id)
-	}
+	key := hostOrderGroupID(h) + " " + strings.Join(h.Snis, ",")
 	if sni, ok := s.sharedGroupSni[key]; ok {
 		return sni
 	}
@@ -231,7 +256,9 @@ func hostToExternalProxyMap(h *model.Host, defaultDest string, defaultPort int) 
 	if h.OverrideSniFromAddress {
 		sni = dest
 	}
-	if !h.KeepSniBlank && sni != "" {
+	if h.KeepSniBlank {
+		ep["keepSniBlank"] = true
+	} else if sni != "" {
 		ep["sni"] = sni
 	}
 	if h.Fingerprint != "" {
@@ -306,12 +333,25 @@ func applyHostStreamOverrides(ep map[string]any, stream map[string]any) {
 				ts["host"] = hh
 			}
 		}
+		if request := httpHeaderRequest(stream); request != nil {
+			headers, _ := request["headers"].(map[string]any)
+			headers = maps.Clone(headers)
+			maps.DeleteFunc(headers, func(name string, _ any) bool { return strings.EqualFold(name, "host") })
+			if headers == nil {
+				headers = map[string]any{}
+			}
+			headers["Host"] = []any{hh}
+			request["headers"] = headers
+		}
 	}
 	if p, ok := ep["path"].(string); ok && p != "" {
 		for _, key := range []string{"wsSettings", "httpupgradeSettings", "xhttpSettings"} {
 			if ts, ok := stream[key].(map[string]any); ok && ts != nil {
 				ts["path"] = p
 			}
+		}
+		if request := httpHeaderRequest(stream); request != nil {
+			request["path"] = []any{p}
 		}
 	}
 	if sp, ok := ep["sockoptParams"].(string); ok && sp != "" {
@@ -323,7 +363,7 @@ func applyHostStreamOverrides(ep map[string]any, stream map[string]any) {
 	// Host finalmask: merge the host's masks into the stream's finalmask. The JSON renderer
 	// sends it; Clash leaves out a node whose masks mihomo would have to undo.
 	if masks := hostFinalMask(ep); masks != nil {
-		if merged := mergeFinalMask(stream["finalmask"], masks); len(merged) > 0 {
+		if merged := mergeHostFinalMask(stream["finalmask"], masks); len(merged) > 0 {
 			stream["finalmask"] = merged
 		}
 	}
@@ -341,6 +381,22 @@ func applyHostStreamOverrides(ep map[string]any, stream map[string]any) {
 			}
 		}
 	}
+}
+
+// httpHeaderRequest returns the request of a TCP "http" header, which has a host and a path as
+// WebSocket does; nil for every other stream.
+func httpHeaderRequest(stream map[string]any) map[string]any {
+	tcp, _ := stream["tcpSettings"].(map[string]any)
+	header, _ := tcp["header"].(map[string]any)
+	if kind, _ := header["type"].(string); kind != "http" {
+		return nil
+	}
+	request, _ := header["request"].(map[string]any)
+	if request == nil {
+		request = map[string]any{}
+		header["request"] = request
+	}
+	return request
 }
 
 // hostSecurityToForceTls maps Host.Security onto the externalProxy forceTls
@@ -416,7 +472,11 @@ func (s *SubService) renderHostRemark(inbound *model.Inbound, client model.Clien
 		return
 	}
 	tmpl, _ := ep["remark"].(string)
-	ep["remark"] = s.genHostRemark(inbound, client, tmpl, transport)
+	security := inboundSecurity(inbound)
+	if forced, _ := ep["forceTls"].(string); forced == "tls" || forced == "none" {
+		security = forced
+	}
+	ep["remark"] = s.genHostRemark(inbound, client, tmpl, transport, security)
 	ep["remarkFinal"] = true
 }
 
@@ -449,10 +509,12 @@ func applyEndpointHostPath(e ShareEndpoint, params map[string]string) {
 	if h, ok := e.ep["hostHeader"].(string); ok && h != "" {
 		if _, exists := params["host"]; exists {
 			params["host"] = h
+		} else if _, obfs := params["plugin"]; obfs {
+			params["plugin"] = httpObfsPlugin(h)
 		}
 	}
 	if p, ok := e.ep["path"].(string); ok && p != "" {
-		if _, exists := params["path"]; exists {
+		if _, exists := params["host"]; exists {
 			params["path"] = p
 		}
 	}
@@ -483,6 +545,19 @@ func applyEndpointRealityParams(e ShareEndpoint, params map[string]string, secur
 	}
 }
 
+// applyEndpointRealityObj is applyEndpointRealityParams for the VMess object form.
+func applyEndpointRealityObj(e ShareEndpoint, obj map[string]any, security string) {
+	if security != "reality" || e.ep == nil || !isHostEndpoint(e.ep) {
+		return
+	}
+	if sni, ok := externalProxySNI(e.ep); ok {
+		obj["sni"] = sni
+	}
+	if fp, ok := e.ep["fingerprint"].(string); ok && fp != "" {
+		obj["fp"] = fp
+	}
+}
+
 // hostX25519Only reports whether a host asks Mihomo for a plain X25519 reality
 // hello instead of the ML-KEM one Xray-core 26.9.8+ requires.
 func hostX25519Only(ep map[string]any) bool {
@@ -492,14 +567,16 @@ func hostX25519Only(ep map[string]any) bool {
 
 // applyEndpointAllowInsecure adds allowInsecure=1 to a TLS/Reality link when the
 // host opts into skipping cert verification. No-op for legacy externalProxy
-// entries (which never carry the key) and for plaintext (none) endpoints.
+// entries (which never carry the key) and for plaintext endpoints.
 func applyEndpointAllowInsecure(e ShareEndpoint, params map[string]string, security string) {
-	if e.ep == nil || security == "none" {
-		return
-	}
-	if ai, ok := e.ep["allowInsecure"].(bool); ok && ai {
+	if (security == "tls" || security == "reality") && endpointAllowsInsecure(e) {
 		params["allowInsecure"] = "1"
 	}
+}
+
+func endpointAllowsInsecure(e ShareEndpoint) bool {
+	insecure, _ := e.ep["allowInsecure"].(bool)
+	return insecure
 }
 
 // applyEndpointFinalMask merges a host's Final Mask into the raw link's fm
@@ -529,6 +606,17 @@ func hostFinalMask(ep map[string]any) map[string]any {
 	return masks
 }
 
+// mergeHostFinalMask adds the masks of a host to those its inbound's clients run; like its other
+// fields, the host's QUIC params replace the inbound's.
+func mergeHostFinalMask(base any, host map[string]any) map[string]any {
+	maskcompat.UpgradeLegacyUDPHop(host)
+	merged := mergeFinalMask(base, host)
+	if quicParams, _ := host["quicParams"].(map[string]any); len(quicParams) > 0 {
+		merged["quicParams"] = quicParams
+	}
+	return merged
+}
+
 func endpointFinalMask(e ShareEndpoint, baseFm, network string) (string, bool) {
 	if e.ep == nil {
 		return "", false
@@ -544,7 +632,7 @@ func endpointFinalMask(e ShareEndpoint, baseFm, network string) (string, bool) {
 			base = baseMap
 		}
 	}
-	merged := mergeFinalMask(base, masks)
+	merged := mergeHostFinalMask(base, masks)
 	streamcompat.ReplaceRefusedValues(map[string]any{"network": network, "finalmask": merged})
 	return marshalFinalMask(merged)
 }
@@ -559,8 +647,9 @@ func applyEndpointHostPathObj(e ShareEndpoint, obj map[string]any) {
 			obj["host"] = h
 		}
 	}
+	// gRPC keeps its service name in "path" and mKCP its seed; only a transport with a host has a path.
 	if p, ok := e.ep["path"].(string); ok && p != "" {
-		if _, exists := obj["path"]; exists {
+		if _, exists := obj["host"]; exists {
 			obj["path"] = p
 		}
 	}

@@ -659,13 +659,17 @@ func inboundSecurity(inbound *model.Inbound) string {
 // the host endpoint's remark (empty for a plain inbound); it backs the {{HOST}}
 // token only and never substitutes the inbound remark as the config name.
 func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
+	return s.templatedRemark(inbound, client, hostRemark, transport, inboundSecurity(inbound))
+}
+
+func (s *SubService) templatedRemark(inbound *model.Inbound, client model.Client, hostRemark, transport, security string) string {
 	ctx := remarkContext{
 		client:     client,
 		stats:      s.statsForClient(inbound, client),
 		inbound:    inbound,
 		hostRemark: hostRemark,
 		transport:  transport,
-		security:   inboundSecurity(inbound),
+		security:   security,
 	}
 	var tmpl string
 	if s.subscriptionBody {
@@ -683,9 +687,9 @@ func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Cli
 // remark template set it is template-driven (body shows the full template on the
 // first link and the name-only part thereafter; displays render the name-only
 // part). With no template it falls back to inbound, host and email joined by "-".
-func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
+func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark, transport, security string) string {
 	if s.remarkTemplate != "" {
-		return s.genTemplatedRemark(inbound, client, hostRemark, transport)
+		return s.templatedRemark(inbound, client, hostRemark, transport, security)
 	}
 	return fallbackRemark(inbound.Remark, hostRemark, client.Email)
 }

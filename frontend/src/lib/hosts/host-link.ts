@@ -45,9 +45,27 @@ export interface HostEndpoint {
   port: number;
   remark: string;
   sni?: string;
+  keepSniBlank?: boolean;
   alpn?: string[];
   allowInsecure?: boolean;
   finalMask?: string;
+}
+
+function hostEndpoint(
+  record: HostRecord,
+  dest: string,
+  port: number,
+  remark: string,
+  sharedSni: string | undefined,
+): HostEndpoint {
+  const endpoint: HostEndpoint = { dest, port, remark };
+  const sni = record.overrideSniFromAddress ? dest : poolSni(record, sharedSni);
+  if (record.keepSniBlank) endpoint.keepSniBlank = true;
+  else if (sni) endpoint.sni = sni;
+  if (record.alpn && record.alpn.length > 0) endpoint.alpn = record.alpn;
+  if (record.allowInsecure) endpoint.allowInsecure = true;
+  if (record.finalMask) endpoint.finalMask = record.finalMask;
+  return endpoint;
 }
 
 // hostEndpointsFor mirrors the backend hostEndpoints + hostToExternalProxyMap:
@@ -84,24 +102,12 @@ export function hostEndpointsFor(
             if (ips.length > 1) {
               remark = record.remark ? `${record.remark} - ${i + 1}` : `${i + 1}`;
             }
-            const endpoint: HostEndpoint = { dest: ip, port, remark };
-            const sni = record.overrideSniFromAddress ? ip : poolSni(record, shared);
-            if (!record.keepSniBlank && sni) endpoint.sni = sni;
-            if (record.alpn && record.alpn.length > 0) endpoint.alpn = record.alpn;
-            if (record.allowInsecure) endpoint.allowInsecure = true;
-            if (record.finalMask) endpoint.finalMask = record.finalMask;
-            endpoints.push(endpoint);
+            endpoints.push(hostEndpoint(record, ip, port, remark, shared));
           }
           continue;
         }
       }
-      const endpoint: HostEndpoint = { dest, port, remark: record.remark || '' };
-      const sni = record.overrideSniFromAddress ? dest : poolSni(record, shared);
-      if (!record.keepSniBlank && sni) endpoint.sni = sni;
-      if (record.alpn && record.alpn.length > 0) endpoint.alpn = record.alpn;
-      if (record.allowInsecure) endpoint.allowInsecure = true;
-      if (record.finalMask) endpoint.finalMask = record.finalMask;
-      endpoints.push(endpoint);
+      endpoints.push(hostEndpoint(record, dest, port, record.remark || '', shared));
     }
   }
   return endpoints;

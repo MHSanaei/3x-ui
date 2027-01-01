@@ -178,6 +178,18 @@ describe('clients page tunnel configs follow Hosts', () => {
     expect(cfg).toContain('skip-cert-verify: true');
   });
 
+  it("drops the TUIC inbound's own SNI for a Host that keeps it blank", () => {
+    const inbound = {
+      id: 7,
+      protocol: 'tuic',
+      port: 8443,
+      tuicServer: { sni: 'inbound.sni', alpn: ['h3'] },
+    } as unknown as InboundOption;
+    const blank = { groupId: 'g', inboundIds: [7], hosts: ['cdn.example'], keepSniBlank: true };
+    const [ep] = tunnelConfigEndpoints(inbound, [blank], PANEL, '', 'clash');
+    expect(buildTuicClientConfig(client, inbound, PANEL, '', ep)).not.toContain('sni:');
+  });
+
   it('skips a Host excluded from Clash in the TUIC Clash config', () => {
     const inbound = { id: 7, remark: 'tuic', protocol: 'tuic', port: 8443 } as InboundOption;
     const hosts: HostRecord[] = [

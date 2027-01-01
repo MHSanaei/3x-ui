@@ -967,9 +967,7 @@ func (s *SubClashService) buildTuicProxy(subReq *SubService, inbound *model.Inbo
 	if inst.SNI != "" {
 		proxy["sni"] = inst.SNI
 	}
-	if sni, ok := externalProxySNI(ep); ok {
-		proxy["sni"] = sni
-	}
+	overrideSNI(ep, proxy, "sni")
 	if alpn, ok := externalProxyALPN(ep["alpn"]); ok {
 		proxy["alpn"] = strings.Split(alpn, ",")
 	}

@@ -111,6 +111,11 @@ type SubService struct {
 	clientGroupIDsByName    map[string]int
 	hostGroupsByClientGroup map[int]map[string]struct{}
 	clientGroupIndexLoaded  bool
+	// boundHosts (nil for a deleted one) and deletedHostInbound hold the host rows client rules name.
+	boundHosts         map[int]*model.Host
+	deletedHostInbound map[int]int
+	// hostRulesErr is a failed read of the rules that choose a client's hosts: the request fails on it.
+	hostRulesErr error
 	// tuicByInbound and amneziaWGServerByInbound are the typed equivalents of
 	// settingsByInbound: one decode per request, not one per link of a subId.
 	tuicByInbound            map[int]*tuicLinkInstance
@@ -197,6 +202,9 @@ func (s *SubService) requestErr() error {
 	if err := s.contextErr(); err != nil {
 		return err
 	}
+	if s.hostRulesErr != nil {
+		return s.hostRulesErr
+	}
 	return s.strictBudgetError()
 }
 
@@ -271,6 +279,9 @@ func (s *SubService) prepareForRequest(host string) error {
 	s.clientGroupIDsByName = nil
 	s.hostGroupsByClientGroup = nil
 	s.clientGroupIndexLoaded = false
+	s.boundHosts = nil
+	s.deletedHostInbound = nil
+	s.hostRulesErr = nil
 	s.rendered = 0
 	s.linkFilter = nil
 	s.omittedOwners = nil
@@ -1360,9 +1371,7 @@ func (s *SubService) genTuicLink(inbound *model.Inbound, email string) string {
 				continue
 			}
 			epParams := cloneStringMap(params)
-			if sni, ok := externalProxySNI(ep); ok {
-				epParams["sni"] = sni
-			}
+			overrideSNI(ep, epParams, "sni")
 			if alpn, ok := externalProxyALPN(ep["alpn"]); ok {
 				epParams["alpn"] = alpn
 			}
@@ -1865,6 +1874,8 @@ func escapeLinkHost(host string) string {
 	return sb.String()
 }
 
+func httpObfsPlugin(host string) string { return "obfs-local;obfs=http;obfs-host=" + host }
+
 func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) string {
 	if inbound.Protocol != model.Shadowsocks {
 		return ""
@@ -1907,7 +1918,7 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 		delete(params, "headerType")
 		delete(params, "host")
 		delete(params, "path")
-		params["plugin"] = "obfs-local;obfs=http;obfs-host=" + host
+		params["plugin"] = httpObfsPlugin(host)
 	}
 
 	// SIP002 userinfo is base64(method:password). For SIP022 (2022-blake3-*) the
@@ -2611,7 +2622,7 @@ func cloneVmessShareObj(baseObj map[string]any, newSecurity string) map[string]a
 		}
 		if newSecurity == "none" {
 			switch key {
-			case "alpn", "sni", "fp", "pcs", "cs":
+			case "alpn", "sni", "fp", "pcs", "cs", "ech", "vcn":
 				continue
 			}
 		}
@@ -2624,9 +2635,7 @@ func applyExternalProxyTLSObj(ep map[string]any, obj map[string]any, security st
 	if security != "tls" {
 		return
 	}
-	if sni, ok := externalProxySNI(ep); ok {
-		obj["sni"] = sni
-	}
+	overrideSNI(ep, obj, "sni")
 	if fp, ok := ep["fingerprint"].(string); ok && fp != "" {
 		obj["fp"] = fp
 	}
@@ -2651,9 +2660,7 @@ func applyExternalProxyTLSParams(ep map[string]any, params map[string]string, se
 	if security != "tls" {
 		return
 	}
-	if sni, ok := externalProxySNI(ep); ok {
-		params["sni"] = sni
-	}
+	overrideSNI(ep, params, "sni")
 	if fp, ok := ep["fingerprint"].(string); ok && fp != "" {
 		params["fp"] = fp
 	}
@@ -2715,9 +2722,7 @@ func applyExternalProxyTLSToStream(ep map[string]any, stream map[string]any, sec
 		tlsSettings = map[string]any{}
 		stream["tlsSettings"] = tlsSettings
 	}
-	if sni, ok := externalProxySNI(ep); ok {
-		tlsSettings["serverName"] = sni
-	}
+	overrideSNI(ep, tlsSettings, "serverName")
 	if fp, ok := ep["fingerprint"].(string); ok && fp != "" {
 		tlsSettings["fingerprint"] = fp
 	}
@@ -2773,6 +2778,18 @@ func externalProxySNI(ep map[string]any) (string, bool) {
 		return sni, true
 	}
 	return "", false
+}
+
+// overrideSNI puts the server name of an endpoint over the inbound's; a host that keeps the SNI
+// blank takes the inbound's away as well.
+func overrideSNI[V any](ep map[string]any, target map[string]V, key string) {
+	if blank, _ := ep["keepSniBlank"].(bool); blank {
+		delete(target, key)
+		return
+	}
+	if sni, ok := externalProxySNI(ep); ok {
+		target[key], _ = any(sni).(V)
+	}
 }
 
 func externalProxyALPN(value any) (string, bool) {
@@ -2914,7 +2931,7 @@ func appendQueryAndFragment(link string, params map[string]string, fragment, sec
 			if securityOverride != "" && k == "security" {
 				v = securityOverride
 			}
-			if omitTLSFields && (k == "alpn" || k == "sni" || k == "fp" || k == "pcs" || k == "cs") {
+			if omitTLSFields && slices.Contains([]string{"alpn", "sni", "fp", "pcs", "cs", "ech", "vcn"}, k) {
 				continue
 			}
 			q.Set(k, v)

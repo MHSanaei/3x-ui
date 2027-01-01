@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -57,7 +58,10 @@ func (p *LinkProvider) LinksForClientInbounds(host string, inbounds []*model.Inb
 		return nil
 	}
 	svc := p.build(host)
-	_ = svc.loadSubscriptionHosts(inbounds)
+	if err := svc.loadSubscriptionHosts(inbounds); err != nil {
+		logger.Warning("LinkProvider - LinksForClientInbounds:", err)
+		return nil
+	}
 	baseClient := rec.ToClient()
 	for _, inbound := range inbounds {
 		if inbound.Protocol != model.WireGuard && inbound.Protocol != model.AmneziaWG && inbound.Protocol != model.TUIC {

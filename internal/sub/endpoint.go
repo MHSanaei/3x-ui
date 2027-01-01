@@ -177,8 +177,12 @@ func (s *SubService) buildEndpointVmessLinks(eps []ShareEndpoint, baseObj map[st
 			newObj["serverDescription"] = e.ServerDescription
 		}
 		applyEndpointTLSObj(e, newObj, securityToApply)
+		applyEndpointRealityObj(e, newObj, securityToApply)
 		applyEndpointHostPathObj(e, newObj)
 		applyEndpointFinalMaskObj(e, newObj)
+		if securityToApply == "tls" && endpointAllowsInsecure(e) {
+			newObj["insecure"] = "1" // the key v2rayN and v2rayNG read
+		}
 		if index > 0 {
 			links.WriteString("\n")
 		}

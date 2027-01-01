@@ -178,8 +178,9 @@ function resolveHostEffectiveSni(
   plan: Extract<HostCertPinPlan, { fetchable: true }>,
   resolvedAddress: string,
 ): string {
+  if (plan.keepSniBlank) return '';
   const hostSni = plan.overrideSniFromAddress ? resolvedAddress : plan.hostSni;
-  return (!plan.keepSniBlank && hostSni) || plan.inbound.tlsServerName || '';
+  return hostSni || plan.inbound.tlsServerName || '';
 }
 
 function hostCertPinScopeKey(values: Partial<FormShape>, inboundOptions: InboundOption[]): string {

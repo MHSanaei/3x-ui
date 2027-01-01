@@ -58,7 +58,9 @@ export function buildTuicClientConfig(
     `    password: ${yamlQuote(client.password || '')}`,
     `    alpn:`,
     ...alpn.map((a: string) => `      - ${a}`),
-    `    sni: ${/["'\\#\s]/.test(sni) ? yamlQuote(sni) : sni}`,
+    ...(hostEndpoint?.keepSniBlank
+      ? []
+      : [`    sni: ${/["'\\#\s]/.test(sni) ? yamlQuote(sni) : sni}`]),
     `    congestion-controller: ${cc}`,
     `    udp-relay-mode: ${udpRelay}`,
     `    reduce-rtt: ${reduceRtt}`,

@@ -113,9 +113,7 @@
             }
           ],
           "quicParams": {
-            "congestion": "brutal",
-            "brutalUp": "20 mbps",
-            "brutalDown": "50 mbps"
+            "congestion": "bbr"
           }
         }
       }
