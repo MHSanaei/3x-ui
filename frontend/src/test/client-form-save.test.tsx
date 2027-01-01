@@ -3,6 +3,8 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 
 import ClientFormModal from '@/pages/clients/ClientFormModal';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
+import type { ExternalLink } from '@/schemas/client';
+import type { ExternalLinkInput } from '@/schemas/external-link';
 import { renderWithProviders } from './test-utils';
 
 const inbound = (id: number, protocol: string, rest: Partial<InboundOption> = {}) =>
@@ -14,7 +16,11 @@ const REALITY = inbound(3, 'vless', { tlsFlowCapable: true });
 const AWG = inbound(4, 'amneziawg');
 const WG = inbound(5, 'wireguard');
 
-function renderForm(client: Partial<ClientRecord>, inbounds: InboundOption[]) {
+function renderForm(
+  client: Partial<ClientRecord>,
+  inbounds: InboundOption[],
+  externalLinks: ExternalLink[] = [],
+) {
   const save = vi.fn().mockResolvedValue({ success: false });
   renderWithProviders(
     <ClientFormModal
@@ -23,6 +29,7 @@ function renderForm(client: Partial<ClientRecord>, inbounds: InboundOption[]) {
       client={{ email: 'alice', subId: 'alice-sub', enable: true, ...client } as ClientRecord}
       inbounds={inbounds}
       attachedIds={inbounds.map((row) => row.id)}
+      attachedExternalLinks={externalLinks}
       save={save}
       onOpenChange={() => {}}
     />,
@@ -80,6 +87,19 @@ describe('ClientFormModal save', () => {
     const password = (await screen.findByLabelText('Password')) as HTMLInputElement;
     expect(password.value).toBe('letters-of-alice');
     expect((await saved(save, 1)).password).toBe('letters-of-alice');
+  });
+
+  // The prefix goes in front of every node name as it is, so its last space is part of the name.
+  it('keeps the space at the end of a name prefix', async () => {
+    const link = { id: 1, kind: 'subscription', value: 'https://sub.example/a', remark: '' };
+    const save = renderForm(
+      { password: 'p' },
+      [TROJAN],
+      [{ ...link, enable: true, expiryTime: 0, namePrefix: '[zjh] ' } as ExternalLink],
+    );
+    await saved(save, 1);
+    const { externalLinks } = save.mock.calls[0][1] as { externalLinks: ExternalLinkInput[] };
+    expect(externalLinks.map((row) => row.namePrefix)).toEqual(['[zjh] ']);
   });
 
   it('sends a flow again that was changed back after a save that failed halfway', async () => {

@@ -893,7 +893,7 @@ export default function ClientFormModal({
         remark: (r.remark || '').trim(),
         enable: r.enable !== false,
         expiryTime: Number(r.expiryTime) || 0,
-        namePrefix: (r.namePrefix || '').trim(),
+        namePrefix: r.namePrefix || '',
       }))
       .filter((r) => r.value !== '');
 
