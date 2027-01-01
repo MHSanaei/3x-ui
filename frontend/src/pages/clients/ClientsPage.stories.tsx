@@ -3,12 +3,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ConfigProvider } from 'antd';
 import i18next from 'i18next';
-import { expect, fireEvent, waitFor, within } from 'storybook/test';
+import { expect, fireEvent, spyOn, waitFor, within } from 'storybook/test';
 import { MemoryRouter } from 'react-router';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 import { FullbleedHost, MOBILE_VIEWPORTS } from '@/test/storybook-mobile';
-import { SizeFormatter } from '@/utils';
+import { ClipboardManager, SizeFormatter } from '@/utils';
 import faIR from '../../../../internal/web/translation/fa-IR.json';
 import esES from '../../../../internal/web/translation/es-ES.json';
 import ClientsPage from './ClientsPage';
@@ -951,31 +951,44 @@ async function closeDialogs() {
 }
 
 const infoTitle = (email: string) => `Client Information — ${email}`;
+const infoButton = (row: HTMLElement) =>
+  within(row).getByRole('button', { name: 'Client Information' });
 
-export const DesktopRowClickOpensTheClickedClient: Story = {
+export const DesktopClientNameCopiesAndRowOpensDetails: Story = {
   parameters: { a11y: { disable: true } },
   render: () => <Fixture width={1920} />,
   beforeEach: () => mockRowClickApi(false),
   play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement);
     const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
-    await canvas.findByText(ACTIVE);
+    const copyName = await canvas.findByRole('button', { name: `Copy ${ACTIVE}` });
+    const row = rowOf(ACTIVE);
+    const subId = within(row).getByText(WORST_CASE_CLIENTS[0]!.subId);
+    await expect(getComputedStyle(copyName).cursor).toBe('pointer');
+    await expect(getComputedStyle(subId).cursor).not.toBe('pointer');
+    const writeText = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+    try {
+      await userEvent.click(copyName);
+      await expect(writeText).toHaveBeenCalledExactlyOnceWith(ACTIVE);
+      await expect(detailEmails()).toEqual([]);
+      await expect(dialogTitles()).toEqual([]);
 
-    await userEvent.click(canvas.getByText(ACTIVE));
-    await expect(detailEmails()).toEqual([ACTIVE]);
-    releaseDetail(ACTIVE);
-    await expectOnlyDialog(infoTitle(ACTIVE));
-    await closeDialogs();
+      await userEvent.click(subId);
+      await expect(writeText).toHaveBeenCalledExactlyOnceWith(ACTIVE);
+      await expect(detailEmails()).toEqual([ACTIVE]);
+      releaseDetail(ACTIVE);
+      await expectOnlyDialog(infoTitle(ACTIVE));
+      await closeDialogs();
+    } finally {
+      writeText.mockRestore();
+    }
 
-    await userEvent.click(
-      within(rowOf(EXPIRING)).getByRole('button', { name: 'Client Information' }),
-    );
+    await userEvent.click(infoButton(rowOf(EXPIRING)));
     await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
     releaseDetail(EXPIRING);
     await expectOnlyDialog(infoTitle(EXPIRING));
     await closeDialogs();
 
-    const row = rowOf(ACTIVE);
     await userEvent.click(within(row).getByRole('checkbox'));
     await userEvent.click(row.querySelector<HTMLElement>('.ant-table-selection-column')!);
     await userEvent.click(row.querySelector<HTMLElement>('.client-traffic-cell')!);
@@ -997,23 +1010,48 @@ export const DesktopRowClickOpensTheClickedClient: Story = {
   },
 };
 
+export const DesktopClientNameReportsCopyFailure: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const copyName = await within(canvasElement).findByRole('button', { name: `Copy ${ACTIVE}` });
+    const copyText = spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+    try {
+      await userEvent.click(copyName);
+      await waitFor(() =>
+        expect(within(document.body).getByText(i18next.t('copyFail'))).toBeVisible(),
+      );
+      await expect(detailEmails()).toEqual([]);
+    } finally {
+      copyText.mockRestore();
+    }
+  },
+};
+
 export const DesktopRowClickKeepsSelectingText: Story = {
   parameters: { a11y: { disable: true } },
   render: () => <Fixture width={1920} />,
   beforeEach: () => mockRowClickApi(false),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await canvas.findByText(ACTIVE);
+    const activeSubId = await canvas.findByText(WORST_CASE_CLIENTS[0]!.subId);
+    const expiringSubId = canvas.getByText(WORST_CASE_CLIENTS[1]!.subId);
     const selection = document.getSelection()!;
+    try {
+      selection.selectAllChildren(activeSubId);
+      fireEvent.click(activeSubId);
+      await expect(detailEmails()).toEqual([]);
 
-    selection.selectAllChildren(canvas.getByText(ACTIVE));
-    fireEvent.click(canvas.getByText(ACTIVE));
-    await expect(detailEmails()).toEqual([]);
-
-    selection.selectAllChildren(canvas.getByText(EXPIRING));
-    fireEvent.click(canvas.getByText(ACTIVE));
-    await expect(detailEmails()).toEqual([ACTIVE]);
-    selection.removeAllRanges();
+      selection.selectAllChildren(expiringSubId);
+      fireEvent.click(activeSubId);
+      await expect(detailEmails()).toEqual([ACTIVE]);
+      releaseDetail(ACTIVE);
+      await expectOnlyDialog(infoTitle(ACTIVE));
+      await closeDialogs();
+    } finally {
+      selection.removeAllRanges();
+    }
   },
 };
 
@@ -1026,8 +1064,8 @@ export const DesktopOnlyTheLatestDetailRequestIsShown: Story = {
     const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
     await canvas.findByText(ACTIVE);
 
-    await userEvent.click(canvas.getByText(ACTIVE));
-    await userEvent.click(canvas.getByText(EXPIRING));
+    await userEvent.click(infoButton(rowOf(ACTIVE)));
+    await userEvent.click(infoButton(rowOf(EXPIRING)));
     releaseDetail(EXPIRING);
     await expectOnlyDialog(infoTitle(EXPIRING));
     releaseDetail(ACTIVE);
@@ -1036,14 +1074,14 @@ export const DesktopOnlyTheLatestDetailRequestIsShown: Story = {
     await closeDialogs();
 
     detailRequests.length = 0;
-    await userEvent.click(canvas.getByText(DEPLETED));
+    await userEvent.click(infoButton(rowOf(DEPLETED)));
     await userEvent.click(within(rowOf(DEPLETED)).getByRole('button', { name: 'QR Code' }));
     await expect(detailEmails()).toEqual([DEPLETED]);
     releaseDetail(DEPLETED);
     await expectOnlyDialog(`QR Code — ${DEPLETED}`);
     await closeDialogs();
 
-    await userEvent.click(canvas.getByText(ACTIVE));
+    await userEvent.click(infoButton(rowOf(ACTIVE)));
     await userEvent.click(within(rowOf(DISABLED)).getByRole('button', { name: 'QR Code' }));
     releaseDetail(DISABLED);
     await expectOnlyDialog(`QR Code — ${DISABLED}`);
@@ -1052,7 +1090,7 @@ export const DesktopOnlyTheLatestDetailRequestIsShown: Story = {
     await expect(dialogTitles()).toEqual([`QR Code — ${DISABLED}`]);
     await closeDialogs();
 
-    await userEvent.click(canvas.getByText(EXPIRING));
+    await userEvent.click(infoButton(rowOf(EXPIRING)));
     await userEvent.click(canvas.getByRole('button', { name: 'Add Clients' }));
     await expectOnlyDialog('Add Client');
     releaseDetail(EXPIRING);
@@ -1071,7 +1109,7 @@ export const DesktopConfirmationsDropAPendingDetail: Story = {
     const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
     await canvas.findByText(ACTIVE);
 
-    await userEvent.click(canvas.getByText(ACTIVE));
+    await userEvent.click(infoButton(rowOf(ACTIVE)));
     await userEvent.click(within(rowOf(EXPIRING)).getByRole('button', { name: /reset traffic/i }));
     await expectOnlyDialog(`Reset Traffic — ${EXPIRING}`);
     releaseDetail(ACTIVE);
@@ -1082,7 +1120,7 @@ export const DesktopConfirmationsDropAPendingDetail: Story = {
     await settle();
     await expect(dialogTitles()).toEqual([]);
 
-    await userEvent.click(canvas.getByText(DEPLETED));
+    await userEvent.click(infoButton(rowOf(DEPLETED)));
     await userEvent.click(within(rowOf(DEPLETED)).getByRole('button', { name: 'Delete' }));
     const confirm = await screen.findByRole('dialog');
     await userEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
@@ -1104,13 +1142,13 @@ export const DesktopToolbarDialogsDropAPendingDetail: Story = {
     await canvas.findByText(ACTIVE);
     const toolbar = within(canvasElement.querySelector<HTMLElement>('.card-toolbar')!);
     // The info modal mounts lazily; opening it once keeps a late open inside settle().
-    await userEvent.click(canvas.getByText(ACTIVE));
+    await userEvent.click(infoButton(rowOf(ACTIVE)));
     releaseDetail(ACTIVE);
     await expectOnlyDialog(infoTitle(ACTIVE));
     await closeDialogs();
     await userEvent.click(within(rowOf(ACTIVE)).getByRole('checkbox'));
 
-    await userEvent.click(canvas.getByText(EXPIRING));
+    await userEvent.click(infoButton(rowOf(EXPIRING)));
     await userEvent.click(toolbar.getByRole('button', { name: /^more$/i }));
     await userEvent.click(await screen.findByRole('menuitem', { name: /attach/i }));
     await expectOnlyDialog('Attach 1 client(s) to inbound(s)');
@@ -1119,7 +1157,7 @@ export const DesktopToolbarDialogsDropAPendingDetail: Story = {
     await expect(dialogTitles()).toEqual(['Attach 1 client(s) to inbound(s)']);
     await closeDialogs();
 
-    await userEvent.click(canvas.getByText(DEPLETED));
+    await userEvent.click(infoButton(rowOf(DEPLETED)));
     await userEvent.click(toolbar.getByRole('button', { name: 'Delete' }));
     await expectOnlyDialog('Delete 1 clients?');
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));

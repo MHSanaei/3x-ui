@@ -74,7 +74,7 @@ import ClientTrafficCell from '@/components/clients/ClientTrafficCell';
 import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 import ClientCardComment from '@/components/clients/ClientCardComment';
 import AppSidebar from '@/layouts/AppSidebar';
-import { IntlUtil, SizeFormatter } from '@/utils';
+import { ClipboardManager, IntlUtil, SizeFormatter } from '@/utils';
 import { setMessageInstance } from '@/utils/messageBus';
 import { LazyMount } from '@/components/utility';
 const ClientFormModal = lazy(() => import('./ClientFormModal'));
@@ -1291,10 +1291,19 @@ export default function ClientsPage() {
         render: (_v, record) => (
           <div className="email-cell">
             <span className="email-line">
-              <span className="email" title={record.email}>
+              <button
+                type="button"
+                className="email"
+                title={record.email}
+                aria-label={`${t('copy')} ${record.email}`}
+                onClick={async () => {
+                  const copied = await ClipboardManager.copyText(record.email);
+                  if (copied) messageApi.success(t('copied'));
+                  else messageApi.error(t('copyFail'));
+                }}
+              >
                 {record.email}
-              </span>
-              {/* A row click is mouse-only; with the actions hidden this is the keyboard path. */}
+              </button>
               {actionsHidden && (
                 <Button
                   type="text"
@@ -1476,6 +1485,7 @@ export default function ClientsPage() {
     trafficDiff,
     speedStore,
     actionsHidden,
+    messageApi,
     widthFor,
     headerCellFor,
   ]);
