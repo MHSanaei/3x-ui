@@ -127,3 +127,55 @@ func TestBulkAdjustReachesAClientMissingFromOneInbound(t *testing.T) {
 		t.Fatalf("quota %d on the inbound and %d on the record, device limit %d; want 1500, 1500, 3", peer.TotalGB, got.TotalGB, got.LimitHwid)
 	}
 }
+
+// TestTheCoreLosesAClientItsInboundSettingsDoNotServe: Xray reads its users from the links and records,
+// so it goes on serving a client the settings lost, or hold as switched off, until its config is rebuilt.
+func TestTheCoreLosesAClientItsInboundSettingsDoNotServe(t *testing.T) {
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	writes := map[string]func(rec model.ClientRecord, inboundID int) (bool, error){
+		"detach": func(rec model.ClientRecord, inboundID int) (bool, error) {
+			return svc.Detach(inboundSvc, rec.Id, []int{inboundID})
+		},
+		"bulk detach": func(rec model.ClientRecord, inboundID int) (bool, error) {
+			_, restart, err := svc.BulkDetach(inboundSvc, []string{rec.Email}, []int{inboundID})
+			return restart, err
+		},
+		"delete": func(rec model.ClientRecord, _ int) (bool, error) { return svc.Delete(inboundSvc, rec.Id, false) },
+		"bulk delete": func(rec model.ClientRecord, _ int) (bool, error) {
+			_, restart, err := svc.BulkDelete(inboundSvc, []string{rec.Email}, false)
+			return restart, err
+		},
+		"bulk disable": func(rec model.ClientRecord, _ int) (bool, error) {
+			_, restart, err := svc.BulkSetEnable(inboundSvc, []string{rec.Email}, false)
+			return restart, err
+		},
+	}
+	for name, write := range writes {
+		for state, settings := range map[string]string{
+			"lost": `{"clients":[],"decryption":"none"}`,
+			"off":  `{"clients":[{"email":"drift@core","id":"11111111-1111-1111-1111-111111111111","enable":false}],"decryption":"none"}`,
+		} {
+			for _, served := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s %s served=%t", name, state, served), func(t *testing.T) {
+					setupBulkDB(t)
+					rec, ids := seedDriftedClient(t, "drift@core", 21160, false, settings)
+					if _, err := svc.Detach(inboundSvc, rec.Id, []int{ids[0]}); err != nil {
+						t.Fatal(err)
+					}
+					if !served {
+						if err := database.GetDB().Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Update("enable", false).Error; err != nil {
+							t.Fatal(err)
+						}
+					}
+					restart, err := write(rec, ids[1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					if restart != served {
+						t.Errorf("a new config is asked for: %t, want %t", restart, served)
+					}
+				})
+			}
+		}
+	}
+}

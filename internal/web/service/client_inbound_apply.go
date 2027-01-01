@@ -157,6 +157,27 @@ func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []strin
 	return removedAny, needRestart
 }
 
+// xrayServesAny reports whether the core of this panel serves one of the clients on the inbound. It reads
+// its users from the links and records, which can hold a client the settings have lost or switched off.
+func xrayServesAny(tx *gorm.DB, inbound *model.Inbound, emails []string) (bool, error) {
+	if inbound.NodeID != nil || servedOutsideXray(inbound.Protocol) {
+		return false, nil
+	}
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var served int64
+		if err := tx.Table("client_inbounds ci").Joins("JOIN clients c ON c.id = ci.client_id").
+			Where("ci.inbound_id = ? AND c.email IN ? AND c.enable = ?", inbound.Id, batch, true).
+			Where("NOT EXISTS (SELECT 1 FROM client_traffics ct WHERE ct.email = c.email AND ct.enable = ?)", false).
+			Count(&served).Error; err != nil {
+			return false, err
+		}
+		if served > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func validateAmneziaWGClientWrite(inbound *model.Inbound, clients []model.Client, previousEmail string) error {
 	if inbound.Protocol != model.AmneziaWG {
 		return nil
@@ -294,8 +315,6 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	}
 
 	wantedEmails := slices.Sorted(maps.Keys(wanted))
-	// The links go with or without an entry in the settings, see unlinkAbsentClient.
-	unlink := func(tx *gorm.DB) error { return s.ApplyInboundClientDelta(tx, inboundId, nil, wantedEmails) }
 
 	type removedClient struct {
 		email      string
@@ -306,7 +325,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	var newSettingsStr string
 	if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, wanted); ok {
 		if len(fastRemoved) == 0 {
-			return false, runSerializedTx(unlink)
+			return s.unlinkAbsentClients(oldInbound, wantedEmails, nil)
 		}
 		removed = make([]removedClient, len(fastRemoved))
 		for i, r := range fastRemoved {
@@ -339,7 +358,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 			newClients = append(newClients, client)
 		}
 		if len(removed) == 0 {
-			return false, runSerializedTx(unlink)
+			return s.unlinkAbsentClients(oldInbound, wantedEmails, nil)
 		}
 		newClients = compactOrphans(db, newClients)
 		if newClients == nil {
@@ -394,15 +413,24 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		}
 	}
 	targets := make([]delTarget, 0, len(removed))
+	onlyInCore := maps.Clone(wanted)
 	for _, r := range removed {
 		email := r.email
 		emailShared := sharedSet[strings.ToLower(strings.TrimSpace(email))]
 		targets = append(targets, delTarget{email: email, emailShared: emailShared, notDepleted: usageOn[email], needApiDel: r.needApiDel})
+		if r.needApiDel {
+			delete(onlyInCore, email)
+		}
 	}
+	staleCore := false
 
 	// Persist the batch deletion atomically, serialized against the traffic poll
 	// to avoid the cross-transaction lock-order deadlock (runSerializedTx).
 	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
+		var err error
+		if staleCore, err = xrayServesAny(tx, oldInbound, slices.Collect(maps.Keys(onlyInCore))); err != nil {
+			return err
+		}
 		var purgeIPs []string
 		for _, t := range targets {
 			if t.emailShared || keepTraffic {
@@ -422,9 +450,14 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
 			return e
 		}
-		return unlink(tx)
+		// The links go with or without an entry in the settings, see unlinkAbsentClients.
+		return s.ApplyInboundClientDelta(tx, inboundId, nil, wantedEmails)
 	}); txErr != nil {
 		return needRestart, txErr
+	}
+	if staleCore {
+		noteLocalXrayRevocation(oldInbound)
+		needRestart = true
 	}
 
 	if oldInbound.NodeID != nil {
@@ -1600,22 +1633,43 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 	return s.delInboundClientByEmail(context.Background(), inboundSvc, inboundId, email, keepTraffic, fullDelete, nil)
 }
 
-// unlinkAbsentClient answers for a client the settings of its inbound do not hold. A link to it that is
-// left is dropped: nothing else would ever take the client off that inbound.
-func (s *ClientService) unlinkAbsentClient(inboundID int, email string, target *clientDeleteTarget) error {
-	if target == nil || target.id != 0 {
-		if err := runSerializedTx(func(tx *gorm.DB) error {
-			if target != nil {
-				if err := target.check(tx, email); err != nil {
-					return err
-				}
+// unlinkAbsentClients drops the links of clients the settings of their inbound do not hold: nothing else
+// would ever take them off it. Xray serves them by those links, so it needs a new config then.
+func (s *ClientService) unlinkAbsentClients(inbound *model.Inbound, emails []string, check func(tx *gorm.DB) error) (needRestart bool, err error) {
+	err = runSerializedTx(func(tx *gorm.DB) (err error) {
+		if check != nil {
+			if err := check(tx); err != nil {
+				return err
 			}
-			return s.ApplyInboundClientDelta(tx, inboundID, nil, []string{email})
-		}); err != nil {
+		}
+		if needRestart, err = xrayServesAny(tx, inbound, emails); err != nil {
 			return err
 		}
+		return s.ApplyInboundClientDelta(tx, inbound.Id, nil, emails)
+	})
+	if err != nil {
+		return false, err
 	}
-	return fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
+	if needRestart {
+		noteLocalXrayRevocation(inbound)
+	}
+	return needRestart, nil
+}
+
+// deleteAbsentClient answers for a client the settings of its inbound do not hold.
+func (s *ClientService) deleteAbsentClient(inbound *model.Inbound, email string, target *clientDeleteTarget) (needRestart bool, err error) {
+	if target == nil || target.id != 0 {
+		needRestart, err = s.unlinkAbsentClients(inbound, []string{email}, func(tx *gorm.DB) error {
+			if target == nil {
+				return nil
+			}
+			return target.check(tx, email)
+		})
+		if err != nil {
+			return false, err
+		}
+	}
+	return needRestart, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
 }
 
 func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, target *clientDeleteTarget) (restartNeeded bool, saveErr error) {
@@ -1641,7 +1695,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 	if !boundLegacy {
 		if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, map[string]struct{}{email: {}}); ok {
 			if len(fastRemoved) == 0 && (!fullDelete || oldInbound.NodeID == nil) {
-				return false, s.unlinkAbsentClient(inboundId, email, target)
+				return s.deleteAbsentClient(oldInbound, email, target)
 			}
 			for _, r := range fastRemoved {
 				if r.enable {
@@ -1687,7 +1741,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 			}
 		}
 		if !found && (!fullDelete || oldInbound.NodeID == nil) {
-			return false, s.unlinkAbsentClient(inboundId, email, target)
+			return s.deleteAbsentClient(oldInbound, email, target)
 		}
 		if !boundLegacy {
 			newClients = compactOrphansByEmail(db, newClients, func(c storedClient) string { return c.email })
@@ -1740,6 +1794,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 	// Persist the deletion atomically, serialized against the traffic poll to
 	// avoid the cross-transaction lock-order deadlock (runSerializedTx).
 	var pending []model.NodePendingClientDelete
+	staleCore := false
 	work := nodeClientDelta
 	var rowIdentities map[string][]string
 	if fullDelete {
@@ -1754,6 +1809,12 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		}
 		if target != nil {
 			if err := target.check(tx, email); err != nil {
+				return err
+			}
+		}
+		if !needApiDel {
+			var err error
+			if staleCore, err = xrayServesAny(tx, oldInbound, []string{email}); err != nil {
 				return err
 			}
 		}
@@ -1801,6 +1862,9 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 				inboundSvc.applyLocalAmneziaWG(oldInbound.Id)
 			} else if oldInbound.Protocol == model.TUIC {
 				inboundSvc.applyLocalTuic(oldInbound.Id)
+			} else if staleCore {
+				noteLocalXrayRevocation(oldInbound)
+				needRestart = true
 			} else if needApiDel {
 				// Local inbound: a disabled client isn't in the running Xray, so only
 				// a live one (needApiDel) needs an API removal.

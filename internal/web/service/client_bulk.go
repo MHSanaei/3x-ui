@@ -2509,6 +2509,31 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 		}
 	}
 
+	// Xray reads its users from the records. One that flips while the settings of a local inbound lack the
+	// client, or had it switched so already, reaches the core only with a new config.
+	changedOn := make(map[int][]string)
+	coreMissedSwitch := func() bool {
+		metas, _ := inboundSvc.GetInboundMetaBatch(slices.Collect(maps.Keys(emailsByInbound)))
+		missed := false
+		for id, linked := range emailsByInbound {
+			meta := metas[id]
+			if meta == nil || meta.NodeID != nil || servedOutsideXray(meta.Protocol) {
+				continue
+			}
+			changed := make(map[string]bool, len(changedOn[id]))
+			for _, email := range changedOn[id] {
+				changed[email] = true
+			}
+			if slices.ContainsFunc(linked, func(email string) bool { return !changed[email] && recordsByEmail[email].Enable != enable }) {
+				missed = true
+				if !enable {
+					noteLocalXrayRevocation(meta.ToInboundShell())
+				}
+			}
+		}
+		return missed
+	}
+
 	enableIds := sortedInboundIds(emailsByInbound)
 	hasRemoteEnable := false
 	for _, batch := range chunkInts(enableIds, sqlInChunk) {
@@ -2526,8 +2551,8 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 	}
 	// Frozen group operations recheck both client identity and links as they write.
 	if scope == nil && !hasRemoteEnable {
-		if nr, handled, bErr := s.bulkSetEnableBatchedLocal(inboundSvc, enableIds, emailsByInbound, recordsByEmail, skippedReasons, enable, noteSwitch, &result); handled {
-			return result, nr, bErr
+		if nr, handled, bErr := s.bulkSetEnableBatchedLocal(inboundSvc, enableIds, emailsByInbound, recordsByEmail, skippedReasons, enable, noteSwitch, changedOn, &result); handled {
+			return result, bErr == nil && coreMissedSwitch() || nr, bErr
 		}
 	}
 
@@ -2557,6 +2582,7 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 		for _, email := range ibRes.switched {
 			switched[email] = true
 		}
+		changedOn[enableIds[i]] = ibRes.changed
 	}
 
 	switchedEmails := emailsToSwitch(recordsByEmail, skippedReasons, switched)
@@ -2596,7 +2622,7 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 	}
 
 	result.report(switchedEmails, skippedReasons)
-	return result, needRestart, nil
+	return result, coreMissedSwitch() || needRestart, nil
 }
 
 // emailsToSwitch returns the clients whose usage row and record follow the switch: those nothing went
@@ -2643,6 +2669,7 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 	skippedReasons map[string]string,
 	enable bool,
 	noteSwitch clientSwitchNote,
+	changedOn map[int][]string,
 	result *BulkSetEnableResult,
 ) (bool, bool, error) {
 	defer InvalidateSubData()
@@ -2888,6 +2915,11 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 	if txErr != nil {
 		return false, true, txErr
 	}
+	for i := range enablePlans {
+		for _, ch := range enablePlans[i].changed {
+			changedOn[enablePlans[i].inbound.Id] = append(changedOn[enablePlans[i].inbound.Id], ch.email)
+		}
+	}
 	needRestart := false
 	if len(enablePlans) > 0 {
 		planIDs := make([]int, len(enablePlans))
@@ -2985,6 +3017,7 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 type bulkSetEnableInboundResult struct {
 	perEmailSkipped map[string]string
 	switched        []string // took the switch here, or already stood that way
+	changed         []string // those among switched whose settings changed
 	needRestart     bool
 	sidecar         model.Protocol // local sidecar inbound to push after the traffic rows
 }
@@ -3117,8 +3150,9 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		return res
 	}
 	for _, ch := range changed {
-		res.switched = append(res.switched, ch.email)
+		res.changed = append(res.changed, ch.email)
 	}
+	res.switched = append(res.switched, res.changed...)
 
 	if oldInbound.NodeID == nil {
 		if !push {
