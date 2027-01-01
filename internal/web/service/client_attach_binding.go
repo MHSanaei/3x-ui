@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -32,6 +33,8 @@ type clientAttachBindings struct {
 	versions   map[string]clientRecordVersion
 	legacySubs map[string]string
 	createdAt  int64
+	// links are those of a client whose settings entry was lost: what an inbound had for it is still there.
+	links map[int]model.ClientInbound
 }
 
 func newClientAttachBindings(generation uint64, records []*model.ClientRecord) *clientAttachBindings {
@@ -58,6 +61,14 @@ func (b *clientAttachBindings) prepare(client *model.Client) {
 	}
 	if client.CreatedAt == 0 {
 		client.CreatedAt = b.createdAt
+	}
+}
+
+// keepLinked gives a client that returns to an inbound the flow and the password it has there.
+func (b *clientAttachBindings) keepLinked(client *model.Client, inboundID int) {
+	if link, linked := b.links[inboundID]; linked {
+		client.Flow = link.FlowOverride
+		client.Password = cmp.Or(link.Password, client.Password)
 	}
 }
 

@@ -1962,11 +1962,28 @@ func (s *ClientService) mendDrift(inboundSvc *InboundService, existing *model.Cl
 		return onlyInCore, false, err
 	}
 	record := *existing
-	result, needRestart, err := s.bulkAttachRecords(inboundSvc, []*model.ClientRecord{&record}, lost, &BulkAttachResult{}, generation)
+	records := []*model.ClientRecord{&record}
+	bindings := newClientAttachBindings(generation, records)
+	if bindings.links, err = clientLinksByInbound(existing.Id); err != nil {
+		return onlyInCore, false, err
+	}
+	result, needRestart, err := s.bulkAttachRecords(inboundSvc, records, lost, &BulkAttachResult{}, bindings)
 	if err == nil && len(result.Errors) > 0 {
 		err = errors.New(strings.Join(result.Errors, "; "))
 	}
 	return onlyInCore, needRestart, err
+}
+
+func clientLinksByInbound(clientID int) (map[int]model.ClientInbound, error) {
+	var links []model.ClientInbound
+	if err := database.GetDB().Where("client_id = ?", clientID).Find(&links).Error; err != nil {
+		return nil, err
+	}
+	byInbound := make(map[int]model.ClientInbound, len(links))
+	for _, link := range links {
+		byInbound[link.InboundId] = link
+	}
+	return byInbound, nil
 }
 
 func noteLocalXrayRevocations(inbounds []*model.Inbound) {

@@ -94,7 +94,7 @@ func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, 
 		records = append(records, rec)
 	}
 
-	return s.bulkAttachRecords(inboundSvc, records, inboundIds, result, generation)
+	return s.bulkAttachRecords(inboundSvc, records, inboundIds, result, newClientAttachBindings(generation, records))
 }
 
 func logAttachError(result *BulkAttachResult, format string, args ...any) {
@@ -103,8 +103,7 @@ func logAttachError(result *BulkAttachResult, format string, args ...any) {
 	logger.Warningf("[BulkAttach] %s", msg)
 }
 
-func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []*model.ClientRecord, inboundIds []int, result *BulkAttachResult, generation uint64) (*BulkAttachResult, bool, error) {
-	bindings := newClientAttachBindings(generation, records)
+func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []*model.ClientRecord, inboundIds []int, result *BulkAttachResult, bindings *clientAttachBindings) (*BulkAttachResult, bool, error) {
 	// Same rule as Attach (#4834): clients.flow is unreliable when a non-flow
 	// inbound synced last, so seed from EffectiveFlow before clientWithInboundFlow.
 	emailsForFlow := make([]string, 0, len(records))
@@ -197,6 +196,7 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 			if flow, ok := flowsByEmail[rec.Email]; ok && flow != "" {
 				client.Flow = flow
 			}
+			bindings.keepLinked(&client, ibId)
 			client.UpdatedAt = time.Now().UnixMilli()
 			if err := s.fillAttachProtocolDefaults(&client, inbound); err != nil {
 				logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
@@ -428,6 +428,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 					if flow, hasFlow := flowsByEmail[rec.Email]; hasFlow && flow != "" {
 						client.Flow = flow
 					}
+					bindings.keepLinked(&client, ibId)
 					client.UpdatedAt = nowMs
 					if err := s.fillProtocolDefaultsWithIdx(&client, ib, idx); err != nil {
 						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
@@ -542,6 +543,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 				if flow, hasFlow := flowsByEmail[rec.Email]; hasFlow && flow != "" {
 					client.Flow = flow
 				}
+				bindings.keepLinked(&client, ibId)
 				client.UpdatedAt = nowMs
 				if err := s.fillProtocolDefaults(&client, ib); err != nil {
 					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)

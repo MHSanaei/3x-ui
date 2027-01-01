@@ -279,3 +279,72 @@ func TestTheBotReachesAClientItsInboundSettingsDoNotServe(t *testing.T) {
 		}
 	}
 }
+
+// TestMendingADriftKeepsWhatTheInboundHadForTheClient: an edit in the bot put a client back with the password
+// of its record and the flow of another inbound, so the links already handed out for this one stopped working.
+func TestMendingADriftKeepsWhatTheInboundHadForTheClient(t *testing.T) {
+	const email = "own@drift"
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	edits := map[string]func() error{
+		"bot": func() error {
+			_, err := svc.ResetClientIpLimitByEmail(inboundSvc, email, 3)
+			return err
+		},
+		"panel": func() error {
+			_, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"limitIp":3}`))
+			return err
+		},
+	}
+	for name, edit := range edits {
+		for _, onNode := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s onNode=%t", name, onNode), func(t *testing.T) {
+				setupBulkDB(t)
+				cipher := func(method, key string) string {
+					return fmt.Sprintf(`{"method":%q,"password":%q,"network":"tcp","clients":[]}`, method, key)
+				}
+				withFlow := mkInbound(t, 21220, model.VLESS, `{"clients":[],"decryption":"none"}`)
+				withoutFlow := mkInbound(t, 21221, model.VLESS, `{"clients":[],"decryption":"none"}`)
+				short := mkInbound(t, 21222, model.Shadowsocks, cipher("2022-blake3-aes-128-gcm", "MTIzNDU2Nzg5MDEyMzQ1Ng=="))
+				long := mkInbound(t, 21223, model.Shadowsocks, cipher("2022-blake3-aes-256-gcm", coreCheckKey))
+				if onNode {
+					long = mkNodeInbound(t, 21224, model.Shadowsocks, cipher("2022-blake3-aes-256-gcm", coreCheckKey))
+				}
+				db := database.GetDB()
+				if err := db.Model(&model.Inbound{}).Where("id IN ?", []int{withFlow.Id, withoutFlow.Id}).
+					Update("stream_settings", `{"network":"tcp","security":"reality"}`).Error; err != nil {
+					t.Fatal(err)
+				}
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: email, SubID: "sub-own", Enable: true, Flow: "xtls-rprx-vision"},
+					InboundIds: []int{withFlow.Id, withoutFlow.Id, short.Id, long.Id},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"flow":""}`), withoutFlow.Id); err != nil {
+					t.Fatal(err)
+				}
+				lost := map[int]model.Client{}
+				for _, ib := range []*model.Inbound{withoutFlow, short, long} {
+					lost[ib.Id] = inboundClientByEmail(t, ib.Id, email)
+					if err := db.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", ib.Settings).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				rec := lookupClientRecord(t, email)
+
+				if err := edit(); err != nil {
+					t.Fatal(err)
+				}
+				for id, had := range lost {
+					got := inboundClientByEmail(t, id, email)
+					if got.Password != had.Password || got.Flow != had.Flow || got.LimitIP != 3 {
+						t.Errorf("inbound %d has password %q, flow %q and limit %d, want %q, %q and 3", id, got.Password, got.Flow, got.LimitIP, had.Password, had.Flow)
+					}
+				}
+				if after := lookupClientRecord(t, email); after.Password != rec.Password {
+					t.Errorf("the record has password %q, want %q", after.Password, rec.Password)
+				}
+			})
+		}
+	}
+}
