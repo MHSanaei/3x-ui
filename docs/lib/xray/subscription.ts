@@ -85,6 +85,21 @@ function streamParams(c: SubClient): Record<string, string> {
   return p;
 }
 
+// Mirrors ShadowsocksClientMethod (internal/web/service/inbound_aliases.go).
+const CLIENT_SHADOWSOCKS_METHODS: Record<string, string> = {
+  aead_aes_128_gcm: 'aes-128-gcm',
+  aead_aes_256_gcm: 'aes-256-gcm',
+  aead_chacha20_poly1305: 'chacha20-ietf-poly1305',
+  aead_xchacha20_poly1305: 'xchacha20-ietf-poly1305',
+  'chacha20-poly1305': 'chacha20-ietf-poly1305',
+  'xchacha20-poly1305': 'xchacha20-ietf-poly1305',
+};
+
+function clientShadowsocksMethod(method: string): string {
+  const name = method.toLowerCase();
+  return CLIENT_SHADOWSOCKS_METHODS[name] ?? name;
+}
+
 function shareLink(c: SubClient): string {
   switch (c.protocol) {
     case 'vless': {
@@ -128,7 +143,7 @@ function shareLink(c: SubClient): string {
       });
     case 'ss':
       return buildShadowsocks({
-        method: c.method || '',
+        method: clientShadowsocksMethod(c.method ?? ''),
         password: c.password ?? '',
         address: c.address,
         port: c.port,
