@@ -800,6 +800,34 @@ func TestOutboundSubscriptionWireguardStaysOffKernelTun(t *testing.T) {
 	}
 }
 
+// Releases up to 3.13.5 stored an obfuscated Hysteria2 link with port hopping in an order the core
+// refuses to dial; the row has to work without waiting for a refresh.
+func TestStoredSubscriptionOutboundDialsWithItsSocketMaskLast(t *testing.T) {
+	setupSettingTestDB(t)
+	const (
+		hop        = `{"settings":{"mode":"intervalRemote","remotePorts":"20000-30000"},"type":"udphop"}`
+		salamander = `{"settings":{"password":"s3cr3t"},"type":"salamander"}`
+	)
+	sub := &model.OutboundSubscription{
+		Url: "https://provider.example/sub", TagPrefix: "p-", Enabled: true,
+		LastFetchedOutbounds: `[{"tag":"p-hy","protocol":"hysteria","settings":{"address":"8.8.8.8","port":443,"version":2},
+			"streamSettings":{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2,"auth":"a"},
+			"finalmask":{"udp":[` + hop + `,` + salamander + `]}}}]`,
+	}
+	if err := database.GetDB().Create(sub).Error; err != nil {
+		t.Fatalf("seed subscription: %v", err)
+	}
+	active, err := (&OutboundSubscriptionService{}).AllActiveOutbounds()
+	if err != nil || len(active) != 1 {
+		t.Fatalf("AllActiveOutbounds = %v, %v", active, err)
+	}
+	stream, _ := active[0].(map[string]any)["streamSettings"].(map[string]any)
+	got, err := json.Marshal(stream["finalmask"])
+	if want := `{"udp":[` + salamander + `,` + hop + `]}`; err != nil || string(got) != want {
+		t.Fatalf("finalmask = %s (%v), want %s", got, err, want)
+	}
+}
+
 func TestOutboundSubscriptionCreateKeepsItDisabled(t *testing.T) {
 	setupSettingTestDB(t)
 	sub, err := (&OutboundSubscriptionService{}).Create("r", "https://1.1.1.1/sub", "", "", false, 600, false, false, false)
