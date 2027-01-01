@@ -12,7 +12,7 @@ const subSettings = {
   subJsonURI: '',
   subJsonEnable: false,
 };
-const alice = { id: 1, email: 'alice', subId: 'abc' } as ClientRecord;
+const alice = { id: 1, email: 'alice', subId: 'vip#1' } as ClientRecord;
 const noop = () => {};
 
 const replaced = new Map<[object, string], PropertyDescriptor | undefined>();
@@ -55,12 +55,12 @@ describe('copying subscription links on a plain http panel', () => {
         onOpenChange={noop}
       />,
     );
-    const row = await screen.findByRole('row', { name: /sub\.test\/abc/ });
+    const row = await screen.findByRole('row', { name: /sub\.test\/vip%231/ });
     fireEvent.click(within(row).getByRole('button', { name: 'Copy' }));
-    await waitFor(() => expect(copied).toEqual(['https://sub.test/abc']));
+    await waitFor(() => expect(copied).toEqual(['https://sub.test/vip%231']));
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy all' }));
-    await waitFor(() => expect(copied[1]).toBe('alice\thttps://sub.test/abc'));
+    await waitFor(() => expect(copied[1]).toBe('alice\thttps://sub.test/vip%231'));
   });
 
   it('copies the export of a whole group', async () => {
@@ -71,7 +71,7 @@ describe('copying subscription links on a plain http panel', () => {
       'fetch',
       vi.fn(
         async () =>
-          new Response('alice\thttps://sub.test/abc', {
+          new Response('alice\thttps://sub.test/vip%231', {
             headers: { 'Content-Type': 'text/plain' },
           }),
       ),
@@ -79,8 +79,8 @@ describe('copying subscription links on a plain http panel', () => {
     renderWithProviders(
       <SubLinksModal open group="vip" subSettings={subSettings} onOpenChange={noop} />,
     );
-    await screen.findByText('https://sub.test/abc');
+    await screen.findByText('https://sub.test/vip%231');
     fireEvent.click(screen.getByRole('button', { name: 'Copy all' }));
-    await waitFor(() => expect(copied).toEqual(['alice\thttps://sub.test/abc']));
+    await waitFor(() => expect(copied).toEqual(['alice\thttps://sub.test/vip%231']));
   });
 });

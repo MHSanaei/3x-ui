@@ -44,6 +44,12 @@ describe('buildSubscriptionUrls', () => {
     expect(u.base64).toBe('http://sub.example.com:2096/sub/ABC');
   });
 
+  it('escapes a subId that would end the path', () => {
+    const u = buildSubscriptionUrls({ ...base, subId: 'vip#1' });
+    expect(u.base64).toBe('http://sub.example.com:2096/sub/vip%231');
+    expect(u.json).toBe('http://sub.example.com:2096/json/vip%231');
+  });
+
   it('returns empty strings for an empty subId', () => {
     const u = buildSubscriptionUrls({ ...base, subId: '' });
     expect(u.base64).toBe('');

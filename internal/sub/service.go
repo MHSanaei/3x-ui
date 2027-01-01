@@ -3855,9 +3855,9 @@ func (s *SubService) extractBaseFromURI(uri string) string {
 func (s *SubService) buildSingleURL(configuredURI, base, basePath, subId string) string {
 	var result string
 	if configuredURI != "" {
-		result = s.joinPathWithID(configuredURI, subId)
+		result = common.SubscriptionURL(configuredURI, subId)
 	} else {
-		result = s.joinPathWithID(base+basePath, subId)
+		result = common.SubscriptionURL(base+basePath, subId)
 	}
 	if s.wireguardDevice == "" {
 		return result
@@ -3870,14 +3870,6 @@ func (s *SubService) buildSingleURL(configuredURI, base, basePath, subId string)
 	query.Set("wgDevice", s.wireguardDevice)
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
-}
-
-// joinPathWithID safely joins a base path with a subscription ID
-func (s *SubService) joinPathWithID(basePath, subId string) string {
-	if strings.HasSuffix(basePath, "/") {
-		return basePath + subId
-	}
-	return basePath + "/" + subId
 }
 
 // BuildPageData parses header and prepares the template view model.

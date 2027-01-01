@@ -12,6 +12,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 )
 
 var (
@@ -117,7 +118,7 @@ func (s *HappService) currentSource(clientID int, host string) (string, *model.C
 	if !enabled || !subEnable || !hasURI || subURI == "" || client.SubID == "" {
 		return "", client, "source_unavailable"
 	}
-	return subURI + client.SubID, client, ""
+	return common.SubscriptionURL(subURI, client.SubID), client, ""
 }
 
 var happSensitiveDetailToken = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://\S+|(?:token|secret|password|passwd|credential|authorization|bearer|api[_-]?key|cookie|session)\s*(?:=|:)\s*\S+)`)

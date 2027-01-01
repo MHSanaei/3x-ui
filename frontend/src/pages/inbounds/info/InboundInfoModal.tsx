@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button, Divider, Modal, Spin, Tabs, Tag, Tooltip } from 'antd';
 import { CopyOutlined, SyncOutlined, DeleteOutlined, DownloadOutlined } from '@ant-design/icons';
 
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import { HttpUtil, IntlUtil, SizeFormatter, ColorUtils } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { Protocols } from '@/schemas/primitives';
@@ -163,15 +164,10 @@ export default function InboundInfoModal({
     setPeerConfigs(outputs.configs);
     setPeerLinks(outputs.links);
 
-    if (clientSet?.subId) {
-      setSubLink((subSettings?.subURI || '') + clientSet.subId);
-      setSubJsonLink(
-        subSettings?.subJsonEnable ? (subSettings?.subJsonURI || '') + clientSet.subId : '',
-      );
-    } else {
-      setSubLink('');
-      setSubJsonLink('');
-    }
+    setSubLink(subscriptionUrl(subSettings?.subURI, clientSet?.subId));
+    setSubJsonLink(
+      subSettings?.subJsonEnable ? subscriptionUrl(subSettings.subJsonURI, clientSet?.subId) : '',
+    );
 
     setClientIpsArray([]);
     setClientIpsText('');

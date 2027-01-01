@@ -12,6 +12,7 @@ import {
 } from '@/api/groupClients';
 
 import { keys } from '@/api/queryKeys';
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import type { ClientRecord } from '@/hooks/useClients';
 import { ClientSubLinkIdentitySchema } from '@/generated/zod';
 import { ClipboardManager, HttpUtil } from '@/utils';
@@ -122,8 +123,8 @@ export default function SubLinksModal({
         key: email,
         email,
         subId,
-        link: subSettings!.subURI + subId,
-        jsonLink: jsonEnabled ? subSettings!.subJsonURI + subId : '',
+        link: subscriptionUrl(subSettings!.subURI, subId),
+        jsonLink: jsonEnabled ? subscriptionUrl(subSettings!.subJsonURI, subId) : '',
       };
     }
     if (group) return (groupPage.data?.items ?? []).map(({ email, subId }) => row(email, subId));

@@ -1,4 +1,5 @@
 import ClientWireguardDevices from './ClientWireguardDevices';
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -194,15 +195,13 @@ function ClientInfoModalContent({
   }, [totalBytes, used]);
 
   const subId = client?.subId;
-  const subLink = subId && subSettings?.subURI ? subSettings.subURI + subId : '';
-  const subJsonLink =
-    subId && subSettings?.subJsonEnable && subSettings?.subJsonURI
-      ? subSettings.subJsonURI + subId
-      : '';
-  const subClashLink =
-    subId && subSettings?.subClashEnable && subSettings?.subClashURI
-      ? subSettings.subClashURI + subId
-      : '';
+  const subLink = subscriptionUrl(subSettings?.subURI, subId);
+  const subJsonLink = subSettings?.subJsonEnable
+    ? subscriptionUrl(subSettings.subJsonURI, subId)
+    : '';
+  const subClashLink = subSettings?.subClashEnable
+    ? subscriptionUrl(subSettings.subClashURI, subId)
+    : '';
 
   const showSubscription = !!(subSettings?.enable && client?.subId);
   // Same rule as the client editor's Flow field, so the tag never asks for a flow

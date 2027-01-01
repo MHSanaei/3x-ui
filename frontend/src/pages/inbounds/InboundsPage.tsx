@@ -15,6 +15,7 @@ import {
   message,
 } from 'antd';
 
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import { setMessageInstance } from '@/utils/messageBus';
 import {
   ArrowUpOutlined,
@@ -412,7 +413,7 @@ function InboundsPageView({
       const subLinks: string[] = [];
       for (const c of clients) {
         if (c.subId && subSettings.subURI) {
-          subLinks.push(subSettings.subURI + c.subId);
+          subLinks.push(subscriptionUrl(subSettings.subURI, c.subId));
         }
       }
       openText({
@@ -462,7 +463,7 @@ function InboundsPageView({
           if (!Array.isArray(clients)) continue;
           for (const client of clients) {
             if (typeof client?.subId === 'string' && client.subId && subSettings.subURI)
-              links.add(subSettings.subURI + client.subId);
+              links.add(subscriptionUrl(subSettings.subURI, client.subId));
           }
         }
       }

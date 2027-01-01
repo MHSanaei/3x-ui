@@ -33,6 +33,7 @@ import {
   ToolOutlined,
 } from '@ant-design/icons';
 
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import { ClipboardManager, HttpUtil, SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
@@ -223,7 +224,7 @@ export default function CommandPalette() {
         messageApi.warning(t('pages.clients.noSubId'));
         return;
       }
-      const link = `${allSetting.subURI}${client.subId}`;
+      const link = subscriptionUrl(allSetting.subURI, client.subId);
       const ok = await ClipboardManager.copyText(link);
       if (ok) messageApi.success(t('copied'));
     },
