@@ -1696,6 +1696,40 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		return result, nil, false, nil
 	}
 
+	needRestart := false
+	if reuseExisting && !s.FromNodeSync {
+		stored, err := clientRecordsByFoldedEmail(database.GetDB(), emails...)
+		if err != nil {
+			return result, nil, false, err
+		}
+		storedEmails := make([]string, 0, len(stored))
+		for _, rec := range stored {
+			storedEmails = append(storedEmails, rec.Email)
+		}
+		flows, err := s.EffectiveFlowsByEmails(nil, storedEmails)
+		if err != nil {
+			return result, nil, false, err
+		}
+		kept := 0
+		for idx, p := range prep {
+			if rec := stored[lowerEmails[idx]]; readdable(rec, p.client.SubID) {
+				var restart bool
+				p.limitHwid, restart, err = s.readd(inboundSvc, &payloads[p.payloadIdx], &p.client, rec, flows[rec.Email])
+				needRestart = needRestart || restart
+				if err != nil {
+					skip(p.client.Email, err.Error())
+					continue
+				}
+			}
+			prep[kept], lowerEmails[kept] = p, lowerEmails[idx]
+			kept++
+		}
+		prep, lowerEmails = prep[:kept], lowerEmails[:kept]
+		if kept == 0 {
+			return result, nil, needRestart, nil
+		}
+	}
+
 	// Keep remote node creates on the per-inbound ordered dispatcher (#7314/#7308).
 	hasRemoteInbound := false
 	for _, batch := range chunkInts(allInboundIDs, sqlInChunk) {
@@ -1768,7 +1802,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			for idx := range prep {
 				le := lowerEmails[idx]
 				if rec, ok := existingByEmail[le]; ok {
-					if !reuseExisting || rec.SubID == "" || rec.SubID != txClients[idx].SubID {
+					if !reuseExisting || !readdable(rec, txClients[idx].SubID) {
 						txFailed[idx] = true
 						txReason[idx] = "email already in use: " + txClients[idx].Email
 						continue
@@ -1777,7 +1811,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					txExistingLimitHwid[idx] = rec.LimitHwid
 					txClients[idx].Email = rec.Email
 					txClients[idx].CreatedAt = resolveCreateClientCreatedAt(rec.CreatedAt, prep[idx].rawCreatedAt, batchNow, !s.FromNodeSync)
-					s.reuseCredentials(&txClients[idx], rec)
+					s.reuseStored(&txClients[idx], rec)
 				} else {
 					txClients[idx].CreatedAt = resolveCreateClientCreatedAt(0, prep[idx].rawCreatedAt, batchNow, false)
 				}
@@ -2279,7 +2313,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			return nil
 		}); txErr != nil {
 			if !errors.Is(txErr, errFallbackSlowPath) {
-				return result, nil, false, txErr
+				return result, nil, needRestart, txErr
 			}
 			// The per-inbound fallback takes these same locks itself.
 			unlock()
@@ -2289,7 +2323,6 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					lk.orphanOffset = next
 				}
 			}
-			needRestart := false
 			unsaved := slices.Clone(failed)
 			if len(plans) > 0 {
 				planIDs := make([]int, len(plans))
@@ -2376,14 +2409,14 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	const lookupChunk = 400
 	existingByEmail, err := clientRecordsByFoldedEmail(db, emails...)
 	if err != nil {
-		return result, nil, false, err
+		return result, nil, needRestart, err
 	}
 	existingSubOwner := make(map[string]string, len(subIDs))
 	for start := 0; start < len(subIDs); start += lookupChunk {
 		end := min(start+lookupChunk, len(subIDs))
 		var rows []model.ClientRecord
 		if e := db.Where("sub_id IN ?", subIDs[start:end]).Find(&rows).Error; e != nil {
-			return result, nil, false, e
+			return result, nil, needRestart, e
 		}
 		for i := range rows {
 			existingSubOwner[rows[i].SubID] = strings.ToLower(rows[i].Email)
@@ -2413,7 +2446,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	for idx := range prep {
 		le := strings.ToLower(prep[idx].client.Email)
 		if rec, ok := existingByEmail[le]; ok {
-			if !reuseExisting || rec.SubID == "" || rec.SubID != prep[idx].client.SubID {
+			if !reuseExisting || !readdable(rec, prep[idx].client.SubID) {
 				failed[idx] = true
 				reason[idx] = "email already in use: " + prep[idx].client.Email
 				continue
@@ -2423,7 +2456,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				prep[idx].client.Email = rec.Email
 			}
 			prep[idx].client.CreatedAt = resolveCreateClientCreatedAt(rec.CreatedAt, prep[idx].rawCreatedAt, batchNow, !s.FromNodeSync)
-			s.reuseCredentials(&prep[idx].client, rec)
+			s.reuseStored(&prep[idx].client, rec)
 		} else {
 			prep[idx].client.CreatedAt = resolveCreateClientCreatedAt(0, prep[idx].rawCreatedAt, batchNow, false)
 		}
@@ -2472,7 +2505,6 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		}
 	}
 
-	needRestart := false
 	saved := make([]bool, len(prep))
 	refused := make([]map[int]error, len(inboundOrder))
 	createResults, createPanics := fanoutClientInboundResults(inboundOrder, addFanoutLimit(createAnyTunnel), func(i int) inboundApplyOutcome {

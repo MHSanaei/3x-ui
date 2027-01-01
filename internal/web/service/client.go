@@ -64,6 +64,8 @@ type ClientCreatePayload struct {
 	Traffic       *ClientPortableTraffic `json:"traffic,omitempty"`
 	ExternalLinks []ExternalLinkInput    `json:"externalLinks,omitempty"`
 	SubIDPrefix   string                 `json:"subIdPrefix,omitempty"`
+	// sent names the client fields of the JSON body; nil means the caller set every field on purpose.
+	sent *payloadKeys
 }
 
 const sqlInChunk = 400
@@ -115,11 +117,10 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	p.ExternalLinks = raw.ExternalLinks
 	p.SubIDPrefix = raw.SubIDPrefix
 	// Omit enable → true (legacy API); explicit false is preserved (#6478).
-	var keys map[string]json.RawMessage
-	if len(raw.Client) > 0 && json.Unmarshal(raw.Client, &keys) == nil {
-		if _, ok := keys["enable"]; !ok {
-			p.Client.Enable = true
-		}
+	sent := clientPayloadKeys(raw.Client)
+	p.sent = &sent
+	if len(raw.Client) > 0 && !sent.has("enable") {
+		p.Client.Enable = true
 	}
 	return nil
 }

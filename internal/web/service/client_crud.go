@@ -371,10 +371,26 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 			client.Enable = len(kept) == 0
 		}
 	}
+	limitHwid, readdRestart := payload.LimitHwid, false
+	if !s.FromNodeSync {
+		found, err := clientRecordsByFoldedEmail(database.GetDB(), client.Email)
+		if err != nil {
+			return false, err
+		}
+		if stored := found[strings.ToLower(client.Email)]; readdable(stored, client.SubID) {
+			storedFlow, err := s.EffectiveFlow(nil, stored.Id)
+			if err != nil {
+				return false, err
+			}
+			if limitHwid, readdRestart, err = s.readd(inboundSvc, payload, &client, stored, storedFlow); err != nil {
+				return readdRestart, err
+			}
+		}
+	}
 
 	if allLocalNonTunnelInbounds(payload.InboundIds) {
-		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, requestedCreatedAt, nil); handled {
-			return needRestart, err
+		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, limitHwid, now, requestedCreatedAt, nil); handled {
+			return needRestart || readdRestart, err
 		}
 	}
 
@@ -387,24 +403,16 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		existing = &model.ClientRecord{}
 	}
 	if emailTaken {
-		if existing.SubID == "" || existing.SubID != client.SubID {
+		if !readdable(existing, client.SubID) {
 			return false, common.NewError("email already in use:", client.Email)
 		}
 		client.Email = existing.Email
-		s.reuseCredentials(&client, existing)
+		s.reuseStored(&client, existing)
 	}
 	client.CreatedAt = resolveCreateClientCreatedAt(existing.CreatedAt, requestedCreatedAt, now, emailTaken && !s.FromNodeSync)
 
-	if client.SubID != "" {
-		var subTaken int64
-		if err := database.GetDB().Model(&model.ClientRecord{}).
-			Where("sub_id = ? AND LOWER(email) <> LOWER(?)", client.SubID, client.Email).
-			Count(&subTaken).Error; err != nil {
-			return false, err
-		}
-		if subTaken > 0 {
-			return false, common.NewError("subId already in use:", client.SubID)
-		}
+	if err := checkSubIDFree(database.GetDB(), client.SubID, client.Email); err != nil {
+		return readdRestart, err
 	}
 
 	// Prepared before any inbound is written: fillProtocolDefaults mints the
@@ -414,21 +422,21 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	for _, ibId := range payload.InboundIds {
 		inbound, getErr := getInboundForClientPreparation(ibId, client.Secret == "")
 		if getErr != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
+			return readdRestart, fmt.Errorf("inbound %d: %w", ibId, getErr)
 		}
 		clientForInbound := client
 		s.reusePassword(&clientForInbound, inbound, existing)
 		if err := s.fillProtocolDefaults(&clientForInbound, inbound); err != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, err)
+			return readdRestart, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
 		propagateMintedCredentials(&client, clientForInbound)
 		placeTunnelAddresses(&clientForInbound, inbound)
 		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, ""); err != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, err)
+			return readdRestart, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
 		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInbound}})
 		if mErr != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
+			return readdRestart, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
 		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID, Protocol: inbound.Protocol})
 		prepared[ibId] = clientForInbound
@@ -441,11 +449,11 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 			Where("email = ?", client.Email).
 			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error
 	}
-	if saveErr == nil && (payload.LimitHwid > 0 || (emailTaken && existing.LimitHwid != payload.LimitHwid)) {
-		saveErr = s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	if saveErr == nil && (limitHwid > 0 || (emailTaken && existing.LimitHwid != limitHwid)) {
+		saveErr = s.setClientLimitHwidByEmail(client.Email, limitHwid)
 	}
 	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
-	return needRestart || remoteRestart, errors.Join(saveErr, pushErr)
+	return needRestart || readdRestart || remoteRestart, errors.Join(saveErr, pushErr)
 }
 
 type createWritePlan struct {
@@ -610,24 +618,16 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 			existing = &model.ClientRecord{}
 		}
 		if emailTaken {
-			if existing.SubID == "" || existing.SubID != client.SubID {
+			if !readdable(existing, client.SubID) {
 				return common.NewError("email already in use:", client.Email)
 			}
 			client.Email = existing.Email
-			s.reuseCredentials(&client, existing)
+			s.reuseStored(&client, existing)
 		}
 		client.CreatedAt = resolveCreateClientCreatedAt(existing.CreatedAt, requestedCreatedAt, now, emailTaken && !s.FromNodeSync)
 
-		if client.SubID != "" {
-			var subTaken int64
-			if err := tx.Model(&model.ClientRecord{}).
-				Where("sub_id = ? AND LOWER(email) <> LOWER(?)", client.SubID, client.Email).
-				Count(&subTaken).Error; err != nil {
-				return err
-			}
-			if subTaken > 0 {
-				return common.NewError("subId already in use:", client.SubID)
-			}
+		if err := checkSubIDFree(tx, client.SubID, client.Email); err != nil {
+			return err
 		}
 
 		inboundsByID, idxByID, err := loadInboundsForClientWrite(tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id"), uniqueIDs)
@@ -2600,9 +2600,52 @@ func addressesFitAmneziaWGInbound(addrs []string, ib *model.Inbound) bool {
 	return true
 }
 
-// reuseCredentials gives a client that is added again the credentials it has, so the links its owner
-// holds go on working. What a master sends stands: only its blanks are filled.
-func (s *ClientService) reuseCredentials(client *model.Client, stored *model.ClientRecord) {
+// readdable: an email that exists is the same client only to a caller who knows its subscription ID.
+func readdable(stored *model.ClientRecord, subID string) bool {
+	return stored != nil && stored.SubID != "" && stored.SubID == subID
+}
+
+func checkSubIDFree(db *gorm.DB, subID, email string) error {
+	if subID == "" {
+		return nil
+	}
+	var taken int64
+	if err := db.Model(&model.ClientRecord{}).
+		Where("sub_id = ? AND LOWER(email) <> LOWER(?)", subID, email).
+		Count(&taken).Error; err != nil {
+		return err
+	}
+	if taken > 0 {
+		return common.NewError("subId already in use:", subID)
+	}
+	return nil
+}
+
+// checkInboundsExist names the first inbound that is gone, before anything is written.
+func checkInboundsExist(ids []int) error {
+	var found []int
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		var known []int
+		if err := database.GetDB().Model(&model.Inbound{}).Where("id IN ?", batch).Pluck("id", &known).Error; err != nil {
+			return err
+		}
+		found = append(found, known...)
+	}
+	for _, id := range ids {
+		if !slices.Contains(found, id) {
+			return fmt.Errorf("inbound %d: %w", id, gorm.ErrRecordNotFound)
+		}
+	}
+	return nil
+}
+
+// reuseStored gives a client that is added again what it has: readd saved what the request changes, and
+// the links its owner holds go on working. What a master sends stands: only its blanks are filled.
+func (s *ClientService) reuseStored(client *model.Client, stored *model.ClientRecord) {
+	if !s.FromNodeSync {
+		var limitHwid int
+		fillAbsentClientFields(stored, client, &limitHwid, payloadKeys{})
+	}
 	for _, credential := range []struct {
 		sent   *string
 		stored string
@@ -2614,7 +2657,7 @@ func (s *ClientService) reuseCredentials(client *model.Client, stored *model.Cli
 	client.Password = cmp.Or(client.Password, stored.Password)
 }
 
-// reusePassword is the part of reuseCredentials that depends on the inbound: a Shadowsocks 2022 cipher
+// reusePassword is the part of reuseStored that depends on the inbound: a Shadowsocks 2022 cipher
 // takes only keys of its own size.
 func (s *ClientService) reusePassword(client *model.Client, inbound *model.Inbound, stored *model.ClientRecord) {
 	if !s.FromNodeSync && validShadowsocksClientKey(shadowsocksMethodOf(inbound), stored.Password) {
