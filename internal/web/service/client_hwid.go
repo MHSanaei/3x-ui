@@ -45,6 +45,14 @@ type HwidSlotStatus struct {
 	Full       bool `json:"full" example:"false"`
 }
 
+// SubscriptionTemplateMetadata is the client information exposed to custom
+// subscription page templates and the ?format=info response.
+type SubscriptionTemplateMetadata struct {
+	Comment   string
+	HwidLimit int
+	HwidCount int
+}
+
 const (
 	minHwidLength         = 6
 	hwidFingerprintLength = 12
@@ -322,6 +330,46 @@ func (s *ClientService) ConfigAccessWithoutDevice(subID string) (SubConfigAccess
 		return SubConfigsHandImport, nil
 	}
 	return SubConfigsNone, nil
+}
+
+// SubscriptionTemplateMetadataForSubID returns the comment and device counters
+// shown on subscription pages. SELECT-only, like the device-slot status.
+func (s *ClientService) SubscriptionTemplateMetadataForSubID(subID string) (SubscriptionTemplateMetadata, error) {
+	subID = strings.TrimSpace(subID)
+	if subID == "" {
+		return SubscriptionTemplateMetadata{}, nil
+	}
+
+	db := database.GetDB()
+	var records []model.ClientRecord
+	if err := db.Where("sub_id = ?", subID).Order("id ASC").Find(&records).Error; err != nil {
+		return SubscriptionTemplateMetadata{}, err
+	}
+
+	meta := SubscriptionTemplateMetadata{}
+	seenComments := make(map[string]struct{})
+	comments := make([]string, 0)
+	for _, rec := range records {
+		if rec.LimitHwid > meta.HwidLimit {
+			meta.HwidLimit = rec.LimitHwid
+		}
+		if rec.Comment == "" {
+			continue
+		}
+		if _, seen := seenComments[rec.Comment]; seen {
+			continue
+		}
+		seenComments[rec.Comment] = struct{}{}
+		comments = append(comments, rec.Comment)
+	}
+	meta.Comment = strings.Join(comments, ", ")
+
+	var count int64
+	if err := db.Model(&model.ClientHwid{}).Where("sub_id = ? AND blocked = ?", subID, false).Count(&count).Error; err != nil {
+		return SubscriptionTemplateMetadata{}, err
+	}
+	meta.HwidCount = int(count)
+	return meta, nil
 }
 
 // HwidSlotStatusForSubID is SELECT-only: it must never write client_hwids or

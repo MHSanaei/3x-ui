@@ -3778,6 +3778,9 @@ type PageData struct {
 	SubTitle      string
 	SubSupportUrl string
 	SubAnnounce   string
+	Comment       string
+	HwidLimit     int
+	HwidCount     int
 	Result        []string
 	Emails        []string
 	LinkRemarks   []string
