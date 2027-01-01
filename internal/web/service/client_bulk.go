@@ -1932,6 +1932,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					if txReused[idx] {
 						s.reusePassword(&clientForInbound, ib, existingByEmail[le])
 					}
+					if !reuseExisting {
+						payloads[prep[idx].payloadIdx].PerInbound[ibId].restore(&clientForInbound)
+					}
 					if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, fIdx); err != nil {
 						failClient(err)
 						clientOK = false
@@ -2482,6 +2485,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			c := prep[idx].client
 			if prep[idx].reused {
 				s.reusePassword(&c, ib, existingByEmail[le])
+			}
+			if !reuseExisting {
+				payloads[prep[idx].payloadIdx].PerInbound[ibId].restore(&c)
 			}
 			if e := s.fillProtocolDefaults(&c, ib); e != nil {
 				failed[idx] = true

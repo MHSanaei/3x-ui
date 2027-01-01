@@ -64,6 +64,8 @@ type ClientCreatePayload struct {
 	Traffic       *ClientPortableTraffic `json:"traffic,omitempty"`
 	ExternalLinks []ExternalLinkInput    `json:"externalLinks,omitempty"`
 	SubIDPrefix   string                 `json:"subIdPrefix,omitempty"`
+	// PerInbound is read by an import only; an add gives every inbound the values of client.
+	PerInbound map[int]PortableInboundValues `json:"perInbound,omitempty"`
 	// sent names the client fields of the JSON body; nil means the caller set every field on purpose.
 	sent *payloadKeys
 }
@@ -95,11 +97,12 @@ func (p *clientPayloadWithHwid) UnmarshalJSON(data []byte) error {
 
 func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Client        json.RawMessage        `json:"client"`
-		InboundIds    []int                  `json:"inboundIds"`
-		Traffic       *ClientPortableTraffic `json:"traffic"`
-		ExternalLinks []ExternalLinkInput    `json:"externalLinks"`
-		SubIDPrefix   string                 `json:"subIdPrefix"`
+		Client        json.RawMessage               `json:"client"`
+		InboundIds    []int                         `json:"inboundIds"`
+		Traffic       *ClientPortableTraffic        `json:"traffic"`
+		ExternalLinks []ExternalLinkInput           `json:"externalLinks"`
+		SubIDPrefix   string                        `json:"subIdPrefix"`
+		PerInbound    map[int]PortableInboundValues `json:"perInbound"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -116,6 +119,7 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	p.Traffic = raw.Traffic
 	p.ExternalLinks = raw.ExternalLinks
 	p.SubIDPrefix = raw.SubIDPrefix
+	p.PerInbound = raw.PerInbound
 	// Omit enable → true (legacy API); explicit false is preserved (#6478).
 	sent := clientPayloadKeys(raw.Client)
 	p.sent = &sent
@@ -127,16 +131,18 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 
 func (p ClientCreatePayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Client        clientPayloadWithHwid  `json:"client"`
-		InboundIds    []int                  `json:"inboundIds"`
-		Traffic       *ClientPortableTraffic `json:"traffic,omitempty"`
-		ExternalLinks []ExternalLinkInput    `json:"externalLinks,omitempty"`
-		SubIDPrefix   string                 `json:"subIdPrefix,omitempty"`
+		Client        clientPayloadWithHwid         `json:"client"`
+		InboundIds    []int                         `json:"inboundIds"`
+		Traffic       *ClientPortableTraffic        `json:"traffic,omitempty"`
+		ExternalLinks []ExternalLinkInput           `json:"externalLinks,omitempty"`
+		SubIDPrefix   string                        `json:"subIdPrefix,omitempty"`
+		PerInbound    map[int]PortableInboundValues `json:"perInbound,omitempty"`
 	}{
 		Client:        clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
 		InboundIds:    p.InboundIds,
 		Traffic:       p.Traffic,
 		ExternalLinks: p.ExternalLinks,
 		SubIDPrefix:   p.SubIDPrefix,
+		PerInbound:    p.PerInbound,
 	})
 }

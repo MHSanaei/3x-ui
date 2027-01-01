@@ -141,31 +141,38 @@ _openapi:
         durable provenance.
       url: '#read-only-bounded-keyset-audit-of-unattached-client-records-classified-by-durable-provenance'
     - depth: 2
-      title: Return every client as a {client, inboundIds, traffic, externalLinks}
-        array — the shape /import accepts — so the payload round-trips straight
-        back through /import. traffic carries the usage counters (up, down,
-        resetCount, lastOnline, lastSubFetch) and is omitted for a client with
-        no traffic row; the quota itself stays in client.totalGB. externalLinks
-        carries the external share links and subscriptions of the client and is
-        omitted when there are none. Clients with no inbound attachment are
-        included with an empty inboundIds list. The UI shows this in a
-        CodeMirror viewer (copy / download); programmatic callers get the array
-        in obj.
-      url: '#return-every-client-as-a-client-inboundids-traffic-externallinks-array--the-shape-import-accepts--so-the-payload-round-trips-straight-back-through-import-traffic-carries-the-usage-counters-up-down-resetcount-lastonline-lastsubfetch-and-is-omitted-for-a-client-with-no-traffic-row-the-quota-itself-stays-in-clienttotalgb-externallinks-carries-the-external-share-links-and-subscriptions-of-the-client-and-is-omitted-when-there-are-none-clients-with-no-inbound-attachment-are-included-with-an-empty-inboundids-list-the-ui-shows-this-in-a-codemirror-viewer-copy--download-programmatic-callers-get-the-array-in-obj'
+      title: 'Return every client as a {client, inboundIds, traffic, externalLinks,
+        perInbound} array — the shape /import accepts — so the payload
+        round-trips straight back through /import. traffic carries the usage
+        counters (up, down, resetCount, lastOnline, lastSubFetch) and is omitted
+        for a client with no traffic row; the quota itself stays in
+        client.totalGB. externalLinks carries the external share links and
+        subscriptions of the client and is omitted when there are none.
+        perInbound, keyed by inbound ID, carries what an inbound has for the
+        client where that is not what client says: flow, password (each
+        Shadowsocks 2022 cipher needs a key of its own) and peer, the whole
+        WireGuard or AmneziaWG peer with its keys, addresses, devices and
+        forwarded ports; it is omitted when every inbound has the values of
+        client. Clients with no inbound attachment are included with an empty
+        inboundIds list. The UI shows this in a CodeMirror viewer (copy /
+        download); programmatic callers get the array in obj.'
+      url: '#return-every-client-as-a-client-inboundids-traffic-externallinks-perinbound-array--the-shape-import-accepts--so-the-payload-round-trips-straight-back-through-import-traffic-carries-the-usage-counters-up-down-resetcount-lastonline-lastsubfetch-and-is-omitted-for-a-client-with-no-traffic-row-the-quota-itself-stays-in-clienttotalgb-externallinks-carries-the-external-share-links-and-subscriptions-of-the-client-and-is-omitted-when-there-are-none-perinbound-keyed-by-inbound-id-carries-what-an-inbound-has-for-the-client-where-that-is-not-what-client-says-flow-password-each-shadowsocks-2022-cipher-needs-a-key-of-its-own-and-peer-the-whole-wireguard-or-amneziawg-peer-with-its-keys-addresses-devices-and-forwarded-ports-it-is-omitted-when-every-inbound-has-the-values-of-client-clients-with-no-inbound-attachment-are-included-with-an-empty-inboundids-list-the-ui-shows-this-in-a-codemirror-viewer-copy--download-programmatic-callers-get-the-array-in-obj'
     - depth: 2
       title: 'Import clients from a JSON body { "data": "<json>" }, where data is a
         string-encoded array produced by /export ([{client, inboundIds, traffic,
-        externalLinks}]). Items with inboundIds are created and attached to
-        those inbounds; items with an empty inboundIds list are restored as
-        unattached client records. An optional traffic object restores the usage
-        counters and an optional externalLinks list restores the external links
-        and subscriptions, only for clients this import creates. A client whose
-        email already exists, in any letter case, is never changed — it is
-        returned in skipped. An item with an invalid external link is skipped
-        too. Triggers a single Xray restart at the end if any target inbound was
-        running; a failure while restoring counters or external links still
-        reports success=false after the clients were created.'
-      url: '#import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created'
+        externalLinks, perInbound}]). Items with inboundIds are created and
+        attached to those inbounds; items with an empty inboundIds list are
+        restored as unattached client records. An optional traffic object
+        restores the usage counters and an optional externalLinks list restores
+        the external links and subscriptions, and an optional perInbound object
+        gives each inbound its own flow, password and tunnel peer back, only for
+        clients this import creates. A client whose email already exists, in any
+        letter case, is never changed — it is returned in skipped. An item with
+        an invalid external link is skipped too. Triggers a single Xray restart
+        at the end if any target inbound was running; a failure while restoring
+        counters or external links still reports success=false after the clients
+        were created.'
+      url: '#import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-perinbound-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-and-an-optional-perinbound-object-gives-each-inbound-its-own-flow-password-and-tunnel-peer-back-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created'
     - depth: 2
       title: 'Shift expiry and/or traffic quota for many clients in one call.
         addDays/addBytes may be negative. Clients with unlimited expiry
@@ -557,31 +564,37 @@ _openapi:
       - content: Read-only bounded keyset audit of unattached client records classified
           by durable provenance.
         id: read-only-bounded-keyset-audit-of-unattached-client-records-classified-by-durable-provenance
-      - content: Return every client as a {client, inboundIds, traffic, externalLinks}
-          array — the shape /import accepts — so the payload round-trips
-          straight back through /import. traffic carries the usage counters (up,
-          down, resetCount, lastOnline, lastSubFetch) and is omitted for a
-          client with no traffic row; the quota itself stays in client.totalGB.
-          externalLinks carries the external share links and subscriptions of
-          the client and is omitted when there are none. Clients with no inbound
-          attachment are included with an empty inboundIds list. The UI shows
-          this in a CodeMirror viewer (copy / download); programmatic callers
-          get the array in obj.
-        id: return-every-client-as-a-client-inboundids-traffic-externallinks-array--the-shape-import-accepts--so-the-payload-round-trips-straight-back-through-import-traffic-carries-the-usage-counters-up-down-resetcount-lastonline-lastsubfetch-and-is-omitted-for-a-client-with-no-traffic-row-the-quota-itself-stays-in-clienttotalgb-externallinks-carries-the-external-share-links-and-subscriptions-of-the-client-and-is-omitted-when-there-are-none-clients-with-no-inbound-attachment-are-included-with-an-empty-inboundids-list-the-ui-shows-this-in-a-codemirror-viewer-copy--download-programmatic-callers-get-the-array-in-obj
+      - content: 'Return every client as a {client, inboundIds, traffic, externalLinks,
+          perInbound} array — the shape /import accepts — so the payload
+          round-trips straight back through /import. traffic carries the usage
+          counters (up, down, resetCount, lastOnline, lastSubFetch) and is
+          omitted for a client with no traffic row; the quota itself stays in
+          client.totalGB. externalLinks carries the external share links and
+          subscriptions of the client and is omitted when there are none.
+          perInbound, keyed by inbound ID, carries what an inbound has for the
+          client where that is not what client says: flow, password (each
+          Shadowsocks 2022 cipher needs a key of its own) and peer, the whole
+          WireGuard or AmneziaWG peer with its keys, addresses, devices and
+          forwarded ports; it is omitted when every inbound has the values of
+          client. Clients with no inbound attachment are included with an empty
+          inboundIds list. The UI shows this in a CodeMirror viewer (copy /
+          download); programmatic callers get the array in obj.'
+        id: return-every-client-as-a-client-inboundids-traffic-externallinks-perinbound-array--the-shape-import-accepts--so-the-payload-round-trips-straight-back-through-import-traffic-carries-the-usage-counters-up-down-resetcount-lastonline-lastsubfetch-and-is-omitted-for-a-client-with-no-traffic-row-the-quota-itself-stays-in-clienttotalgb-externallinks-carries-the-external-share-links-and-subscriptions-of-the-client-and-is-omitted-when-there-are-none-perinbound-keyed-by-inbound-id-carries-what-an-inbound-has-for-the-client-where-that-is-not-what-client-says-flow-password-each-shadowsocks-2022-cipher-needs-a-key-of-its-own-and-peer-the-whole-wireguard-or-amneziawg-peer-with-its-keys-addresses-devices-and-forwarded-ports-it-is-omitted-when-every-inbound-has-the-values-of-client-clients-with-no-inbound-attachment-are-included-with-an-empty-inboundids-list-the-ui-shows-this-in-a-codemirror-viewer-copy--download-programmatic-callers-get-the-array-in-obj
       - content: 'Import clients from a JSON body { "data": "<json>" }, where data is a
           string-encoded array produced by /export ([{client, inboundIds,
-          traffic, externalLinks}]). Items with inboundIds are created and
-          attached to those inbounds; items with an empty inboundIds list are
-          restored as unattached client records. An optional traffic object
-          restores the usage counters and an optional externalLinks list
-          restores the external links and subscriptions, only for clients this
-          import creates. A client whose email already exists, in any letter
-          case, is never changed — it is returned in skipped. An item with an
-          invalid external link is skipped too. Triggers a single Xray restart
-          at the end if any target inbound was running; a failure while
-          restoring counters or external links still reports success=false after
-          the clients were created.'
-        id: import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created
+          traffic, externalLinks, perInbound}]). Items with inboundIds are
+          created and attached to those inbounds; items with an empty inboundIds
+          list are restored as unattached client records. An optional traffic
+          object restores the usage counters and an optional externalLinks list
+          restores the external links and subscriptions, and an optional
+          perInbound object gives each inbound its own flow, password and tunnel
+          peer back, only for clients this import creates. A client whose email
+          already exists, in any letter case, is never changed — it is returned
+          in skipped. An item with an invalid external link is skipped too.
+          Triggers a single Xray restart at the end if any target inbound was
+          running; a failure while restoring counters or external links still
+          reports success=false after the clients were created.'
+        id: import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-perinbound-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-and-an-optional-perinbound-object-gives-each-inbound-its-own-flow-password-and-tunnel-peer-back-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created
       - content: 'Shift expiry and/or traffic quota for many clients in one call.
           addDays/addBytes may be negative. Clients with unlimited expiry
           (expiryTime=0) or unlimited traffic (totalGB=0) are skipped for the
@@ -1130,7 +1143,7 @@ _openapi:
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
           batch to continue.
-        heading: import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created
+        heading: import-clients-from-a-json-body--data-json--where-data-is-a-string-encoded-array-produced-by-export-client-inboundids-traffic-externallinks-perinbound-items-with-inboundids-are-created-and-attached-to-those-inbounds-items-with-an-empty-inboundids-list-are-restored-as-unattached-client-records-an-optional-traffic-object-restores-the-usage-counters-and-an-optional-externallinks-list-restores-the-external-links-and-subscriptions-and-an-optional-perinbound-object-gives-each-inbound-its-own-flow-password-and-tunnel-peer-back-only-for-clients-this-import-creates-a-client-whose-email-already-exists-in-any-letter-case-is-never-changed--it-is-returned-in-skipped-an-item-with-an-invalid-external-link-is-skipped-too-triggers-a-single-xray-restart-at-the-end-if-any-target-inbound-was-running-a-failure-while-restoring-counters-or-external-links-still-reports-successfalse-after-the-clients-were-created
       - content: For node-backed changes, the result can include obj.nodeResults and
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the

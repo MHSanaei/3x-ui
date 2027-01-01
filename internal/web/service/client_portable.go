@@ -1,6 +1,9 @@
 package service
 
 import (
+	"cmp"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +23,65 @@ type ClientPortableTraffic struct {
 	ResetCount   int   `json:"resetCount"`
 	LastOnline   int64 `json:"lastOnline,omitempty"`
 	LastSubFetch int64 `json:"lastSubFetch,omitempty"`
+}
+
+// PortableInboundValues is what one inbound has for a client where that is not what the client itself says.
+type PortableInboundValues struct {
+	Flow     *string       `json:"flow,omitempty"`
+	Password string        `json:"password,omitempty"`
+	Peer     *PortablePeer `json:"peer,omitempty"`
+}
+
+// PortablePeer is the whole peer a WireGuard or AmneziaWG inbound has for a client.
+type PortablePeer struct {
+	PrivateKey       string                  `json:"privateKey,omitempty"`
+	PublicKey        string                  `json:"publicKey,omitempty"`
+	PreSharedKey     string                  `json:"preSharedKey,omitempty"`
+	AllowedIPs       []string                `json:"allowedIPs,omitempty"`
+	KeepAlive        *model.KeepAliveValue   `json:"keepAlive,omitempty"`
+	ForwardedPorts   string                  `json:"forwardedPorts,omitempty"`
+	WireguardDevices []model.WireguardDevice `json:"wireguardDevices,omitempty"`
+	WgDeviceLimit    int                     `json:"wgDeviceLimit,omitempty"`
+}
+
+func portablePeerOf(c *model.Client) PortablePeer {
+	return PortablePeer{
+		PrivateKey: c.PrivateKey, PublicKey: c.PublicKey, PreSharedKey: c.PreSharedKey, AllowedIPs: c.AllowedIPs,
+		KeepAlive: c.KeepAlive, ForwardedPorts: c.ForwardedPortsSpec(),
+		WireguardDevices: c.WireguardDevices, WgDeviceLimit: c.WgDeviceLimit,
+	}
+}
+
+// portableInboundValues compares what an inbound has for a client with the client as it is exported.
+func portableInboundValues(client *model.Client, link model.ClientInbound, peer *model.Client) (values PortableInboundValues, differs bool) {
+	if link.FlowOverride != client.Flow {
+		values.Flow, differs = &link.FlowOverride, true
+	}
+	if link.Password != "" && link.Password != client.Password {
+		values.Password, differs = link.Password, true
+	}
+	if peer != nil {
+		if own := portablePeerOf(peer); !reflect.DeepEqual(own, portablePeerOf(client)) {
+			values.Peer, differs = &own, true
+		}
+	}
+	return values, differs
+}
+
+func (v PortableInboundValues) restore(client *model.Client) {
+	if v.Flow != nil {
+		client.Flow = *v.Flow
+	}
+	client.Password = cmp.Or(v.Password, client.Password)
+	if peer := v.Peer; peer != nil {
+		client.PrivateKey, client.PublicKey, client.PreSharedKey = peer.PrivateKey, peer.PublicKey, peer.PreSharedKey
+		client.AllowedIPs, client.KeepAlive = peer.AllowedIPs, peer.KeepAlive
+		client.ForwardedPorts = nil
+		if peer.ForwardedPorts != "" {
+			client.ForwardedPorts = model.ForwardedPortsPtr(peer.ForwardedPorts)
+		}
+		client.WireguardDevices, client.WgDeviceLimit = peer.WireguardDevices, peer.WgDeviceLimit
+	}
 }
 
 // ExportAll returns every client in the format ImportClients reads. Unattached clients keep
@@ -45,6 +107,8 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 	}
 
 	attachments := make(map[int][]int, len(rows))
+	linksByClient := make(map[int][]model.ClientInbound, len(rows))
+	attachedTo := make(map[int]bool)
 	for _, batch := range chunkInts(ids, sqlInChunk) {
 		var links []model.ClientInbound
 		if err := db.Where("client_id IN ?", batch).Order("inbound_id ASC").Find(&links).Error; err != nil {
@@ -52,7 +116,13 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 		}
 		for _, l := range links {
 			attachments[l.ClientId] = append(attachments[l.ClientId], l.InboundId)
+			linksByClient[l.ClientId] = append(linksByClient[l.ClientId], l)
+			attachedTo[l.InboundId] = true
 		}
+	}
+	peers, err := s.loadTunnelClientsByInbound(&InboundService{}, slices.Sorted(maps.Keys(attachedTo)))
+	if err != nil {
+		return nil, err
 	}
 
 	trafficByEmail := make(map[string]*ClientPortableTraffic, len(emails))
@@ -99,12 +169,23 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 		if flow := flows[rows[i].Email]; flow != "" {
 			client.Flow = flow
 		}
+		perInbound := make(map[int]PortableInboundValues)
+		for _, link := range linksByClient[rows[i].Id] {
+			var peer *model.Client
+			if entry, found := peers[link.InboundId][strings.ToLower(client.Email)]; found {
+				peer = &entry
+			}
+			if values, differs := portableInboundValues(client, link, peer); differs {
+				perInbound[link.InboundId] = values
+			}
+		}
 		out = append(out, ClientCreatePayload{
 			Client:        *client,
 			InboundIds:    attachments[rows[i].Id],
 			LimitHwid:     rows[i].LimitHwid,
 			Traffic:       trafficByEmail[rows[i].Email],
 			ExternalLinks: links[rows[i].Id],
+			PerInbound:    perInbound,
 		})
 	}
 	return out, nil

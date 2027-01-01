@@ -704,3 +704,109 @@ func TestImportRestoresAClientThatOneInboundRefused(t *testing.T) {
 		t.Errorf("on inbounds %v (%v), want only %d", on, err, onNode.Id)
 	}
 }
+
+// Each inbound has a password, a flow and a tunnel peer of its own for a client, and its owner's links and
+// configs hold those, so a restored client needs every one of them back.
+func TestExportImportRestoresWhatEachInboundHasForTheClient(t *testing.T) {
+	const email = "several@x"
+	for _, withNode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("node=%t", withNode), func(t *testing.T) {
+			setupBulkDB(t)
+			svc, inboundSvc := &ClientService{}, &InboundService{}
+			ids := []int{
+				mkInbound(t, 24301, model.Trojan, `{"clients":[]}`).Id,
+				mkInbound(t, 24302, model.Shadowsocks, `{"method":"2022-blake3-aes-128-gcm","password":"MTIzNDU2Nzg5MDEyMzQ1Ng==","network":"tcp","clients":[]}`).Id,
+				mkInbound(t, 24303, model.Shadowsocks, `{"method":"2022-blake3-aes-256-gcm","password":"`+coreCheckKey+`","network":"tcp","clients":[]}`).Id,
+				mkInbound(t, 24304, model.TUIC, `{"clients":[]}`).Id,
+			}
+			wireguard := mkInbound(t, 24305, model.WireGuard, wgServerSettings()).Id
+			amnezia := mkInbound(t, 24306, model.AmneziaWG, awgPlacementSettings).Id
+			withFlow := mkInbound(t, 24307, model.VLESS, `{"decryption":"none","clients":[]}`).Id
+			withoutFlow := mkInbound(t, 24308, model.VLESS, `{"decryption":"none","clients":[]}`).Id
+			if err := database.GetDB().Model(&model.Inbound{}).Where("id IN ?", []int{withFlow, withoutFlow}).
+				Update("stream_settings", `{"network":"tcp","security":"reality"}`).Error; err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, wireguard, amnezia, withFlow, withoutFlow)
+			if withNode {
+				ids = append(ids, mkNodeInbound(t, 24309, model.Trojan, `{"clients":[]}`).Id)
+			}
+			if res, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{{
+				Client:     model.Client{Email: email, SubID: "sub-several", Enable: true, Flow: "xtls-rprx-vision"},
+				InboundIds: ids,
+			}}); err != nil || res.Created != 1 {
+				t.Fatalf("BulkCreate = %+v, %v", res, err)
+			}
+			for _, edit := range []struct {
+				inbound int
+				body    string
+			}{
+				{withoutFlow, `{"flow":""}`},
+				{wireguard, `{"preSharedKey":"` + coreCheckKey + `","keepAlive":25}`},
+				{amnezia, `{"forwardedPorts":"24390"}`},
+			} {
+				if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(edit.body), edit.inbound); err != nil {
+					t.Fatalf("edit %s: %v", edit.body, err)
+				}
+			}
+			type state struct {
+				clients   map[int]model.Client
+				passwords map[int]string
+				flows     map[int]string
+				password  string
+			}
+			read := func() state {
+				t.Helper()
+				rec := lookupClientRecord(t, email)
+				now := state{clients: make(map[int]model.Client), password: rec.Password}
+				for _, id := range ids {
+					c := inboundClientByEmail(t, id, email)
+					c.UpdatedAt = 0
+					if id != wireguard && id != amnezia {
+						c = model.Client{Email: c.Email, Password: c.Password, Flow: c.Flow, Enable: c.Enable, SubID: c.SubID}
+					}
+					now.clients[id] = c
+				}
+				var err error
+				if now.passwords, err = loadInboundPasswords(database.GetDB(), rec.Id); err != nil {
+					t.Fatal(err)
+				}
+				if now.flows, err = inboundFlowOverrides(rec.Id); err != nil {
+					t.Fatal(err)
+				}
+				return now
+			}
+			before := read()
+
+			exported, err := svc.ExportAll()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(exported)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Delete(inboundSvc, lookupClientRecord(t, email).Id, false); err != nil {
+				t.Fatal(err)
+			}
+			var items []ClientCreatePayload
+			if err := json.Unmarshal(raw, &items); err != nil {
+				t.Fatal(err)
+			}
+			if res, _, err := svc.ImportClients(inboundSvc, items); err != nil || res.Created != 1 {
+				t.Fatalf("ImportClients = %+v, %v", res, err)
+			}
+
+			after := read()
+			for _, id := range ids {
+				if !reflect.DeepEqual(after.clients[id], before.clients[id]) {
+					t.Errorf("inbound %d has %+v, want %+v", id, after.clients[id], before.clients[id])
+				}
+			}
+			if !reflect.DeepEqual(after.passwords, before.passwords) || !reflect.DeepEqual(after.flows, before.flows) || after.password != before.password {
+				t.Errorf("links have %v, %v and the record %q, want %v, %v and %q",
+					after.passwords, after.flows, after.password, before.passwords, before.flows, before.password)
+			}
+		})
+	}
+}
