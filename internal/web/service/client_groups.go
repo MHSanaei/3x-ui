@@ -10,6 +10,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -119,6 +120,49 @@ func shiftGroupBaselines(tx *gorm.DB, emails []string, sign int64) error {
 		}
 	}
 	return applyGroupBaselineShift(tx, totals, sign)
+}
+
+// groupMove is a client that changes its group; an empty name is no group.
+type groupMove struct{ email, from, to string }
+
+// moveGroupBaselines keeps the totals of both groups when clients change theirs: usage so far stays
+// with the group a client leaves and does not count in the one it joins.
+func moveGroupBaselines(tx *gorm.DB, moves []groupMove) error {
+	moves = slices.DeleteFunc(moves, func(m groupMove) bool { return m.from == m.to })
+	totals := make(map[string]*groupCounters)
+	shift := func(name string, up, down int64) {
+		if name == "" {
+			return
+		}
+		agg, ok := totals[name]
+		if !ok {
+			agg = &groupCounters{}
+			totals[name] = agg
+		}
+		agg.up = clampedTrafficAdd(agg.up, up)
+		agg.down = clampedTrafficAdd(agg.down, down)
+	}
+	for batch := range slices.Chunk(moves, sqlInChunk) {
+		emails := make([]string, len(batch))
+		for i, m := range batch {
+			emails[i] = m.email
+		}
+		var rows []xray.ClientTraffic
+		if err := tx.Model(&xray.ClientTraffic{}).Select("email", "up", "down").
+			Where("email IN ?", emails).Find(&rows).Error; err != nil {
+			return err
+		}
+		used := make(map[string]xray.ClientTraffic, len(rows))
+		for _, row := range rows {
+			used[row.Email] = row
+		}
+		for _, m := range batch {
+			u := used[m.email]
+			shift(m.from, -u.Up, -u.Down)
+			shift(m.to, u.Up, u.Down)
+		}
+	}
+	return applyGroupBaselineShift(tx, totals, 1)
 }
 
 func applyGroupBaselineShift(tx *gorm.DB, totals map[string]*groupCounters, sign int64) error {
@@ -378,10 +422,46 @@ func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
 			group = record.Name
 		}
 		var err error
-		affected, err = applyClientGroup(tx, emails, group)
+		affected, err = moveClientsToGroup(tx, emails, group)
 		return err
 	})
 	return affected, err
+}
+
+// moveClientsToGroup is applyClientGroup for clients that leave their group; one that is renamed or
+// deleted keeps its members, or its total goes with it.
+func moveClientsToGroup(tx *gorm.DB, emails []string, group string) (int, error) {
+	moves := make([]groupMove, 0, len(emails))
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []struct{ Email, GroupName string }
+		if err := tx.Model(&model.ClientRecord{}).Select("email, COALESCE(group_name, '') AS group_name").
+			Where("email IN ?", batch).Scan(&rows).Error; err != nil {
+			return 0, err
+		}
+		for _, row := range rows {
+			moves = append(moves, groupMove{email: row.Email, from: row.GroupName, to: group})
+		}
+	}
+	if err := moveGroupBaselines(tx, moves); err != nil {
+		return 0, err
+	}
+	return applyClientGroup(tx, emails, group)
+}
+
+// setClientGroup writes the group of one client record.
+func setClientGroup(tx *gorm.DB, id int, group string) error {
+	var row struct{ Email, GroupName string }
+	if err := tx.Model(&model.ClientRecord{}).Select("email, COALESCE(group_name, '') AS group_name").
+		Where("id = ?", id).Scan(&row).Error; err != nil {
+		return err
+	}
+	if row.GroupName == group {
+		return nil
+	}
+	if err := moveGroupBaselines(tx, []groupMove{{email: row.Email, from: row.GroupName, to: group}}); err != nil {
+		return err
+	}
+	return tx.Model(&model.ClientRecord{}).Where("id = ?", id).UpdateColumn("group_name", group).Error
 }
 
 // applyClientGroup moves clients to a group: in their records, in the entries of their inbounds and,

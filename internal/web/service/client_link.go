@@ -427,11 +427,13 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	}
 
 	var rotatedSubIDs []string
+	var moves []groupMove
 	for _, email := range touchedExisting {
 		row := existing[email]
 		if reflect.DeepEqual(*row, beforeByEmail[email]) {
 			continue
 		}
+		moves = append(moves, groupMove{email: email, from: beforeByEmail[email].Group, to: row.Group})
 		if oldSub := strings.TrimSpace(beforeByEmail[email].SubID); oldSub != "" && oldSub != strings.TrimSpace(row.SubID) {
 			rotatedSubIDs = append(rotatedSubIDs, oldSub)
 		}
@@ -444,6 +446,16 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		if err := save.Save(row).Error; err != nil {
 			return err
 		}
+	}
+
+	if node == nil {
+		// A usage row can outlive its client; what a node reports of a new one was used in the group.
+		for _, rec := range toCreate {
+			moves = append(moves, groupMove{email: rec.Email, to: rec.Group})
+		}
+	}
+	if err := moveGroupBaselines(tx, moves); err != nil {
+		return err
 	}
 
 	if len(toCreate) > 0 {

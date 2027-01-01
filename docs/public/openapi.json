@@ -17538,7 +17538,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "List all client groups with their member counts and the host groups bound to each. Merges persisted groups (rows in client_groups, including empty placeholders) with the distinct group_name values currently set on clients. Sorted alphabetically (case-insensitive).",
+        "summary": "List all client groups with their member counts and the host groups bound to each. Merges persisted groups (rows in client_groups, including empty placeholders) with the distinct group_name values currently set on clients. Sorted alphabetically (case-insensitive). `up`, `down` and `trafficUsed` count what clients use while they are in the group: joining adds nothing of what a client used before, and what it used in the group stays after it leaves.",
         "operationId": "get_panel_api_clients_groups",
         "responses": {
           "200": {
@@ -17566,13 +17566,19 @@
                       "clientCount": 5,
                       "hostGroupIds": [
                         "cdn-front"
-                      ]
+                      ],
+                      "trafficUsed": 3221225472,
+                      "up": 1073741824,
+                      "down": 2147483648
                     },
                     {
                       "id": 2,
                       "name": "internal",
                       "clientCount": 0,
-                      "hostGroupIds": []
+                      "hostGroupIds": [],
+                      "trafficUsed": 0,
+                      "up": 0,
+                      "down": 0
                     }
                   ]
                 }

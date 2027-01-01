@@ -1889,9 +1889,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 
 	// SyncInbound keeps the stored group when the settings carry none, so a node snapshot cannot wipe it. An
 	// edit always carries the field, so clearing it is applied here.
-	if err := database.GetDB().Model(&model.ClientRecord{}).
-		Where("id = ?", id).
-		UpdateColumn("group_name", strings.TrimSpace(updated.Group)).Error; err != nil {
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		return setClientGroup(tx, id, strings.TrimSpace(updated.Group))
+	}); err != nil {
 		return needRestart, err
 	}
 
@@ -2280,9 +2280,11 @@ func (s *ClientService) updateBatchedNonTunnel(
 				reverseStr = string(b)
 			}
 		}
+		if err := setClientGroup(tx, id, strings.TrimSpace(updated.Group)); err != nil {
+			return err
+		}
 		recCols := map[string]any{
 			"reverse":    reverseStr,
-			"group_name": strings.TrimSpace(updated.Group),
 			"ad_tag":     updated.AdTag,
 			"enable":     updated.Enable,
 			"updated_at": nowMs,

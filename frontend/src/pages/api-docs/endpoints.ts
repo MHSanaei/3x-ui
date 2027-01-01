@@ -2563,9 +2563,9 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/clients/groups',
         summary:
-          'List all client groups with their member counts and the host groups bound to each. Merges persisted groups (rows in client_groups, including empty placeholders) with the distinct group_name values currently set on clients. Sorted alphabetically (case-insensitive).',
+          'List all client groups with their member counts and the host groups bound to each. Merges persisted groups (rows in client_groups, including empty placeholders) with the distinct group_name values currently set on clients. Sorted alphabetically (case-insensitive). `up`, `down` and `trafficUsed` count what clients use while they are in the group: joining adds nothing of what a client used before, and what it used in the group stays after it leaves.',
         response:
-          '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "customer-a", "clientCount": 5, "hostGroupIds": ["cdn-front"] },\n    { "id": 2, "name": "internal", "clientCount": 0, "hostGroupIds": [] }\n  ]\n}',
+          '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "customer-a", "clientCount": 5, "hostGroupIds": ["cdn-front"], "trafficUsed": 3221225472, "up": 1073741824, "down": 2147483648 },\n    { "id": 2, "name": "internal", "clientCount": 0, "hostGroupIds": [], "trafficUsed": 0, "up": 0, "down": 0 }\n  ]\n}',
       },
       {
         method: 'POST',

@@ -287,11 +287,14 @@ _openapi:
         clients.
       url: '#zero-updown-counters-for-many-clients-in-one-call-loops-the-single-reset-path-so-each-client-its-quota-had-disabled-is-re-enabled-across-its-attached-inbounds-and-pushed-to-xrayremote-nodes-a-client-disabled-by-hand-stays-disabled-returns-the-count-of-successfully-reset-clients'
     - depth: 2
-      title: List all client groups with their member counts and the host groups bound
-        to each. Merges persisted groups (rows in client_groups, including empty
-        placeholders) with the distinct group_name values currently set on
-        clients. Sorted alphabetically (case-insensitive).
-      url: '#list-all-client-groups-with-their-member-counts-and-the-host-groups-bound-to-each-merges-persisted-groups-rows-in-client_groups-including-empty-placeholders-with-the-distinct-group_name-values-currently-set-on-clients-sorted-alphabetically-case-insensitive'
+      title: 'List all client groups with their member counts and the host groups
+        bound to each. Merges persisted groups (rows in client_groups, including
+        empty placeholders) with the distinct group_name values currently set on
+        clients. Sorted alphabetically (case-insensitive). `up`, `down` and
+        `trafficUsed` count what clients use while they are in the group:
+        joining adds nothing of what a client used before, and what it used in
+        the group stays after it leaves.'
+      url: '#list-all-client-groups-with-their-member-counts-and-the-host-groups-bound-to-each-merges-persisted-groups-rows-in-client_groups-including-empty-placeholders-with-the-distinct-group_name-values-currently-set-on-clients-sorted-alphabetically-case-insensitive-up-down-and-trafficused-count-what-clients-use-while-they-are-in-the-group-joining-adds-nothing-of-what-a-client-used-before-and-what-it-used-in-the-group-stays-after-it-leaves'
     - depth: 2
       title: Replace the host groups attached to a client group. Clients in this group
         receive the bound host groups instead of the inbound default host pool;
@@ -697,11 +700,14 @@ _openapi:
           disabled by hand stays disabled. Returns the count of successfully
           reset clients.
         id: zero-updown-counters-for-many-clients-in-one-call-loops-the-single-reset-path-so-each-client-its-quota-had-disabled-is-re-enabled-across-its-attached-inbounds-and-pushed-to-xrayremote-nodes-a-client-disabled-by-hand-stays-disabled-returns-the-count-of-successfully-reset-clients
-      - content: List all client groups with their member counts and the host groups
+      - content: 'List all client groups with their member counts and the host groups
           bound to each. Merges persisted groups (rows in client_groups,
           including empty placeholders) with the distinct group_name values
           currently set on clients. Sorted alphabetically (case-insensitive).
-        id: list-all-client-groups-with-their-member-counts-and-the-host-groups-bound-to-each-merges-persisted-groups-rows-in-client_groups-including-empty-placeholders-with-the-distinct-group_name-values-currently-set-on-clients-sorted-alphabetically-case-insensitive
+          `up`, `down` and `trafficUsed` count what clients use while they are
+          in the group: joining adds nothing of what a client used before, and
+          what it used in the group stays after it leaves.'
+        id: list-all-client-groups-with-their-member-counts-and-the-host-groups-bound-to-each-merges-persisted-groups-rows-in-client_groups-including-empty-placeholders-with-the-distinct-group_name-values-currently-set-on-clients-sorted-alphabetically-case-insensitive-up-down-and-trafficused-count-what-clients-use-while-they-are-in-the-group-joining-adds-nothing-of-what-a-client-used-before-and-what-it-used-in-the-group-stays-after-it-leaves
       - content: Replace the host groups attached to a client group. Clients in this
           group receive the bound host groups instead of the inbound default
           host pool; other clients are unaffected. An empty array clears the

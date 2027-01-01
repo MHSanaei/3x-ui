@@ -291,6 +291,7 @@ func importUnattachedClients(items []ClientCreatePayload, idxs []int) ([]int, []
 
 	var created []int
 	err := runSerializedTx(func(tx *gorm.DB) error {
+		var joined []groupMove
 		taken, err := clientRecordsByFoldedEmail(tx, emails...)
 		if err != nil {
 			return err
@@ -341,9 +342,10 @@ func importUnattachedClients(items []ClientCreatePayload, idxs []int) ([]int, []
 				}
 			}
 			liftTombstonesOnCommit(tx, client.Email)
+			joined = append(joined, groupMove{email: client.Email, to: rec.Group})
 			created = append(created, src[j])
 		}
-		return nil
+		return moveGroupBaselines(tx, joined)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -364,12 +366,20 @@ func restorePortableState(inboundSvc *InboundService, items []ClientCreatePayloa
 		if err := runSerializedTx(func(tx *gorm.DB) error {
 			restored := make([]string, 0, len(batch))
 			for _, i := range batch {
+				if items[i].Traffic != nil {
+					restored = append(restored, strings.TrimSpace(items[i].Client.Email))
+				}
+			}
+			// The counters replace those of a usage row that outlived an earlier client.
+			if err := adjustGroupBaselinesForRemovedTraffic(tx, restored); err != nil {
+				return err
+			}
+			for _, i := range batch {
 				email := strings.TrimSpace(items[i].Client.Email)
 				if items[i].Traffic != nil {
 					if err := applyPortableTraffic(tx, inboundSvc, items[i]); err != nil {
 						return err
 					}
-					restored = append(restored, email)
 				}
 				if len(links[i]) > 0 {
 					if err := createPortableExternalLinks(tx, email, links[i]); err != nil {
