@@ -18,13 +18,8 @@ import {
   findWireguardInbounds,
   isWireguardClient,
 } from './wireguardConfig';
-import {
-  buildAmneziaWGClientConfig,
-  findAmneziaWGInbounds,
-  isAmneziaWGClient,
-} from './amneziawgConfig';
-import { buildTuicClientConfig, findTuicInbound, isTuicClient } from './tuicConfig';
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
+import { buildAmneziaWGConfigs } from './amneziawgConfig';
+import { buildTuicConfigs } from './tuicConfig';
 import type { TunnelEndpoints } from '@/schemas/client';
 
 interface SubSettings {
@@ -345,36 +340,21 @@ function ClientQrModalContent({
     tunnelEndpoints,
   ]);
 
-  const awgInbounds = useMemo(
-    () => findAmneziaWGInbounds(client, inboundsById),
-    [client, inboundsById],
+  const awgConfigs = useMemo(
+    () =>
+      buildAmneziaWGConfigs(
+        client,
+        inboundsById,
+        tunnelAllowedIPs,
+        tunnelEndpoints,
+        subSettings.publicHost,
+      ),
+    [client, inboundsById, tunnelAllowedIPs, tunnelEndpoints, subSettings.publicHost],
   );
-  const awgConfigs = useMemo(() => {
-    if (!client || !isAmneziaWGClient(client)) return [];
-    const host = window.location.hostname;
-    const publicHost = subSettings.publicHost ?? '';
-    return awgInbounds
-      .flatMap((ib) => {
-        const address = tunnelAllowedIPs?.[ib.id] ?? '';
-        return tunnelConfigEndpoints(ib, tunnelEndpoints).map((ep) => ({
-          inbound: ib,
-          endpoint: tunnelEndpointLabel(ep),
-          text: buildAmneziaWGClientConfig(client, ib, host, publicHost, address, ep),
-        }));
-      })
-      .filter((c) => !!c.text);
-  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, tunnelEndpoints]);
-
-  const tuicInbound = useMemo(() => findTuicInbound(client, inboundsById), [client, inboundsById]);
-  const tuicConfigs = useMemo(() => {
-    if (!client || !tuicInbound || !isTuicClient(client)) return [];
-    const host = window.location.hostname;
-    const publicHost = subSettings.publicHost ?? '';
-    return tunnelConfigEndpoints(tuicInbound, tunnelEndpoints).map((ep) => ({
-      endpoint: tunnelEndpointLabel(ep),
-      text: buildTuicClientConfig(client, tuicInbound, host, publicHost, ep),
-    }));
-  }, [client, tuicInbound, subSettings.publicHost, tunnelEndpoints]);
+  const tuicConfigs = useMemo(
+    () => buildTuicConfigs(client, inboundsById, tunnelEndpoints, subSettings.publicHost),
+    [client, inboundsById, tunnelEndpoints, subSettings.publicHost],
+  );
 
   const hasAnything =
     !!subLink ||
@@ -513,26 +493,25 @@ function ClientQrModalContent({
         children: <QrPanel value={text} remark={meta.qrRemark} downloadName={meta.fileName} />,
       });
     });
-    tuicConfigs.forEach(({ endpoint, text }) => {
-      const name = client?.email || 'tuic';
-      const multi = tuicConfigs.length > 1 ? endpoint : '';
+    tuicConfigs.forEach(({ inbound, endpoint, text }) => {
+      const meta = formatTunnelConfigMeta(
+        inbound,
+        client?.email,
+        tuicConfigs.length,
+        endpoint,
+        'yaml',
+      );
       out.push({
-        key: `tuic-config-${endpoint}`,
+        key: `tuic-config-${inbound.id}-${endpoint}`,
         label: (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <Tag color="orange" style={{ margin: 0 }}>
               {t('pages.clients.tuicConfig')}
             </Tag>
-            {multi && <span style={{ opacity: 0.85, fontSize: 12 }}>{multi}</span>}
+            {meta.label && <span style={{ opacity: 0.85, fontSize: 12 }}>{meta.label}</span>}
           </span>
         ),
-        children: (
-          <QrPanel
-            value={text}
-            remark={[name, multi].filter(Boolean).join(' - ')}
-            downloadName={`${[name, multi.replace(/[^\w.-]+/g, '_')].filter(Boolean).join('-')}.yaml`}
-          />
-        ),
+        children: <QrPanel value={text} remark={meta.qrRemark} downloadName={meta.fileName} />,
       });
     });
     return out;

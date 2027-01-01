@@ -190,10 +190,10 @@ describe('clients page tunnel configs follow Hosts', () => {
       allowInsecure: true,
     };
     const cfg = buildTuicClientConfig(client, inbound, PANEL, '', ep);
-    expect(cfg).toContain('server: tuic.example.com');
+    expect(cfg).toContain('server: "tuic.example.com"');
     expect(cfg).toContain('port: 9443');
-    expect(cfg).toContain('sni: host.sni');
-    expect(cfg).toContain('alpn:\n      - h3\n      - h2\n');
+    expect(cfg).toContain('sni: "host.sni"');
+    expect(cfg).toContain('alpn:\n      - "h3"\n      - "h2"\n');
     expect(cfg).toContain('skip-cert-verify: true');
   });
 

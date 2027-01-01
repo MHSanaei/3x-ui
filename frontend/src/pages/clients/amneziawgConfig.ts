@@ -1,10 +1,11 @@
-import type { TunnelEndpoint } from '@/schemas/client';
+import type { TunnelEndpoint, TunnelEndpoints } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
 import { effectiveMtu } from '@/lib/xray/amneziawg-obfuscation';
 import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
 import { AmneziaWGKeepAliveRangeSchema } from '@/schemas/primitives/keepalive';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
+import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
 
 // AmneziaWG clients are wire-identical to WireGuard clients (same
 // privateKey/publicKey/allowedIPs/preSharedKey/keepAlive fields on
@@ -29,6 +30,32 @@ export function findAmneziaWGInbounds(
   return (client?.inboundIds || [])
     .map((id) => inboundsById?.[id])
     .filter((ib): ib is InboundOption => ib?.protocol === 'amneziawg');
+}
+
+export function buildAmneziaWGConfigs(
+  client: ClientRecord | null | undefined,
+  inboundsById: Record<number, InboundOption>,
+  allowedIPs: Record<number, string> | undefined,
+  endpoints: TunnelEndpoints | undefined,
+  publicHost = '',
+): { inbound: InboundOption; endpoint: string; text: string }[] {
+  if (!client || !isAmneziaWGClient(client)) return [];
+  return findAmneziaWGInbounds(client, inboundsById)
+    .flatMap((inbound) =>
+      tunnelConfigEndpoints(inbound, endpoints).map((ep) => ({
+        inbound,
+        endpoint: tunnelEndpointLabel(ep),
+        text: buildAmneziaWGClientConfig(
+          client,
+          inbound,
+          window.location.hostname,
+          publicHost,
+          allowedIPs?.[inbound.id] ?? '',
+          ep,
+        ),
+      })),
+    )
+    .filter((config) => !!config.text);
 }
 
 // h4Line renders one H magic-header line, matching the Go backend's

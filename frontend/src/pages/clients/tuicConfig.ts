@@ -1,21 +1,32 @@
-import type { TunnelEndpoint } from '@/schemas/client';
+import type { TunnelEndpoint, TunnelEndpoints } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
 import { normalizeTuicCongestionController } from '@/lib/tuic';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
+import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
 
 export function isTuicClient(client: ClientRecord | null | undefined): boolean {
   if (!client) return false;
   return !!(client.uuid && client.password);
 }
 
-export function findTuicInbound(
+export function buildTuicConfigs(
   client: ClientRecord | null | undefined,
   inboundsById: Record<number, InboundOption>,
-): InboundOption | undefined {
-  return (client?.inboundIds || [])
+  endpoints: TunnelEndpoints | undefined,
+  publicHost = '',
+): { inbound: InboundOption; endpoint: string; text: string }[] {
+  if (!client || !isTuicClient(client)) return [];
+  return (client.inboundIds ?? [])
     .map((id) => inboundsById[id])
-    .find((ib) => ib?.protocol === 'tuic');
+    .filter((ib): ib is InboundOption => ib?.protocol === 'tuic')
+    .flatMap((inbound) =>
+      tunnelConfigEndpoints(inbound, endpoints).map((ep) => ({
+        inbound,
+        endpoint: tunnelEndpointLabel(ep),
+        text: buildTuicClientConfig(client, inbound, window.location.hostname, publicHost, ep),
+      })),
+    );
 }
 
 export function buildTuicClientConfig(
@@ -25,9 +36,11 @@ export function buildTuicClientConfig(
   publicHost = '',
   hostEndpoint?: TunnelEndpoint,
 ): string {
-  const endpointHost =
+  // mihomo takes an IPv6 server without the brackets a link needs.
+  const endpointHost = (
     hostEndpoint?.dest ||
-    resolveShareHost(inbound ?? {}, inbound?.nodeAddress ?? '', preferPublicHost(host, publicHost));
+    resolveShareHost(inbound ?? {}, inbound?.nodeAddress ?? '', preferPublicHost(host, publicHost))
+  ).replace(/^\[|\]$/g, '');
   const inboundName = inbound ? formatInboundLabel(inbound.tag, inbound.remark) : '';
   const remark =
     [inboundName, hostEndpoint?.remark, client.email].filter(Boolean).join(' - ') || 'tuic-client';
@@ -44,23 +57,22 @@ export function buildTuicClientConfig(
   const udpRelay = tuicServer?.udp_relay_mode || 'native';
   const reduceRtt = tuicServer?.zero_rtt_handshake ?? true;
 
-  const yamlQuote = (v: string) => JSON.stringify(v ?? '');
+  // A JSON string is a YAML string too, whatever the value holds.
+  const yamlQuote = (v: string) => JSON.stringify(v);
 
   const lines = [
     `# TUIC v5 Client Configuration (Clash / Mihomo / Clash Verge)`,
-    `# ${remark}`,
+    `# ${remark.replace(/\s+/g, ' ')}`,
     `proxies:`,
     `  - name: ${yamlQuote(remark)}`,
     `    type: tuic`,
-    `    server: ${endpointHost}`,
+    `    server: ${yamlQuote(endpointHost)}`,
     `    port: ${hostEndpoint?.port || inbound?.port || 8443}`,
-    `    uuid: ${client.uuid || ''}`,
+    `    uuid: ${yamlQuote(client.uuid || '')}`,
     `    password: ${yamlQuote(client.password || '')}`,
     `    alpn:`,
-    ...alpn.map((a: string) => `      - ${a}`),
-    ...(hostEndpoint?.keepSniBlank
-      ? []
-      : [`    sni: ${/["'\\#\s]/.test(sni) ? yamlQuote(sni) : sni}`]),
+    ...alpn.map((a: string) => `      - ${yamlQuote(a)}`),
+    ...(hostEndpoint?.keepSniBlank ? [] : [`    sni: ${yamlQuote(sni)}`]),
     `    congestion-controller: ${cc}`,
     `    udp-relay-mode: ${udpRelay}`,
     `    reduce-rtt: ${reduceRtt}`,

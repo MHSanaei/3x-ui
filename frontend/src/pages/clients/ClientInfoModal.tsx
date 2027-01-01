@@ -28,12 +28,8 @@ import {
   findWireguardInbounds,
   isWireguardClient,
 } from './wireguardConfig';
-import {
-  buildAmneziaWGClientConfig,
-  findAmneziaWGInbounds,
-  isAmneziaWGClient,
-} from './amneziawgConfig';
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
+import { buildAmneziaWGConfigs } from './amneziawgConfig';
+import { buildTuicConfigs } from './tuicConfig';
 import type { TunnelEndpoints } from '@/schemas/client';
 import './ClientInfoModal.css';
 
@@ -242,25 +238,21 @@ export default function ClientInfoModal({
     tunnelEndpoints,
   ]);
 
-  const awgInbounds = useMemo(
-    () => findAmneziaWGInbounds(client, inboundsById),
-    [client, inboundsById],
+  const awgConfigs = useMemo(
+    () =>
+      buildAmneziaWGConfigs(
+        client,
+        inboundsById,
+        tunnelAllowedIPs,
+        tunnelEndpoints,
+        subSettings.publicHost,
+      ),
+    [client, inboundsById, tunnelAllowedIPs, tunnelEndpoints, subSettings.publicHost],
   );
-  const awgConfigs = useMemo(() => {
-    if (!client || !isAmneziaWGClient(client)) return [];
-    const host = window.location.hostname;
-    const publicHost = subSettings.publicHost ?? '';
-    return awgInbounds
-      .flatMap((ib) => {
-        const address = tunnelAllowedIPs?.[ib.id] ?? '';
-        return tunnelConfigEndpoints(ib, tunnelEndpoints).map((ep) => ({
-          inbound: ib,
-          endpoint: tunnelEndpointLabel(ep),
-          text: buildAmneziaWGClientConfig(client, ib, host, publicHost, address, ep),
-        }));
-      })
-      .filter((c) => !!c.text);
-  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, tunnelEndpoints]);
+  const tuicConfigs = useMemo(
+    () => buildTuicConfigs(client, inboundsById, tunnelEndpoints, subSettings.publicHost),
+    [client, inboundsById, tunnelEndpoints, subSettings.publicHost],
+  );
 
   async function copyValue(text: string) {
     if (!text) return;
@@ -830,6 +822,31 @@ export default function ClientInfoModal({
                       fileName={meta.fileName}
                       qrRemark={meta.qrRemark}
                       tagColor="purple"
+                    />
+                  );
+                })}
+              </>
+            )}
+
+            {tuicConfigs.length > 0 && (
+              <>
+                <Divider>{t('pages.clients.tuicConfig')}</Divider>
+                {tuicConfigs.map(({ inbound, endpoint, text }) => {
+                  const meta = formatTunnelConfigMeta(
+                    inbound,
+                    client.email,
+                    tuicConfigs.length,
+                    endpoint,
+                    'yaml',
+                  );
+                  return (
+                    <ConfigBlock
+                      key={`tuic-${inbound.id}-${endpoint}`}
+                      label={meta.label || t('pages.clients.config')}
+                      text={text}
+                      fileName={meta.fileName}
+                      qrRemark={meta.qrRemark}
+                      tagColor="orange"
                     />
                   );
                 })}

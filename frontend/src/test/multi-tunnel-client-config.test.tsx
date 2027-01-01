@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import ClientInfoModal from '@/pages/clients/ClientInfoModal';
 import ClientQrModal from '@/pages/clients/ClientQrModal';
@@ -228,34 +228,57 @@ describe('Multi-tunnel Client Modals', () => {
     for (const label of edgeLabels) expect(screen.getByText(label)).toBeTruthy();
   });
 
-  it('builds one TUIC Clash config per Host of the client', () => {
-    const tuicInbound = { id: 301, remark: 'tuic', protocol: 'tuic', port: 8443 } as InboundOption;
-    const tuicClient = {
-      id: 'c4',
-      email: 'TUIC-CLIENT',
-      uuid: 'e79b9107-1607-4e6c-a496-d8f99e4f0dc5',
-      password: 'secret',
-      inboundIds: [301],
-    } as unknown as ClientRecord;
-    const tunnelEndpoints = {
-      301: [
-        { dest: 'clash.example.com', port: 443 },
-        { dest: 'clash2.example.com', port: 443 },
-      ],
-    };
+  const tuicInbounds = {
+    301: { id: 301, remark: 'DE', protocol: 'tuic', port: 8443 } as InboundOption,
+    302: { id: 302, remark: 'FI', protocol: 'tuic', port: 9443 } as InboundOption,
+  };
+  const tuicClient = {
+    id: 'c4',
+    email: 'TUIC-CLIENT',
+    uuid: 'e79b9107-1607-4e6c-a496-d8f99e4f0dc5',
+    password: 'secret',
+    inboundIds: [301, 302],
+  } as unknown as ClientRecord;
+  const tuicEndpoints = {
+    301: [
+      { dest: 'clash.example.com', port: 443 },
+      { dest: 'clash2.example.com', port: 443 },
+    ],
+  };
+  const tuicLabels = ['DE - clash.example.com:443', 'DE - clash2.example.com:443', 'FI'];
+
+  it('builds a TUIC config per inbound and Host in ClientQrModal', () => {
     renderWithProviders(
       <MemoryRouter initialEntries={['/clients']}>
         <ClientQrModal
           open
           client={tuicClient}
-          inboundsById={{ 301: tuicInbound }}
-          tunnelEndpoints={tunnelEndpoints}
+          inboundsById={tuicInbounds}
+          tunnelEndpoints={tuicEndpoints}
           onOpenChange={() => {}}
         />
       </MemoryRouter>,
     );
 
-    expect(screen.getByText('clash.example.com:443')).toBeTruthy();
-    expect(screen.getByText('clash2.example.com:443')).toBeTruthy();
+    for (const label of tuicLabels) expect(screen.getByText(label)).toBeTruthy();
+  });
+
+  it('builds the same TUIC configs in ClientInfoModal', () => {
+    renderWithProviders(
+      <ClientInfoModal
+        open
+        client={tuicClient}
+        inboundsById={tuicInbounds}
+        isOnline={false}
+        tunnelEndpoints={tuicEndpoints}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    const configs = [...document.querySelectorAll<HTMLElement>('.config-block')];
+    expect(configs).toHaveLength(3);
+    for (const [i, label] of tuicLabels.entries()) {
+      expect(within(configs[i]!).getByText(label)).toBeTruthy();
+    }
   });
 });
