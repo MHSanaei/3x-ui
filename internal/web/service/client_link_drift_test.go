@@ -32,6 +32,25 @@ func seedDriftedClient(t *testing.T, email string, port int, onNode bool, second
 	return lookupClientRecord(t, email), [2]int{first.Id, second.Id}
 }
 
+// seedLocalDrift leaves the client on a local inbound with these settings, alone or beside one on a node that
+// still holds it, and returns the id of the local one.
+func seedLocalDrift(t *testing.T, email string, port int, besideNode bool, settings string) (model.ClientRecord, int) {
+	t.Helper()
+	setupBulkDB(t)
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
+	t.Cleanup(func() { runtime.SetManager(nil) })
+	rec, ids := seedDriftedClient(t, email, port, false, settings)
+	if besideNode {
+		node := mkNodeInbound(t, port+10, model.VLESS, settings)
+		if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", ids[0]).Update("node_id", *node.NodeID).Error; err != nil {
+			t.Fatal(err)
+		}
+	} else if _, err := (&ClientService{}).Detach(&InboundService{}, rec.Id, []int{ids[0]}); err != nil {
+		t.Fatal(err)
+	}
+	return rec, ids[1]
+}
+
 func TestAClientMissingFromTheSettingsOfAnInboundCanBeTakenOffIt(t *testing.T) {
 	removals := map[string]func(rec model.ClientRecord, inboundID int) error{
 		"detach": func(rec model.ClientRecord, inboundID int) error {
@@ -194,20 +213,8 @@ func TestAnEditReachesAClientItsInboundSettingsDoNotServe(t *testing.T) {
 			for _, served := range []bool{true, false} {
 				for _, body := range []string{`{"enable":false}`, `{"enable":false,"totalGB":1000}`} {
 					t.Run(fmt.Sprintf("%s besideNode=%t served=%t %s", state, besideNode, served, body), func(t *testing.T) {
-						setupBulkDB(t)
-						runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
-						t.Cleanup(func() { runtime.SetManager(nil) })
-						rec, ids := seedDriftedClient(t, "drift@edit", 21180, false, settings)
+						rec, inboundID := seedLocalDrift(t, "drift@edit", 21180, besideNode, settings)
 						db := database.GetDB()
-						if besideNode {
-							node := mkNodeInbound(t, 21190, model.VLESS, settings)
-							if err := db.Model(&model.Inbound{}).Where("id = ?", ids[0]).
-								Update("node_id", db.Model(&model.Inbound{}).Select("node_id").Where("id = ?", node.Id)).Error; err != nil {
-								t.Fatal(err)
-							}
-						} else if _, err := svc.Detach(inboundSvc, rec.Id, []int{ids[0]}); err != nil {
-							t.Fatal(err)
-						}
 						if !served {
 							if err := db.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Update("enable", false).Error; err != nil {
 								t.Fatal(err)
@@ -221,7 +228,7 @@ func TestAnEditReachesAClientItsInboundSettingsDoNotServe(t *testing.T) {
 						if restart != served {
 							t.Errorf("a new config is asked for: %t, want %t", restart, served)
 						}
-						entry, record := inboundClientByEmail(t, ids[1], rec.Email), lookupClientRecord(t, rec.Email)
+						entry, record := inboundClientByEmail(t, inboundID, rec.Email), lookupClientRecord(t, rec.Email)
 						want := int64(0)
 						if strings.Contains(body, "totalGB") {
 							want = 1000
@@ -233,6 +240,42 @@ func TestAnEditReachesAClientItsInboundSettingsDoNotServe(t *testing.T) {
 					})
 				}
 			}
+		}
+	}
+}
+
+// TestTheBotReachesAClientItsInboundSettingsDoNotServe: the Telegram bot answered "disabled" for a client the
+// core went on serving, or failed to find it, where the inbound settings had lost it or held it as off.
+func TestTheBotReachesAClientItsInboundSettingsDoNotServe(t *testing.T) {
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	for state, settings := range map[string]string{
+		"lost": `{"clients":[],"decryption":"none"}`,
+		"off":  `{"clients":[{"email":"drift@bot","id":"11111111-1111-1111-1111-111111111111","subId":"sub-drift@bot","enable":false}],"decryption":"none"}`,
+	} {
+		for _, besideNode := range []bool{false, true} {
+			t.Run(fmt.Sprintf("disable %s besideNode=%t", state, besideNode), func(t *testing.T) {
+				rec, inboundID := seedLocalDrift(t, "drift@bot", 21200, besideNode, settings)
+				enabled, restart, err := svc.ToggleClientEnableByEmail(inboundSvc, rec.Email)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry, record := inboundClientByEmail(t, inboundID, rec.Email), lookupClientRecord(t, rec.Email)
+				if enabled || !restart || entry.Enable || record.Enable {
+					t.Errorf("on %t, new config asked for %t, settings on %t, record on %t; want it off everywhere and a new config",
+						enabled, restart, entry.Enable, record.Enable)
+				}
+			})
+			t.Run(fmt.Sprintf("limit %s besideNode=%t", state, besideNode), func(t *testing.T) {
+				rec, inboundID := seedLocalDrift(t, "drift@bot", 21200, besideNode, settings)
+				if _, err := svc.ResetClientIpLimitByEmail(inboundSvc, rec.Email, 3); err != nil {
+					t.Fatal(err)
+				}
+				entry, record := inboundClientByEmail(t, inboundID, rec.Email), lookupClientRecord(t, rec.Email)
+				if !entry.Enable || entry.LimitIP != 3 || !record.Enable || record.LimitIP != 3 {
+					t.Errorf("settings: on %t, limit %d; record: on %t, limit %d; want on and 3",
+						entry.Enable, entry.LimitIP, record.Enable, record.LimitIP)
+				}
+			})
 		}
 	}
 }

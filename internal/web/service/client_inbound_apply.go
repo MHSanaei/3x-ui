@@ -2006,11 +2006,13 @@ func (s *ClientService) SetClientEnableByEmail(inboundSvc *InboundService, clien
 // would hand the old value back to the client record on its next SyncInbound (#5039).
 func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clientEmail string, mutate func(c map[string]any)) (bool, error) {
 	defer watchClientChanges(clientChangeSourceTgbot, clientEmail).record()
+	generation := database.ConnectionGeneration()
 	inboundIds, err := s.GetInboundIdsForEmail(database.GetDB(), clientEmail)
 	if err != nil {
 		return false, err
 	}
-	if len(inboundIds) == 0 {
+	linked := len(inboundIds) > 0
+	if !linked {
 		// Legacy fallback for clients that only live in the inbound JSON and
 		// were never normalized into client_inbounds.
 		_, inbound, gErr := inboundSvc.GetClientInboundByEmail(clientEmail)
@@ -2023,41 +2025,63 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 		inboundIds = []int{inbound.Id}
 	}
 
+	edits := make(map[int]*clientFieldEdit, len(inboundIds))
+	var drifted []int
+	for _, ibId := range inboundIds {
+		edit, eErr := readClientFieldEdit(inboundSvc, ibId, clientEmail)
+		if eErr != nil {
+			return false, eErr
+		}
+		edits[ibId] = edit
+		if linked && !edit.servesClient() {
+			drifted = append(drifted, ibId)
+		}
+	}
+	needRestart := false
+	var onlyInCore []*model.Inbound
+	if len(drifted) > 0 {
+		rec, rErr := s.GetRecordByEmail(nil, clientEmail)
+		if rErr != nil {
+			return false, rErr
+		}
+		if onlyInCore, needRestart, err = s.mendDrift(inboundSvc, rec, drifted, generation); err != nil {
+			return needRestart, err
+		}
+		for _, ibId := range drifted {
+			if edits[ibId], err = readClientFieldEdit(inboundSvc, ibId, clientEmail); err != nil {
+				return needRestart, err
+			}
+		}
+		// The record and the core have it on, so that is what the field is changed on.
+		for _, inbound := range onlyInCore {
+			for _, entry := range edits[inbound.Id].entries {
+				entry["enable"] = true
+			}
+		}
+	}
+
 	forceRuntimeSync := false
 	if disabled, tErr := isClientTrafficDisabled(database.GetDB(), clientEmail); tErr == nil && disabled {
 		forceRuntimeSync = true
 	}
 
-	needRestart := false
-	found := false
+	switchedOff := false
 	// Built before any inbound is written, as in Update: only the applies
 	// overlap, so one node's round-trip no longer waits on the previous one.
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
-		settings, gErr := clientSettingsForEdit(inboundSvc, ibId, clientEmail)
-		if gErr != nil {
-			return needRestart, gErr
-		}
-		clients, _ := settings["clients"].([]any)
-		// UpdateInboundClient takes a single-client payload and splices it back into the full list itself.
-		var newClients []any
-		for client_index := range clients {
-			c, ok := clients[client_index].(map[string]any)
-			if !ok {
-				continue
-			}
-			if c["email"] == clientEmail {
-				mutate(c)
-				c["updated_at"] = time.Now().UnixMilli()
-				newClients = append(newClients, any(c))
-			}
-		}
-		if len(newClients) == 0 {
+		edit := edits[ibId]
+		if len(edit.entries) == 0 {
 			continue
 		}
-		found = true
-		settings["clients"] = newClients
-		modifiedSettings, mErr := json.MarshalIndent(settings, "", "  ")
+		for _, entry := range edit.entries {
+			mutate(entry)
+			entry["updated_at"] = time.Now().UnixMilli()
+		}
+		switchedOff = switchedOff || !edit.servesClient()
+		// UpdateInboundClient takes a single-client payload and splices it back into the full list itself.
+		edit.settings["clients"] = edit.entries
+		modifiedSettings, mErr := json.MarshalIndent(edit.settings, "", "  ")
 		if mErr != nil {
 			return needRestart, mErr
 		}
@@ -2067,11 +2091,40 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 		}})
 	}
 
-	if !found {
+	if len(applies) == 0 {
 		return needRestart, common.NewError("Client Not Found For Email:", clientEmail)
 	}
 	nr, applyErr := fanoutInboundApplies(applies)
+	if applyErr == nil && switchedOff && len(onlyInCore) > 0 {
+		noteLocalXrayRevocations(onlyInCore)
+		nr = true
+	}
 	return needRestart || nr, applyErr
+}
+
+// clientFieldEdit is what a by-email setter changes on one inbound: the entries of the client there.
+type clientFieldEdit struct {
+	settings map[string]any
+	entries  []map[string]any
+}
+
+func readClientFieldEdit(inboundSvc *InboundService, inboundID int, clientEmail string) (*clientFieldEdit, error) {
+	settings, err := clientSettingsForEdit(inboundSvc, inboundID, clientEmail)
+	if err != nil {
+		return nil, err
+	}
+	edit := &clientFieldEdit{settings: settings}
+	clients, _ := settings["clients"].([]any)
+	for _, client := range clients {
+		if entry, ok := client.(map[string]any); ok && entry["email"] == clientEmail {
+			edit.entries = append(edit.entries, entry)
+		}
+	}
+	return edit, nil
+}
+
+func (e *clientFieldEdit) servesClient() bool {
+	return slices.ContainsFunc(e.entries, func(entry map[string]any) bool { return entry["enable"] == true })
 }
 
 // storedClientEntry has the database single out one client's entry so the rest of the

@@ -1683,16 +1683,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if err != nil {
 		return false, err
 	}
-	lost, onlyInCore, err := clientDrift(existing.Email, inboundIds)
+	onlyInCore, needRestart, err := s.mendDrift(inboundSvc, existing, inboundIds, generation)
 	if err != nil {
-		return false, err
-	}
-	needRestart := false
-	// A node answers its master with the error instead, and gets the whole inbound.
-	if len(lost) > 0 && !s.FromNodeSync {
-		if needRestart, err = s.restoreLostEntries(inboundSvc, existing, lost, generation); err != nil {
-			return needRestart, err
-		}
+		return needRestart, err
 	}
 	// Built before any inbound is written, as in Create: fillProtocolDefaults
 	// mints the shared credentials on the first inbound, later ones reuse them.
@@ -1769,11 +1762,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if applyErr != nil {
 		return needRestart, applyErr
 	}
-	if !updated.Enable {
-		for _, inbound := range onlyInCore {
-			noteLocalXrayRevocation(inbound)
-			needRestart = true
-		}
+	if !updated.Enable && len(onlyInCore) > 0 {
+		noteLocalXrayRevocations(onlyInCore)
+		needRestart = true
 	}
 
 	// UpdateInboundClient renames the record atomically with each inbound's
@@ -1962,14 +1953,26 @@ func clientDrift(email string, inboundIDs []int) (lost []int, onlyInCore []*mode
 	return lost, onlyInCore, nil
 }
 
-// restoreLostEntries attaches a client again where the settings lost it, so that an edit finds an entry.
-func (s *ClientService) restoreLostEntries(inboundSvc *InboundService, existing *model.ClientRecord, inboundIDs []int, generation uint64) (bool, error) {
+// mendDrift attaches a client again where the settings lost it, so that an edit finds an entry, and returns
+// the inbounds that have it switched off while the core serves it.
+func (s *ClientService) mendDrift(inboundSvc *InboundService, existing *model.ClientRecord, inboundIDs []int, generation uint64) ([]*model.Inbound, bool, error) {
+	lost, onlyInCore, err := clientDrift(existing.Email, inboundIDs)
+	// A node answers its master with an error for a lost one, and gets the whole inbound.
+	if err != nil || len(lost) == 0 || s.FromNodeSync {
+		return onlyInCore, false, err
+	}
 	record := *existing
-	result, needRestart, err := s.bulkAttachRecords(inboundSvc, []*model.ClientRecord{&record}, inboundIDs, &BulkAttachResult{}, generation)
+	result, needRestart, err := s.bulkAttachRecords(inboundSvc, []*model.ClientRecord{&record}, lost, &BulkAttachResult{}, generation)
 	if err == nil && len(result.Errors) > 0 {
 		err = errors.New(strings.Join(result.Errors, "; "))
 	}
-	return needRestart, err
+	return onlyInCore, needRestart, err
+}
+
+func noteLocalXrayRevocations(inbounds []*model.Inbound) {
+	for _, inbound := range inbounds {
+		noteLocalXrayRevocation(inbound)
+	}
 }
 
 type updateWritePlan struct {
@@ -2259,9 +2262,7 @@ func (s *ClientService) updateBatchedNonTunnel(
 		return false, true, txErr
 	}
 	needRestart := len(onlyInCore) > 0
-	for _, ib := range onlyInCore {
-		noteLocalXrayRevocation(ib)
-	}
+	noteLocalXrayRevocations(onlyInCore)
 	activePlans := make([]updateWritePlan, 0, len(plans))
 	for i := range plans {
 		wp := plans[i]
