@@ -3096,7 +3096,7 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/hosts/list',
         summary:
-          'List every host across all inbounds, grouped by inbound then ordered by sort order.',
+          "List every host group, ordered by sort order, then remark, then group ID. A group's port is the one all its addresses share, or 0 when they differ; each address in hosts names its own port.",
         responseSchema: 'HostGroup',
         responseSchemaArray: true,
       },
@@ -3132,7 +3132,8 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/hosts/add',
-        summary: 'Create a host group on inbounds.',
+        summary:
+          'Create a host group on inbounds. Refused when groupId is given and already in use, or when vlessRoute is not a number from 0 to 65535.',
         body: '{\n  "inboundIds": [1],\n  "remark": "cdn-front",\n  "hosts": ["cdn.example.com"],\n  "port": 8443,\n  "security": "same",\n  "tags": ["CDN"]\n}',
         responseSchema: 'Host',
         responseSchemaArray: true,

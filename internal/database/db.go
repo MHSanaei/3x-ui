@@ -1196,7 +1196,7 @@ func sameImportedHost(a, b *model.Host) bool {
 
 func importedHostFields(h model.Host) model.Host {
 	h.Id, h.GroupId, h.SortOrder, h.CreatedAt, h.UpdatedAt = 0, "", 0, 0, 0
-	for _, list := range []*[]string{&h.Tags, &h.Alpn, &h.PinnedPeerCertSha256, &h.ExcludeFromSubTypes, &h.NodeGuids} {
+	for _, list := range []*[]string{&h.Tags, &h.Snis, &h.Alpn, &h.PinnedPeerCertSha256, &h.ExcludeFromSubTypes, &h.NodeGuids} {
 		if len(*list) == 0 {
 			*list = nil
 		}
