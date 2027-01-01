@@ -13,6 +13,7 @@ import (
 func TestAddClientExpiryPresetReplacesTheTerm(t *testing.T) {
 	const chatID = int64(7505)
 	draftLocalizer(t,
+		&i18n.Message{ID: "pages.clients.fieldExpiry", Other: "Expire"},
 		&i18n.Message{ID: "tgbot.days", Other: "Days"},
 		&i18n.Message{ID: "tgbot.unlimited", Other: "Unlimited"},
 	)

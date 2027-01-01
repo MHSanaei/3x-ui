@@ -48,7 +48,7 @@ func draftTexts(t *testing.T) (string, func(int64) []string) {
 // wizard assigns when the flow starts.
 func cardEmail(t *testing.T, card string) string {
 	t.Helper()
-	const marker = "Email: <code>"
+	const marker = "pages.clients.email: <code>"
 	start := strings.Index(card, marker)
 	if start < 0 {
 		t.Fatalf("not a draft card: %q", card)
@@ -64,7 +64,7 @@ func cardEmail(t *testing.T, card string) string {
 func lastDraftCard(t *testing.T, texts []string) string {
 	t.Helper()
 	for i := len(texts) - 1; i >= 0; i-- {
-		if strings.Contains(texts[i], "Email: <code>") {
+		if strings.Contains(texts[i], "pages.clients.email: <code>") {
 			return texts[i]
 		}
 	}

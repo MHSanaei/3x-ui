@@ -88,8 +88,8 @@ const METRICS: MetricDef[] = [
     stroke: '#1890ff',
     key2: 'netDown',
     stroke2: '#13c2c2',
-    name1: 'Up',
-    name2: 'Down',
+    name1: 'pages.index.upload',
+    name2: 'pages.index.download',
   },
   {
     key: 'pktUp',
@@ -102,8 +102,8 @@ const METRICS: MetricDef[] = [
     stroke: '#2f54eb',
     key2: 'pktDown',
     stroke2: '#36cfc9',
-    name1: 'Up',
-    name2: 'Down',
+    name1: 'pages.index.upload',
+    name2: 'pages.index.download',
   },
   {
     key: 'tcpCount',

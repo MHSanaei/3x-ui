@@ -38,12 +38,12 @@ func (t *Tgbot) buildClientDraftMessage(draft *clientDraft, snap draftFlowSnapsh
 		}
 	}
 
-	traffic := "♾️ Unlimited(Reset)"
+	traffic := t.I18nBot("tgbot.unlimited")
 	if draft.totalGB > 0 {
 		traffic = common.FormatTraffic(draft.totalGB)
 	}
 
-	ipLimit := "♾️ Unlimited(Reset)"
+	ipLimit := t.I18nBot("tgbot.unlimited")
 	if draft.limitIP > 0 {
 		ipLimit = fmt.Sprint(draft.limitIP)
 	}
@@ -64,15 +64,15 @@ func (t *Tgbot) buildClientDraftMessage(draft *clientDraft, snap draftFlowSnapsh
 	}
 
 	var b strings.Builder
-	b.WriteString("📝 <b>New client draft</b>\r\n")
-	fmt.Fprintf(&b, "📧 Email: <code>%s</code>\r\n", html.EscapeString(draft.email))
-	fmt.Fprintf(&b, "🔗 Attached: %s\r\n", html.EscapeString(attached))
+	fmt.Fprintf(&b, "📝 <b>%s</b>\r\n", t.I18nBot("tgbot.screens.wizard"))
+	fmt.Fprintf(&b, "📧 %s: <code>%s</code>\r\n", t.I18nBot("pages.clients.email"), html.EscapeString(draft.email))
+	fmt.Fprintf(&b, "🔗 %s: %s\r\n", t.I18nBot("tgbot.inbounds"), html.EscapeString(attached))
 	t.writeDraftFlow(&b, draft, snap)
-	fmt.Fprintf(&b, "📊 Traffic: %s\r\n", traffic)
-	fmt.Fprintf(&b, "📅 Expire: %s\r\n", expiry)
-	fmt.Fprintf(&b, "🔢 IP limit: %s\r\n", ipLimit)
-	fmt.Fprintf(&b, "👤 TG user: %s\r\n", html.EscapeString(tgID))
-	fmt.Fprintf(&b, "💬 Comment: %s\r\n", html.EscapeString(comment))
+	fmt.Fprintf(&b, "📊 %s: %s\r\n", t.I18nBot("pages.clients.traffic"), traffic)
+	fmt.Fprintf(&b, "📅 %s: %s\r\n", t.I18nBot("pages.clients.fieldExpiry"), expiry)
+	fmt.Fprintf(&b, "🔢 %s: %s\r\n", t.I18nBot("pages.inbounds.IPLimit"), ipLimit)
+	fmt.Fprintf(&b, "👤 %s: %s\r\n", t.I18nBot("pages.clients.telegramId"), html.EscapeString(tgID))
+	fmt.Fprintf(&b, "💬 %s: %s\r\n", t.I18nBot("pages.clients.comment"), html.EscapeString(comment))
 	return b.String()
 }
 
@@ -453,7 +453,7 @@ func (t *Tgbot) clientInfoMsg(
 	output := ""
 	output += t.I18nBot("tgbot.messages.email", "Email=="+traffic.Email)
 	if attachIds, err := t.clientService.GetInboundIdsForEmail(nil, traffic.Email); err == nil && len(attachIds) > 0 {
-		output += fmt.Sprintf("🔗 Inbounds: %s\r\n", html.EscapeString(t.describeAttachedInbounds(attachIds)))
+		output += fmt.Sprintf("🔗 %s: %s\r\n", t.I18nBot("tgbot.inbounds"), html.EscapeString(t.describeAttachedInbounds(attachIds)))
 	}
 	if printEnabled {
 		output += t.I18nBot("tgbot.messages.enabled", "Enable=="+enabled)

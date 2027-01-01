@@ -14,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -135,6 +136,28 @@ func (t *Tgbot) SendBackupToAdmins() {
 	}
 }
 
+// xrayVersionLabel translates the placeholder reported when the Xray version is not known.
+func (t *Tgbot) xrayVersionLabel(version string) string {
+	if version == "Unknown" {
+		return t.I18nBot("tgbot.unknown")
+	}
+	return version
+}
+
+// xrayStateLabel translates an Xray process state with the dashboard's own labels.
+func (t *Tgbot) xrayStateLabel(state service.ProcessState) string {
+	switch state {
+	case service.Running:
+		return t.I18nBot("pages.index.xrayStatusRunning")
+	case service.Stop:
+		return t.I18nBot("pages.index.xrayStatusStop")
+	case service.Error:
+		return t.I18nBot("pages.index.xrayStatusError")
+	default:
+		return t.I18nBot("pages.index.xrayStatusUnknown")
+	}
+}
+
 // prepareServerUsageInfo prepares the server usage information string.
 func (t *Tgbot) prepareServerUsageInfo() string {
 	// Check if we have cached data first
@@ -155,7 +178,7 @@ func (t *Tgbot) prepareServerUsageInfo() string {
 
 	info += t.I18nBot("tgbot.messages.hostname", "Hostname=="+hostname)
 	info += t.I18nBot("tgbot.messages.version", "Version=="+config.GetPanelVersion())
-	info += t.I18nBot("tgbot.messages.xrayVersion", "XrayVersion=="+fmt.Sprint(t.lastStatus.Xray.Version))
+	info += t.I18nBot("tgbot.messages.xrayVersion", "XrayVersion=="+t.xrayVersionLabel(t.lastStatus.Xray.Version))
 
 	// get ip address
 	netInterfaces, err := net.Interfaces()
@@ -200,7 +223,7 @@ func (t *Tgbot) prepareServerUsageInfo() string {
 	} else {
 		info += t.I18nBot("pages.settings.networkTrafficUnavailable") + "\r\n"
 	}
-	info += t.I18nBot("tgbot.messages.xrayStatus", "State=="+fmt.Sprint(t.lastStatus.Xray.State))
+	info += t.I18nBot("tgbot.messages.xrayStatus", "State=="+t.xrayStateLabel(t.lastStatus.Xray.State))
 
 	// Cache the complete server stats
 	t.setCachedServerStats(info)
