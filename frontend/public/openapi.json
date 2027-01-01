@@ -20888,6 +20888,7 @@
         ],
         "summary": "Create a host group on inbounds. Refused when groupId is given and already in use, or when vlessRoute is not a number from 0 to 65535.",
         "operationId": "post_panel_api_hosts_add",
+        "description": "Once the host groups have a saved order, a group without a sortOrder goes last.",
         "requestBody": {
           "required": true,
           "content": {

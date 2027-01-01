@@ -118,6 +118,27 @@ func TestReorderHosts(t *testing.T) {
 	}
 }
 
+// TestNewHostGoesLastInASavedOrder: a new host took position 0, so it led every subscription of an
+// ordered list. Without an order every position is 0 and stays so.
+func TestNewHostGoesLastInASavedOrder(t *testing.T) {
+	setupBulkDB(t)
+	svc := &HostService{}
+	ib := mkInbound(t, 443, model.VLESS, `{"clients":[]}`)
+	first := mkHost(t, svc, ib.Id, "first", 0)
+	if second := mkHost(t, svc, ib.Id, "second", 0); second.SortOrder != 0 {
+		t.Fatalf("sort_order = %d in a list without an order, want 0", second.SortOrder)
+	} else if err := svc.ReorderHostGroups([]string{second.GroupId, first.GroupId}); err != nil {
+		t.Fatal(err)
+	}
+
+	if added := mkHost(t, svc, ib.Id, "added", 0); added.SortOrder != 2 {
+		t.Errorf("sort_order of a new host = %d, want 2, after the last one", added.SortOrder)
+	}
+	if placed := mkHost(t, svc, ib.Id, "placed", 1); placed.SortOrder != 1 {
+		t.Errorf("sort_order = %d, want the 1 it asked for", placed.SortOrder)
+	}
+}
+
 func TestSetHostEnableAndBulk(t *testing.T) {
 	setupBulkDB(t)
 	svc := &HostService{}

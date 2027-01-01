@@ -3136,6 +3136,8 @@ export const sections: readonly Section[] = [
         path: '/panel/api/hosts/add',
         summary:
           'Create a host group on inbounds. Refused when groupId is given and already in use, or when vlessRoute is not a number from 0 to 65535.',
+        description:
+          'Once the host groups have a saved order, a group without a sortOrder goes last.',
         body: '{\n  "inboundIds": [1],\n  "remark": "cdn-front",\n  "hosts": ["cdn.example.com"],\n  "port": 8443,\n  "security": "same",\n  "tags": ["CDN"]\n}',
         responseSchema: 'Host',
         responseSchemaArray: true,

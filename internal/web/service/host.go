@@ -431,6 +431,17 @@ func (s *HostService) AddHostGroup(req *entity.HostGroup) ([]*model.Host, error)
 		if taken > 0 {
 			return common.NewError("host group already exists")
 		}
+		if req.SortOrder == 0 {
+			var last int
+			if err := tx.Model(&model.Host{}).Select("COALESCE(MAX(sort_order), 0)").Scan(&last).Error; err != nil {
+				return err
+			}
+			if last > 0 {
+				for _, h := range created {
+					h.SortOrder = last + 1
+				}
+			}
+		}
 		if len(created) > 0 {
 			return tx.Create(&created).Error
 		}
