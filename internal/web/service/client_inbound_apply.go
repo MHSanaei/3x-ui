@@ -1959,18 +1959,8 @@ func (s *ClientService) SetClientEnableByEmail(inboundSvc *InboundService, clien
 	return true, needRestart, nil
 }
 
-// applyClientFieldByEmail loads the inbound currently hosting clientEmail,
-// confirms the client exists, applies mutate to the matching client (plus a
-// refreshed updated_at), and hands a single-client update payload to
-// UpdateInboundClient. The rebuilt clients array intentionally contains only
-// the matched client — that is the input contract UpdateInboundClient expects
-// (clients[0] is the new data; clientEmail locates the row to replace). It
-// backs the single-field by-email setters below.
-// applyClientFieldByEmail mutates a client field on every inbound the email is
-// attached to. A multi-inbound client is one logical identity: patching only
-// the first inbound's JSON would leave the siblings stale, and the next
-// SyncInbound over a stale sibling would revert the edit in the normalized
-// records (#5039).
+// applyClientFieldByEmail mutates one client on every inbound it is on: a stale sibling
+// would hand the old value back to the client record on its next SyncInbound (#5039).
 func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clientEmail string, mutate func(c map[string]any)) (bool, error) {
 	defer watchClientChanges(clientChangeSourceTgbot, clientEmail).record()
 	inboundIds, err := s.GetInboundIdsForEmail(database.GetDB(), clientEmail)
