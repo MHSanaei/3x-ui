@@ -659,6 +659,8 @@ func (s *SubClashService) applyStream(proxy, stream map[string]any, insecure boo
 		return false
 	case proxy["type"] != "vless" && network == "xhttp":
 		return false
+	case proxy["type"] == "trojan" && (security == "" || security == "none"):
+		return false
 	}
 	if !s.applyTransport(proxy, network, stream) || !s.applySecurity(proxy, security, stream) {
 		return false
