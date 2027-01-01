@@ -67,7 +67,8 @@ export default function BulkDetachInboundsModal({
         title={t('pages.clients.detachFromInboundsTitle', { count })}
         okText={t('pages.clients.detach')}
         cancelText={t('cancel')}
-        okButtonProps={{ danger: true, disabled: targetIds.length === 0, loading: submitting }}
+        confirmLoading={submitting}
+        okButtonProps={{ danger: true, disabled: targetIds.length === 0 }}
         onCancel={() => onOpenChange(false)}
         onOk={submit}
         destroyOnHidden

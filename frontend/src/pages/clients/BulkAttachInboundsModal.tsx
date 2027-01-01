@@ -67,7 +67,8 @@ export default function BulkAttachInboundsModal({
         title={t('pages.clients.attachToInboundsTitle', { count })}
         okText={t('pages.inbounds.attachClients')}
         cancelText={t('cancel')}
-        okButtonProps={{ disabled: targetIds.length === 0, loading: submitting }}
+        confirmLoading={submitting}
+        okButtonProps={{ disabled: targetIds.length === 0 }}
         onCancel={() => onOpenChange(false)}
         onOk={submit}
         destroyOnHidden

@@ -146,6 +146,32 @@ describe('Clients page bulk actions', () => {
     expect(screen.getByText('Local (this panel)')).toBeTruthy();
   });
 
+  it.each([
+    ['Attach', '/panel/api/clients/bulkAttach', { attached: [ALICE], skipped: [], errors: [] }],
+    ['Detach', '/panel/api/clients/bulkDetach', { detached: [ALICE], skipped: [], errors: [] }],
+  ])('keeps the %s dialog open until its request is answered', async (name, path, result) => {
+    let reply: ((value: Reply) => void) | undefined;
+    replies[path] = () =>
+      new Promise<Reply>((resolve) => {
+        reply = resolve;
+      });
+    replies['/panel/api/inbounds/options'] = () =>
+      ok([{ id: 4, port: 443, tag: 'vless-4', protocol: 'vless', enable: true }]);
+    await renderPage();
+    fireEvent.click(rowBox(ALICE));
+    fireEvent.click(toolbar().getByRole('button', { name: 'more' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(`^${name}`) }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    fireEvent.click(dialog.querySelector('.ant-modal-footer .ant-btn-primary')!);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(reply).toBeDefined());
+    expect(screen.queryByRole('dialog')).toBe(dialog);
+    await act(async () => reply!(ok(result)));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('lets a filter on a node that is gone be changed in the drawer', async () => {
     localStorage.setItem('clientsFilterState', JSON.stringify({ filters: { nodeIds: [7] } }));
     await renderPage();
