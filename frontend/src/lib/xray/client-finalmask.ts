@@ -119,13 +119,17 @@ function linkMasks(finalmask: Raw, layer: Layer): Raw[] {
   });
 }
 
-// The core takes one socket-dialing mask, last in the list; a relay outranks a hop range,
-// which would bypass it.
+// The core takes one socket-dialing mask, last in the list; xicmp and turn outrank a hop range. The
+// two together stay for the core to refuse: dropping the relay would send the traffic out directly.
 function withSocketMaskLast(udp: unknown[]): unknown[] {
-  const ofType = (type: string) => udp.filter((mask) => lowerType(mask) === type);
-  const socketMask = ofType('turn').at(-1) ?? ofType('udphop').at(-1);
-  if (socketMask === undefined) return udp;
-  return [...udp.filter((mask) => !['turn', 'udphop'].includes(lowerType(mask))), socketMask];
+  const lastOf = (type: string) => udp.filter((mask) => lowerType(mask) === type).at(-1);
+  const [xicmp, turn] = [lastOf('xicmp'), lastOf('turn')];
+  const socketMask = xicmp ?? turn ?? lastOf('udphop');
+  if (socketMask === undefined || (xicmp && turn)) return udp;
+  return [
+    ...udp.filter((mask) => !['xicmp', 'turn', 'udphop'].includes(lowerType(mask))),
+    socketMask,
+  ];
 }
 
 function hasContent(value: unknown): boolean {

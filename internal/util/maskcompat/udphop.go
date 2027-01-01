@@ -37,12 +37,18 @@ func UpgradeLegacyUDPHop(finalmask any) bool {
 	return true
 }
 
-// NormalizeSocketMask keeps one socket-dialing mask (turn, else udphop) alone at the end of udp: the
-// core reverses the list and refuses ("incorrect index") such a mask anywhere but the socket end.
+// NormalizeSocketMask keeps one socket-dialing mask (xicmp or turn, else udphop) alone at the end of
+// udp: the core reverses the list and refuses ("incorrect index") any other placement.
 func NormalizeSocketMask(finalmask any) bool {
 	fm, _ := finalmask.(map[string]any)
 	masks, _ := fm["udp"].([]any)
-	keep := lastMaskIndex(masks, isTurnMask) // a relay outranks a hop range, which would bypass it
+	xicmp, turn := lastMaskIndex(masks, isXicmpMask), lastMaskIndex(masks, isTurnMask)
+	// The server needs xicmp, and without the relay the traffic would leave directly: the core has to
+	// refuse the two together, as no choice between them is safe.
+	if xicmp >= 0 && turn >= 0 {
+		return false
+	}
+	keep := max(xicmp, turn) // either outranks a hop range, which would bypass it
 	if keep < 0 {
 		keep = lastMaskIndex(masks, isUDPHopMask)
 	}
@@ -51,7 +57,7 @@ func NormalizeSocketMask(finalmask any) bool {
 	}
 	rest := make([]any, 0, len(masks)) // masks[keep] is left out, so it still fits
 	for _, mask := range masks {
-		if !isUDPHopMask(mask) && !isTurnMask(mask) {
+		if !isSocketMask(mask) {
 			rest = append(rest, mask)
 		}
 	}
@@ -94,9 +100,15 @@ func hasUDPHopMask(fm map[string]any) bool {
 	return slices.ContainsFunc(masks, isUDPHopMask)
 }
 
+func isXicmpMask(entry any) bool { return isMaskType(entry, "xicmp") }
+
 func isUDPHopMask(entry any) bool { return isMaskType(entry, "udphop") }
 
 func isTurnMask(entry any) bool { return isMaskType(entry, "turn") }
+
+func isSocketMask(entry any) bool {
+	return isXicmpMask(entry) || isTurnMask(entry) || isUDPHopMask(entry)
+}
 
 func isMaskType(entry any, want string) bool {
 	mask, _ := entry.(map[string]any)

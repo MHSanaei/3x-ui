@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 )
 
 // clashProxyFromExternal converts a pasted share link into a mihomo/Clash proxy
@@ -71,7 +72,13 @@ func (s *SubClashService) clashProxyFromExternal(rawLink, name string) map[strin
 		// No early return: the shared transport/security tail is what drops an
 		// obfs node Clash cannot express, exactly as buildProxy does for inbounds.
 	case "hysteria":
-		return clashHysteriaFromExternal(settings, stream, name)
+		proxy := clashHysteriaFromExternal(settings, stream, name)
+		if proxy != nil && proxy["ports"] == nil {
+			if ports := link.Hysteria2HopPorts(rawLink); ports != "" {
+				proxy["ports"] = ports
+			}
+		}
+		return proxy
 	case "wireguard":
 		if needsPeerMask(stream["finalmask"], "udp") {
 			return nil

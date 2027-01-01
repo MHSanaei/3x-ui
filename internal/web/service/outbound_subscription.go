@@ -1066,6 +1066,9 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 			// The panel's own switch: a provider's copy of it must not read as disabled here.
 			if outbound, ok := ob.(map[string]any); ok {
 				delete(outbound, "enabled")
+				if stream, ok := outbound["streamSettings"].(map[string]any); ok {
+					normalizeStreamSocketMask(stream)
+				}
 			}
 		}
 		arr, _ = filterOutboundsRejectedByCore(fmt.Sprintf("outbound sub %d", sub.Id), arr)

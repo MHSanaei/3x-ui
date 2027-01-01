@@ -163,6 +163,48 @@ describe('genWireguardLink peer parameters', () => {
     expect(params.get('keepalive')).toBe('25');
     expect(params.get('dns')).toBe('1.1.1.1, 1.0.0.1');
   });
+
+  // Matches maskcompat.NormalizeSocketMask: a relay beside xicmp stays, and the core refuses the pair.
+  it('drops a Host hop range beside xicmp but never a Host relay', () => {
+    const settings = {
+      secretKey: '',
+      peers: [{ privateKey: 'cLI', allowedIPs: ['10.0.0.2/32'] }],
+    } as unknown as WireguardInboundSettings;
+    const xicmpMask = {
+      udp: [{ type: 'xicmp', settings: { ips: ['1.1.1.1'] } }],
+    } as never;
+    const fmFor = (hostFinalMask: string) =>
+      JSON.parse(
+        new URL(
+          genWireguardLink({
+            settings,
+            address: 'wg.example.test',
+            port: 51820,
+            peerIndex: 0,
+            finalmask: xicmpMask,
+            hostFinalMask,
+          }),
+        ).searchParams.get('fm') ?? '{}',
+      );
+
+    const relay = {
+      type: 'turn',
+      settings: { servers: [{ server: '127.0.0.1:3478', username: 'u', password: 'p' }] },
+    };
+    expect(fmFor(JSON.stringify({ udp: [relay] }))).toEqual({
+      udp: [{ type: 'xicmp', settings: { ips: ['1.1.1.1'] } }, relay],
+    });
+
+    expect(
+      fmFor(
+        JSON.stringify({
+          quicParams: { udpHop: { ports: '20000-30000', interval: '5-10' } },
+        }),
+      ),
+    ).toEqual({
+      udp: [{ type: 'xicmp', settings: { ips: ['1.1.1.1'] } }],
+    });
+  });
 });
 
 // Real AmneziaVPN app's import path (confirmed by reading its own source)
