@@ -351,20 +351,35 @@ func (s *SubService) clientForLink(inbound *model.Inbound, email string) (model.
 	return model.Client{}, false
 }
 
-// clientsForLinkExport returns the clients used to build share / QR / allLinks
-// exports for one inbound. UUID-bearing protocols prefer the normalized clients
-// table so the link matches the running Xray identity when settings JSON is
-// stale (#6436). When that list is empty or unavailable (settings-only inbounds,
-// unsynced rows, unit tests without a DB), fall back to GetClients so links
-// still generate from the embedded settings JSON (#6458). WireGuard and
-// AmneziaWG always keep the inbound's own settings JSON: private key,
-// AllowedIPs, and related tunnel fields are deliberately per-inbound there,
-// while the shared clients.wg_* columns collapse to whichever tunnel inbound
-// synced last (see TunnelAllowedIPsByInbound / amneziaWGClientAddresses).
+// clientsForLinkExport prefers the clients table, which is what Xray runs (#6436), and falls back to
+// the settings (#6458). A WireGuard or AmneziaWG peer keeps the tunnel fields its own inbound holds.
 func (s *SubService) clientsForLinkExport(inbound *model.Inbound) ([]model.Client, error) {
-	if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
-		return s.inboundService.GetClients(inbound)
+	recorded, err := s.recordedClients(inbound)
+	if err != nil {
+		return nil, err
 	}
+	tunnel := inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG
+	if len(recorded) > 0 && !tunnel {
+		return recorded, nil
+	}
+	clients, err := s.inboundService.GetClients(inbound)
+	if err != nil || len(recorded) == 0 {
+		return clients, err
+	}
+	byEmail := make(map[string]model.Client, len(recorded))
+	for _, client := range recorded {
+		byEmail[strings.ToLower(client.Email)] = client
+	}
+	for i, peer := range clients {
+		if client, ok := byEmail[strings.ToLower(peer.Email)]; ok {
+			clients[i] = withTunnelIdentity(client, peer)
+		}
+	}
+	return clients, nil
+}
+
+// recordedClients lists the clients the tables link to an inbound, none when they cannot be read.
+func (s *SubService) recordedClients(inbound *model.Inbound) ([]model.Client, error) {
 	if s.db() != nil {
 		var clients []model.Client
 		var err error
@@ -380,7 +395,7 @@ func (s *SubService) clientsForLinkExport(inbound *model.Inbound) ([]model.Clien
 			return nil, s.contextErr()
 		}
 	}
-	return s.inboundService.GetClients(inbound)
+	return nil, nil
 }
 
 // linkSettings returns the inbound's settings decoded once per request with
@@ -655,21 +670,25 @@ func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, client
 		if !ok {
 			continue
 		}
-		client.PrivateKey = peer.PrivateKey
-		client.PublicKey = peer.PublicKey
-		client.PreSharedKey = peer.PreSharedKey
-		client.WireguardDevices = peer.WireguardDevices
-		// append onto nil copies a non-empty list and clears a shared address when settings omit one.
-		client.AllowedIPs = append([]string(nil), peer.AllowedIPs...)
-		if peer.KeepAlive == nil {
-			client.KeepAlive = nil
-		} else {
-			keepalive := *peer.KeepAlive
-			client.KeepAlive = &keepalive
-		}
-		out = append(out, client)
+		out = append(out, withTunnelIdentity(client, peer))
 	}
 	return out, nil
+}
+
+// withTunnelIdentity gives a client the tunnel fields of the peer one inbound holds for it, the empty
+// ones included: the record mirrors whichever tunnel was saved last.
+func withTunnelIdentity(client, peer model.Client) model.Client {
+	client.PrivateKey = peer.PrivateKey
+	client.PublicKey = peer.PublicKey
+	client.PreSharedKey = peer.PreSharedKey
+	client.WireguardDevices = peer.WireguardDevices
+	client.AllowedIPs = append([]string(nil), peer.AllowedIPs...)
+	client.KeepAlive = nil
+	if peer.KeepAlive != nil {
+		keepalive := *peer.KeepAlive
+		client.KeepAlive = &keepalive
+	}
+	return client
 }
 
 // GetSubs retrieves subscription links for a given subscription ID and host.
