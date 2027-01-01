@@ -110,7 +110,6 @@ function defaultsFor(host: HostRecord | null): FormShape {
     nodeGuids: host?.nodeGuids ?? [],
     mihomoIpVersion: host?.mihomoIpVersion as BulkAddHostValues['mihomoIpVersion'],
     mihomoX25519: host?.mihomoX25519 ?? false,
-    shuffleHost: host?.shuffleHost ?? false,
     randomCount: host?.randomCount ?? 1,
   };
 }
@@ -918,13 +917,6 @@ function HostFormSession({
                       name="mihomoX25519"
                       label={t('pages.hosts.fields.mihomoX25519')}
                       tooltip={t('pages.hosts.hints.mihomoX25519')}
-                      valueProp="checked"
-                    >
-                      <Switch />
-                    </FormField>
-                    <FormField
-                      name="shuffleHost"
-                      label={t('pages.hosts.fields.shuffleHost')}
                       valueProp="checked"
                     >
                       <Switch />

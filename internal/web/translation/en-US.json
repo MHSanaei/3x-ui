@@ -1360,7 +1360,6 @@
         "vlessRoute": "VLESS route",
         "mihomoIpVersion": "IP version",
         "mihomoX25519": "Mihomo X25519",
-        "shuffleHost": "Shuffle host",
         "randomCount": "Random IP count",
         "tags": "Tags",
         "nodeGuids": "Nodes",
@@ -1370,7 +1369,7 @@
       "hints": {
         "address": "Leave blank to inherit the inbound's own address.",
         "port": "0 inherits the inbound's port.",
-        "tags": "Not visible to end users; sent with RAW subscription only. Uppercase letters, digits, _ and : only.",
+        "tags": "For your own use: tags are not part of any subscription. Uppercase letters, digits, _ and : only.",
         "nodeGuids": "Pick nodes which resolved from this host. Only visual assignment.",
         "serverDescription": "Optional note shown under the remark.",
         "allowInsecure": "Skip TLS certificate verification (allowInsecure / skip-cert-verify).",

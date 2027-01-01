@@ -4240,6 +4240,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "shuffleHost": {
+        "description": "ShuffleHost has no effect: it is kept for the nodes and API clients that still send it.",
         "type": "boolean"
       },
       "sni": {
@@ -4442,6 +4443,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "shuffleHost": {
+        "description": "ShuffleHost has no effect: it is kept for the nodes and API clients that still send it.",
         "type": "boolean"
       },
       "sni": {

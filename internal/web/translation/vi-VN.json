@@ -2988,7 +2988,6 @@
         "vlessRoute": "Đường VLESS",
         "mihomoIpVersion": "Phiên bản IP",
         "mihomoX25519": "Mihomo X25519",
-        "shuffleHost": "Xáo trộn host",
         "randomCount": "Số lượng IP ngẫu nhiên",
         "tags": "Tag",
         "nodeGuids": "Nút",
@@ -2998,7 +2997,7 @@
       "hints": {
         "address": "Để trống để kế thừa địa chỉ của chính inbound.",
         "port": "0 sẽ kế thừa cổng của inbound.",
-        "tags": "Không hiển thị cho người dùng cuối; chỉ gửi kèm đăng ký RAW. Chỉ chữ in hoa, chữ số, _ và :.",
+        "tags": "Dành cho bạn tự quản lý: tag không có trong bất kỳ đăng ký nào. Chỉ chữ in hoa, chữ số, _ và :.",
         "nodeGuids": "Chọn các nút được phân giải từ host này. Chỉ là gán trực quan.",
         "serverDescription": "Ghi chú tùy chọn hiển thị bên dưới ghi chú.",
         "allowInsecure": "Bỏ qua xác minh chứng chỉ TLS (allowInsecure / skip-cert-verify).",

@@ -1360,7 +1360,6 @@
         "vlessRoute": "Trasa VLESS",
         "mihomoIpVersion": "Verzia IP",
         "mihomoX25519": "Mihomo X25519",
-        "shuffleHost": "Náhodne meniť hostiteľa",
         "randomCount": "Počet náhodných IP",
         "tags": "Značky",
         "nodeGuids": "Servery",
@@ -1370,7 +1369,7 @@
       "hints": {
         "address": "Prázdne pole preberie adresu samotného vstupu.",
         "port": "Hodnota 0 preberie port vstupu.",
-        "tags": "Koncovým používateľom sa nezobrazujú. Posielajú sa iba v surovom odbere RAW. Povolené sú iba veľké písmená, číslice, _ a :.",
+        "tags": "Pre vašu potrebu: značky nie sú súčasťou žiadneho odberu. Povolené sú iba veľké písmená, číslice, _ a :.",
         "nodeGuids": "Vyberte servery dostupné cez túto adresu. Ide iba o vizuálne priradenie.",
         "serverDescription": "Voliteľná poznámka zobrazená pod názvom.",
         "allowInsecure": "Vynechať overenie certifikátu TLS (allowInsecure / skip-cert-verify).",
