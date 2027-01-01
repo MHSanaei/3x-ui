@@ -78,6 +78,7 @@ Clash / Mihomo 配置只列出 Mihomo 能够连接的节点。基于 XHTTP 的 V
 - **`Subscription-Userinfo`** —— `upload`、`download`、`total`（字节；`total=0` 表示无限制）以及 `expire`（Unix 秒）。
 - **`Profile-Update-Interval`** —— 刷新间隔，以小时为单位（`subUpdates`）。
 - **`Profile-Title`**、**`Support-Url`**、**`Profile-Web-Page-Url`**、**`Announce`** —— 部分客户端会显示的可选品牌信息。
+- **`ETag`** —— raw、JSON、Clash 和 Mihomo 内容（包括自动识别格式和 `?view=raw` 的 GET/HEAD）的强验证器。把它放回 `If-None-Match` 即可获得空内容的 `304 Not Modified`；`Subscription-Userinfo` 等公共响应头仍会按当前流量刷新。HTML 页面、`?format=info`、状态、HWID 拒绝替换和错误响应没有 `ETag`。REALITY 的服务器名称和 short ID 对同一客户端在多次请求间保持稳定。标签基于最终渲染内容：任何改动——包括默认备注模板中的剩余流量与剩余天数，或使用多 SNI 池或 CIDR 地址的主机（每次请求都会重新随机）——都会返回新标签和完整的 `200`。
 
 ### 资料页链接与升级说明
 

@@ -646,7 +646,7 @@ func (a *SUBController) subs(c *gin.Context) {
 			}
 		}
 
-		c.String(200, a.encodeStandardBody(result.String()))
+		writeSubscriptionBody(c, "text/plain; charset=utf-8", []byte(a.encodeStandardBody(result.String())))
 		a.recordSubscriptionFetch(c, subReq.fetchObservation)
 	}
 }
@@ -689,7 +689,8 @@ func (a *SUBController) encodeStandardBody(raw string) string {
 }
 
 func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *subscriptionFetchObservation) {
-	if c.Request == nil || observation == nil || c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
+	if c.Request == nil || observation == nil || c.Request.Method != http.MethodGet ||
+		(c.Writer.Status() != http.StatusOK && c.Writer.Status() != http.StatusNotModified) {
 		return
 	}
 	last := service.QueueSubscriptionFetch(c.Request.Context(), observation.generation, observation.identities, time.Now().UnixMilli(), observation.omitted)
@@ -714,7 +715,8 @@ func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subsc
 
 func (a *SUBController) checkSubscriptionLeakFor(c *gin.Context, key [sha256.Size]byte, emails func() []string, omitted int) {
 	if a.leakObserve == nil || c.Request == nil ||
-		c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
+		c.Request.Method != http.MethodGet ||
+		(c.Writer.Status() != http.StatusOK && c.Writer.Status() != http.StatusNotModified) {
 		return
 	}
 	ip := clientip.Resolve(c.Request.RemoteAddr, c.GetHeader("X-Real-IP"), c.GetHeader("X-Forwarded-For"), a.trustedProxyCIDRs)
@@ -1057,7 +1059,7 @@ func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, co
 		c.Writer.Header().Set("Content-Disposition", `attachment; filename="subscription.json"`)
 	}
 
-	c.Data(200, contentType, []byte(jsonSub))
+	writeSubscriptionBody(c, contentType, []byte(jsonSub))
 	a.recordSubscriptionFetch(c, observation)
 	return true
 }
@@ -1132,7 +1134,7 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 		// Clash clients commonly use Content-Disposition to choose the imported profile name.
 		c.Writer.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename*=UTF-8''%s`, url.PathEscape(metadata.Title)))
 	}
-	c.Data(200, "application/yaml; charset=utf-8", []byte(clashSub))
+	writeSubscriptionBody(c, "application/yaml; charset=utf-8", []byte(clashSub))
 	a.recordSubscriptionFetch(c, observation)
 	return true
 }
