@@ -77,6 +77,11 @@ func TestClashExternalHysteriaPreservesStreamOptions(t *testing.T) {
 			want:  map[string]any{"ports": "20000-30000"},
 		},
 		{
+			name:  "hopping mask in another letter case takes precedence over the URI option",
+			query: "mport=1-2&fm=" + url.QueryEscape(`{"udp":[{"type":"UDPHop","settings":{"mode":"intervalRemote","remotePorts":"30000-40000"}}]}`),
+			want:  map[string]any{"ports": "30000-40000"},
+		},
+		{
 			name:  "legacy hopping range survives conversion",
 			query: "fm=" + url.QueryEscape(`{"quicParams":{"udpHop":{"ports":" 20000-30000 "}}}`),
 			want:  map[string]any{"ports": "20000-30000"},

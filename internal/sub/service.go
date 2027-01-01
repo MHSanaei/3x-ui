@@ -2146,7 +2146,7 @@ func udpHopMaskPorts(finalmask map[string]any) string {
 	masks, _ := finalmask["udp"].([]any)
 	for _, rawMask := range masks {
 		mask, _ := rawMask.(map[string]any)
-		if maskType, _ := mask["type"].(string); maskType != "udphop" {
+		if maskType, _ := mask["type"].(string); !strings.EqualFold(maskType, "udphop") {
 			continue
 		}
 		settings, _ := mask["settings"].(map[string]any)
