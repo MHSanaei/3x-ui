@@ -1527,6 +1527,33 @@ func (x *XrayAPI) TrojanUsers(inboundTag string) (map[string]string, error) {
 	return users, nil
 }
 
+// HysteriaAuths returns the auths a running Hysteria inbound admits, by email. The core
+// keys these users by auth, so one email can hold several.
+func (x *XrayAPI) HysteriaAuths(inboundTag string) (map[string][]string, error) {
+	if x.HandlerServiceClient == nil {
+		return nil, common.NewError("xray HandlerServiceClient is not initialized")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
+	defer cancel()
+	response, err := (*x.HandlerServiceClient).GetInboundUsers(ctx, &command.GetInboundUserRequest{Tag: inboundTag})
+	if err != nil {
+		return nil, fmt.Errorf("list hysteria users: %w", err)
+	}
+	auths := make(map[string][]string, len(response.GetUsers()))
+	for _, user := range response.GetUsers() {
+		instance, err := user.GetAccount().GetInstance()
+		if err != nil {
+			return nil, fmt.Errorf("read hysteria user: %w", err)
+		}
+		account, ok := instance.(*hysteriaAccount.Account)
+		if !ok {
+			return nil, fmt.Errorf("inbound %q serves %T users, not hysteria", inboundTag, instance)
+		}
+		auths[user.GetEmail()] = append(auths[user.GetEmail()], account.GetAuth())
+	}
+	return auths, nil
+}
+
 // AddUsers applies a batch of user additions concurrently over HTTP/2 gRPC.
 func (x *XrayAPI) AddUsers(Protocol string, inboundTag string, ops []UserAddOp, concurrency int) []error {
 	errs := make([]error, len(ops))
