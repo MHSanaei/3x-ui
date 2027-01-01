@@ -1715,6 +1715,15 @@ func linkFlow(inbound *model.Inbound, flow, network, security string, settings m
 	return flow
 }
 
+// servedFlow is the flow the server runs a VLESS client with, which its own security decides before any
+// host puts another one in front.
+func servedFlow(subReq *SubService, inbound *model.Inbound, flow, network, security string) string {
+	if inbound.Protocol != model.VLESS || flow == "" {
+		return flow
+	}
+	return linkFlow(inbound, flow, network, security, subReq.linkSettings(inbound))
+}
+
 func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 	if inbound.Protocol != model.VLESS {
 		return ""

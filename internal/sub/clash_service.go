@@ -497,6 +497,8 @@ func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound,
 	}
 	delete(stream, "externalProxy")
 	network, _ := stream["network"].(string)
+	originalSecurity, _ := stream["security"].(string)
+	client.Flow = servedFlow(subReq, inbound, client.Flow, network, originalSecurity)
 
 	proxies := make([]map[string]any, 0, len(externalProxies))
 	for _, ep := range externalProxies {

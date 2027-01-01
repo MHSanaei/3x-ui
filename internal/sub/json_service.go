@@ -840,6 +840,7 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 	delete(stream, "externalProxy")
 	network, _ := stream["network"].(string)
 	originalSecurity, _ := stream["security"].(string)
+	client.Flow = servedFlow(subReq, inbound, client.Flow, network, originalSecurity)
 
 	for _, ep := range externalProxies {
 		extPrxy, ok := ep.(map[string]any)
