@@ -194,7 +194,11 @@ func (t *Tgbot) handleDraftSubmit(q *telego.CallbackQuery, actor chatUser, draft
 	draft.enable = q.Data == "add_client_submit_enable"
 	requested := draft.flow
 	email := draft.email
-	if _, err := t.submitAddClient(draft, snap); err != nil {
+	needRestart, err := t.submitAddClient(draft, snap)
+	if needRestart {
+		t.xrayService.SetToNeedRestart()
+	}
+	if err != nil {
 		t.sendNotice(chatID, t.I18nBot("tgbot.messages.error_add_client", "error=="+err.Error()))
 		t.sendCallbackAnswerTgBot(q.ID, t.I18nBot("tgbot.answers.errorOperation"))
 		if len(draft.receiverInboundIDs) > 0 && isDraftSubmitValidationError(err) {
