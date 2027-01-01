@@ -123,12 +123,12 @@ func subIDHasEnabledClient(tx *gorm.DB, subID string) (bool, error) {
 }
 
 // lockHwidsForSubID makes the writers of one subscription's devices take turns until tx ends, so what one
-// counted still holds when it writes. SQLite has one writer at a time anyway.
+// counted still holds when it writes. They share 1024 locks, or a bulk write could use up those of the server.
 func lockHwidsForSubID(tx *gorm.DB, subID string) error {
 	if tx.Name() != database.DialectPostgres {
 		return nil
 	}
-	return tx.Exec("SELECT pg_advisory_xact_lock(?, hashtext(?))", hwidLockClass, subID).Error
+	return tx.Exec("SELECT pg_advisory_xact_lock(?, hashtext(?) & 1023)", hwidLockClass, subID).Error
 }
 
 func (s *ClientService) EnforceHwidForSubID(subID string, req HwidRequest) (HwidGateResult, error) {

@@ -317,6 +317,28 @@ func TestClientHwidWritersTakeTurnsPostgres(t *testing.T) {
 	}
 }
 
+// The server has a fixed number of lock entries for all transactions together.
+func TestClientHwidLocksOfOneWriteAreBoundedPostgres(t *testing.T) {
+	db := durablePostgresDB(t)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		for i := range 3000 {
+			if err := lockHwidsForSubID(tx, fmt.Sprintf("bulk-sub-%d", i)); err != nil {
+				return err
+			}
+		}
+		var held int64
+		if err := tx.Raw("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = ? AND pid = pg_backend_pid()", hwidLockClass).Scan(&held).Error; err != nil {
+			return err
+		}
+		if held == 0 || held > 1024 {
+			t.Errorf("3000 subscriptions hold %d locks, want 1 to 1024", held)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func BenchmarkSetClientLimitHwidSerialized(b *testing.B) {
 	dbDir := b.TempDir()
 	b.Setenv("XUI_DB_FOLDER", dbDir)
