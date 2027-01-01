@@ -73,6 +73,7 @@ declare -A _xui_i18n_zh=(
     ["xray state:"]="xray 状态:"
     ["Select language / 选择语言"]="选择语言 / Select language"
     ["Language set to Simplified Chinese"]="语言已切换为简体中文"
+    ["Language file is not writable; this change applies to this session only"]="语言文件不可写，本次切换仅对当前会话有效"
     ["ERROR: You must be root to run this script! \\n"]="错误：必须以 root 身份运行此脚本！\\n"
     ["Failed to check the system OS, please contact the author!"]="检测系统 OS 失败，请联系作者！"
     ["The OS release is: %s"]="系统版本为：%s"
@@ -691,7 +692,14 @@ select_language() {
         *) before_show_menu; return ;;
     esac
     mkdir -p "$(dirname "${XUI_LANG_FILE}")" 2>/dev/null
-    echo "${xui_lang}" > "${XUI_LANG_FILE}" 2>/dev/null || echo "${xui_lang}" > "${HOME}/.x-ui-menu-lang" 2>/dev/null
+    if ! echo "${xui_lang}" > "${XUI_LANG_FILE}" 2>/dev/null; then
+        echo "${xui_lang}" > "${HOME}/.x-ui-menu-lang" 2>/dev/null
+        # A readable primary file outranks the home fallback at startup, so
+        # when it still holds a different language this choice cannot persist.
+        if [[ -r "${XUI_LANG_FILE}" && "$(cat "${XUI_LANG_FILE}" 2>/dev/null)" != "${xui_lang}" ]]; then
+            LOGW "$(t "Language file is not writable; this change applies to this session only")"
+        fi
+    fi
     if [[ "${xui_lang}" == "zh" ]]; then
         LOGI "$(t "Language set to Simplified Chinese")"
     else
