@@ -1688,7 +1688,8 @@ func (s *ClientService) serveEditedClient(inboundSvc *InboundService, edit serve
 
 // renameInboundClient gives a client its new name on an inbound that is still on the old one. Record and
 // usage row have the name already, and the rest of the inbound's entry stays as it is.
-func (s *ClientService) renameInboundClient(inboundSvc *InboundService, inboundID int, oldEmail, newEmail string) (needRestart bool, saveErr error) {
+func (s *ClientService) renameInboundClient(inboundSvc *InboundService, inboundID int, oldEmail string, record *model.ClientRecord) (needRestart bool, saveErr error) {
+	newEmail := record.Email
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(inboundID)
 	defer mutation.close()
@@ -1735,7 +1736,10 @@ func (s *ClientService) renameInboundClient(inboundSvc *InboundService, inboundI
 	prevSettings := inbound.Settings
 	inbound.Settings = string(newSettings)
 	if err := mutation.commit(inbound, nodeClientDelta, func(tx *gorm.DB) error {
-		return commitEditedClients(tx, inbound, prevSettings, now)
+		if err := commitEditedClients(tx, inbound, prevSettings, now); err != nil || inbound.NodeID == nil {
+			return err
+		}
+		return recordRosterChanges(tx, []rosterChange{{inboundID: inbound.Id, removedEmails: []string{oldEmail}, wanted: []int{record.Id}}})
 	}); err != nil {
 		return false, err
 	}

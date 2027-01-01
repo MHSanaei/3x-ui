@@ -1486,7 +1486,7 @@ func (s *ClientService) finishRename(inboundSvc *InboundService, id int, oldEmai
 			continue
 		}
 		applies = append(applies, inboundApply{id: inboundID, nodeID: inbounds[inboundID].NodeID, run: func() (bool, error) {
-			return s.renameInboundClient(inboundSvc, inboundID, oldEmail, record.Email)
+			return s.renameInboundClient(inboundSvc, inboundID, oldEmail, record)
 		}})
 	}
 	return fanoutInboundApplies(applies)
