@@ -596,3 +596,43 @@ describe('Clients page save retry', () => {
     ]);
   });
 });
+
+describe('Clients page save into a new inbound', () => {
+  // The server has each save reach the inbounds the client is on by then, and an attach copies no keepalive.
+  it('gives the new inbound the values entered with it', async () => {
+    const post = renderPage(
+      async () => new Msg(true, '', { client: { ...rows[0]!, subId: 's1' }, inboundIds: [] }),
+      { id: 4, port: 51820, tag: 'awg-4', protocol: 'amneziawg', enable: true },
+    );
+    const answer = post.getMockImplementation()!;
+    const server = { email: rows[0]!.email, peers: new Map<number, unknown>() };
+    post.mockImplementation(async (url, body, ...rest) => {
+      const path = decodeURIComponent(url.slice(API.length));
+      if (path === `/${server.email}/attach`) {
+        for (const id of (body as { inboundIds: number[] }).inboundIds) server.peers.set(id, null);
+      } else if (path === `/update/${server.email}`) {
+        const client = body as { email: string; keepAlive?: unknown };
+        server.email = client.email;
+        for (const id of server.peers.keys()) server.peers.set(id, client.keepAlive);
+      } else if (/^\/(update\/|.*\/attach$)/.test(path)) {
+        return new Msg(false, 'client not found', null);
+      }
+      return answer(url, body, ...rest);
+    });
+    fireEvent.click(await rowAction(0, 'Edit'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByDisplayValue(rows[0]!.email), {
+      target: { value: 'renamed@example.test' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select all' }));
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Credentials' }));
+    fireEvent.change(await within(dialog).findByLabelText('Keepalive (seconds)'), {
+      target: { value: '15' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(server.email).toBe('renamed@example.test');
+    expect([...server.peers]).toEqual([[4, 15]]);
+  });
+});

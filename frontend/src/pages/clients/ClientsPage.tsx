@@ -1157,26 +1157,32 @@ export default function ClientsPage() {
       const wanted = meta.isEdit
         ? [...opened.filter((id) => !meta.detach.includes(id)), ...meta.attach]
         : (payload as { inboundIds: number[] }).inboundIds;
-      const updateMsg = await update(saved?.email ?? meta.email, client);
-      if (!updateMsg?.success) return updateMsg;
-      const email = client.email?.trim() || meta.email;
-      const progress = { session, email, inboundIds: saved?.inboundIds ?? opened };
-      savedState.current = progress;
-
+      const progress = {
+        session,
+        email: saved?.email ?? meta.email,
+        inboundIds: saved?.inboundIds ?? opened,
+      };
+      // Attached first: the update reaches the inbounds the client is on, and the form may hold a flow or
+      // tunnel keys meant for the new one.
       const toAttach = wanted.filter((id) => !progress.inboundIds.includes(id));
       if (toAttach.length > 0) {
-        const r = await attach(email, toAttach);
+        const r = await attach(progress.email, toAttach);
         if (!r?.success) return r;
         progress.inboundIds = [...progress.inboundIds, ...toAttach];
+        savedState.current = progress;
       }
+      const updateMsg = await update(progress.email, client);
+      if (!updateMsg?.success) return updateMsg;
+      progress.email = client.email?.trim() || progress.email;
+      savedState.current = progress;
       const toDetach = progress.inboundIds.filter((id) => !wanted.includes(id));
       if (toDetach.length > 0) {
-        const r = await detach(email, toDetach);
+        const r = await detach(progress.email, toDetach);
         if (!r?.success) return r;
         progress.inboundIds = wanted;
       }
       // Always replace the client's external links (an empty set clears them).
-      const r = await setExternalLinks(email, meta.externalLinks);
+      const r = await setExternalLinks(progress.email, meta.externalLinks);
       if (!r?.success) return r;
       return updateMsg;
     },
