@@ -102,6 +102,17 @@ func isClientTrafficDisabled(db *gorm.DB, email string) (bool, error) {
 	return len(enables) > 0 && !enables[0], nil
 }
 
+// coreLacksClient reports a client the core was built without, as its record or its usage row is off. An edit
+// of several inbounds asks before the first is written, which switches both on for all.
+func coreLacksClient(db *gorm.DB, email string) (bool, error) {
+	if disabled, err := isClientTrafficDisabled(db, email); disabled || err != nil {
+		return disabled, err
+	}
+	var off int64
+	err := db.Model(&model.ClientRecord{}).Where("email = ? AND enable = ?", email, false).Count(&off).Error
+	return off > 0, err
+}
+
 func localBatchAddUsers(rt runtime.Runtime, ib *model.Inbound, ops []runtime.UserAddOp) bool {
 	if len(ops) == 0 {
 		return false
@@ -1436,7 +1447,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 
 	if string(newSettings) == oldInbound.Settings {
-		return s.followUnchangedSettings(inboundSvc, oldInbound, changedClients)
+		return s.followUnchangedSettings(inboundSvc, oldInbound, changedClients, forceRuntimeSync)
 	}
 
 	prevSettings := oldInbound.Settings
@@ -1459,7 +1470,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		}
 	}
 
-	wasTrafficDisabled := false
+	lackedByCore := false
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
 	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
@@ -1495,11 +1506,11 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 		}
 		if !forceRuntimeSync && oldInbound.NodeID == nil && len(oldEmail) > 0 && oldClients[clientIndex].Enable && clients[0].Enable {
-			disabled, dErr := isClientTrafficDisabled(tx, oldEmail)
+			lacked, dErr := coreLacksClient(tx, oldEmail)
 			if dErr != nil {
 				return dErr
 			}
-			wasTrafficDisabled = disabled
+			lackedByCore = lacked
 		}
 		if e := commitEditedClients(tx, oldInbound, prevSettings, changedClients); e != nil {
 			return e
@@ -1589,7 +1600,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	if len(oldEmail) > 0 {
 		needRestart = s.serveEditedClient(inboundSvc, servedClientEdit{
 			mutation: mutation, rt: rt, push: push, inbound: oldInbound, prevSettings: prevSettings, newSettings: string(newSettings),
-			oldEmail: oldEmail, was: &oldClients[clientIndex], now: &clients[0], reload: wasTrafficDisabled || forceRuntimeSync,
+			oldEmail: oldEmail, was: &oldClients[clientIndex], now: &clients[0], reload: lackedByCore || forceRuntimeSync,
 		})
 	} else {
 		s.recordClientNodeDeferred(oldInbound.NodeID)
@@ -1751,13 +1762,8 @@ func (s *ClientService) renameInboundClient(inboundSvc *InboundService, inboundI
 
 // followUnchangedSettings gives the record and the usage row of a client what the settings already had: the
 // core is served by the record, so an edit that changes nothing here can still have to change those.
-func (s *ClientService) followUnchangedSettings(inboundSvc *InboundService, inbound *model.Inbound, edited []model.Client) (needRestart bool, err error) {
+func (s *ClientService) followUnchangedSettings(inboundSvc *InboundService, inbound *model.Inbound, edited []model.Client, lackedByCore bool) (needRestart bool, err error) {
 	err = runSerializedTx(func(tx *gorm.DB) error {
-		email := []string{edited[0].Email}
-		served, err := xrayServesAny(tx, inbound, email)
-		if err != nil {
-			return err
-		}
 		var current string
 		if err := tx.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Select("settings").Take(&current).Error; err != nil {
 			return err
@@ -1768,12 +1774,11 @@ func (s *ClientService) followUnchangedSettings(inboundSvc *InboundService, inbo
 		if err := inboundSvc.UpdateClientStat(tx, edited[0].Email, &edited[0]); err != nil {
 			return err
 		}
-		if err := s.ApplyInboundClientDelta(tx, inbound.Id, edited, nil); err != nil {
+		if err := s.ApplyInboundClientDelta(tx, inbound.Id, edited, nil); err != nil || !lackedByCore {
 			return err
 		}
-		// The core was built without a client whose rows were off; switching off is the caller's to report.
-		serves, err := xrayServesAny(tx, inbound, email)
-		needRestart = serves && !served
+		var err error
+		needRestart, err = xrayServesAny(tx, inbound, []string{edited[0].Email})
 		return err
 	})
 	return needRestart, err
@@ -2207,7 +2212,7 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 	}
 
 	forceRuntimeSync := false
-	if disabled, tErr := isClientTrafficDisabled(database.GetDB(), clientEmail); tErr == nil && disabled {
+	if lacked, lErr := coreLacksClient(database.GetDB(), clientEmail); lErr == nil && lacked {
 		forceRuntimeSync = true
 	}
 

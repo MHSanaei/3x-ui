@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -412,16 +413,24 @@ func TestSwitchingOnReachesTheCoreWhenTheSettingsAlreadySayOn(t *testing.T) {
 		},
 	}
 	for name, switchOn := range ons {
-		for _, protocol := range []model.Protocol{model.VLESS, model.WireGuard} {
-			t.Run(name+" "+string(protocol), func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			protocol model.Protocol
+			off      []string
+		}{
+			{"VLESS", model.VLESS, []string{"clients", "client_traffics"}},
+			{"VLESS with the record alone off", model.VLESS, []string{"clients"}},
+			{"WireGuard", model.WireGuard, []string{"clients", "client_traffics"}},
+		} {
+			t.Run(name+" "+tc.name, func(t *testing.T) {
 				setupBulkDB(t)
 				core := &recordingBatchRuntime{}
 				useTestRuntimeManager(t).SetLocalRuntimeOverride(core)
 				settings := `{"clients":[],"decryption":"none"}`
-				if protocol == model.WireGuard {
+				if tc.protocol == model.WireGuard {
 					settings = wgServerSettings()
 				}
-				ib := mkInbound(t, 21261, protocol, settings)
+				ib := mkInbound(t, 21261, tc.protocol, settings)
 				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
 					Client: model.Client{Email: email, SubID: "sub-answered", Enable: true}, InboundIds: []int{ib.Id},
 				}); err != nil {
@@ -431,7 +440,7 @@ func TestSwitchingOnReachesTheCoreWhenTheSettingsAlreadySayOn(t *testing.T) {
 				if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"comment":"settled"}`)); err != nil {
 					t.Fatal(err)
 				}
-				for _, table := range []string{"clients", "client_traffics"} {
+				for _, table := range tc.off {
 					if err := database.GetDB().Table(table).Where("email = ?", email).Update("enable", false).Error; err != nil {
 						t.Fatal(err)
 					}
@@ -449,5 +458,63 @@ func TestSwitchingOnReachesTheCoreWhenTheSettingsAlreadySayOn(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Two inbounds are written at the same time, and the first to finish switches on the rows both are judged by.
+func TestSwitchingOnReachesTheCoreAfterAnotherInboundSwitchedTheRows(t *testing.T) {
+	const email = "second@drift"
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	for name, switchOn := range map[string]func() (bool, error){
+		"bot": func() (bool, error) {
+			_, needRestart, err := svc.SetClientEnableByEmail(inboundSvc, email, true)
+			return needRestart, err
+		},
+		"panel": func() (bool, error) {
+			return svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"enable":true}`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupBulkDB(t)
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(&recordingBatchRuntime{})
+			tunnel := mkInbound(t, 21262, model.WireGuard, wgServerSettings())
+			vless := mkInbound(t, 21263, model.VLESS, `{"clients":[],"decryption":"none"}`)
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+				Client: model.Client{Email: email, SubID: "sub-second", Enable: true}, InboundIds: []int{tunnel.Id, vless.Id},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"comment":"settled"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"enable":false}`), tunnel.Id); err != nil {
+				t.Fatal(err)
+			}
+			if entry, record := inboundClientByEmail(t, vless.Id, email), lookupClientRecord(t, email); !entry.Enable || record.Enable {
+				t.Fatalf("seed: on in the settings %t, in the record %t; want true, false", entry.Enable, record.Enable)
+			}
+
+			held := beginInboundClientMutation(vless.Id)
+			var needRestart bool
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				needRestart, err = switchOn()
+				done <- err
+			}()
+			for deadline := time.Now().Add(5 * time.Second); !lookupClientRecord(t, email).Enable; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					held.close()
+					t.Fatalf("the tunnel never switched the record on: %v", <-done)
+				}
+			}
+			held.close()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if !needRestart {
+				t.Error("no new config was asked for, and the core was built without the client")
+			}
+		})
 	}
 }

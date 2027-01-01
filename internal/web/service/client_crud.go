@@ -1703,11 +1703,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
-	// Snapshot traffic-disabled state before fanning out so inbound #1 flipping
-	// client_traffics.enable cannot mask runtime re-add on sibling inbounds.
 	forceRuntimeSync := false
 	if updated.Enable && existing.Email != "" {
-		if disabled, tErr := isClientTrafficDisabled(database.GetDB(), existing.Email); tErr == nil && disabled {
+		if lacked, lErr := coreLacksClient(database.GetDB(), existing.Email); lErr == nil && lacked {
 			forceRuntimeSync = true
 		}
 	}
@@ -2100,7 +2098,7 @@ func (s *ClientService) updateBatchedNonTunnel(
 
 	var plans []updateWritePlan
 	var onlyInCore []*model.Inbound
-	wasTrafficDisabled := false
+	lackedByCore := false
 	nowMs := time.Now().UnixMilli()
 
 	txErr := runSerializedTx(func(tx *gorm.DB) error {
@@ -2262,11 +2260,11 @@ func (s *ClientService) updateBatchedNonTunnel(
 			})
 		}
 
-		disabled, dErr := isClientTrafficDisabled(tx, existing.Email)
+		lacked, dErr := coreLacksClient(tx, existing.Email)
 		if dErr != nil {
 			return dErr
 		}
-		wasTrafficDisabled = disabled
+		lackedByCore = lacked
 
 		if err := inboundSvc.UpdateClientStat(tx, existing.Email, &updated); err != nil {
 			return err
@@ -2346,14 +2344,14 @@ func (s *ClientService) updateBatchedNonTunnel(
 	activePlans := make([]updateWritePlan, 0, len(plans))
 	for i := range plans {
 		wp := plans[i]
-		if !wp.changed && (!wasTrafficDisabled || !wp.newClient.Enable) {
+		if !wp.changed && (!lackedByCore || !wp.newClient.Enable) {
 			continue
 		}
 		if wp.inbound.Protocol != model.MTProto &&
 			wp.inbound.Protocol != model.TUIC &&
 			wp.oldClient.Enable && wp.newClient.Enable &&
 			wp.oldClient.Reverse == nil && wp.newClient.Reverse == nil &&
-			!wasTrafficDisabled &&
+			!lackedByCore &&
 			!clientRuntimeConfigChanged(&wp.oldClient, &wp.newClient) {
 			continue
 		}
