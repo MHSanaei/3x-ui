@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -665,5 +667,40 @@ func TestImportHoldsCountersWithinTheirRange(t *testing.T) {
 	}
 	if stored.Up != database.TrafficMax || stored.Down != 0 {
 		t.Errorf("the inbound counts %d up, %d down; want %d and 0", stored.Up, stored.Down, database.TrafficMax)
+	}
+}
+
+// A client one inbound refuses still exists on the others, so the import has to give it the device limit,
+// the counters and the links it was exported with: a second import leaves it alone.
+func TestImportRestoresAClientThatOneInboundRefused(t *testing.T) {
+	setupBulkDB(t)
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	onNode := mkNodeInbound(t, 46010, model.VLESS, `{"clients":[],"decryption":"none"}`)
+	refusing := mkInbound(t, 46011, model.MASQUE, `{"clients":[]}`)
+	const email = "part:one@x" // MASQUE takes no ":"
+	enable := true
+	res, _, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+		Client:        model.Client{Email: email, SubID: "part-sub", Enable: true, TotalGB: 1000},
+		InboundIds:    []int{onNode.Id, refusing.Id},
+		LimitHwid:     2,
+		Traffic:       &ClientPortableTraffic{Up: 400, Down: 500},
+		ExternalLinks: []ExternalLinkInput{{Kind: "subscription", Value: "https://example.com/s", Enable: &enable}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Created != 0 || len(res.Skipped) != 1 || !strings.HasPrefix(res.Skipped[0].Reason, "created, but not on every inbound: ") {
+		t.Errorf("result %+v, want the client reported as created on a part of its inbounds", res)
+	}
+	record, usage := lookupClientRecord(t, email), trafficOf(t, email)
+	var links int64
+	if err := database.GetDB().Model(&model.ClientExternalLink{}).Where("client_id = ?", record.Id).Count(&links).Error; err != nil {
+		t.Fatal(err)
+	}
+	if record.LimitHwid != 2 || usage.Up != 400 || usage.Down != 500 || links != 1 {
+		t.Errorf("device limit %d, up %d, down %d, %d links; want 2, 400, 500, 1", record.LimitHwid, usage.Up, usage.Down, links)
+	}
+	if on, err := svc.GetInboundIdsForRecord(record.Id); err != nil || !slices.Equal(on, []int{onNode.Id}) {
+		t.Errorf("on inbounds %v (%v), want only %d", on, err, onNode.Id)
 	}
 }

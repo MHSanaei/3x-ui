@@ -2290,6 +2290,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				}
 			}
 			needRestart := false
+			unsaved := slices.Clone(failed)
 			if len(plans) > 0 {
 				planIDs := make([]int, len(plans))
 				for i := range plans {
@@ -2358,14 +2359,14 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 			inserted := make([]int, 0, len(prep))
 			for idx := range prep {
+				if !unsaved[idx] && !reused[idx] {
+					inserted = append(inserted, prep[idx].payloadIdx)
+				}
 				if failed[idx] {
 					skip(committedClients[idx].Email, reason[idx])
 					continue
 				}
 				result.Created++
-				if !reused[idx] {
-					inserted = append(inserted, prep[idx].payloadIdx)
-				}
 			}
 			return result, inserted, needRestart, nil
 		}
@@ -2472,6 +2473,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	}
 
 	needRestart := false
+	saved := make([]bool, len(prep))
 	refused := make([]map[int]error, len(inboundOrder))
 	createResults, createPanics := fanoutClientInboundResults(inboundOrder, addFanoutLimit(createAnyTunnel), func(i int) inboundApplyOutcome {
 		ibId := inboundOrder[i]
@@ -2508,8 +2510,12 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			}
 			continue
 		}
-		for j, e := range refused[i] {
-			refuse(idxByInbound[inboundOrder[i]][j], e)
+		for j, idx := range idxByInbound[inboundOrder[i]] {
+			if e := refused[i][j]; e != nil {
+				refuse(idx, e)
+			} else {
+				saved[idx] = true
+			}
 		}
 		if out.needRestart {
 			needRestart = true
@@ -2518,17 +2524,22 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 
 	inserted := make([]int, 0, len(prep))
 	for idx := range prep {
-		if failed[idx] {
-			skip(prep[idx].client.Email, reason[idx])
+		email := prep[idx].client.Email
+		if !saved[idx] {
+			skip(email, reason[idx])
 			continue
 		}
-		if err := s.setClientLimitHwidByEmail(prep[idx].client.Email, prep[idx].limitHwid); err != nil {
-			skip(prep[idx].client.Email, err.Error())
-			continue
-		}
-		result.Created++
 		if !prep[idx].reused {
 			inserted = append(inserted, prep[idx].payloadIdx)
+		}
+		limitErr := s.setClientLimitHwidByEmail(email, prep[idx].limitHwid)
+		switch {
+		case failed[idx]:
+			skip(email, "created, but not on every inbound: "+reason[idx])
+		case limitErr != nil:
+			skip(email, limitErr.Error())
+		default:
+			result.Created++
 		}
 	}
 	return result, inserted, needRestart, nil
