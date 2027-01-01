@@ -272,12 +272,18 @@
 }
 
 .email-cell .email {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
   font-weight: 500;
+  text-align: start;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  width: 0;
-  min-width: 100%;
+  cursor: pointer;
 }
 
 .email-cell .email-line {
@@ -286,13 +292,6 @@
   gap: 2px;
   width: 0;
   min-width: 100%;
-}
-
-/* Inside the line the email shrinks beside the info button instead of claiming the cell. */
-.email-cell .email-line .email {
-  flex: 1 1 0;
-  width: auto;
-  min-width: 0;
 }
 
 .email-cell .email-cell-info {
@@ -412,6 +411,7 @@
 /* The name columns are sized against the table's own width (cqw). */
 .clients-table {
   container-type: inline-size;
+  cursor: auto;
 }
 
 /* Resizable table column headers. */
@@ -489,11 +489,6 @@ body.is-col-resizing * {
   border-radius: 10px;
   padding: 10px 12px;
   background: var(--ant-color-fill-quaternary);
-  cursor: pointer;
-}
-
-/* A row click opens the client info, the same as its info button. */
-.clients-page .ant-table-wrapper .ant-table-tbody > tr.ant-table-row {
   cursor: pointer;
 }
 
