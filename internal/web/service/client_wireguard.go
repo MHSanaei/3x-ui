@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -76,6 +77,8 @@ func wireguardAllocationBase(used []string, fallback string) string {
 
 const wireguardPoolFloorBits = 16
 
+var errTunnelPoolFull = errors.New("wireguard: no free address available in")
+
 // allocateWireguardAddress returns the first free host address in base; the server holds the first one.
 // allowWidening retries in the /16, which AmneziaWG cannot route and must not ask for.
 func allocateWireguardAddress(used []string, base string, allowWidening bool) (string, error) {
@@ -133,7 +136,7 @@ func allocateWireguardAddress(used []string, base string, allowWidening bool) (s
 			return addr.String() + "/" + hostBits, nil
 		}
 	}
-	return "", common.NewError("wireguard: no free address available in", scopes[len(scopes)-1].String())
+	return "", fmt.Errorf("%w %s", errTunnelPoolFull, scopes[len(scopes)-1])
 }
 
 // lastPrefixAddr is the highest address of p.

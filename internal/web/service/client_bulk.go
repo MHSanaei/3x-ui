@@ -220,8 +220,8 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 	refused := make([]map[int]error, len(attachIds))
 	attachResults, attachPanics := fanoutClientInboundResults(attachIds, addFanoutLimit(attachAnyTunnel), func(i int) inboundApplyOutcome {
 		var nr bool
-		nr, refused[i] = addWithoutRefused(len(attachClients[i]), func(lo, hi int) (bool, error) {
-			payload, err := json.Marshal(map[string][]model.Client{"clients": attachClients[i][lo:hi]})
+		nr, refused[i] = s.addWithoutRefused(inboundSvc, attachIds[i], attachClients[i], func(picked []int) (bool, error) {
+			payload, err := json.Marshal(map[string][]model.Client{"clients": pick(attachClients[i], picked)})
 			if err != nil {
 				return false, err
 			}
@@ -256,29 +256,91 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 	return result, needRestart, nil
 }
 
-// addWithoutRefused adds n clients through add, which writes a range of them or nothing. A refused
-// range is halved until only the refused clients are left out; those come back by index.
-func addWithoutRefused(n int, add func(lo, hi int) (bool, error)) (needRestart bool, refused map[int]error) {
+func pick[T any](from []T, indexes []int) []T {
+	picked := make([]T, len(indexes))
+	for i, index := range indexes {
+		picked[i] = from[index]
+	}
+	return picked
+}
+
+// addWithoutRefused adds clients through add, which writes all it is given or nothing. A refused batch
+// is halved until only the refused clients are left out; those come back by index.
+func (s *ClientService) addWithoutRefused(inboundSvc *InboundService, inboundID int, clients []model.Client, add func(picked []int) (bool, error)) (needRestart bool, refused map[int]error) {
 	refused = make(map[int]error)
-	var run func(lo, hi int)
-	run = func(lo, hi int) {
-		restart, err := add(lo, hi)
+	var poolFull error
+	var run func(picked []int)
+	run = func(picked []int) {
+		if poolFull != nil {
+			picked = slices.DeleteFunc(picked, func(i int) bool {
+				if len(clients[i].AllowedIPs) > 0 {
+					return false
+				}
+				refused[i] = poolFull
+				return true
+			})
+		}
+		if len(picked) == 0 {
+			return
+		}
+		restart, err := add(picked)
 		needRestart = needRestart || restart
 		if err == nil {
 			return
 		}
-		if hi-lo == 1 {
-			refused[lo] = err
+		if len(picked) == 1 {
+			refused[picked[0]] = err
+			if errors.Is(err, errTunnelPoolFull) && len(clients[picked[0]].AllowedIPs) == 0 {
+				poolFull = err
+			}
 			return
 		}
-		mid := lo + (hi-lo)/2
-		run(lo, mid)
-		run(mid, hi)
+		if len(picked) == len(clients) {
+			if err := s.checkInboundTakesWrites(inboundSvc, inboundID); err != nil {
+				for _, i := range picked {
+					refused[i] = err
+				}
+				return
+			}
+		}
+		half := len(picked) / 2
+		run(picked[:half])
+		run(picked[half:])
 	}
-	if n > 0 {
-		run(0, n)
+	all := make([]int, len(clients))
+	for i := range all {
+		all[i] = i
 	}
+	run(all)
 	return needRestart, refused
+}
+
+// checkInboundTakesWrites tells an inbound that refuses every client from one that refuses some: it
+// writes the settings back as they are, and takes that back again.
+func (s *ClientService) checkInboundTakesWrites(inboundSvc *InboundService, inboundID int) error {
+	mutation := beginInboundClientMutation(inboundID)
+	defer mutation.close()
+	inbound, err := inboundSvc.GetInbound(inboundID)
+	if err != nil {
+		return err
+	}
+	if _, err := inboundSvc.GetClients(inbound); err != nil {
+		return err
+	}
+	if _, _, _, err := inboundSvc.nodePushPlan(inbound); err != nil {
+		return err
+	}
+	errTaken := errors.New("taken")
+	err = mutation.commit(inbound, nodeClientDelta, func(tx *gorm.DB) error {
+		if err := commitInboundClientSettings(tx, inbound, inbound.Settings); err != nil {
+			return err
+		}
+		return errTaken
+	})
+	if errors.Is(err, errTaken) {
+		return nil
+	}
+	return err
 }
 
 func (s *ClientService) bulkAttachBatchedNonTunnel(
@@ -2345,12 +2407,12 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			rawCreated[j] = prep[prepIdx].rawCreatedAt
 		}
 		var nr bool
-		nr, refused[i] = addWithoutRefused(len(rawCreated), func(lo, hi int) (bool, error) {
-			payload, e := json.Marshal(map[string][]model.Client{"clients": byInbound[ibId][lo:hi]})
+		nr, refused[i] = s.addWithoutRefused(inboundSvc, ibId, byInbound[ibId], func(picked []int) (bool, error) {
+			payload, e := json.Marshal(map[string][]model.Client{"clients": pick(byInbound[ibId], picked)})
 			if e != nil {
 				return false, e
 			}
-			return s.addInboundClientWithCreated(inboundSvc, &model.Inbound{Id: ibId, Settings: string(payload)}, false, nil, nil, rawCreated[lo:hi], batchNow)
+			return s.addInboundClientWithCreated(inboundSvc, &model.Inbound{Id: ibId, Settings: string(payload)}, false, nil, nil, pick(rawCreated, picked), batchNow)
 		})
 		return inboundApplyOutcome{needRestart: nr}
 	})

@@ -228,3 +228,62 @@ func TestBulkCreateReadsTunnelNeighboursOnce(t *testing.T) {
 		t.Fatalf("read the tunnel inbounds %d times for 6 clients on 2 of them, want once", reads)
 	}
 }
+
+// Splitting a refused batch finds the clients to leave out. Where no client can be taken it finds
+// nothing, and 2000 clients cost 4000 attempts at an inbound that had refused them all at once.
+func TestBulkWriteDoesNotSplitWhatNoClientCanChange(t *testing.T) {
+	const clients = 64
+	for _, tc := range []struct {
+		name     string
+		inbound  func(*testing.T) *model.Inbound
+		attached int
+		reason   string
+	}{
+		{"an inbound that takes no write", func(t *testing.T) *model.Inbound {
+			ib := mkNodeInbound(t, 51882, model.VLESS, clientsSettings(t, nil))
+			if err := database.GetDB().Exec(fmt.Sprintf("CREATE TRIGGER no_write BEFORE UPDATE OF settings ON inbounds WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'no write'); END", ib.Id)).Error; err != nil {
+				t.Fatal(err)
+			}
+			return ib
+		}, 0, "no write"},
+		{"a subnet that is full", func(t *testing.T) *model.Inbound {
+			return mkInbound(t, 51883, model.AmneziaWG, strings.Replace(awgPlacementSettings, `"subnetCidr":24`, `"subnetCidr":28`, 1))
+		}, 14, "no free address"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			db := database.GetDB()
+			emails := make([]string, clients)
+			for i := range emails {
+				emails[i] = fmt.Sprintf("c%d@many", i)
+				if err := db.Create((&model.Client{Email: emails[i], SubID: fmt.Sprintf("s%d", i), Enable: true}).ToRecord()).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			ib := tc.inbound(t)
+			reads := 0
+			if err := db.Callback().Query().After("gorm:query").Register("count_inbound_reads", func(tx *gorm.DB) {
+				if tx.Statement.Table == "inbounds" {
+					reads++
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			res, _, err := (&ClientService{}).BulkAttach(&InboundService{}, emails, []int{ib.Id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Attached) != tc.attached || len(res.Errors) != clients-tc.attached {
+				t.Fatalf("attached %d with %d errors, want %d and %d", len(res.Attached), len(res.Errors), tc.attached, clients-tc.attached)
+			}
+			for _, reason := range res.Errors {
+				if !strings.Contains(reason, tc.reason) {
+					t.Fatalf("error %q, want one that says %q", reason, tc.reason)
+				}
+			}
+			if reads >= clients {
+				t.Errorf("%d reads of the inbound for %d clients, want fewer than one a client", reads, clients)
+			}
+		})
+	}
+}
