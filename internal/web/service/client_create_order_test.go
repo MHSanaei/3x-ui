@@ -172,8 +172,8 @@ func TestGroupedCreateOrdersLaterClientMutations(t *testing.T) {
 				second = "add"
 			}
 			want := []string{"add", second}
-			if change == "rename" {
-				// The edit is for one inbound, the name for both.
+			if change == "update" || change == "rename" {
+				// The edit names one inbound, but a comment and a name are for both.
 				want = append(want, second)
 			}
 			if !slices.Equal(got, want) {

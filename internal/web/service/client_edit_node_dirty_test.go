@@ -21,9 +21,8 @@ type dirtyProbeRuntime struct {
 
 func (d *dirtyProbeRuntime) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, c model.Client) (runtime.ClientApplyResult, error) {
 	var node model.Node
-	if err := database.GetDB().Where("id = ?", d.watch).First(&node).Error; err == nil {
+	if err := database.GetDB().Where("id = ?", d.watch).First(&node).Error; err == nil && d.probed.CompareAndSwap(false, true) {
 		d.sawSet.Store(node.ConfigDirty)
-		d.probed.Store(true)
 	}
 	return d.fakeNodeRuntime.UpdateUser(ctx, ib, oldEmail, c)
 }
@@ -78,16 +77,17 @@ func TestEditFlagsOtherNodesBeforeApplying(t *testing.T) {
 	}
 }
 
-// TestEditFlagsNodesOutsideTheInboundFilter pins that the marking covers the
-// client's whole attachment set, not just the inbounds the filter applies.
-func TestEditFlagsNodesOutsideTheInboundFilter(t *testing.T) {
+// A push for one inbound renames the record of them all, so a node with another inbound of the client is stale
+// before the rename gets there: its snapshot would bring the old name back as a second client.
+func TestARenameForOneInboundFlagsTheOtherNodesFirst(t *testing.T) {
 	setupBulkDB(t)
 	startSerializedWriter(t)
 	mgr := useTestRuntimeManager(t)
 	db := database.GetDB()
 
 	const uuid = "ffffffff-1111-2222-3333-444444444444"
-	ids := fanoutNodeInbounds(t, mgr, &fakeNodeRuntime{}, 2, 47300)
+	probe := &dirtyProbeRuntime{}
+	ids := fanoutNodeInbounds(t, mgr, probe, 2, 47300)
 	if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{
 		Client:     model.Client{Email: "dave", ID: uuid, SubID: "sub-dave", Enable: true},
 		InboundIds: ids,
@@ -98,25 +98,19 @@ func TestEditFlagsNodesOutsideTheInboundFilter(t *testing.T) {
 		Update("config_dirty", false).Error; err != nil {
 		t.Fatalf("clear config_dirty: %v", err)
 	}
-
-	// Edit scoped to the first inbound only; the second one's node still holds
-	// the old email once the shared record is renamed.
-	rec := lookupClientRecord(t, "dave")
-	if _, err := (&ClientService{}).Update(&InboundService{}, rec.Id, model.Client{
-		Email: "dave-renamed", ID: uuid, SubID: "sub-dave", Enable: true,
-	}, 0, ids[0]); err != nil {
-		t.Fatalf("filtered Update: %v", err)
-	}
-
-	var excluded model.Inbound
-	if err := db.Where("id = ?", ids[1]).First(&excluded).Error; err != nil {
+	var other model.Inbound
+	if err := db.First(&other, ids[1]).Error; err != nil {
 		t.Fatalf("read inbound %d: %v", ids[1], err)
 	}
-	var node model.Node
-	if err := db.Where("id = ?", *excluded.NodeID).First(&node).Error; err != nil {
-		t.Fatalf("read node %d: %v", *excluded.NodeID, err)
+	probe.watch = *other.NodeID
+
+	push := &ClientService{FromNodeSync: true, MasterGuid: "master"}
+	if _, err := push.Update(&InboundService{}, lookupClientRecord(t, "dave").Id, model.Client{
+		Email: "dave-renamed", ID: uuid, SubID: "sub-dave", Enable: true,
+	}, 0, ids[0]); err != nil {
+		t.Fatalf("Update: %v", err)
 	}
-	if !node.ConfigDirty {
-		t.Fatal("a node left out of the inboundIds filter stayed clean after the shared record was renamed, so its stale snapshot would be merged")
+	if !probe.probed.Load() || !probe.sawSet.Load() {
+		t.Errorf("pushed %t, the other node flagged by then %t; want both", probe.probed.Load(), probe.sawSet.Load())
 	}
 }

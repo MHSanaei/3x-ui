@@ -363,38 +363,45 @@ func TestAnEditOfOneTunnelRemovesItsOwnPreSharedKey(t *testing.T) {
 	}
 }
 
-// An inbound an edit of the client itself does not name is one it is about to leave. Until then it has to
-// follow the record the core is built from, and keep what it has of its own.
-func TestAnEditOfTheClientItselfReachesTheInboundItLeaves(t *testing.T) {
-	const email, oldID, newID = "leaving@x", "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+// An inbound that an edit does not name has to follow the record the core is built from, and keep what it has
+// of its own. Else the core serves the old value, and the next save of that inbound brings it back.
+func TestAnEditReachesTheInboundItDoesNotName(t *testing.T) {
+	const email, oldID, newID = "unnamed@x", "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 	const vision = "xtls-rprx-vision"
 	svc, inboundSvc := &ClientService{}, &InboundService{}
 	for _, tc := range []struct {
 		name, body     string
 		startsOff      bool
-		stays          bool
+		itself, other  bool
 		on             bool
 		id             string
 		removed, added int
 	}{
-		{"switched off", `{"enable":false}`, false, false, false, oldID, 1, 0},
-		{"switched off next to one that stays", `{"enable":false}`, false, true, false, oldID, 2, 0},
-		{"switched on", `{"enable":true}`, true, false, true, oldID, 0, 1},
-		{"a new UUID", `{"id":"` + newID + `"}`, false, false, true, newID, 1, 1},
-		{"a flow for the inbounds it names", `{"flow":"","totalGB":5000}`, false, false, true, oldID, 0, 0},
+		{"the client switched off", `{"enable":false}`, false, true, false, false, oldID, 1, 0},
+		{"the client and another inbound switched off", `{"enable":false}`, false, true, true, false, oldID, 2, 0},
+		{"another inbound switched off", `{"enable":false}`, false, false, true, false, oldID, 2, 0},
+		{"the client switched on", `{"enable":true}`, true, true, false, true, oldID, 0, 1},
+		{"another inbound switched on", `{"enable":true}`, true, false, true, true, oldID, 0, 2},
+		{"a new UUID for the client", `{"id":"` + newID + `"}`, false, true, false, true, newID, 1, 1},
+		{"a new UUID for another inbound", `{"id":"` + newID + `"}`, false, false, true, true, newID, 2, 2},
+		{"a flow and a quota for the client", `{"flow":"","totalGB":5000}`, false, true, false, true, oldID, 0, 0},
+		{"a flow and a quota for another inbound", `{"flow":"","totalGB":5000}`, false, false, true, true, oldID, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupBulkDB(t)
 			core := &recordingBatchRuntime{}
 			useTestRuntimeManager(t).SetLocalRuntimeOverride(core)
-			leaving := mkInboundStream(t, 51871, model.VLESS, `{"decryption":"none","clients":[]}`, `{"network":"tcp","security":"reality"}`)
-			ids, filter := []int{leaving.Id}, []int{clientWithoutInbounds}
-			if tc.stays {
-				staying := mkInbound(t, 51872, model.VLESS, `{"decryption":"none","clients":[]}`)
-				ids, filter = append(ids, staying.Id), append(filter, staying.Id)
+			unnamed := mkInboundStream(t, 51871, model.VLESS, `{"decryption":"none","clients":[]}`, `{"network":"tcp","security":"reality"}`)
+			ids, filter := []int{unnamed.Id}, []int(nil)
+			if tc.itself {
+				filter = append(filter, clientWithoutInbounds)
+			}
+			if tc.other {
+				other := mkInbound(t, 51872, model.VLESS, `{"decryption":"none","clients":[]}`)
+				ids, filter = append(ids, other.Id), append(filter, other.Id)
 			}
 			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
-				Client: model.Client{Email: email, ID: oldID, SubID: "sub-leaving", Flow: vision, Enable: true}, InboundIds: ids,
+				Client: model.Client{Email: email, ID: oldID, SubID: "sub-unnamed", Flow: vision, Enable: true}, InboundIds: ids,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -407,7 +414,7 @@ func TestAnEditOfTheClientItselfReachesTheInboundItLeaves(t *testing.T) {
 			if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(tc.body), filter...); err != nil {
 				t.Fatal(err)
 			}
-			got, record := inboundClientByEmail(t, leaving.Id, email), lookupClientRecord(t, email)
+			got, record := inboundClientByEmail(t, unnamed.Id, email), lookupClientRecord(t, email)
 			if got.Enable != tc.on || got.ID != tc.id || got.Flow != vision {
 				t.Errorf("the inbound has on %t, UUID %s, flow %q; want %t, %s, %q", got.Enable, got.ID, got.Flow, tc.on, tc.id, vision)
 			}
@@ -421,43 +428,72 @@ func TestAnEditOfTheClientItselfReachesTheInboundItLeaves(t *testing.T) {
 	}
 }
 
-func TestAnEditOfTheClientItselfLeavesThePeersItDoesNotName(t *testing.T) {
-	setupBulkDB(t)
-	const email = "leaving@peers"
-	ids, peers := seedTunnelPeers(t, email, model.AmneziaWG)
-	priv, pub := wgTestKeypair(t, 0x71)
-	body := fmt.Sprintf(`{"totalGB":5000,"privateKey":%q,"publicKey":%q,"preSharedKey":"","keepAlive":"20-30","allowedIPsByInbound":{"%d":["10.8.1.9/32"]}}`, priv, pub, ids[1])
-	if _, err := (&ClientService{}).UpdateByEmailJSON(&InboundService{}, email, []byte(body), clientWithoutInbounds, ids[1]); err != nil {
-		t.Fatal(err)
-	}
-	keepAlive := model.KeepAliveValue("20-30")
-	for i, want := range []model.Client{peers[0], {PrivateKey: priv, PublicKey: pub, AllowedIPs: []string{"10.8.1.9/32"}, KeepAlive: &keepAlive}} {
-		if got := inboundClientByEmail(t, ids[i], email); peerFields(got) != peerFields(want) || got.TotalGB != 5000 {
-			t.Errorf("inbound %d has %s and quota %d, want %s and 5000", ids[i], peerFields(got), got.TotalGB, peerFields(want))
-		}
+func TestAnEditLeavesThePeersItDoesNotName(t *testing.T) {
+	for name, itself := range map[string][]int{"with the client itself": {clientWithoutInbounds}, "without it": nil} {
+		t.Run(name, func(t *testing.T) {
+			setupBulkDB(t)
+			const email = "unnamed@peers"
+			ids, peers := seedTunnelPeers(t, email, model.AmneziaWG)
+			priv, pub := wgTestKeypair(t, 0x71)
+			body := fmt.Sprintf(`{"totalGB":5000,"privateKey":%q,"publicKey":%q,"preSharedKey":"","keepAlive":"20-30","allowedIPsByInbound":{"%d":["10.10.151.9/32"],"%d":["10.8.1.9/32"]}}`,
+				priv, pub, ids[0], ids[1])
+			if _, err := (&ClientService{}).UpdateByEmailJSON(&InboundService{}, email, []byte(body), append(itself, ids[1])...); err != nil {
+				t.Fatal(err)
+			}
+			keepAlive := model.KeepAliveValue("20-30")
+			for i, want := range []model.Client{peers[0], {PrivateKey: priv, PublicKey: pub, AllowedIPs: []string{"10.8.1.9/32"}, KeepAlive: &keepAlive}} {
+				if got := inboundClientByEmail(t, ids[i], email); peerFields(got) != peerFields(want) || got.TotalGB != 5000 {
+					t.Errorf("inbound %d has %s and quota %d, want %s and 5000", ids[i], peerFields(got), got.TotalGB, peerFields(want))
+				}
+			}
+		})
 	}
 }
 
 // A Shadowsocks 2022 inbound has a key of its own next to the password of the client.
-func TestAnEditOfTheClientItselfLeavesAnInboundItsOwnPassword(t *testing.T) {
+func TestAnEditLeavesAnInboundItDoesNotNameItsOwnPassword(t *testing.T) {
+	for name, itself := range map[string][]int{"with the client itself": {clientWithoutInbounds}, "without it": nil} {
+		t.Run(name, func(t *testing.T) {
+			setupBulkDB(t)
+			const email = "unnamed@keys"
+			svc, inboundSvc := &ClientService{}, &InboundService{}
+			trojan := mkInbound(t, 51874, model.Trojan, `{"clients":[]}`)
+			keyed := mkInbound(t, 51875, model.Shadowsocks, `{"method":"2022-blake3-aes-128-gcm","password":"MTIzNDU2Nzg5MDEyMzQ1Ng==","clients":[]}`)
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+				Client: model.Client{Email: email, SubID: "sub-keys", Password: "first", Enable: true}, InboundIds: []int{trojan.Id, keyed.Id},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			own := inboundClientByEmail(t, keyed.Id, email).Password
+			if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"password":"second","totalGB":5000}`), append(itself, trojan.Id)...); err != nil {
+				t.Fatal(err)
+			}
+			if got := inboundClientByEmail(t, trojan.Id, email).Password; got != "second" {
+				t.Errorf("the named inbound has the password %q, want %q", got, "second")
+			}
+			got := inboundClientByEmail(t, keyed.Id, email)
+			if got.Password != own || !validShadowsocksClientKey("2022-blake3-aes-128-gcm", got.Password) || got.TotalGB != 5000 {
+				t.Errorf("the other inbound has the key %q and quota %d, want its own %q and 5000", got.Password, got.TotalGB, own)
+			}
+		})
+	}
+}
+
+// A master sends each inbound of a client its own edit, so one of them says nothing about the next.
+func TestMasterPushForOneInboundLeavesTheOthers(t *testing.T) {
 	setupBulkDB(t)
-	const email = "leaving@keys"
-	svc, inboundSvc := &ClientService{}, &InboundService{}
-	trojan := mkInbound(t, 51874, model.Trojan, `{"clients":[]}`)
-	leaving := mkInbound(t, 51875, model.Shadowsocks, `{"method":"2022-blake3-aes-128-gcm","password":"MTIzNDU2Nzg5MDEyMzQ1Ng==","clients":[]}`)
-	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
-		Client: model.Client{Email: email, SubID: "sub-keys", Password: "first", Enable: true}, InboundIds: []int{trojan.Id, leaving.Id},
-	}); err != nil {
+	client, inbounds := seedLimitedClient(t, "one@pushed", 51876, 2)
+	svc := &ClientService{FromNodeSync: true, MasterGuid: "master"}
+	pushed := client
+	pushed.TotalGB = 5000
+	if _, err := svc.UpdateByEmailClient(&InboundService{}, client.Email, pushed, 0, []string{"email", "subId", "enable", "id", "totalGB"}, inbounds[1].Id); err != nil {
 		t.Fatal(err)
 	}
-	own := inboundClientByEmail(t, leaving.Id, email).Password
-	if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"password":"second"}`), clientWithoutInbounds, trojan.Id); err != nil {
-		t.Fatal(err)
+	if got := inboundClientByEmail(t, inbounds[1].Id, client.Email).TotalGB; got != 5000 {
+		t.Errorf("the pushed inbound has quota %d, want 5000", got)
 	}
-	if got := inboundClientByEmail(t, trojan.Id, email).Password; got != "second" {
-		t.Errorf("the named inbound has the password %q, want %q", got, "second")
-	}
-	if got := inboundClientByEmail(t, leaving.Id, email).Password; got != own || !validShadowsocksClientKey("2022-blake3-aes-128-gcm", got) {
-		t.Errorf("the inbound it leaves has the key %q, want its own %q", got, own)
+	var other model.Inbound
+	if err := database.GetDB().First(&other, inbounds[0].Id).Error; err != nil || other.Settings != inbounds[0].Settings {
+		t.Errorf("the push rewrote the other inbound to %s (err %v)", other.Settings, err)
 	}
 }

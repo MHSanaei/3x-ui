@@ -487,7 +487,8 @@ func TestSwitchingOnReachesTheCoreAfterAnotherInboundSwitchedTheRows(t *testing.
 			if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"comment":"settled"}`)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"enable":false}`), tunnel.Id); err != nil {
+			push := &ClientService{FromNodeSync: true, MasterGuid: "master"}
+			if _, err := push.UpdateByEmailJSON(inboundSvc, email, []byte(`{"enable":false}`), tunnel.Id); err != nil {
 				t.Fatal(err)
 			}
 			if entry, record := inboundClientByEmail(t, vless.Id, email), lookupClientRecord(t, email); !entry.Enable || record.Enable {

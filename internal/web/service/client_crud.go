@@ -1448,13 +1448,15 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 	return s.update(inboundSvc, id, updated, limitHwid, clientUpdateScope{inboundIDs: inboundFilter})
 }
 
-// clientWithoutInbounds in the inbound ids of an update stands for the client itself. The inbounds left out
-// then follow the record the core is built from, and keep the values a client has of its own on each.
+// clientWithoutInbounds in the inbound ids of an update stands for the client itself, for one that is about
+// to leave every inbound the ids do not name.
 const clientWithoutInbounds = 0
 
 // clientUpdateScope says how much of a client an update reaches.
 type clientUpdateScope struct {
-	inboundIDs []int // empty reaches every inbound of the client
+	// inboundIDs take the edit as it is, and empty means all. The others of the client get what it has once for
+	// all its inbounds, as the record the core is built from does, and keep what it has of its own on each.
+	inboundIDs []int
 	// keepFlows: the caller sent no flow, so every inbound keeps its own and an unlinked record
 	// keeps its stored one.
 	keepFlows bool
@@ -1521,6 +1523,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// The rename rewrites the one shared client record, so every node holding
 	// this client goes stale — not just the ones an inboundIds filter applies.
 	attachedIds := append([]int(nil), inboundIds...)
+	// A master sends each inbound its own edit, so its pushes leave the others alone.
 	var unnamedIds []int
 	if len(scope.inboundIDs) > 0 {
 		allow := make(map[int]struct{}, len(scope.inboundIDs))
@@ -1531,7 +1534,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		for _, ibId := range inboundIds {
 			if _, ok := allow[ibId]; ok {
 				filtered = append(filtered, ibId)
-			} else if !scope.namesInbounds() {
+			} else if !s.FromNodeSync {
 				unnamedIds = append(unnamedIds, ibId)
 			}
 		}
@@ -1795,7 +1798,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 		clientForInbound.Flow = requestedFlow
 		isTunnel := inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG
-		if ips, ok := updated.AllowedIPsByInbound[ibId]; ok {
+		if ips, ok := updated.AllowedIPsByInbound[ibId]; ok && !unnamed {
 			clientForInbound.AllowedIPs = ips
 		} else if (isTunnel && tunnelCount > 1 && !unnamed) || !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
 			// Blank keeps the address this inbound has: one address cannot serve two peers, and one
