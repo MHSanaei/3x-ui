@@ -681,14 +681,14 @@ printf '%s\n' "$xui_folder" "${curl_cmd[@]}"
 	}
 }
 
-// Short builtin reads let Bash run a pending TERM trap between timeouts.
-// The Go context bounds the whole wait for the fake download.
+// Short builtin reads let Bash run a pending TERM trap between timeouts; the Go context bounds
+// the whole wait. Whole seconds only: the Bash 3.2 of macOS refuses a fraction and would spin.
 const waitForStagingInterrupt = `
 wait_for_interrupt() {
     mkfifo "$TEST_ROOT/download.fifo" || exit 1
     exec 9<>"$TEST_ROOT/download.fifo" || exit 1
     printf 'ready\n' > "$TEST_ROOT/download-ready"
-    while ! read -r -t 0.1 ignored <&9; do :; done
+    while ! read -r -t 1 ignored <&9; do :; done
 }
 `
 
