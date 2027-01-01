@@ -1782,13 +1782,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			snapEmailsAll[email] = struct{}{}
 			reportedEmails[email] = struct{}{}
 			cur := nodeEmailTotals[email]
-			if snapIb.ClientStats[i].Up > cur.Up {
-				cur.Up = snapIb.ClientStats[i].Up
+			nodeEmailTotals[email] = nodeTrafficCounter{
+				Up:   max(cur.Up, clampTrafficCounter(snapIb.ClientStats[i].Up)),
+				Down: max(cur.Down, clampTrafficCounter(snapIb.ClientStats[i].Down)),
 			}
-			if snapIb.ClientStats[i].Down > cur.Down {
-				cur.Down = snapIb.ClientStats[i].Down
-			}
-			nodeEmailTotals[email] = cur
 		}
 		if skipStructure {
 			for email := range cached.attached[snapIb.Id] {
