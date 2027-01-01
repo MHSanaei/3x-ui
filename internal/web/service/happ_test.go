@@ -404,3 +404,23 @@ func TestSanitizeHappDetailRedactsSensitiveTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestHappGenerateEscapesSubId(t *testing.T) {
+	initHappTestDB(t)
+	client := seedHappClient(t, "vip#1")
+	configureHappLinkGate(t, true)
+	svc, key := newLocalHappTestService(t)
+	for base, want := range map[string]string{
+		"https://sub.example/sub":      "https://sub.example/sub/vip%231",
+		"https://sub.example/?token=x": "https://sub.example/?token=xvip%231",
+	} {
+		configureHappSubscription(t, true, base)
+		result, err := svc.Generate(context.Background(), client.Id, "panel.example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decryptHappTestLink(t, result.EncryptedLink, key); got != want {
+			t.Errorf("source = %q, want %q", got, want)
+		}
+	}
+}

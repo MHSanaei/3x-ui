@@ -3,6 +3,7 @@ import { Modal, Spin, Table, Tag, Typography } from 'antd';
 
 import { useClientUsageHistoryQuery } from '@/api/queries/useClientUsageHistoryQuery';
 import { useDatepicker } from '@/hooks/useDatepicker';
+import { delayedStartText } from '@/lib/clients/delayed-start';
 import { IntlUtil, SizeFormatter } from '@/utils';
 
 interface ClientUsageHistoryModalProps {
@@ -40,16 +41,28 @@ function fieldLabel(t: (key: string) => string, field: string): string {
   return key ? t(key) : field;
 }
 
-function changeValueText(field: string, value: string, formatDate: (ts: number) => string): string {
+const ZERO_IS_UNLIMITED: ReadonlySet<string> = new Set([
+  'expiry',
+  'dataLimit',
+  'limitIp',
+  'limitHwid',
+]);
+
+function changeValueText(
+  t: (key: string) => string,
+  field: string,
+  value: string,
+  formatDate: (ts: number) => string,
+): string {
   if (value === '') return '—';
+  if (field === 'enable') return t(value === 'true' ? 'enabled' : 'disabled');
+  const n = Number(value);
+  if (!Number.isFinite(n)) return value;
+  if (n === 0 && ZERO_IS_UNLIMITED.has(field)) return '∞';
   if (field === 'expiry') {
-    const n = Number(value);
-    if (Number.isFinite(n) && n > 0) return formatDate(n);
-  } else if (field === 'dataLimit') {
-    const n = Number(value);
-    if (Number.isFinite(n)) return SizeFormatter.sizeFormat(n);
+    return n < 0 ? delayedStartText(t('pages.clients.delayedStart'), n) : formatDate(n);
   }
-  return value;
+  return field === 'dataLimit' ? SizeFormatter.sizeFormat(n) : value;
 }
 
 export default function ClientUsageHistoryModal({
@@ -143,14 +156,14 @@ export default function ClientUsageHistoryModal({
       dataIndex: 'oldValue',
       key: 'oldValue',
       render: (value: string, row: { field: string }) =>
-        changeValueText(row.field, value, formatDate),
+        changeValueText(t, row.field, value, formatDate),
     },
     {
       title: t('pages.clients.newValue'),
       dataIndex: 'newValue',
       key: 'newValue',
       render: (value: string, row: { field: string }) =>
-        changeValueText(row.field, value, formatDate),
+        changeValueText(t, row.field, value, formatDate),
     },
     {
       title: t('pages.clients.source'),

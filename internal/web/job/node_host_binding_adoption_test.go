@@ -44,9 +44,11 @@ func TestAdoptedClientsKeepTheirHostRules(t *testing.T) {
 		{Id: 2, Tag: "two", Port: 29444, Protocol: model.VLESS, Enable: true, Settings: `{"clients":[
 			{"email":"both","id":"c8d1c6a6-9a0f-4a59-8b4c-0f0d3e2b7a01","enable":true,"clientHostRuleIds":[2,3]}]}`},
 	}
+	// How a node up to v3.13.5 names an IPv6 range saved as [2001:db8::]/64:443.
+	const olderRange = "[[2001:db8::]/64]:443"
 	groups := []*entity.HostGroup{
-		{GroupId: "g1", InboundIds: []int{1}, Hosts: []string{"h1.example.com:443", "h2.example.com:443"}, Rows: []entity.HostRowRef{
-			{Id: 1, InboundId: 1, Host: "h1.example.com:443"}, {Id: 2, InboundId: 1, Host: "h2.example.com:443"},
+		{GroupId: "g1", InboundIds: []int{1}, Hosts: []string{"h1.example.com:443", olderRange}, Rows: []entity.HostRowRef{
+			{Id: 1, InboundId: 1, Host: "h1.example.com:443"}, {Id: 2, InboundId: 1, Host: olderRange},
 		}},
 		{GroupId: "g2", InboundIds: []int{1, 2}, Hosts: []string{"h3.example.com"}, Rows: []entity.HostRowRef{
 			{Id: 3, InboundId: 2, Host: "h3.example.com"}, {Id: 5, InboundId: 1, Host: "h3.example.com"},
@@ -98,7 +100,7 @@ func TestAdoptedClientsKeepTheirHostRules(t *testing.T) {
 	}
 
 	poll()
-	if got := bound("both"); !slices.Equal(got, []string{"29443 h2.example.com", "29444 h3.example.com"}) {
+	if got := bound("both"); !slices.Equal(got, []string{"29443 2001:db8::/64", "29444 h3.example.com"}) {
 		t.Errorf("both is bound to %q, want the two hosts it is bound to on the node", got)
 	}
 	if got := bound("free"); len(got) != 0 {
@@ -109,7 +111,7 @@ func TestAdoptedClientsKeepTheirHostRules(t *testing.T) {
 	listed = append(listed, &model.Inbound{Id: 3, Tag: "three", Port: 29445, Protocol: model.VLESS, Enable: true, Settings: strings.ReplaceAll(listed[1].Settings, "[2,3]", "[2,3,4]")})
 	groups = append(groups, &entity.HostGroup{GroupId: "g3", InboundIds: []int{3}, Hosts: []string{"h4.example.com"}, Rows: []entity.HostRowRef{{Id: 4, InboundId: 3, Host: "h4.example.com"}}})
 	poll()
-	if got := bound("both"); !slices.Equal(got, []string{"29443 h2.example.com", "29444 h3.example.com", "29445 h4.example.com"}) {
+	if got := bound("both"); !slices.Equal(got, []string{"29443 2001:db8::/64", "29444 h3.example.com", "29445 h4.example.com"}) {
 		t.Errorf("after an edit and a new inbound on the node both is bound to %q", got)
 	}
 }

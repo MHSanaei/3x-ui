@@ -60,6 +60,7 @@ export const keys = {
     lastOnline: () => ['clients', 'lastOnline'] as const,
     groups: () => ['clients', 'groups'] as const,
     usageHistory: (email: string) => ['clients', 'usageHistory', email] as const,
+    wireguardDevices: (email: string) => ['clients', 'wireguardDevices', email] as const,
   },
   xray: {
     root: () => ['xray'] as const,

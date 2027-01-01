@@ -1188,15 +1188,18 @@ func externalProxyHosts(inboundId int, streamSettings string) ([]*model.Host, bo
 	return hosts, listed
 }
 
-// sameImportedHost compares every field but row identity and placement, so a host the
-// admin changed in any way no longer counts as the import; empty lists match nil.
+// sameImportedHost compares every field but row identity and placement, so a host the admin changed no
+// longer counts as the import. Empty lists match nil, and a host older than the SNI pool holds only Sni.
 func sameImportedHost(a, b *model.Host) bool {
 	return reflect.DeepEqual(importedHostFields(*a), importedHostFields(*b))
 }
 
 func importedHostFields(h model.Host) model.Host {
 	h.Id, h.GroupId, h.SortOrder, h.CreatedAt, h.UpdatedAt = 0, "", 0, 0, 0
-	for _, list := range []*[]string{&h.Tags, &h.Alpn, &h.PinnedPeerCertSha256, &h.ExcludeFromSubTypes, &h.NodeGuids} {
+	if len(h.Snis) == 0 && h.Sni != "" {
+		h.Snis = []string{h.Sni}
+	}
+	for _, list := range []*[]string{&h.Tags, &h.Snis, &h.Alpn, &h.PinnedPeerCertSha256, &h.ExcludeFromSubTypes, &h.NodeGuids} {
 		if len(*list) == 0 {
 			*list = nil
 		}
@@ -1616,6 +1619,7 @@ func repairOverflowedTrafficCounters() error {
 		{"inbounds", []string{"up", "down"}},
 		{"outbound_traffics", []string{"up", "down", "total"}},
 		{"node_client_traffics", []string{"up", "down"}},
+		{"client_global_traffics", []string{"up", "down"}},
 	}
 	for _, target := range targets {
 		for _, col := range target.columns {

@@ -4,9 +4,7 @@ import { Form } from 'antd';
 import { FinalMaskForm } from '@/lib/xray/forms/transport';
 import type { FinalMaskStreamSettings } from '@/schemas/protocols/stream/finalmask';
 
-// Per-host Final Mask editor — same shape as the sub-JSON settings one
-// (SubJsonFinalMaskForm) but reused for a host: reads/writes the host's
-// finalMask JSON string. The masks are merged into this host's JSON stream.
+// Reads and writes the host's finalMask JSON, which is merged into its stream.
 
 function hasValue(v: unknown): boolean {
   if (v == null) return false;

@@ -67,7 +67,7 @@ func TestPushNamesTheClientsThatOnlyJoin(t *testing.T) {
 	n.setStatus("online")
 	pushed("one:", "three:", "two:")
 
-	// Made again under its name and subscription, a client gets the limits it is made with.
+	// Made again under its name and subscription, a client gets the limits it is made with on all its inbounds.
 	n.setStatus("offline")
 	n.add("four", 446, "55555555-5555-4555-8555-555555555555")
 	again := *record.ToClient()
@@ -76,7 +76,7 @@ func TestPushNamesTheClientsThatOnlyJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.setStatus("online")
-	pushed("four:")
+	pushed("four:", "one:", "three:", "two:")
 
 	// The node's admin deleted an inbound that is edited here, so its clients join the one that is made again.
 	n.remote.mu.Lock()

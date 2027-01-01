@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -204,5 +205,60 @@ func TestClashVlessRawVisionFlowAndRawSettingsPrecedence(t *testing.T) {
 	disabledProxies := (&SubClashService{}).getProxies(&SubService{}, &disabled, client, "203.0.113.1")
 	if len(disabledProxies) != 1 || disabledProxies[0]["flow"] != nil {
 		t.Fatalf("DisableFlow raw proxy = %#v, want no flow", disabledProxies)
+	}
+}
+
+// The server drops a flow by the security of the inbound, so a host that puts TLS in front of a plain
+// inbound cannot bring it back: Xray refuses a client that asks for a flow its account lacks.
+func TestHostTLSBringsNoFlowToAPlainInbound(t *testing.T) {
+	for _, tc := range []struct{ name, security, forceTls, want string }{
+		{"host adds TLS", `"security":"none"`, "tls", ""},
+		{"host keeps TLS", `"security":"tls","tlsSettings":{"serverName":"in.example.test"}`, "same", "xtls-rprx-vision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := `{"network":"tcp",` + tc.security + `,"externalProxy":[{"dest":"cdn.example","port":443,"isHost":true,"forceTls":"` + tc.forceTls + `"}]}`
+			inbound := func() *model.Inbound { return flowTestInbound(stream, "none") }
+			client := model.Client{ID: "11111111-2222-4333-8444-555555555555", Email: "user", Flow: "xtls-rprx-vision"}
+
+			got := map[string]string{}
+			u, err := url.Parse((&SubService{}).genVlessLink(inbound(), "user"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got["raw"] = u.Query().Get("flow")
+			configs := NewSubJsonService("", "", "", "", nil).getConfig(&SubService{}, inbound(), client, "sub.example.test")
+			if len(configs) != 1 {
+				t.Fatalf("JSON configs = %d, want one", len(configs))
+			}
+			var config struct {
+				Outbounds []struct {
+					Settings struct {
+						Flow  string `json:"flow"`
+						Vnext []struct {
+							Users []struct {
+								Flow string `json:"flow"`
+							} `json:"users"`
+						} `json:"vnext"`
+					} `json:"settings"`
+				} `json:"outbounds"`
+			}
+			if err := json.Unmarshal(configs[0], &config); err != nil {
+				t.Fatal(err)
+			}
+			got["json"] = config.Outbounds[0].Settings.Flow
+			for _, server := range config.Outbounds[0].Settings.Vnext {
+				got["json"] = server.Users[0].Flow
+			}
+			proxies := NewSubClashService(false, "", false, nil).getProxies(&SubService{}, inbound(), client, "sub.example.test")
+			if len(proxies) != 1 {
+				t.Fatalf("Clash proxies = %d, want one", len(proxies))
+			}
+			got["clash"], _ = proxies[0]["flow"].(string)
+			for format, flow := range got {
+				if flow != tc.want {
+					t.Errorf("%s flow = %q, want %q", format, flow, tc.want)
+				}
+			}
+		})
 	}
 }

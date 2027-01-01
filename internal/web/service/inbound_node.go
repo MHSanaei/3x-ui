@@ -1782,13 +1782,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			snapEmailsAll[email] = struct{}{}
 			reportedEmails[email] = struct{}{}
 			cur := nodeEmailTotals[email]
-			if snapIb.ClientStats[i].Up > cur.Up {
-				cur.Up = snapIb.ClientStats[i].Up
+			nodeEmailTotals[email] = nodeTrafficCounter{
+				Up:   max(cur.Up, clampTrafficCounter(snapIb.ClientStats[i].Up)),
+				Down: max(cur.Down, clampTrafficCounter(snapIb.ClientStats[i].Down)),
 			}
-			if snapIb.ClientStats[i].Down > cur.Down {
-				cur.Down = snapIb.ClientStats[i].Down
-			}
-			nodeEmailTotals[email] = cur
 		}
 		if skipStructure {
 			for email := range cached.attached[snapIb.Id] {
@@ -1867,6 +1864,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	hostGroups := adoptableHostGroups(snap.HostGroups)
 	hostGroupsSkipped := len(snap.HostGroups) - len(hostGroups)
 	hostRowBudget := 0
+	var hostGroupIds map[string]string
 	if len(hostGroups) > 0 {
 		if hostRowBudget, err = adoptedHostRowBudget(readDB, nodeID); err != nil {
 			return false, err
@@ -2162,7 +2160,12 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					continue
 				}
 				tagToCentral[snapIb.Tag] = &newIb
-				rows, skipped := adoptedHostRows(hostGroups, snapIb.Id, newIb.Id, hostRowBudget)
+				if hostGroupIds == nil {
+					if hostGroupIds, err = adoptedGroupIds(tx, nodeID, hostGroups); err != nil {
+						return false, err
+					}
+				}
+				rows, skipped := adoptedHostRows(hostGroups, hostGroupIds, snapIb.Id, newIb.Id, hostRowBudget)
 				hostGroupsSkipped += skipped
 				if len(rows) > 0 {
 					rejected, err := withMergeSavepoint(tx, func() error { return tx.Create(&rows).Error })
@@ -2171,7 +2174,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					}
 					if rejected == nil {
 						hostRowBudget -= len(rows)
-						adoptedHostIds(hostGroups, snapIb.Id, rows, hostIds)
+						adoptedHostIds(hostGroups, hostGroupIds, snapIb.Id, rows, hostIds)
 					} else if isNodeSerializationFailure(rejected) {
 						return false, rejected
 					} else {

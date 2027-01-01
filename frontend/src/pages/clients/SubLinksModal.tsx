@@ -12,9 +12,10 @@ import {
 } from '@/api/groupClients';
 
 import { keys } from '@/api/queryKeys';
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import type { ClientRecord } from '@/hooks/useClients';
 import { ClientSubLinkIdentitySchema } from '@/generated/zod';
-import { HttpUtil } from '@/utils';
+import { ClipboardManager, HttpUtil } from '@/utils';
 
 interface SubSettings {
   enable: boolean;
@@ -122,8 +123,8 @@ export default function SubLinksModal({
         key: email,
         email,
         subId,
-        link: subSettings!.subURI + subId,
-        jsonLink: jsonEnabled ? subSettings!.subJsonURI + subId : '',
+        link: subscriptionUrl(subSettings!.subURI, subId),
+        jsonLink: jsonEnabled ? subscriptionUrl(subSettings!.subJsonURI, subId) : '',
       };
     }
     if (group) return (groupPage.data?.items ?? []).map(({ email, subId }) => row(email, subId));
@@ -159,10 +160,10 @@ export default function SubLinksModal({
             'text/plain': content().then((blob) => new Blob([blob], { type: 'text/plain' })),
           }),
         ]);
+        messageApi.success(t('copied'));
       } else {
-        await navigator.clipboard.writeText(await (await content()).text());
+        await copy(await (await content()).text());
       }
-      messageApi.success(t('copied'));
     } catch {
       messageApi.error(t('somethingWentWrong'));
     } finally {
@@ -171,12 +172,8 @@ export default function SubLinksModal({
   }
 
   async function copy(text: string, label?: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      messageApi.success(label || t('copied'));
-    } catch {
-      messageApi.error(t('somethingWentWrong'));
-    }
+    if (await ClipboardManager.copyText(text)) messageApi.success(label || t('copied'));
+    else messageApi.error(t('somethingWentWrong'));
   }
 
   function download() {

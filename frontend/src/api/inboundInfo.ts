@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { withBasePath } from '@/api/http-init';
+import { TunnelEndpointSchema } from '@/schemas/client';
 import { InboundDetailSchema } from '@/schemas/inbound';
 import { DBInbound } from '@/models/dbinbound';
 import { HttpUtil, type HttpOptions } from '@/utils';
@@ -11,6 +12,7 @@ export const InboundInfoPageSchema = z.object({
   inbound: InboundDetailSchema,
   totalPeers: z.number().int().nonnegative(),
   peerOffset: z.number().int().nonnegative(),
+  peerEndpoints: z.record(z.string(), z.array(TunnelEndpointSchema)).optional(),
 });
 
 export async function fetchInboundDetail(id: number, options: HttpOptions) {

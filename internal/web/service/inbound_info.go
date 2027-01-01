@@ -21,6 +21,9 @@ type InboundInfoPage struct {
 	Inbound    *model.Inbound `json:"inbound"`
 	TotalPeers int            `json:"totalPeers" example:"120"`
 	PeerOffset int            `json:"peerOffset" example:"50"`
+	// The hosts that the rules of a tunnel peer choose, by email: none for a peer they close, no entry
+	// for one that uses the hosts of the inbound.
+	PeerEndpoints map[string][]TunnelEndpoint `json:"peerEndpoints,omitempty"`
 }
 
 type inboundInfoCollection struct {
@@ -181,7 +184,50 @@ func (s inboundInfoSnapshot) page(rows []json.RawMessage, offset int) (*InboundI
 	return &InboundInfoPage{Inbound: &inbound, TotalPeers: total, PeerOffset: offset}, nil
 }
 
-func (s *InboundService) GetInboundInfo(ctx context.Context, userID, id, page int) (*InboundInfoPage, error) {
+// peerEndpointReader fills in the hosts each peer of a page has by its own rules or those of its group.
+func (s inboundInfoSnapshot) peerEndpointReader(ctx context.Context, host string) func(*InboundInfoPage, []json.RawMessage) error {
+	provider, ok := subLinkProvider().(PeerEndpointProvider)
+	if !ok || !s.tunnel || s.source != "clients" {
+		return func(*InboundInfoPage, []json.RawMessage) error { return nil }
+	}
+	inbound := s.inbound
+	endpoints := provider.RuledPeerEndpoints(host, &inbound)
+	return func(page *InboundInfoPage, rows []json.RawMessage) error {
+		clients, err := ruledClients(database.GetDB().WithContext(ctx), rows)
+		if err == nil {
+			page.PeerEndpoints, err = endpoints(clients)
+		}
+		return err
+	}
+}
+
+// ruledClients reads the peers with the group and host rules of their record: node sync leaves those out
+// of the inbound settings.
+func ruledClients(db *gorm.DB, rows []json.RawMessage) ([]model.Client, error) {
+	clients := make([]model.Client, 0, len(rows))
+	emails := make([]string, 0, len(rows))
+	for _, row := range rows {
+		var client model.Client
+		if json.Unmarshal(row, &client) != nil || client.Email == "" {
+			continue
+		}
+		clients = append(clients, client)
+		emails = append(emails, client.Email)
+	}
+	records, err := clientRecordsByFoldedEmail(db, emails...)
+	if err != nil {
+		return nil, err
+	}
+	for i, client := range clients {
+		if record := records[strings.ToLower(client.Email)]; record != nil {
+			clients[i] = *record.ToClient()
+			clients[i].Email = client.Email
+		}
+	}
+	return clients, nil
+}
+
+func (s *InboundService) GetInboundInfo(ctx context.Context, host string, userID, id, page int) (*InboundInfoPage, error) {
 	if id < 1 || page < 1 || page > 1_000_000 {
 		return nil, fmt.Errorf("invalid inbound info page")
 	}
@@ -212,6 +258,9 @@ func (s *InboundService) GetInboundInfo(ctx context.Context, userID, id, page in
 	if err != nil {
 		return nil, err
 	}
+	if err := snap.peerEndpointReader(ctx, host)(info, rows); err != nil {
+		return nil, err
+	}
 	if snap.source == "clients" && len(rows) > 0 {
 		var identity struct{ Email string }
 		if json.Unmarshal(rows[0], &identity) == nil && identity.Email != "" {
@@ -229,7 +278,7 @@ func (s *InboundService) GetInboundInfo(ctx context.Context, userID, id, page in
 	return info, nil
 }
 
-func (s *InboundService) WalkInboundPeerPages(ctx context.Context, userID, id int, visit func(*InboundInfoPage) error) error {
+func (s *InboundService) WalkInboundPeerPages(ctx context.Context, host string, userID, id int, visit func(*InboundInfoPage) error) error {
 	if id < 1 {
 		return fmt.Errorf("invalid inbound ID")
 	}
@@ -242,9 +291,13 @@ func (s *InboundService) WalkInboundPeerPages(ctx context.Context, userID, id in
 	}
 	offset := 0
 	rows := make([]json.RawMessage, 0, inboundPeerPageSize)
+	readEndpoints := snap.peerEndpointReader(ctx, host)
 	emit := func() error {
 		page, err := snap.page(rows, offset)
 		if err != nil {
+			return err
+		}
+		if err = readEndpoints(page, rows); err != nil {
 			return err
 		}
 		if err = visit(page); err != nil {

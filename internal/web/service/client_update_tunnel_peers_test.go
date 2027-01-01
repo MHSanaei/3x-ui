@@ -2,8 +2,11 @@ package service
 
 import (
 	"encoding/base64"
+	"fmt"
+	"slices"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
@@ -94,5 +97,102 @@ func TestUpdateDoesNotBroadcastPeerCredentialsAcrossTunnelInbounds(t *testing.T)
 	gotA := inboundPeer(t, inboundSvc, ibA.Id, email)
 	if gotA.PrivateKey != privA || len(gotA.AllowedIPs) != 1 || gotA.AllowedIPs[0] != "10.10.151.5/32" {
 		t.Fatalf("inbound A peer must keep its own values, got %+v", gotA)
+	}
+}
+
+// wgPeerOnTwoTunnels puts one client on two WireGuard inbounds as two peers. The record holds the first.
+func wgPeerOnTwoTunnels(t *testing.T, svc *ClientService, email string) (ids [2]int, peers [2]model.Client) {
+	t.Helper()
+	for i, seed := range []byte{0x21, 0x41} {
+		privateKey, publicKey := wgTestKeypair(t, seed)
+		preSharedKey, _ := wgTestKeypair(t, seed+1)
+		keepAlive := model.KeepAliveValue([]string{"20", "21"}[i])
+		peers[i] = model.Client{
+			Email: email, SubID: "sub-two", Enable: true, PrivateKey: privateKey, PublicKey: publicKey,
+			PreSharedKey: preSharedKey, KeepAlive: &keepAlive, AllowedIPs: []string{fmt.Sprintf("10.%d.0.5/32", i+1)},
+		}
+		ids[i] = mkInbound(t, 51830+i, model.WireGuard, clientsSettings(t, peers[i:i+1])).Id
+		if err := svc.SyncInbound(nil, ids[i], peers[i:i+1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ids, peers
+}
+
+func wantPeer(t *testing.T, where string, got, want model.Client) {
+	t.Helper()
+	if got.PrivateKey != want.PrivateKey || got.PublicKey != want.PublicKey || got.PreSharedKey != want.PreSharedKey ||
+		got.KeepAlive == nil || *got.KeepAlive != *want.KeepAlive || !slices.Equal(got.AllowedIPs, want.AllowedIPs) {
+		t.Errorf("%s has the peer %+v, want %+v", where, got, want)
+	}
+}
+
+// TestLeavingATunnelHandsTheRecordToTheOtherPeer: the record kept the keys of the tunnel the client had
+// left. The panel showed a config that could not connect, and a save put those keys on the other tunnel.
+func TestLeavingATunnelHandsTheRecordToTheOtherPeer(t *testing.T) {
+	const email = "two@wg"
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	for name, leave := range map[string]func(recID, inboundID int) error{
+		"detached": func(recID, inboundID int) error {
+			_, err := svc.Detach(inboundSvc, recID, []int{inboundID})
+			return err
+		},
+		"inbound deleted": func(_, inboundID int) error { _, err := inboundSvc.DelInbound(inboundID); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupBulkDB(t)
+			ids, peers := wgPeerOnTwoTunnels(t, svc, email)
+			if err := leave(lookupClientRecord(t, email).Id, ids[0]); err != nil {
+				t.Fatal(err)
+			}
+			rec := lookupClientRecord(t, email)
+			wantPeer(t, "the record", *rec.ToClient(), peers[1])
+			edit := *rec.ToClient()
+			edit.Comment = "only the comment"
+			if _, err := svc.Update(inboundSvc, rec.Id, edit, 0); err != nil {
+				t.Fatal(err)
+			}
+			wantPeer(t, "the tunnel that is left", inboundPeer(t, inboundSvc, ids[1], email), peers[1])
+		})
+	}
+}
+
+// TestUpdateKeepsThePeerARecordOfAnOlderVersionDoesNotHold: records that still hold the keys of a tunnel
+// long left must not write them anywhere on a save that did not change them.
+func TestUpdateKeepsThePeerARecordOfAnOlderVersionDoesNotHold(t *testing.T) {
+	const email = "stale@wg"
+	setupBulkDB(t)
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	ids, peers := wgPeerOnTwoTunnels(t, svc, email)
+	rec := lookupClientRecord(t, email)
+	if err := database.GetDB().Where("inbound_id = ?", ids[0]).Delete(&model.ClientInbound{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	edit := *rec.ToClient()
+	edit.Comment = "only the comment"
+	if _, err := svc.Update(inboundSvc, rec.Id, edit, 0); err != nil {
+		t.Fatal(err)
+	}
+	wantPeer(t, "the tunnel that is left", inboundPeer(t, inboundSvc, ids[1], email), peers[1])
+}
+
+// TestANewPrivateKeyBringsItsPublicKey: the server knows a peer by its public key, so one that stays
+// behind locks the client out.
+func TestANewPrivateKeyBringsItsPublicKey(t *testing.T) {
+	const email = "rekeyed@wg"
+	setupBulkDB(t)
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	oldPrivate, oldPublic := wgTestKeypair(t, 0x21)
+	peer := model.Client{Email: email, SubID: "sub-rekeyed", Enable: true, PrivateKey: oldPrivate, PublicKey: oldPublic, AllowedIPs: []string{"10.1.0.5/32"}}
+	inbound := mkInbound(t, 51840, model.WireGuard, clientsSettings(t, []model.Client{peer}))
+	if err := svc.SyncInbound(nil, inbound.Id, []model.Client{peer}); err != nil {
+		t.Fatal(err)
+	}
+	newPrivate, newPublic := wgTestKeypair(t, 0x77)
+	if _, err := svc.UpdateByEmailJSON(inboundSvc, email, fmt.Appendf(nil, `{"privateKey":%q}`, newPrivate)); err != nil {
+		t.Fatal(err)
+	}
+	if got := inboundPeer(t, inboundSvc, inbound.Id, email); got.PrivateKey != newPrivate || got.PublicKey != newPublic {
+		t.Errorf("keys = %q and %q, want the new pair %q and %q", got.PrivateKey, got.PublicKey, newPrivate, newPublic)
 	}
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/csv"
 	"slices"
 	"sort"
 	"strconv"
@@ -14,10 +15,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// ClientSlim is the row-shape used by the clients page. It drops fields the
-// table never reads (UUID, password, auth, flow, security, reverse, tgId)
-// so the list payload stays compact even when the panel manages thousands
-// of clients. Modals that need the full record still call /get/:email.
+// ClientSlim is a row of the clients page without the fields the table never reads. Dialogs that need the
+// full record call /get/:email.
 type ClientSlim struct {
 	ID           int                 `json:"id" example:"1"`
 	Email        string              `json:"email" example:"alice@example.com"`
@@ -39,13 +38,8 @@ type ClientSlim struct {
 	UpdatedAt    int64               `json:"updatedAt" example:"1735100000000"`
 }
 
-// ClientPageParams are the query params accepted by /panel/api/clients/list/paged.
-// All fields are optional — the empty value means "no filter" / defaults.
-//
-// Filter / Protocol / Inbound accept either a single value or a comma-separated
-// list; matching is OR within a field and AND across fields. The numeric range
-// fields treat 0 as "unset" on the lower bound and 0 (or negative) as
-// "unbounded" on the upper bound.
+// ClientPageParams are the query params of /clients/list/paged; empty means no filter. Lists are
+// comma-separated, OR within a field and AND across fields; an upper bound of 0 is unbounded.
 type ClientPageParams struct {
 	Page     int    `form:"page"`
 	PageSize int    `form:"pageSize"`
@@ -66,11 +60,8 @@ type ClientPageParams struct {
 	Group      string `form:"group"`
 }
 
-// ClientPageResponse is the shape returned by ListPaged. `Total` is the
-// row count in the DB; `Filtered` is the count after Search/Filter/Protocol
-// were applied, before pagination. The page contains at most PageSize items.
-// Summary is computed across the full DB row set so dashboard counters
-// on the clients page stay stable as the user paginates/filters.
+// ClientPageResponse is one page of clients. Total counts all rows and Filtered those left by the filters;
+// Summary covers all rows, so the counters stay stable while paging.
 type ClientPageResponse struct {
 	Items    []ClientSlim   `json:"items"`
 	Total    int            `json:"total" example:"2000"`
@@ -81,10 +72,8 @@ type ClientPageResponse struct {
 	Groups   []string       `json:"groups" example:"[\"staff\",\"trial\"]"`
 }
 
-// ClientsSummary collects per-bucket counts plus the matching email lists so
-// the clients page can render the dashboard stat cards and their hover
-// popovers without shipping the full client array. The counters are exact;
-// the lists stop at clientSummaryEmailCap entries and only back the popovers.
+// ClientsSummary holds the exact count of each bucket, and for the hover popovers up to
+// clientSummaryEmailCap of its emails.
 type ClientsSummary struct {
 	Total         int      `json:"total" example:"2000"`
 	Active        int      `json:"active" example:"1850"`
@@ -101,17 +90,14 @@ type ClientsSummary struct {
 const (
 	clientPageDefaultSize = 25
 	clientPageMaxSize     = 200
-	// clientSummaryEmailCap bounds each bucket's email list. Shipping every
-	// matching email made the response — and the Zod validation the page runs
-	// over it — grow with the client count on a request that repeats every 5s,
-	// and left the hover popover rendering thousands of rows.
+	// clientSummaryEmailCap bounds each bucket's email list, which the page fetches and validates every 5s and
+	// the popover renders.
 	clientSummaryEmailCap = 200
 	// sqlNeverSentinel sorts "never expires" / "unlimited quota" clients last,
 	// matching the sentinel the in-memory comparator used.
 	sqlNeverSentinel = "4611686018427387903"
-	// sqlClientEnabled tolerates a NULL enable column, which GORM scans as
-	// false: without the COALESCE such a row would match neither the enabled
-	// nor the disabled branch of any predicate.
+	// sqlClientEnabled reads a NULL enable as false, as GORM does; otherwise such a row matches neither branch
+	// of a predicate.
 	sqlClientEnabled = "COALESCE(c.enable, FALSE)"
 )
 
@@ -121,9 +107,8 @@ var clientSearchCols = []string{
 	"COALESCE(c.uuid, '')", "COALESCE(c.password, '')", "COALESCE(c.auth, '')",
 }
 
-// caseVariants returns s lower-cased, as typed, upper-cased and title-cased.
-// SQLite's LOWER() and LIKE fold ASCII only, so non-ASCII text is matched
-// against these spellings instead of relying on the database to fold it.
+// caseVariants returns s lower-cased, as typed, upper-cased and title-cased: SQLite's LOWER() and LIKE fold
+// ASCII only.
 func caseVariants(s string) []string {
 	title := s
 	if r := []rune(strings.ToLower(s)); len(r) > 0 {
@@ -162,12 +147,8 @@ func clientTextSearch(variants, columns []string) ([]string, []any) {
 	return parts, args
 }
 
-// clientQuery builds the statements behind the clients page: a clients row
-// joined to its traffic counters, plus the expressions every bucket predicate
-// shares. Filtering, sorting, paging and the summary all run in the database.
-// Loading every client (with attachments and traffic) into Go and doing it in
-// memory cost ~200ms per request at 20k clients on a page that polls every
-// 5 seconds, which is what made the table feel stuck on large panels.
+// clientQuery joins clients to their counters and holds the expressions every bucket predicate shares. All
+// of it runs in SQL: in Go it cost ~200ms per poll at 20k clients.
 type clientQuery struct {
 	db               *gorm.DB
 	joins            []clientQueryJoin
@@ -239,10 +220,8 @@ func (q clientQuery) deactiveExpr() string {
 	return "(NOT " + sqlClientEnabled + " AND NOT " + q.depletedExpr() + ")"
 }
 
-// applyParams narrows tx by every predicate the clients page sends. Matching is
-// OR within a field and AND across fields, mirroring the query-param contract.
-// The second return says whether anything narrowed the set, so an unfiltered
-// request can reuse the total count instead of scanning for it again.
+// applyParams narrows tx by every predicate of the page. The second return says whether anything narrowed
+// it, so an unfiltered request can reuse the total count.
 func (q clientQuery) applyParams(tx *gorm.DB, params ClientPageParams, onlines []string) (*gorm.DB, bool) {
 	narrowed := false
 	where := func(cond string, args ...any) {
@@ -260,6 +239,8 @@ func (q clientQuery) applyParams(tx *gorm.DB, params ClientPageParams, onlines [
 	}
 	if inboundIds := parseCSVInts(params.Inbound); len(inboundIds) > 0 {
 		where("EXISTS (SELECT 1 FROM client_inbounds ci WHERE ci.client_id = c.id AND ci.inbound_id IN ?)", inboundIds)
+	} else if strings.TrimSpace(params.Inbound) != "" {
+		where("1 = 0")
 	}
 	if buckets := parseCSVStrings(params.Filter); len(buckets) > 0 {
 		cond, args := q.bucketCond(buckets, onlines)
@@ -300,9 +281,9 @@ func (q clientQuery) applyParams(tx *gorm.DB, params ClientPageParams, onlines [
 	case "no":
 		where("TRIM(COALESCE(c.comment, '')) = ''")
 	}
-	if groups := parseCSVStrings(params.Group); len(groups) > 0 {
+	if lowered, variants := groupFilterNames(params.Group); len(lowered) > 0 {
 		// The raw names cover non-ASCII capitals, which SQLite's LOWER() leaves alone.
-		where("(LOWER(TRIM(COALESCE(c.group_name, ''))) IN ? OR TRIM(COALESCE(c.group_name, '')) IN ?)", groups, groupVariants(params.Group))
+		where("(LOWER(TRIM(COALESCE(c.group_name, ''))) IN ? OR TRIM(COALESCE(c.group_name, '')) IN ?)", lowered, variants)
 	}
 	return tx, narrowed
 }
@@ -325,9 +306,7 @@ func (q clientQuery) bucketCond(buckets, onlines []string) (string, []any) {
 			conds = append(conds, "("+sqlClientEnabled+" AND "+cond+")")
 			args = append(args, inArgs...)
 		default:
-			// An unrecognised bucket name matched every client before the
-			// predicates moved into SQL; keep that so a stale saved filter
-			// cannot silently empty the table.
+			// An unknown bucket name matches every client, so a stale saved filter cannot silently empty the table.
 			conds = append(conds, "(1 = 1)")
 		}
 	}
@@ -339,9 +318,8 @@ func (q clientQuery) applyOrder(tx *gorm.DB, sortKey, order string) *gorm.DB {
 	if order == "descend" {
 		dir = " DESC"
 	}
-	// createdAt / updatedAt / lastOnline broke ties on the client id inside the
-	// comparator, so reversing the sort reversed the tiebreak with it. The
-	// other keys leaned on a stable sort over an id-ordered slice instead.
+	// createdAt, updatedAt and lastOnline reverse the id tiebreak with the sort; the other keys always break
+	// ties by ascending id.
 	tieDir := " ASC"
 	var expr string
 	switch sortKey {
@@ -369,9 +347,8 @@ func (q clientQuery) applyOrder(tx *gorm.DB, sortKey, order string) *gorm.DB {
 	return tx.Order(expr + dir + ", c.id" + tieDir)
 }
 
-// ListPaged returns one page of clients together with the counts the clients
-// page header needs. Every predicate runs in SQL, so the cost tracks the page
-// size rather than the number of clients on the panel.
+// ListPaged returns one page of clients with the counts of the page header. Every predicate runs in SQL, so
+// the cost tracks the page size.
 func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *SettingService, params ClientPageParams) (*ClientPageResponse, error) {
 	db := database.GetDB()
 
@@ -442,10 +419,8 @@ func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *Settin
 	}, nil
 }
 
-// pageRows resolves the requested page to client ids, then loads the records,
-// attachments and traffic for those ids only. A page never exceeds
-// clientPageMaxSize rows, which stays under sqlInChunk, so the follow-up IN
-// lists need no chunking.
+// pageRows resolves the page to ids, then loads only their records. clientPageMaxSize stays under
+// sqlInChunk, so the IN lists need no chunking.
 func (q clientQuery) pageRows(params ClientPageParams, onlines []string, offset, limit int) ([]ClientSlim, error) {
 	tx, _ := q.applyParams(q.from(), params, onlines)
 	var ids []int
@@ -572,9 +547,8 @@ func (q clientQuery) summary(onlines []string, total int) (ClientsSummary, error
 	return s, nil
 }
 
-// onlineEmails intersects the emails xray reports as connected with the enabled
-// clients this panel stores. The online set lives in memory and is bounded by
-// live connections, so it drives the query rather than a scan of every client.
+// onlineEmails intersects the connected emails with the enabled clients. Live connections are few, so they
+// drive the query instead of a scan of every client.
 func (q clientQuery) onlineEmails(onlines []string) ([]string, int, error) {
 	matched := []string{}
 	count := 0
@@ -594,10 +568,8 @@ func (q clientQuery) onlineEmails(onlines []string) ([]string, int, error) {
 	return matched, count, nil
 }
 
-// listGroupNames returns the group names the clients page offers as filters:
-// the stored groups plus any name a client still carries. ListGroups also sums
-// per-client traffic per group, which this page never reads and which costs a
-// full join over client_traffics on every poll.
+// listGroupNames returns the stored groups plus any name a client still carries. ListGroups would also sum
+// traffic over a full join on every poll.
 func (s *ClientService) listGroupNames() ([]string, error) {
 	db := database.GetDB()
 	var stored []string
@@ -679,9 +651,8 @@ func emailInCond(column string, emails []string) (string, []any) {
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
-// parseCSVStrings splits a comma-separated list, trims/lower-cases each item,
-// and drops blanks. Returns nil when the input has no usable entries — the
-// caller can then skip the predicate entirely.
+// parseCSVStrings splits, trims and lower-cases a comma-separated list. Nil means no usable entry, so the
+// caller can skip the predicate.
 func parseCSVStrings(raw string) []string {
 	if raw == "" {
 		return nil
@@ -700,19 +671,27 @@ func parseCSVStrings(raw string) []string {
 	return out
 }
 
-// groupVariants is every case spelling of each requested group name.
-func groupVariants(raw string) []string {
-	var out []string
-	for _, p := range strings.Split(raw, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			for _, v := range caseVariants(p) {
-				if !slices.Contains(out, v) {
-					out = append(out, v)
-				}
+// groupFilterNames reads a CSV list of group names, in which quotes hold a name that has a comma, and
+// returns each in lower case and in every case spelling.
+func groupFilterNames(raw string) (lowered, variants []string) {
+	list := csv.NewReader(strings.NewReader(raw))
+	list.LazyQuotes, list.TrimLeadingSpace = true, true
+	names, err := list.Read()
+	if err != nil {
+		names = strings.Split(raw, ",")
+	}
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		lowered = append(lowered, strings.ToLower(name))
+		for _, v := range caseVariants(name) {
+			if !slices.Contains(variants, v) {
+				variants = append(variants, v)
 			}
 		}
 	}
-	return out
+	return lowered, variants
 }
 
 // parseCSVInts is parseCSVStrings for positive integer IDs; non-numeric or

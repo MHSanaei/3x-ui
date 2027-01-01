@@ -137,6 +137,7 @@ func run(root, outDir string) error {
 				"InboundMoveStatus",
 				"HeldInbound",
 				"InboundInfoPage",
+				"TunnelEndpoint",
 				"MixedProxyLinks",
 				"MixedProxyAccount",
 				"MixedProxyEndpoint",

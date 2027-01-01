@@ -1,5 +1,5 @@
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
-import type { HostEndpoint } from '@/lib/hosts/host-link';
+import { clientOnTunnel, tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
+import type { TunnelEndpoint, TunnelPeers } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
 import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
@@ -31,7 +31,7 @@ export function buildWireguardClientConfig(
   host = window.location.hostname,
   publicHost = '',
   addressOverride = '',
-  hostEndpoint?: HostEndpoint,
+  hostEndpoint?: TunnelEndpoint,
 ): string {
   const endpointHost =
     hostEndpoint?.dest ||
@@ -64,12 +64,14 @@ export function buildWireguardDeviceConfigs(
   inbounds: InboundOption[],
   devices: import('@/schemas/client').WireguardDevices | undefined,
   addresses: Record<number, string> | undefined,
-  hosts: import('@/schemas/api/host').HostRecord[],
+  endpoints: import('@/schemas/client').TunnelEndpoints | undefined,
   host: string,
   publicHost: string,
   includeDisabled = false,
+  peers?: TunnelPeers,
 ) {
   return inbounds.flatMap((inbound) => {
+    const owner = clientOnTunnel(client, inbound, peers);
     const entries = devices?.inbounds.find((entry) => entry.inboundId === inbound.id)?.devices;
     const identities = entries
       ? entries
@@ -79,7 +81,7 @@ export function buildWireguardDeviceConfigs(
             name: device.name,
             enabled: device.enable,
             client: {
-              ...client,
+              ...owner,
               privateKey: device.privateKey,
               publicKey: device.publicKey,
               preSharedKey: device.preSharedKey,
@@ -92,12 +94,12 @@ export function buildWireguardDeviceConfigs(
             id: 'primary',
             name: '',
             enabled: client.enable !== false,
-            client,
+            client: owner,
             address: addresses?.[inbound.id] ?? '',
           },
         ];
     return identities.flatMap((device) =>
-      tunnelConfigEndpoints(inbound, hosts, host, publicHost).map((endpoint) => ({
+      tunnelConfigEndpoints(inbound, endpoints).map((endpoint) => ({
         inbound,
         deviceId: device.id,
         deviceName: device.name,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -311,6 +312,7 @@ func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboun
 
 	var pending []model.NodePendingClientDelete
 	var removeEmails []string
+	staleCore := false
 	var next map[string]*model.ClientRecord
 	err = mutation.commitThen(inbound, nodeFullClientDelete, func(tx *gorm.DB) error {
 		records, err := plan.load(tx, emails)
@@ -365,6 +367,12 @@ func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboun
 				return err
 			}
 		}
+		for _, email := range removeEmails {
+			delete(wanted, email)
+		}
+		if staleCore, err = xrayServesAny(tx, inbound, slices.Collect(maps.Keys(wanted))); err != nil {
+			return err
+		}
 		if err := s.ApplyInboundClientDelta(tx, inboundID, nil, detach); err != nil {
 			return err
 		}
@@ -398,7 +406,9 @@ func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboun
 	// The per-node dirty generation and pending-delete ticket protect the
 	// committed detach during delivery. Only a final delete tombstones the email.
 	if inbound.NodeID == nil {
-		if len(removeEmails) > 0 {
+		if servedOutsideXray(inbound.Protocol) {
+			inboundSvc.applyLocalSidecar(inbound.Id, inbound.Protocol)
+		} else if len(removeEmails) > 0 {
 			rt, err := inboundSvc.runtimeFor(inbound)
 			if err != nil {
 				noteLocalXrayRevocation(inbound)
@@ -407,6 +417,10 @@ func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboun
 				removed, restart := localBatchRemoveUsers(rt, inbound, removeEmails)
 				res.needRestart = restart || removed && endDroppedClientSessions(inbound)
 			}
+		}
+		if staleCore {
+			noteLocalXrayRevocation(inbound)
+			res.needRestart = true
 		}
 		return res
 	}

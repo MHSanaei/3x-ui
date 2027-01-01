@@ -1,6 +1,9 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -272,5 +275,177 @@ func TestNegativeCreatedAtLegacyCompatibilityAndFailClosedIdentity(t *testing.T)
 	}
 	if recRecv := lookupClientRecord(t, negEmail); recRecv.CreatedAt != negTs || recRecv.ClientDeleteIdentity() != "" {
 		t.Fatalf("receiver record = (createdAt=%d, identity=%q), want fail-closed", recRecv.CreatedAt, recRecv.ClientDeleteIdentity())
+	}
+}
+
+// Links its owner already holds stop working when a client that is added again changes credentials.
+func TestReaddKeepsTheCredentialsOfTheClient(t *testing.T) {
+	const email, subID = "again@x", "sub-again"
+	stored := model.Client{Email: email, SubID: subID, Enable: true, ID: "aaaaaaaa-1111-2222-3333-444444444444", Password: "stored-password", Auth: "stored-auth"}
+	sent := model.Client{Email: email, SubID: subID, Enable: true, ID: "bbbbbbbb-1111-2222-3333-444444444444", Password: "sent-password", Auth: "sent-auth"}
+	adds := map[string]func(targets []int) error{
+		"create": func(targets []int) error {
+			_, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: sent, InboundIds: targets})
+			return err
+		},
+		"bulk create": func(targets []int) error {
+			res, _, err := (&ClientService{}).BulkCreate(&InboundService{}, []ClientCreatePayload{{Client: sent, InboundIds: targets}})
+			if err == nil && res.Created != 1 {
+				err = fmt.Errorf("result %+v", res)
+			}
+			return err
+		},
+	}
+	for name, add := range adds {
+		for _, withNode := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s node=%t", name, withNode), func(t *testing.T) {
+				setupBulkDB(t)
+				first := mkInbound(t, 21021, model.VLESS, `{"clients":[]}`)
+				if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: stored, InboundIds: []int{first.Id}}); err != nil {
+					t.Fatal(err)
+				}
+				targets := []int{
+					mkInbound(t, 21022, model.VLESS, `{"clients":[]}`).Id,
+					mkInbound(t, 21023, model.Trojan, `{"clients":[]}`).Id,
+					mkInbound(t, 21024, model.Hysteria, `{"clients":[]}`).Id,
+				}
+				if withNode {
+					targets = append(targets, mkNodeInbound(t, 21025, model.VLESS, `{"clients":[]}`).Id)
+				}
+				if err := add(targets); err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range targets {
+					c := inboundClientByEmail(t, id, email)
+					if c.ID != stored.ID || c.Password != stored.Password || c.Auth != stored.Auth {
+						t.Errorf("inbound %d has %s / %s / %s, want the stored credentials", id, c.ID, c.Password, c.Auth)
+					}
+				}
+				if rec := lookupClientRecord(t, email); rec.UUID != stored.ID || rec.Password != stored.Password || rec.Auth != stored.Auth {
+					t.Errorf("record has %s / %s / %s, want the stored credentials", rec.UUID, rec.Password, rec.Auth)
+				}
+			})
+		}
+	}
+
+	t.Run("a stored password the cipher cannot use", func(t *testing.T) {
+		setupBulkDB(t)
+		first := mkInbound(t, 21026, model.VLESS, `{"clients":[]}`)
+		if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: stored, InboundIds: []int{first.Id}}); err != nil {
+			t.Fatal(err)
+		}
+		const method = "2022-blake3-aes-128-gcm"
+		ss := mkInbound(t, 21027, model.Shadowsocks, fmt.Sprintf(`{"method":%q,"password":%q,"clients":[]}`, method, randomShadowsocksClientKey(method)))
+		keyed := sent
+		keyed.Password = randomShadowsocksClientKey(method)
+		if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: keyed, InboundIds: []int{ss.Id}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := inboundClientByEmail(t, ss.Id, email).Password; got != keyed.Password {
+			t.Fatalf("password = %q, want the key that was sent", got)
+		}
+	})
+}
+
+// A client that is added again is one client: what the request leaves out stays, and what it sends counts on
+// the inbounds the client already had too.
+func TestReaddKeepsWhatItOmitsAndSpreadsWhatItSends(t *testing.T) {
+	const email, subID = "again@x", "sub-again"
+	stored := model.Client{
+		Email: email, SubID: subID, Enable: true, ID: "aaaaaaaa-1111-2222-3333-444444444444", Flow: "xtls-rprx-vision",
+		TotalGB: 5000, ExpiryTime: 1900000000000, LimitIP: 2, TgID: 77, Comment: "note", Group: "vip",
+		ResetDay: 9, ResetMax: 4, TrafficReset: "weekly", TrafficResetDay: 1,
+	}
+	requests := map[string]struct {
+		fields string
+		want   func(*model.Client)
+		hwid   int
+	}{
+		"nothing but the identity": {"", func(*model.Client) {}, 3},
+		"new limits": {
+			`,"enable":false,"totalGB":9000,"comment":"","limitHwid":1`,
+			func(c *model.Client) { c.Enable, c.TotalGB, c.Comment = false, 9000, "" }, 1,
+		},
+	}
+	adds := map[string]func(payload ClientCreatePayload) error{
+		"create": func(payload ClientCreatePayload) error {
+			_, err := (&ClientService{}).Create(&InboundService{}, &payload)
+			return err
+		},
+		"bulk create": func(payload ClientCreatePayload) error {
+			res, _, err := (&ClientService{}).BulkCreate(&InboundService{}, []ClientCreatePayload{payload})
+			if err == nil && res.Created != 1 {
+				err = fmt.Errorf("result %+v", res)
+			}
+			return err
+		},
+	}
+	type shared struct {
+		Enable                             bool
+		TotalGB, ExpiryTime, TgID          int64
+		LimitIP, ResetDay, ResetMax        int
+		Comment, Group, Cycle, Flow, VLESS string
+	}
+	sharedOf := func(c model.Client) shared {
+		return shared{c.Enable, c.TotalGB, c.ExpiryTime, c.TgID, c.LimitIP, c.ResetDay, c.ResetMax, c.Comment, c.Group, c.TrafficReset, c.Flow, c.ID}
+	}
+	for request, tc := range requests {
+		for add, run := range adds {
+			for _, target := range []string{"local", "tunnel", "node"} {
+				t.Run(request+"/"+add+"/"+target, func(t *testing.T) {
+					setupBulkDB(t)
+					core := &recordingBatchRuntime{}
+					useTestRuntimeManager(t).SetLocalRuntimeOverride(core)
+					reality := `{"network":"tcp","security":"reality"}`
+					first, second := mkInbound(t, 21031, model.VLESS, `{"clients":[],"decryption":"none"}`), mkInbound(t, 21032, model.VLESS, `{"clients":[],"decryption":"none"}`)
+					if err := database.GetDB().Model(&model.Inbound{}).Where("id IN ?", []int{first.Id, second.Id}).Update("stream_settings", reality).Error; err != nil {
+						t.Fatal(err)
+					}
+					if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{Client: stored, InboundIds: []int{first.Id}, LimitHwid: 3}); err != nil {
+						t.Fatal(err)
+					}
+					targets := []int{second.Id}
+					switch target {
+					case "tunnel":
+						targets = append(targets, mkInbound(t, 21033, model.WireGuard, `{"clients":[]}`).Id)
+					case "node":
+						targets = append(targets, mkNodeInbound(t, 21034, model.Trojan, `{"clients":[]}`).Id)
+					}
+					ids, err := json.Marshal(targets)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var payload ClientCreatePayload
+					body := fmt.Sprintf(`{"client":{"email":%q,"subId":%q%s},"inboundIds":%s}`, email, subID, tc.fields, ids)
+					if err := json.Unmarshal([]byte(body), &payload); err != nil {
+						t.Fatal(err)
+					}
+					if err := run(payload); err != nil {
+						t.Fatal(err)
+					}
+
+					want := stored
+					tc.want(&want)
+					for _, id := range []int{first.Id, second.Id} {
+						if got := sharedOf(inboundClientByEmail(t, id, email)); got != sharedOf(want) {
+							t.Errorf("inbound %d has %+v, want %+v", id, got, sharedOf(want))
+						}
+					}
+					rec := lookupClientRecord(t, email)
+					if got := sharedOf(*rec.ToClient()); got != sharedOf(want) {
+						t.Errorf("record has %+v, want %+v", got, sharedOf(want))
+					}
+					if rec.LimitHwid != tc.hwid {
+						t.Errorf("device limit = %d, want %d", rec.LimitHwid, tc.hwid)
+					}
+					if row := trafficOf(t, email); row.Enable != want.Enable || row.Total != want.TotalGB || row.ExpiryTime != want.ExpiryTime || row.ResetDay != want.ResetDay {
+						t.Errorf("usage row = %+v, want the limits of %+v", row, sharedOf(want))
+					}
+					if removed := slices.Contains(core.removedEmails, email); removed != !want.Enable {
+						t.Errorf("taken out of the running core = %t, want %t", removed, !want.Enable)
+					}
+				})
+			}
+		}
 	}
 }

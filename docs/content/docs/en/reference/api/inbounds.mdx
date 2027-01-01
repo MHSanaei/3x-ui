@@ -432,10 +432,13 @@ _openapi:
           The catalog queries only metadata columns. An empty catalog is
           returned as an empty array.
         heading: list-inbound-metadata-for-the-authenticated-user-returns-id-tag-remark-listen-protocol-and-port-for-remote-id-lookup-and-reconciliation
-      - content: Uses the authenticated panel user’s inbound. WireGuard reads the
+      - content: 'Uses the authenticated panel user’s inbound. WireGuard reads the
           current clients array or the legacy peers array. AmneziaWG reads
           clients. Peer pages preserve stored order and return the total peer
-          count and absolute offset.
+          count and absolute offset. peerEndpoints lists, by email, the hosts
+          that the host rules of a client or its group choose for a tunnel peer:
+          an empty list closes the inbound to that peer, and a peer without an
+          entry uses the hosts of the inbound.'
         heading: load-inbound-information-and-the-first-compatible-client-or-a-page-of-up-to-50-tunnel-peers
       - content: >-
           Returns email and comment only, in stored membership order for

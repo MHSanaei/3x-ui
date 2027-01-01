@@ -194,11 +194,14 @@ function parseHostFinalMask(text: string | undefined): Raw | undefined {
   }
 }
 
-function mergeFinalMask(own: Raw, host: Raw): Raw {
+// Masks of a Host add up; its QUIC params, like its other fields, replace the inbound's.
+function mergeHostFinalMask(own: Raw, hostMask: Raw): Raw {
+  const host = upgradeLegacyUdpHop(hostMask).next;
+  const quicParams = asRaw(host.quicParams);
   return {
     tcp: [...masksOf(own, 'tcp'), ...masksOf(host, 'tcp')],
     udp: [...masksOf(own, 'udp'), ...masksOf(host, 'udp')].map(withoutRefusedValues),
-    quicParams: own.quicParams ?? host.quicParams,
+    quicParams: quicParams && Object.keys(quicParams).length > 0 ? quicParams : own.quicParams,
   };
 }
 
@@ -211,6 +214,6 @@ export function clientFinalMaskParam(inboundMask: unknown, hostMask?: string): s
     quicParams: quicParams && dialerQuicParams(quicParams),
   });
   const host = parseHostFinalMask(hostMask);
-  const link = host ? linkFinalMask(mergeFinalMask(own ?? {}, host)) : own;
+  const link = host ? linkFinalMask(mergeHostFinalMask(own ?? {}, host)) : own;
   return link ? JSON.stringify(link) : '';
 }
