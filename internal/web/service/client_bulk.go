@@ -48,10 +48,8 @@ type BulkAttachResult struct {
 	Errors   []string `json:"errors"`
 }
 
-// BulkAttach attaches the given existing clients (by email) to each target inbound,
-// reusing their identity (email/UUID/password/subId) and a shared traffic row. It adds
-// all clients to a target in a single AddInboundClient call, and reports clients already
-// present on a target as skipped.
+// BulkAttach attaches existing clients to each target inbound with one AddInboundClient call per target.
+// Clients already on a target are reported as skipped.
 func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, inboundIds []int) (*BulkAttachResult, bool, error) {
 	generation := database.ConnectionGeneration()
 	inboundIds = uniqueInts(inboundIds)
@@ -637,11 +635,8 @@ type BulkDetachResult struct {
 	Errors   []string `json:"errors"`
 }
 
-// BulkDetach detaches the given existing clients (by email) from each target inbound.
-// (email, inbound) pairs where the client is not currently attached are silently skipped
-// at the inbound level; emails that aren't attached to any of the requested inbounds
-// are reported under skipped. ClientRecord rows are kept even when they become orphaned
-// (matches single-client detach semantics); callers should use bulkDelete for full removal.
+// BulkDetach detaches clients from each target inbound; one on none of them is reported as skipped. Records
+// stay even when orphaned, as with a single detach.
 func (s *ClientService) BulkDetach(inboundSvc *InboundService, emails []string, inboundIds []int) (*BulkDetachResult, bool, error) {
 	result := &BulkDetachResult{}
 	if len(emails) == 0 || len(inboundIds) == 0 {
@@ -796,11 +791,8 @@ const bulkFlowClear = "none"
 
 var errAdjustClientChanged = errors.New("client changed during the adjustment")
 
-// bulkFlowAllowed whitelists the flow directives BulkAdjust accepts. Anything
-// outside this set is treated as "" (leave flow untouched) so a malformed or
-// hostile value can never be injected into a client's settings. The dropdown in
-// ClientBulkAdjustModal.tsx offers the same set ("" / "none" / TLS_FLOW_CONTROL);
-// keep the two in sync.
+// bulkFlowAllowed is what BulkAdjust accepts as flow; anything else leaves flow untouched. Keep it in sync
+// with the dropdown in ClientBulkAdjustModal.tsx.
 var bulkFlowAllowed = map[string]struct{}{
 	"":                        {},
 	bulkFlowClear:             {},
@@ -808,16 +800,8 @@ var bulkFlowAllowed = map[string]struct{}{
 	"xtls-rprx-vision-udp443": {},
 }
 
-// BulkAdjust shifts ExpiryTime by addDays (days) and TotalGB by addBytes
-// for every email in the list. Clients whose corresponding field is
-// unlimited (0) are skipped — bulk extend should not accidentally
-// limit an unlimited client. addDays and addBytes may be negative.
-// flow sets the XTLS flow, limitHwid the max registered devices (0 = unlimited)
-// and adTag the MTProto sponsor channel; "none" clears flow or adTag.
-//
-// Like BulkDelete, the work is grouped by inbound so each inbound's
-// settings JSON is parsed and written exactly once regardless of how
-// many target emails it contains.
+// BulkAdjust shifts expiry and quota, skipping a field that is unlimited (0), and sets flow, HWID limit and
+// ad-tag; "none" clears flow or ad-tag. Each inbound's settings are written once.
 func (s *ClientService) BulkAdjust(inboundSvc *InboundService, emails []string, addDays int, addBytes int64, flow string, limitHwid *int, adTag string) (BulkAdjustResult, bool, error) {
 	return s.bulkAdjust(inboundSvc, emails, nil, addDays, addBytes, flow, limitHwid, adTag)
 }
@@ -1139,9 +1123,8 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	for email, reason := range skippedReasons {
 		result.Skipped = append(result.Skipped, BulkAdjustReport{Email: email, Reason: reason})
 	}
-	// Report a flow directive that no inbound could carry — only when it was not
-	// honored anywhere and the client has no other (expiry/total) skip reason.
-	// The expiry/total part, if any, has already been applied and counted above.
+	// Report a flow no inbound could carry only when it was honored nowhere and nothing else was skipped for
+	// this client; expiry and total are already applied and counted.
 	for email := range flowIneligible {
 		if flowHonored[email] {
 			continue
@@ -1197,22 +1180,16 @@ type bulkInboundAdjustResult struct {
 	found            map[string]bool // in the settings of this inbound
 	disabledDepleted map[string]struct{}
 	flowHonored      map[string]bool
-	// flowIneligible is tracked apart from perEmailSkipped: a flow directive
-	// that an inbound cannot carry must not suppress the expiry/total write for
-	// the same client (which would diverge the inbound JSON / ClientRecord from
-	// ClientTraffic). It only feeds the final Skipped report.
+	// flowIneligible is apart from perEmailSkipped because a flow an inbound cannot carry must not stop the
+	// expiry/total write, which would leave the records out of step.
 	flowIneligible  map[string]bool
 	adTagHonored    map[string]bool
 	adTagIneligible map[string]bool
 	needRestart     bool
 }
 
-// bulkAdjustInboundClients applies expiry/total deltas to multiple clients
-// inside a single inbound's settings JSON. The xray runtime is updated
-// only for remote-node inbounds; local nodes do not need a notification
-// because the AddUser payload does not include totalGB/expiryTime —
-// changing those fields is identity-preserving and the panel's traffic
-// enforcement loop picks up the new limits from ClientTraffic directly.
+// bulkAdjustInboundClients applies the deltas to one inbound's settings. Only node inbounds are pushed: the
+// local AddUser payload has no quota or expiry, and enforcement reads ClientTraffic.
 func (s *ClientService) bulkAdjustInboundClients(
 	inboundSvc *InboundService,
 	inboundId int,
@@ -1262,9 +1239,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 		wantedEmails[email] = struct{}{}
 	}
 
-	// Flow eligibility is a property of the inbound (protocol + transport), so
-	// resolve it once. Clearing flow is always allowed; setting a vision flow
-	// is only honored on an inbound that can carry it.
+	// Whether a flow fits depends on the inbound, so resolve it once. Clearing is always allowed.
 	flowEligible := flow == bulkFlowClear ||
 		(!oldInbound.DisableFlow &&
 			inboundCanEnableTlsFlow(string(oldInbound.Protocol), oldInbound.StreamSettings, oldInbound.Settings))
@@ -1363,9 +1338,8 @@ func (s *ClientService) bulkAdjustInboundClients(
 		return res
 	}
 
-	// A flow change rewrites the user's xray config, which the lightweight
-	// UpdateUser push below does not carry. Local nodes reload via restart;
-	// remote nodes get a full reconcile (MarkNodeDirty) instead of a per-user push.
+	// A flow change rewrites the user's xray config, which UpdateUser does not carry: local inbounds restart,
+	// nodes get a full reconcile.
 	if flowChanged && oldInbound.NodeID == nil {
 		res.needRestart = true
 	}
@@ -3079,9 +3053,8 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		entry["enable"] = enable
 		entry["updated_at"] = nowMs
 		interfaceClients[i] = entry
-		// Build the pushed client from the inbound JSON (the per-inbound source of
-		// truth), so a remote UpdateUser carries every field and never zeroes
-		// subId/totalGB/expiry from drifting ClientRecord columns (#4628/#4792).
+		// Built from the inbound JSON, the per-inbound source of truth, so a remote UpdateUser never zeroes fields
+		// from drifted ClientRecord columns (#4628, #4792).
 		var parsed model.Client
 		if b, mErr := json.Marshal(entry); mErr == nil {
 			_ = json.Unmarshal(b, &parsed)

@@ -1,13 +1,5 @@
-// Package service implements the panel's business-logic layer.
-//
-// ClientService owns the lifecycle of VPN clients: creation, update, deletion,
-// attach/detach to inbounds, bulk operations, group membership, traffic resets,
-// and the paginated clients listing. Its surface is split across client_*.go
-// files by responsibility (see each file's contents); they all belong to the
-// same package, so the split is purely organizational. ClientService and
-// InboundService are mutually dependent — most ClientService methods take an
-// *InboundService and InboundService embeds a ClientService — which is why the
-// client code lives in package service rather than a sub-package.
+// Package service implements the panel's business-logic layer. ClientService lives here, split over
+// client_*.go, because it and InboundService depend on each other.
 package service
 
 import (
@@ -59,10 +51,8 @@ type ClientService struct {
 	WriteOrigin ClientWriteOrigin
 }
 
-// ErrClientNotInInbound is returned (wrapped) when a client cannot be located
-// in an inbound's settings during deletion. Deletion treats it as non-fatal so
-// the operation stays idempotent and tolerant of pre-existing data drift
-// between the clients table and the inbound's settings JSON.
+// ErrClientNotInInbound means an inbound's settings do not hold the client. Deletion treats it as
+// non-fatal, so it tolerates drift from the clients table.
 var ErrClientNotInInbound = errors.New("client not found in inbound")
 
 // ClientCreatePayload is one client to create. Traffic and ExternalLinks are part of

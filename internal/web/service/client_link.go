@@ -20,15 +20,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// applyClientRecordMerge merges incoming client-record fields onto row using the
-// same rules everywhere a client record is persisted: scalar quota / lifecycle
-// fields are applied unconditionally (so clearing them takes effect), while
-// credentials, identifiers and the subscription id are only overwritten when the
-// incoming value is non-blank (so a partial update or a legacy inbound entry
-// preserves the stored UUID / password / keys / subId). CreatedAt keeps the earliest known value. Email, UpdatedAt,
-// and the Id primary key are intentionally not touched here — callers handle
-// those separately. Shared by SyncInbound (per-inbound persistence) and Update
-// (the no-attached-inbound fallback) so the two paths cannot diverge.
+// applyClientRecordMerge is the one rule for persisting a client: quota and lifecycle fields always apply,
+// credentials and subId only when non-blank. Email, UpdatedAt and Id are the caller's.
 func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecord) {
 	if incoming.UUID != "" {
 		row.UUID = incoming.UUID
@@ -167,10 +160,8 @@ type inboundClientMeta struct {
 	nodeID   *int
 }
 
-// ApplyInboundClientDelta persists only the clients an edit actually changed
-// plus the emails it detached, leaving every other link on the inbound alone —
-// the whole point being that a one-client edit must not rewrite the inbound's
-// entire membership set (#6252).
+// ApplyInboundClientDelta persists only the changed and detached clients, so a one-client edit does not
+// rewrite the inbound's whole membership (#6252).
 func (s *ClientService) ApplyInboundClientDelta(tx *gorm.DB, inboundId int, changed []model.Client, detachEmails []string) error {
 	return s.syncInboundClients(tx, inboundId, changed, detachEmails, false, nil)
 }
@@ -1213,9 +1204,8 @@ func (s *ClientService) ListForInbound(tx *gorm.DB, inboundId int) ([]model.Clie
 	return out, nil
 }
 
-// ListForInboundBySubId is ListForInbound narrowed to one subscription id —
-// both filter columns are indexed, so the subscription server resolves a
-// subscriber's clients without touching the inbound's settings JSON.
+// ListForInboundBySubId is ListForInbound for one subscription id. Both filter columns are indexed, so the
+// subscription server never parses the inbound's settings.
 func (s *ClientService) ListForInboundBySubId(tx *gorm.DB, inboundId int, subId string, observe func(model.Client, SubscriptionFetchIdentity)) ([]model.Client, error) {
 	if tx == nil {
 		tx = database.GetDB()

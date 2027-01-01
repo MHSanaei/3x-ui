@@ -27,13 +27,8 @@ func (s *ClientService) GetRecordByEmail(tx *gorm.DB, email string) (*model.Clie
 	return row, nil
 }
 
-// EffectiveFlow returns the client's flow from the first flow-capable inbound
-// it is attached to (lowest inbound_id with a non-empty flow_override). The
-// canonical clients.Flow column is unreliable for multi-inbound clients: a
-// non-flow inbound (Hysteria, WS, gRPC, …) carries an empty flow and, when its
-// SyncInbound runs last, overwrites the column to "" even though a VLESS Reality
-// inbound stored a real flow. The per-inbound flow_override is always correct,
-// so derive the display flow from it (order-independent). See issue #4792.
+// EffectiveFlow returns the flow_override of the first inbound that has one. The clients.flow column is
+// unreliable: an inbound without flow that syncs last overwrites it with "" (#4792).
 func (s *ClientService) EffectiveFlow(tx *gorm.DB, recordId int) (string, error) {
 	if tx == nil {
 		tx = database.GetDB()
@@ -53,12 +48,8 @@ func (s *ClientService) EffectiveFlow(tx *gorm.DB, recordId int) (string, error)
 	return flows[0], nil
 }
 
-// EffectiveFlowsByEmails resolves the intended flow (non-empty flow_override,
-// lowest inbound_id first — same rule as EffectiveFlow) for many clients in one
-// query, keyed by email. Emails absent from the result carry no flow anywhere.
-// Batched so flow restoration on an inbound with many clients is O(1) queries
-// instead of O(clients). Used to restore a stripped flow onto an inbound that
-// has just become flow-eligible.
+// EffectiveFlowsByEmails is EffectiveFlow for many clients in one query. Emails absent from the result
+// carry no flow anywhere.
 func (s *ClientService) EffectiveFlowsByEmails(tx *gorm.DB, emails []string) (map[string]string, error) {
 	if tx == nil {
 		tx = database.GetDB()
@@ -454,9 +445,8 @@ func SettingsEmailProbe(email string) string {
 	return email[:cut]
 }
 
-// findInboundIdsByClientEmail returns every inbound whose settings.clients[]
-// JSON contains an entry with the given email. Driver-portable (no JSON
-// operators) by parsing in Go — fine for the rare fallback path.
+// findInboundIdsByClientEmail finds every inbound whose settings hold the email. It parses in Go to work on
+// both databases, which is fine for a rare fallback.
 func (s *ClientService) findInboundIdsByClientEmail(db *gorm.DB, email string) ([]int, error) {
 	// A literal, bounded probe: the email comes from a request, and LIKE costs the settings
 	// length times the pattern length; the exact match below decides.
@@ -492,9 +482,8 @@ func (s *ClientService) findInboundIdsByClientEmail(db *gorm.DB, email string) (
 	return out, nil
 }
 
-// clientRecordsByEmail batch-loads client rows for emails, keyed by email.
-// Callers pass an already-deduplicated list; absent addresses are simply
-// missing from the map.
+// clientRecordsByEmail loads client rows keyed by email. Callers pass a deduplicated list; unknown emails
+// are missing from the map.
 func clientRecordsByEmail(tx *gorm.DB, emails []string) (map[string]*model.ClientRecord, error) {
 	if tx == nil {
 		tx = database.GetDB()

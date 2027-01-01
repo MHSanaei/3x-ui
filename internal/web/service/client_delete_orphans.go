@@ -56,9 +56,8 @@ func (s *ClientService) DeleteOrphansContext(ctx context.Context) (int, error) {
 		if err := deleteUnownedOrphanHWIDs(tx, subIDs); err != nil {
 			return err
 		}
-		// Delivery obligations are intentionally left for their existing workers.
-		// An unattached master record does not prove that a node has applied a reset,
-		// depletion, or permanent delete.
+		// Deliveries stay for their own workers: an unattached record does not prove that a node applied a reset,
+		// depletion or delete.
 		return deleteFinalOrphanTraffic(tx, emails)
 	}, func() {
 		tombstoneClientEmails(emails)

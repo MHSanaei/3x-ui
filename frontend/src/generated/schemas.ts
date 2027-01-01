@@ -2885,7 +2885,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "ClientPageResponse": {
-    "description": "ClientPageResponse is the shape returned by ListPaged. `Total` is the\nrow count in the DB; `Filtered` is the count after Search/Filter/Protocol\nwere applied, before pagination. The page contains at most PageSize items.\nSummary is computed across the full DB row set so dashboard counters\non the clients page stay stable as the user paginates/filters.",
+    "description": "ClientPageResponse is one page of clients. Total counts all rows and Filtered those left by the filters;\nSummary covers all rows, so the counters stay stable while paging.",
     "properties": {
       "filtered": {
         "example": 47,
@@ -3208,7 +3208,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "ClientSlim": {
-    "description": "ClientSlim is the row-shape used by the clients page. It drops fields the\ntable never reads (UUID, password, auth, flow, security, reverse, tgId)\nso the list payload stays compact even when the panel manages thousands\nof clients. Modals that need the full record still call /get/:email.",
+    "description": "ClientSlim is a row of the clients page without the fields the table never reads. Dialogs that need the\nfull record call /get/:email.",
     "properties": {
       "comment": {
         "example": "Primary device",
@@ -3549,7 +3549,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "ClientsSummary": {
-    "description": "ClientsSummary collects per-bucket counts plus the matching email lists so\nthe clients page can render the dashboard stat cards and their hover\npopovers without shipping the full client array. The counters are exact;\nthe lists stop at clientSummaryEmailCap entries and only back the popovers.",
+    "description": "ClientsSummary holds the exact count of each bucket, and for the hover popovers up to\nclientSummaryEmailCap of its emails.",
     "properties": {
       "active": {
         "example": 1850,

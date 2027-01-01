@@ -24,9 +24,8 @@ type clientRecordVersion struct {
 	SnapshotRevision string
 }
 
-// The database stamps a fresh revision on every insert, including an explicit
-// ID reuse or a legacy client without a creation timestamp. Substantive edits
-// also change it, so a stale attach cannot copy outdated fields onto the client.
+// Every insert and substantive edit stamps a fresh revision, even for a reused ID, so a stale attach
+// cannot copy outdated fields onto the client.
 type clientAttachBindings struct {
 	mu         sync.Mutex
 	generation uint64

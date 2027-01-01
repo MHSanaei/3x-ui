@@ -251,10 +251,8 @@ func (s *InboundService) GetClientInboundByEmail(email string) (traffic *xray.Cl
 
 	inbound, err = s.GetInbound(traffic.InboundId)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		// client_traffics.inbound_id is a legacy single-inbound pointer that goes
-		// stale when an inbound is deleted and recreated: the email-keyed traffic
-		// row survives but still references the missing inbound. Fall back to the
-		// authoritative client_inbounds link so email lookups (reset, info, …) work.
+		// client_traffics.inbound_id goes stale when an inbound is deleted and recreated, so fall back to the
+		// client_inbounds link.
 		ids, idErr := s.clientService.GetInboundIdsForEmail(db, email)
 		if idErr != nil {
 			return traffic, nil, idErr
@@ -264,9 +262,7 @@ func (s *InboundService) GetClientInboundByEmail(email string) (traffic *xray.Cl
 		}
 	}
 	if err == nil && inbound != nil && !s.inboundHasClientEmail(inbound, email) {
-		// The pointed-at inbound still exists but no longer carries the client —
-		// the client was moved to another inbound (#6059). Resolve through the
-		// client_inbounds link to the inbound that actually hosts it now.
+		// The inbound exists but the client was moved to another one (#6059); the client_inbounds link names it.
 		ids, idErr := s.clientService.GetInboundIdsForEmail(db, email)
 		if idErr == nil {
 			for _, id := range ids {
@@ -344,9 +340,8 @@ func (s *InboundService) GetClientByEmail(clientEmail string) (*xray.ClientTraff
 	return nil, nil, common.NewError("Client Not Found In Inbound For Email:", clientEmail)
 }
 
-// EmailsByInbound returns the list of client emails currently configured on
-// an inbound's settings.clients[]. Used by the "delete all clients" flow on
-// the inbounds page, which then feeds the list into ClientService.BulkDelete.
+// EmailsByInbound returns the client emails in an inbound's settings, for "delete all clients" on the
+// inbounds page.
 func (s *InboundService) EmailsByInbound(inboundId int) ([]string, error) {
 	inbound, err := s.GetInbound(inboundId)
 	if err != nil {

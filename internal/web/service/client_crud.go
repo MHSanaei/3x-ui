@@ -242,9 +242,8 @@ func overlayCycleUsage(tx *gorm.DB, cycles []ClientResetCycle) error {
 	return nil
 }
 
-// quotaDisabledEmails lists the disabled clients whose usage reached their quota,
-// only those in within unless it is nil. Read it before zeroing the counters,
-// which hides why a client is off.
+// quotaDisabledEmails lists the disabled clients that reached their quota, limited to within unless nil.
+// Read it before zeroing the counters, which hides why a client is off.
 func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 	var cycles []ClientResetCycle
 	if err := clientResetCycles(tx).Where("c.enable = ?", false).Scan(&cycles).Error; err != nil {
@@ -1066,10 +1065,8 @@ func fanoutClientInboundResults[T any](inboundIDs []int, limit int, run func(int
 	})...)
 }
 
-// fanoutInboundResults runs one job per inbound with the node pushes
-// overlapping, so a bulk op costs one RPC round-trip instead of one per node.
-// limit is the caller's own cap: an op that allocates tunnel addresses passes 1,
-// because allocation reads a cross-inbound used-set before it writes.
+// fanoutInboundResults runs one job per inbound with overlapping node pushes, so a bulk op costs one round
+// trip. Ops that allocate tunnel addresses pass limit 1.
 func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T, order ...int) ([]T, []error) {
 	if limit < 1 {
 		limit = 1
@@ -1103,9 +1100,8 @@ func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T,
 	return out, errs
 }
 
-// addFanoutLimit serializes an add that touches a tunnel inbound. WireGuard and
-// AmneziaWG pick a free peer address by reading every inbound's used-set first,
-// so two overlapping allocations hand out the same one and the second is refused.
+// addFanoutLimit serializes an add that touches a tunnel inbound: overlapping allocations read the same
+// used-set and hand out one address twice.
 func addFanoutLimit(anyTunnel bool) int {
 	if anyTunnel {
 		return 1
@@ -1219,9 +1215,8 @@ func (s *ClientService) fillProtocolDefaultsAgainstExisting(c *model.Client, ib 
 // inbound carries no fakeTlsDomain of its own; it mirrors the frontend default.
 const defaultMtprotoDomain = "www.cloudflare.com"
 
-// mtprotoDomainFromSettings returns the inbound-level FakeTLS domain, falling
-// back to the default when unset, so a generated client secret always fronts a
-// real hostname.
+// mtprotoDomainFromSettings returns the inbound's FakeTLS domain, or the default when unset, so a generated
+// secret always fronts a real hostname.
 func mtprotoDomainFromSettings(settings string) string {
 	domain := ""
 	if settings != "" {
@@ -1319,12 +1314,8 @@ func validateShadowsocks2022Inbound(protocol model.Protocol, settings string) er
 	return nil
 }
 
-// normalizeShadowsocksClientKeys rewrites any Shadowsocks-2022 client password
-// whose decoded length no longer matches settings.method, which happens after the
-// inbound method is switched between ciphers of different key sizes (e.g.
-// aes-256↔aes-128). A wrong-length uPSK makes xray reject the user, so the link
-// fails to connect; regenerating restores a valid key (clients must re-fetch).
-// Non-Shadowsocks / legacy-SS settings pass through unchanged.
+// normalizeShadowsocksClientKeys regenerates SS-2022 passwords whose length no longer fits settings.method,
+// as after a cipher switch; xray rejects such a user. Other settings pass through.
 func normalizeShadowsocksClientKeys(settings string) (string, bool) {
 	method := shadowsocksMethodFromSettings(settings)
 	if shadowsocksKeyBytes(method) == 0 {
@@ -1568,10 +1559,8 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		updated.CreatedAt = existing.CreatedAt
 	}
 
-	// Preserve existing credentials when the caller omits them, so a partial
-	// update (e.g. only changing traffic/expiry) doesn't silently rotate the
-	// client's UUID/password/auth via fillProtocolDefaults. Supplying a new
-	// value still rotates it intentionally.
+	// Keep the credentials a partial update leaves out, or fillProtocolDefaults rotates them. A new value still
+	// rotates on purpose.
 	if updated.ID == "" {
 		updated.ID = existing.UUID
 	}
@@ -1857,12 +1846,8 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		return needRestart, err
 	}
 
-	// Persist the group explicitly. SyncInbound deliberately preserves the
-	// stored group when the inbound settings carry none — so a node snapshot or a
-	// group-less settings rebuild can't wipe it (see SyncInbound + its tests).
-	// That guard also meant clearing the group in the client editor never took
-	// effect. The editor always round-trips the field, so apply it here,
-	// including the empty string that removes the client from its group.
+	// SyncInbound keeps the stored group when the settings carry none, so a node snapshot cannot wipe it. An
+	// edit always carries the field, so clearing it is applied here.
 	if err := database.GetDB().Model(&model.ClientRecord{}).
 		Where("id = ?", id).
 		UpdateColumn("group_name", strings.TrimSpace(updated.Group)).Error; err != nil {
@@ -1879,9 +1864,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
-	// Same shape as the group write above: SyncInbound keeps a stored ad-tag
-	// when the incoming settings carry none, so clearing the override must be
-	// applied here, where the editor always round-trips the field.
+	// As with the group above: SyncInbound keeps a stored ad-tag, so clearing the override is applied here.
 	if err := database.GetDB().Model(&model.ClientRecord{}).
 		Where("id = ?", id).
 		UpdateColumn("ad_tag", updated.AdTag).Error; err != nil {
@@ -2347,9 +2330,8 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 	if applyErr != nil {
 		delErrs = append(delErrs, applyErr)
 	}
-	// A failed inbound still holds the client in its settings JSON: keep the
-	// record so the next delete retries exactly the leftovers, and report it.
-	// The tombstone lifts with it, or the next node merge finishes the deletion.
+	// A failed inbound still holds the client, so the record stays for the next delete to retry. The tombstone
+	// goes with it, or the next node merge would finish the deletion.
 	if len(delErrs) > 0 {
 		withdrawClientTombstones(existing.Email)
 		return needRestart, errors.Join(delErrs...)
@@ -2496,11 +2478,8 @@ func inboundCountOf(inboundIds []int, protocols ...model.Protocol) (int64, error
 	return n, err
 }
 
-// addressesFitAmneziaWGInbound reports whether every entry in addrs falls
-// inside ib's own configured subnet(s). AmneziaWG only: its kernel interface
-// Address is exactly that subnet, so an address inherited from elsewhere (an
-// identity attached to a WireGuard inbound first, say) produces a peer that
-// can never connect -- Attach allocates fresh instead.
+// addressesFitAmneziaWGInbound reports whether every address is inside the inbound's own subnets. A peer
+// with an address inherited from another inbound could never connect.
 func addressesFitAmneziaWGInbound(addrs []string, ib *model.Inbound) bool {
 	if ib.Protocol != model.AmneziaWG || len(addrs) == 0 {
 		return true

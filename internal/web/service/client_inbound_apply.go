@@ -267,11 +267,8 @@ func advancePushedInbound(ctx context.Context, rt runtime.Runtime, prevSettings,
 	return true
 }
 
-// delInboundClients removes several clients from a single inbound in one pass:
-// one settings rewrite, one runtime sweep, one Save and one link delta for the
-// whole batch, instead of repeating the full per-client cycle. It mirrors the
-// semantics of DelInboundClientByEmail for each removed client. needRestart is
-// the OR across all removals.
+// delInboundClients removes several clients from one inbound in one pass, with the semantics of
+// DelInboundClientByEmail. needRestart is the OR across all removals.
 func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId int, recs []*model.ClientRecord, keepTraffic bool) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	if len(recs) == 0 {
@@ -482,15 +479,8 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	return needRestart, nil
 }
 
-// otherTunnelAllowedIPs maps every AllowedIPs entry claimed on another
-// WireGuard/AmneziaWG inbound to a description of which one holds it: the
-// per-inbound defaulters only check their own client list, so two inbounds
-// sharing a subnet could otherwise hand out the same address. Disabled
-// siblings count too, keeping their addresses reserved for a later re-enable.
-//
-// selfEmails skips this identity's own entries. Email is globally unique, so a
-// match there is never a real collision -- and Attach deliberately reuses one
-// address across every inbound it attaches the identity to.
+// otherTunnelAllowedIPs maps every address claimed on another WireGuard/AmneziaWG inbound to its holder,
+// disabled ones included. selfEmails skips this identity, which may reuse its own address.
 func (s *ClientService) otherTunnelAllowedIPs(db *gorm.DB, inboundSvc *InboundService, excludeID int, selfEmails map[string]struct{}) (map[string]string, error) {
 	claims, err := loadTunnelClaims(db, inboundSvc, excludeID)
 	if err != nil {
@@ -767,12 +757,8 @@ func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, 
 		return false, err
 	}
 
-	// A client already on this inbound is skipped instead of appended again:
-	// checkEmailsExistForClients exempts a matching subId so one identity can
-	// live on several inbounds, which let retried or raced adds duplicate the
-	// same email inside a single settings array (#5770). clients and
-	// interfaceClients are parsed from the same data.Settings array, so they
-	// stay index-aligned while filtering.
+	// checkEmailsExistForClients exempts a matching subId, so a retried or raced add would duplicate the email
+	// here (#5770). clients and interfaceClients stay index-aligned.
 	if len(existingClients) > 0 && len(clients) > 0 {
 		existingEmails := make(map[string]struct{}, len(existingClients))
 		for _, c := range existingClients {
@@ -1143,9 +1129,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		newClientId = clients[0].ID
 	}
 
-	// Locate the client to replace by email — the client's stable identity.
-	// Credentials (uuid/password/auth) can drift from the inbound JSON, so they
-	// are never used for matching.
+	// Matched by email only: credentials can drift from the inbound JSON.
 	clientIndex := -1
 	for index, oldClient := range oldClients {
 		if strings.EqualFold(oldClient.Email, oldEmail) {
@@ -1186,9 +1170,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		}
 	}
 
-	// WireGuard/AmneziaWG keys are never rotated by an edit: when the incoming
-	// payload omits them (a metadata-only change), carry the stored credentials
-	// forward so the settings JSON and the running peer keep the client's identity.
+	// An edit never rotates tunnel keys: when the payload leaves them out, the stored ones are carried forward.
 	if (oldInbound.Protocol == model.WireGuard || oldInbound.Protocol == model.AmneziaWG) && clientIndex >= 0 && clientIndex < len(oldClients) {
 		old := oldClients[clientIndex]
 		if clients[0].WireguardDevices == nil {
@@ -1397,9 +1379,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 
 	needRestart := false
 
-	// Resolve the push plan before the DB write so a node-state lookup failure
-	// still aborts the whole update without committing anything (it used to roll
-	// the transaction back). nodePushPlan only reads, so order doesn't matter.
+	// Resolved before the DB write, so a failed node-state lookup aborts the update with nothing committed.
 	var rt runtime.Runtime
 	var push bool
 	if len(oldEmail) > 0 {
@@ -1508,10 +1488,8 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
 			return e
 		}
-		// Rename the client record in the same transaction as the settings JSON
-		// so no concurrent SyncInbound can see one renamed without the other.
-		// Byte-level compare (not EqualFold): case-only edits must rename too,
-		// otherwise SyncInbound's case-sensitive lookup creates a duplicate row.
+		// Renamed in the transaction of the settings JSON, so SyncInbound never sees only one of them. Compared by
+		// bytes: a case-only edit must rename too, or a duplicate row appears.
 		if len(oldEmail) > 0 && oldEmail != clients[0].Email {
 			var renameTaken int64
 			if e := tx.Model(&model.ClientRecord{}).Where("email = ?", clients[0].Email).Count(&renameTaken).Error; e != nil {
@@ -1742,9 +1720,8 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		delStat = traffic != nil
 	}
 
-	// The runtime user is scoped to this inbound's tag + email, so the push plan
-	// is resolved independently of emailShared — a sibling inbound still carrying
-	// the email must not suppress removing the user from this inbound's Xray.
+	// The runtime user belongs to this inbound's tag and email, so a sibling inbound that still carries the
+	// email must not keep it here.
 	var rt runtime.Runtime
 	var push bool
 	if len(email) > 0 && (oldInbound.NodeID != nil || needApiDel) {
@@ -1806,16 +1783,12 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		return false, txErr
 	}
 
-	// Apply the runtime delete after commit — outside the serialized writer so a
-	// slow node call can't stall traffic accounting. Independent of emailShared:
-	// Xray users are keyed by inbound tag, so the user must be removed from this
-	// inbound's runtime even when the same email survives in another inbound.
+	// After commit and outside the serialized writer, so a slow node cannot stall traffic accounting. The user
+	// goes from this inbound's runtime even when the email stays on another.
 	if len(email) > 0 {
 		if oldInbound.NodeID == nil {
 			if oldInbound.Protocol == model.MTProto {
-				// mtg serves the full secret set, so any client delete re-applies
-				// it (removing the last client stops the sidecar) regardless of the
-				// client's enable state.
+				// mtg serves the full secret set, so any delete re-applies it; removing the last client stops the sidecar.
 				inboundSvc.applyLocalMtproto(oldInbound.Id)
 			} else if oldInbound.Protocol == model.AmneziaWG {
 				// Same reasoning as MTProto above: the interface config is
@@ -1841,11 +1814,8 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 				}
 			}
 		} else {
-			// Node inbound: propagate the delete regardless of the enable flag —
-			// the node's own DB still carries a disabled client and would
-			// resurrect it on the next snapshot otherwise. A full client delete
-			// must remove the node's client record too, not just detach it from
-			// this inbound (#5797).
+			// Sent for disabled clients too, or the node's snapshot brings them back. A full delete must remove the
+			// node's client record, not only detach it (#5797).
 			if push {
 				mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
 					if fullDelete {
@@ -1996,9 +1966,7 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 			return needRestart, gErr
 		}
 		clients, _ := settings["clients"].([]any)
-		// UpdateInboundClient expects a single-client payload, so keep only the
-		// matching entry in the scratch copy; it splices the result back into
-		// the inbound's full client list itself.
+		// UpdateInboundClient takes a single-client payload and splices it back into the full list itself.
 		var newClients []any
 		for client_index := range clients {
 			c, ok := clients[client_index].(map[string]any)

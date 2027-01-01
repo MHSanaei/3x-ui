@@ -890,9 +890,8 @@ func (a *ClientController) delDepleted(c *gin.Context) {
 	jsonObj(c, gin.H{"deleted": deleted}, nil)
 }
 
-// export returns every client as a {client, inboundIds} list in the standard
-// envelope. The frontend renders it in a read-only CodeMirror viewer (Copy /
-// Download), so this hands back data rather than streaming a file attachment.
+// export returns every client as {client, inboundIds}. The panel shows it in a viewer, so this is data and
+// not a file attachment.
 func (a *ClientController) export(c *gin.Context) {
 	items, err := a.clientService.ExportAll()
 	if err != nil {
@@ -906,9 +905,8 @@ type importClientsRequest struct {
 	Data string `json:"data"`
 }
 
-// importClients accepts the pasted export text as a JSON body { "data": "..." },
-// mirroring the inbound import flow. The data string is itself a JSON-encoded
-// []ClientCreatePayload, so it is unmarshalled in a second step.
+// importClients takes {"data": "..."} like the inbound import; the string is itself a JSON-encoded
+// []ClientCreatePayload.
 func (a *ClientController) importClients(c *gin.Context) {
 	var req importClientsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

@@ -235,9 +235,8 @@ func (s *ClientService) EnforceHwidForSubIDWithContext(ctx context.Context, subI
 	return res, err
 }
 
-// trackUnlimitedHwid lists devices of a sub with no HWID limit in the panel. It is
-// best-effort: a failed write must not deny a subscription nothing restricts.
-// False means the sub has a limit by now and no row was written.
+// trackUnlimitedHwid lists the devices of a sub without an HWID limit, best-effort: a failed write must not
+// deny it. False means the sub has a limit by now.
 func trackUnlimitedHwid(db *gorm.DB, subID string, req HwidRequest) bool {
 	limited := false
 	now := time.Now().UnixMilli()

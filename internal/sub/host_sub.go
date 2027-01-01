@@ -230,9 +230,8 @@ func randomSni(snis []string) string {
 	return snis[idx.Int64()]
 }
 
-// hostToExternalProxyMap projects a Host onto the externalProxy entry shape the
-// raw/json/clash renderers already consume. Address/port fall back to the
-// inbound's own when the host leaves them blank (override-only host).
+// hostToExternalProxyMap projects a Host onto the externalProxy entry the renderers consume. A blank
+// address or port falls back to the inbound's own.
 func hostToExternalProxyMap(h *model.Host, defaultDest string, defaultPort int) map[string]any {
 	dest := h.Address
 	if dest == "" {
@@ -247,9 +246,8 @@ func hostToExternalProxyMap(h *model.Host, defaultDest string, defaultPort int) 
 		"dest":     dest,
 		"port":     float64(port),
 		"remark":   h.Remark,
-		// Marks this as a host (not a legacy externalProxy) entry so host-only
-		// behaviors (e.g. reality SNI/fp override) apply without touching the
-		// legacy externalProxy path. Not emitted into output.
+		// Lets host-only behaviors (e.g. the reality SNI/fp override) skip legacy externalProxy entries.
+		// Not emitted into output.
 		"isHost": true,
 	}
 	sni := h.Sni
@@ -322,10 +320,8 @@ func hostMuxOverride(ep map[string]any) string {
 	return ""
 }
 
-// applyHostStreamOverrides injects a host's free-JSON stream overrides into the
-// per-host stream the JSON/Clash renderers build: sockoptParams (re-added since
-// the base stream strips sockopt) and finalMask. No-op for legacy externalProxy
-// entries (which never carry these keys), so existing output is unchanged.
+// applyHostStreamOverrides puts a host's sockoptParams and finalMask into its JSON/Clash stream. Legacy
+// externalProxy entries never carry these keys.
 func applyHostStreamOverrides(ep map[string]any, stream map[string]any) {
 	if hh, ok := ep["hostHeader"].(string); ok && hh != "" {
 		for _, key := range []string{"wsSettings", "httpupgradeSettings", "xhttpSettings"} {
@@ -399,9 +395,8 @@ func httpHeaderRequest(stream map[string]any) map[string]any {
 	return request
 }
 
-// hostSecurityToForceTls maps Host.Security onto the externalProxy forceTls
-// vocabulary. "reality"/"same"/"" all keep the inbound's base security ("same")
-// — reality parameters can only come from the inbound itself.
+// hostSecurityToForceTls maps Host.Security onto forceTls. "reality" keeps the inbound's base security:
+// its parameters can only come from the inbound.
 func hostSecurityToForceTls(security string) string {
 	switch security {
 	case "tls", "none":
@@ -438,19 +433,15 @@ func injectExternalProxy(inbound *model.Inbound, eps []map[string]any) {
 	}
 }
 
-// linkFromHosts renders a (possibly multi-line) raw link for one client using
-// the given host endpoints. It renders ONLY the hosts: an empty eps yields ""
-// (no legacy fallback) — the caller decides when to take the legacy path. That
-// separation is what makes the zero-hosts fallback mutation-testable.
+// linkFromHosts renders a client's raw links for the given hosts only: no hosts yields "", and the
+// caller decides when to take the legacy path.
 func (s *SubService) linkFromHosts(inbound *model.Inbound, client model.Client, eps []map[string]any) string {
 	if len(eps) == 0 {
 		return ""
 	}
 	stream := unmarshalStreamSettings(inbound.StreamSettings)
 	transport, _ := stream["network"].(string)
-	// Clone each ep before expanding its remark template: the eps slice is
-	// shared across all clients of this inbound, so the rendered (per-client)
-	// remark must not leak into the next client's links.
+	// The eps slice is shared by all clients of this inbound, so clone before writing one client's remark.
 	rendered := make([]map[string]any, len(eps))
 	for i, ep := range eps {
 		cp := maps.Clone(ep)
@@ -462,11 +453,8 @@ func (s *SubService) linkFromHosts(inbound *model.Inbound, client model.Client, 
 	return s.GetLink(&clone, client.Email)
 }
 
-// renderHostRemark expands a host endpoint's {{VAR}} remark template for one
-// client in place and marks it final, so the downstream link/proxy/config
-// renderers emit it verbatim (via endpointRemark) instead of re-composing it.
-// No-op for non-host endpoints (legacy externalProxy / synthetic default), so
-// their output stays byte-identical.
+// renderHostRemark expands a host's remark template for one client and marks it final, so endpointRemark
+// returns it as it is. Entries that are not hosts are left alone.
 func (s *SubService) renderHostRemark(inbound *model.Inbound, client model.Client, ep map[string]any, transport string) {
 	if !isHostEndpoint(ep) {
 		return
@@ -480,10 +468,7 @@ func (s *SubService) renderHostRemark(inbound *model.Inbound, client model.Clien
 	ep["remarkFinal"] = true
 }
 
-// endpointRemark returns the remark to stamp on an endpoint's link/proxy/config
-// entry. A host endpoint whose template was pre-expanded by renderHostRemark
-// carries remarkFinal and is used verbatim; every other entry flows through the
-// standard genRemark composition unchanged.
+// endpointRemark returns a host's pre-expanded remark as it is and composes every other one with genRemark.
 func (s *SubService) endpointRemark(inbound *model.Inbound, email string, ep map[string]any, transport string) string {
 	if ep != nil {
 		if final, _ := ep["remarkFinal"].(bool); final {
@@ -498,10 +483,8 @@ func (s *SubService) endpointRemark(inbound *model.Inbound, email string, ep map
 	return s.genRemark(inbound, email, extra, transport)
 }
 
-// applyEndpointHostPath overrides the transport host header / path for a host
-// endpoint. It is a no-op for legacy externalProxy entries (which never carry
-// hostHeader/path) and only replaces keys the transport already emits, so it
-// cannot add spurious params to e.g. a tcp link.
+// applyEndpointHostPath overrides the host header and path of a host endpoint. It only replaces keys the
+// transport already emits, so a tcp link gains no parameters.
 func applyEndpointHostPath(e ShareEndpoint, params map[string]string) {
 	if e.ep == nil {
 		return
@@ -527,9 +510,8 @@ func isHostEndpoint(ep map[string]any) bool {
 	return v
 }
 
-// applyEndpointRealityParams overrides a reality link's SNI + fingerprint from a
-// host (reality's pbk/sid are inherited from the inbound, so they aren't touched).
-// Host-only: legacy externalProxy reality links are unchanged.
+// applyEndpointRealityParams overrides a reality link's SNI and fingerprint from a host; pbk and sid are
+// the inbound's. Legacy externalProxy links are unchanged.
 func applyEndpointRealityParams(e ShareEndpoint, params map[string]string, security string) {
 	if security != "reality" || e.ep == nil || !isHostEndpoint(e.ep) {
 		return
@@ -565,9 +547,8 @@ func hostX25519Only(ep map[string]any) bool {
 	return v
 }
 
-// applyEndpointAllowInsecure adds allowInsecure=1 to a TLS/Reality link when the
-// host opts into skipping cert verification. No-op for legacy externalProxy
-// entries (which never carry the key) and for plaintext endpoints.
+// applyEndpointAllowInsecure adds allowInsecure=1 to a TLS or Reality link of a host that skips cert
+// verification.
 func applyEndpointAllowInsecure(e ShareEndpoint, params map[string]string, security string) {
 	if (security == "tls" || security == "reality") && endpointAllowsInsecure(e) {
 		params["allowInsecure"] = "1"

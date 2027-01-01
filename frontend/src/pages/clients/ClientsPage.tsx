@@ -157,9 +157,8 @@ function UngroupIcon() {
   );
 }
 
-// The server sends exact counters but caps the email arrays behind them, so a
-// panel with thousands of depleted clients neither ships nor renders them all.
-// The trailing chip reports what the popover left out.
+// The server caps the email arrays but not the counters, so the trailing chip reports
+// how many the popover left out.
 function ClientEmailList({ emails, total }: { emails: string[]; total: number }) {
   const hidden = total - emails.length;
   return (
@@ -212,9 +211,8 @@ interface PersistedFilterState {
   searchKey: string;
   filters: ClientFilters;
   sort: string;
-  // The page size resolved on the previous visit. Without it the first list
-  // request has to wait for /setting/defaultSettings just to learn how many rows
-  // to ask for, which serialises two round trips on every load.
+  // The size resolved on the previous visit; without it the first list request waits for
+  // /setting/defaultSettings.
   pageSize: number | null;
 }
 
@@ -457,16 +455,12 @@ export default function ClientsPage() {
   const [sortColumn, setSortColumn] = useState<string | null>(initialSort.column);
   const [sortOrder, setSortOrder] = useState<'ascend' | 'descend' | null>(initialSort.order);
   const [currentPage, setCurrentPage] = useState(1);
-  // Derived, not mirrored into state by an effect: an effect lags one render
-  // behind the settings arriving, and that lag is what made the page fetch the
-  // list once with the placeholder size and again with the real one.
+  // Derived rather than mirrored by an effect: an effect lags one render behind the
+  // settings, which fetched the list twice.
   const [pageSizeChoice, setPageSizeChoice] = useState<number | null>(null);
   const settingsPageSize = settingsReady ? pageSize || MAX_PAGE_SIZE : null;
-  // Last visit's resolved size stands in until the settings land, so the list
-  // request goes out with the page mount instead of queueing behind them. If the
-  // admin has since changed the setting the authoritative value replaces it and
-  // costs one refetch — only on the load that follows the change. Null means
-  // nothing is known yet, which is the one case worth waiting for.
+  // Last visit's size stands in until the settings land; a changed setting costs one
+  // refetch. Null means nothing is known yet, the one case worth waiting for.
   const resolvedPageSize = pageSizeChoice ?? settingsPageSize ?? initial.pageSize;
   const tablePageSize = Math.min(resolvedPageSize ?? DEFAULT_TABLE_PAGE_SIZE, MAX_PAGE_SIZE);
   // Deleting the rows of the last page leaves it empty, so the open page follows the list down.
@@ -516,9 +510,8 @@ export default function ClientsPage() {
     setCurrentPage(1);
   }
 
-  // The node filter maps onto inbound ids client-side (#4997): the paging API
-  // already accepts an inbound CSV, so nodes never have to reach the backend.
-  // Sentinel 0 = "local panel" (inbounds without a nodeId).
+  // Nodes map onto inbound ids here because the paging API already takes an inbound CSV.
+  // 0 is the local panel: inbounds without a nodeId (#4997).
   const effectiveInboundCsv = useMemo(() => {
     if (!filters.nodeIds.length) return filters.inboundIds.join(',');
     const nodeSet = new Set(filters.nodeIds);
@@ -532,9 +525,7 @@ export default function ClientsPage() {
   }, [filters.nodeIds, filters.inboundIds, inbounds]);
 
   useEffect(() => {
-    // With no remembered size and no settings yet, any query we build would be a
-    // guess, and issuing it costs a full server round trip that is thrown away as
-    // soon as the real size arrives.
+    // Any query built now would use a guessed size and be thrown away when the real one arrives.
     if (resolvedPageSize === null) return;
     setQuery({
       page: currentPage,
@@ -568,11 +559,8 @@ export default function ClientsPage() {
 
   const activeCount = activeFilterCount(filters);
 
-  // Row handlers take an email and look the row up here at call time. Keying
-  // them on the record object instead would defeat the memoised cells: every
-  // traffic push replaces the row object of every client whose counters moved,
-  // so the memo would miss on exactly the rows that are busy. Reading through
-  // the ref also means a modal opened mid-poll shows current usage.
+  // Row handlers look the row up by email at call time: every traffic push replaces the
+  // row objects, so handlers keyed on them would defeat the memoised cells.
   const clientsByEmail = useMemo(() => {
     const map = new Map<string, ClientRecord>();
     for (const c of clients) map.set(c.email, c);
@@ -656,10 +644,7 @@ export default function ClientsPage() {
     }
   }
 
-  // The list page renders rows the server already sorted, filtered, and
-  // paginated. Local filtering is gone — keep the variable name so the rest
-  // of the file (table dataSource, mobile cards, select-all) doesn't need
-  // a rename.
+  // The server already sorted, filtered and paginated these rows.
   const filteredClients = clients;
 
   // Sort is server-side now; the page already arrives in the requested

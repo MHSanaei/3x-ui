@@ -236,9 +236,8 @@ func (s *ClientService) resetAllClientTrafficsLocked(id int, reason ResetReason)
 	var reset, restore []string
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		// client_traffics.inbound_id is stale: it reflects the inbound the row was
-		// first inserted under and is never refreshed. Use the client_inbounds join
-		// as the authoritative source for which emails belong to a given inbound.
+		// client_traffics.inbound_id is never refreshed after the insert, so the client_inbounds join decides which
+		// emails belong to an inbound.
 		var resetEmails []string
 		if id == -1 {
 			if err := tx.Model(xray.ClientTraffic{}).Pluck("email", &resetEmails).Error; err != nil {

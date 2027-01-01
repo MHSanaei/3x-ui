@@ -20,13 +20,8 @@ interface OutboundSubtreeJsonFormProps {
   serialize?: (subtree: unknown) => string;
 }
 
-/*
- * Hosts the reused outbound transport forms (which bind to fixed RHF paths)
- * inside an isolated RHF form, mirroring the sub-JSON adapters: seed the form
- * from the JSON string, watch the edited subtree, and report a JSON string back
- * to the parent host form. The antd Form is layout-only (component={false}
- * avoids a nested <form> DOM node); data binding runs through the RHF provider.
- */
+/** Runs the outbound transport forms, which bind to fixed paths, in their own RHF form and
+ *  reports the edited subtree as JSON. component={false} avoids a nested <form> node. */
 export default function OutboundSubtreeJsonForm({
   value = '',
   onChange,

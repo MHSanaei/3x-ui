@@ -1,15 +1,12 @@
-// Shape of one entry in a client's IP log, as returned by
-// POST /panel/api/clients/ips/:email. `node` is the name of the node the IP is
-// connecting through, or '' when it is on this local panel (or unattributed).
+// One entry of POST /panel/api/clients/ips/:email. `node` is the node the IP connects
+// through, '' for this panel or when unknown.
 export type ClientIpInfo = {
   ip: string;
   time: string;
   node: string;
 };
 
-// normalizeClientIps accepts the API payload and returns typed entries. It also
-// tolerates the legacy shape (a plain array of "ip (time)" strings) so the UI
-// keeps working against older panels.
+// Also accepts the legacy shape, a plain array of "ip (time)" strings from older panels.
 export function normalizeClientIps(obj: unknown): ClientIpInfo[] {
   if (!Array.isArray(obj)) return [];
   const out: ClientIpInfo[] = [];

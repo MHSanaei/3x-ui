@@ -66,13 +66,8 @@ export const ClientRecordSchema = z
   })
   .loose();
 
-// AmneziaWG's server block, used by the clients page to render a
-// downloadable per-client .conf without a second round trip. Unlike
-// WireGuard's flattened wgPublicKey/wgMtu/wgDns below, this stays a nested
-// object — AmneziaWG has many more fields (the obfuscation parameter set) and
-// buildAmneziaWGClientConfig (pages/clients/amneziawgConfig.ts) already
-// expects this exact nested shape. Mirrors the backend's
-// InboundOption.AwgServer (internal/web/service/inbound.go).
+// Mirrors InboundOption.AwgServer in Go. Nested, unlike WireGuard's flat wg* fields,
+// because buildAmneziaWGClientConfig takes this exact shape.
 export const AwgServerOptionSchema = z
   .object({
     publicKey: z.string().optional(),
@@ -145,9 +140,8 @@ export const InboundOptionSchema = z
     mtprotoDomain: z.string().optional(),
     // Hosting node id; absent/null for this panel's own inbounds (#4997).
     nodeId: z.number().nullable().optional(),
-    // Share-host resolution inputs, mirroring the backend resolveInboundAddress so
-    // the clients page picks the same WireGuard endpoint host as the subscription:
-    // the hosting node address, the inbound listen, and its share-address strategy.
+    // Inputs of resolveInboundAddress in Go, so the panel picks the same WireGuard endpoint
+    // host as the subscription.
     nodeAddress: z.string().optional(),
     listen: z.string().optional(),
     shareAddr: z.string().optional(),
@@ -226,12 +220,8 @@ export type TunnelEndpoint = z.infer<typeof TunnelEndpointSchema>;
 export const TunnelEndpointsSchema = z.record(z.number().int(), z.array(TunnelEndpointSchema));
 export type TunnelEndpoints = z.infer<typeof TunnelEndpointsSchema>;
 
-// tunnelAllowedIPs carries the real, per-inbound AllowedIPs value (keyed by
-// inbound id) for every WireGuard/AmneziaWG inbound this client is attached
-// to. ClientRecord's own allowedIPs is a single string and cannot represent
-// two different addresses when one identity holds both a WireGuard and an
-// AmneziaWG attachment at once -- this is what lets the edit form show each
-// protocol's real, distinct address instead of one ambiguous shared field.
+// tunnelAllowedIPs holds the address per tunnel inbound id: the record's allowedIPs is
+// one string and cannot hold both addresses of a client on two of them.
 export const ClientHydrateSchema = z.object({
   client: ClientRecordSchema,
   inboundIds: nullableNumberArray,
