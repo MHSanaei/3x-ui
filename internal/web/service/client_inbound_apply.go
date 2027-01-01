@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -1556,75 +1557,10 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	// Apply to the running runtime after the DB is committed — outside the
 	// serialized writer so a slow node call can't stall traffic accounting.
 	if len(oldEmail) > 0 {
-		if oldInbound.NodeID == nil {
-			revoking := clientEditRevokesAccess(&oldClients[clientIndex], &clients[0])
-			if !push {
-				if revoking {
-					noteLocalXrayRevocation(oldInbound)
-				}
-				needRestart = true
-			} else if oldInbound.Protocol == model.MTProto {
-				inboundSvc.applyLocalMtproto(oldInbound.Id)
-			} else if oldInbound.Protocol == model.AmneziaWG {
-				inboundSvc.applyLocalAmneziaWG(oldInbound.Id)
-			} else if oldInbound.Protocol == model.TUIC {
-				inboundSvc.applyLocalTuic(oldInbound.Id)
-			} else {
-				// Skip no-op RemoveUser + AddUser when no Xray-visible field changed and
-				// the client was already enabled in both settings and client_traffics.
-				skipRuntimeReload := oldClients[clientIndex].Enable && clients[0].Enable &&
-					oldClients[clientIndex].Reverse == nil && clients[0].Reverse == nil &&
-					!wasTrafficDisabled && !forceRuntimeSync &&
-					!clientRuntimeConfigChanged(&oldClients[clientIndex], &clients[0])
-				if !skipRuntimeReload {
-					if oldClients[clientIndex].Enable {
-						err1 := rt.RemoveUser(context.Background(), oldInbound, oldEmail)
-						if err1 == nil {
-							logger.Debug("Old client deleted on", rt.Name(), ":", oldEmail)
-							// The API removal is enough only while the client is re-added; a
-							// dropped one ends its session only through a restart.
-							if !clients[0].Enable && endDroppedClientSessions(oldInbound) {
-								needRestart = true
-							}
-						} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", oldEmail)) {
-							logger.Debug("User is already deleted. Nothing to do more...")
-						} else {
-							logger.Debug("Error in deleting client on", rt.Name(), ":", err1)
-							if revoking {
-								noteLocalXrayRevocation(oldInbound)
-							}
-							needRestart = true
-						}
-					}
-					if clients[0].Enable {
-						cipher := ""
-						if oldInbound.Protocol == "shadowsocks" {
-							cipher, _ = oldSettings["method"].(string)
-						}
-						err1 := rt.AddUser(context.Background(), oldInbound, coreUserFromClient(&clients[0], cipher))
-						if err1 == nil {
-							logger.Debug("Client edited on", rt.Name(), ":", clients[0].Email)
-						} else {
-							logger.Debug("Error in adding client on", rt.Name(), ":", err1)
-							needRestart = true
-						}
-					}
-				}
-			}
-		} else if push {
-			mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
-				if !batch.acknowledge(updateUserOn(ctx, rt, oldInbound, oldEmail, clients[0])) {
-					return false
-				}
-				// A node up to v3.13.5 keeps a preshared key the update leaves out, so the whole inbound follows.
-				if oldClients[clientIndex].PreSharedKey != "" && clients[0].PreSharedKey == "" {
-					return false
-				}
-				return advancePushedInbound(ctx, rt, prevSettings, string(newSettings), oldInbound, batch)
-			})
-		} else {
-			s.recordClientNodeDeferred(oldInbound.NodeID)
-		}
+		needRestart = s.serveEditedClient(inboundSvc, servedClientEdit{
+			mutation: mutation, rt: rt, push: push, inbound: oldInbound, prevSettings: prevSettings, newSettings: string(newSettings),
+			oldEmail: oldEmail, was: &oldClients[clientIndex], now: &clients[0], reload: wasTrafficDisabled || forceRuntimeSync,
+		})
 	} else {
 		s.recordClientNodeDeferred(oldInbound.NodeID)
 		logger.Debug("Client old email not found")
@@ -1632,6 +1568,151 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 
 	return needRestart, nil
+}
+
+// servedClientEdit is the committed edit of one client on one inbound, still to reach what serves it.
+type servedClientEdit struct {
+	mutation                  *inboundClientMutation
+	rt                        runtime.Runtime
+	push                      bool
+	inbound                   *model.Inbound
+	prevSettings, newSettings string
+	oldEmail                  string
+	was, now                  *model.Client
+	// reload replaces the user in the core even where nothing it reads has changed.
+	reload bool
+}
+
+func (s *ClientService) serveEditedClient(inboundSvc *InboundService, edit servedClientEdit) (needRestart bool) {
+	inbound, rt, was, now := edit.inbound, edit.rt, edit.was, edit.now
+	if inbound.NodeID != nil {
+		if !edit.push {
+			s.recordClientNodeDeferred(inbound.NodeID)
+			return false
+		}
+		edit.mutation.push(s, rt, inbound, func(ctx context.Context, batch *nodeClientBatch) bool {
+			if !batch.acknowledge(updateUserOn(ctx, rt, inbound, edit.oldEmail, *now)) {
+				return false
+			}
+			// A node up to v3.13.5 keeps a preshared key the update leaves out, so the whole inbound follows.
+			if was.PreSharedKey != "" && now.PreSharedKey == "" {
+				return false
+			}
+			return advancePushedInbound(ctx, rt, edit.prevSettings, edit.newSettings, inbound, batch)
+		})
+		return false
+	}
+	revoking := clientEditRevokesAccess(was, now)
+	if !edit.push {
+		if revoking {
+			noteLocalXrayRevocation(inbound)
+		}
+		return true
+	}
+	switch inbound.Protocol {
+	case model.MTProto:
+		inboundSvc.applyLocalMtproto(inbound.Id)
+		return false
+	case model.AmneziaWG:
+		inboundSvc.applyLocalAmneziaWG(inbound.Id)
+		return false
+	case model.TUIC:
+		inboundSvc.applyLocalTuic(inbound.Id)
+		return false
+	}
+	// Skip no-op RemoveUser + AddUser when no Xray-visible field changed and
+	// the client was already enabled in both settings and client_traffics.
+	if was.Enable && now.Enable && was.Reverse == nil && now.Reverse == nil && !edit.reload && !clientRuntimeConfigChanged(was, now) {
+		return false
+	}
+	if was.Enable {
+		err := rt.RemoveUser(context.Background(), inbound, edit.oldEmail)
+		if err == nil {
+			logger.Debug("Old client deleted on", rt.Name(), ":", edit.oldEmail)
+			// The API removal is enough only while the client is re-added; a
+			// dropped one ends its session only through a restart.
+			if !now.Enable && endDroppedClientSessions(inbound) {
+				needRestart = true
+			}
+		} else if strings.Contains(err.Error(), fmt.Sprintf("User %s not found.", edit.oldEmail)) {
+			logger.Debug("User is already deleted. Nothing to do more...")
+		} else {
+			logger.Debug("Error in deleting client on", rt.Name(), ":", err)
+			if revoking {
+				noteLocalXrayRevocation(inbound)
+			}
+			needRestart = true
+		}
+	}
+	if now.Enable {
+		err := rt.AddUser(context.Background(), inbound, coreUserFromClient(now, shadowsocksMethodOf(inbound)))
+		if err == nil {
+			logger.Debug("Client edited on", rt.Name(), ":", now.Email)
+		} else {
+			logger.Debug("Error in adding client on", rt.Name(), ":", err)
+			needRestart = true
+		}
+	}
+	return needRestart
+}
+
+// renameInboundClient gives a client its new name on an inbound that is still on the old one. Record and
+// usage row have the name already, and the rest of the inbound's entry stays as it is.
+func (s *ClientService) renameInboundClient(inboundSvc *InboundService, inboundID int, oldEmail, newEmail string) (needRestart bool, saveErr error) {
+	defer InvalidateSubData()
+	mutation := beginInboundClientMutation(inboundID)
+	defer mutation.close()
+	inbound, err := inboundSvc.GetInbound(inboundID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer s.recordClientNodeFailure(inbound.NodeID, &saveErr)
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(inbound.Settings), &settings); err != nil {
+		return false, err
+	}
+	entries, _ := settings["clients"].([]any)
+	var entry map[string]any
+	for _, candidate := range entries {
+		if client, email := clientEntryEmail(candidate); strings.EqualFold(email, oldEmail) {
+			entry, oldEmail = client, email
+			break
+		}
+	}
+	if entry == nil || oldEmail == newEmail {
+		return false, nil
+	}
+	was, err := settingsEntriesToClients([]any{entry})
+	if err != nil {
+		return false, err
+	}
+	entry["email"], entry["updated_at"] = newEmail, time.Now().UnixMilli()
+	now, err := settingsEntriesToClients([]any{entry})
+	if err != nil {
+		return false, err
+	}
+	newSettings, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	rt, push, _, err := inboundSvc.nodePushPlan(inbound)
+	if err != nil {
+		return false, err
+	}
+	prevSettings := inbound.Settings
+	inbound.Settings = string(newSettings)
+	if err := mutation.commit(inbound, nodeClientDelta, func(tx *gorm.DB) error {
+		return commitEditedClients(tx, inbound, prevSettings, now)
+	}); err != nil {
+		return false, err
+	}
+	return s.serveEditedClient(inboundSvc, servedClientEdit{
+		mutation: mutation, rt: rt, push: push, inbound: inbound, prevSettings: prevSettings, newSettings: string(newSettings),
+		oldEmail: oldEmail, was: &was[0], now: &now[0],
+	}), nil
 }
 
 // followUnchangedSettings gives the record and the usage row of a client what the settings already had: the

@@ -1452,6 +1452,30 @@ type clientUpdateScope struct {
 	dropPreSharedKey bool
 }
 
+// finishRename carries a client's new name to its inbounds that are still on the old one: those the edit was
+// not for, and those that refused it. Record and usage row are one for all, so they would count for nobody.
+func (s *ClientService) finishRename(inboundSvc *InboundService, id int, oldEmail string, inboundIDs []int) (bool, error) {
+	record, err := s.GetByID(id)
+	if err != nil || record.Email == oldEmail {
+		return false, err
+	}
+	inbounds, indexes, err := readInboundsForClientWrite(database.GetDB(), inboundIDs)
+	if err != nil {
+		return false, err
+	}
+	var applies []inboundApply
+	for _, inboundID := range inboundIDs {
+		pos, found := indexes[inboundID].findFoldIndex(oldEmail)
+		if !found || indexes[inboundID].spans[pos].email == record.Email {
+			continue
+		}
+		applies = append(applies, inboundApply{id: inboundID, nodeID: inbounds[inboundID].NodeID, run: func() (bool, error) {
+			return s.renameInboundClient(inboundSvc, inboundID, oldEmail, record.Email)
+		}})
+	}
+	return fanoutInboundApplies(applies)
+}
+
 func (s *ClientService) update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, scope clientUpdateScope) (bool, error) {
 	if s.FromNodeSync {
 		updated = updated.ForOtherPanel()
@@ -1497,16 +1521,8 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			return false, err
 		}
 	}
-	if emailErr := tuic.ValidateRelayEmail(updated.Email); emailErr != nil {
-		var attached int64
-		if err := database.GetDB().Model(&model.Inbound{}).
-			Joins("JOIN client_inbounds ci ON ci.inbound_id = inbounds.id").
-			Where("ci.client_id = ? AND inbounds.protocol = ?", id, model.TUIC).Count(&attached).Error; err != nil {
-			return false, err
-		}
-		if attached > 0 {
-			return false, emailErr
-		}
+	if err := checkEmailOnInbounds(attachedIds, updated.Email); err != nil {
+		return false, err
 	}
 	if !s.FromNodeSync {
 		if err := validateClientSubID(updated.SubID); err != nil {
@@ -1683,7 +1699,12 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if err != nil {
 		return false, err
 	}
-	onlyInCore, needRestart, err := s.mendDrift(inboundSvc, existing, inboundIds, generation)
+	renamed := existing.Email != "" && updated.Email != existing.Email
+	reached := inboundIds
+	if renamed {
+		reached = attachedIds
+	}
+	onlyInCore, needRestart, err := s.mendDrift(inboundSvc, existing, reached, generation)
 	if err != nil {
 		return needRestart, err
 	}
@@ -1759,6 +1780,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	}
 	applyRestart, applyErr := fanoutInboundApplies(applies)
 	needRestart = needRestart || applyRestart
+	if renamed {
+		renameRestart, renameErr := s.finishRename(inboundSvc, id, existing.Email, attachedIds)
+		needRestart = needRestart || renameRestart
+		applyErr = errors.Join(applyErr, renameErr)
+	}
 	if applyErr != nil {
 		return needRestart, applyErr
 	}

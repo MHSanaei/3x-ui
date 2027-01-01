@@ -1371,6 +1371,30 @@ func validateMasqueEmails(clients []model.Client) error {
 	return nil
 }
 
+// checkEmailOnInbounds refuses an email the protocol of one of the inbounds cannot carry: a client has one
+// email on all of them.
+func checkEmailOnInbounds(inboundIDs []int, email string) error {
+	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
+		var protocols []model.Protocol
+		if err := database.GetDB().Model(&model.Inbound{}).Where("id IN ?", batch).
+			Distinct().Pluck("protocol", &protocols).Error; err != nil {
+			return err
+		}
+		clients := []model.Client{{Email: email}}
+		for _, protocol := range protocols {
+			if err := validateTuicClientEmails(protocol, clients); err != nil {
+				return err
+			}
+			if protocol == model.MASQUE {
+				if err := validateMasqueEmails(clients); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (s *ClientService) validateTuicIdentities(tx *gorm.DB, inboundID int, changed []model.Client, detached []string, prune bool) error {
 	candidates := append([]model.Client(nil), changed...)
 	if !prune {
