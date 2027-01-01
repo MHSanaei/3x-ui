@@ -3268,7 +3268,7 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 			return hotApplyFailure{step: "prepare_routing", err: err}
 		}
 	}
-	served := servedHysteriaUsers(hotAPI, diff.AddedUsers)
+	served := servedUsers(hotAPI, diff.AddedUsers)
 	// Removals first so changed handlers and port swaps never collide with
 	// the additions that follow.
 	for _, u := range diff.RemovedUsers {
@@ -3345,26 +3345,27 @@ func persistHotConfig(process *xray.Process) {
 
 type taggedEmail struct{ tag, email string }
 
-// servedHysteriaUsers finds the added users whose only live account is already the wanted one.
-// Hysteria accepts a repeated add, and the sessions of the first then outlive the user (#7923).
-func servedHysteriaUsers(api *xray.XrayAPI, added []xray.UserOp) map[taggedEmail]bool {
-	served := make(map[taggedEmail]bool)
-	live := make(map[string]map[string][]string)
+// servedUsers finds the added users the core already serves as wanted. Another add would cost one its
+// sessions, and Hysteria, which takes it without an error, would let them outlive the user (#7923).
+func servedUsers(api *xray.XrayAPI, added []xray.UserOp) map[taggedEmail]bool {
+	wanted := make(map[string][]xray.UserOp)
 	for _, u := range added {
-		if u.Protocol != string(model.Hysteria) {
+		if u.Protocol != string(model.WireGuard) {
+			wanted[u.Tag] = append(wanted[u.Tag], u)
+		}
+	}
+	served := make(map[taggedEmail]bool)
+	for tag, users := range wanted {
+		emails, err := api.ServedUsers(tag, users)
+		if err != nil {
+			logger.Warning("hot apply: cannot tell which clients the core already serves:", err)
+			if code := status.Code(err); code == codes.Unavailable || code == codes.DeadlineExceeded {
+				break // each further inbound would wait for its own timeout
+			}
 			continue
 		}
-		auths, listed := live[u.Tag]
-		if !listed {
-			var err error
-			if auths, err = api.HysteriaAuths(u.Tag); err != nil {
-				logger.Warning("hot apply: cannot tell which clients the core already serves:", err)
-			}
-			live[u.Tag] = auths
-		}
-		auth, _ := u.User["auth"].(string)
-		if slices.Equal(auths[u.Email], []string{auth}) {
-			served[taggedEmail{u.Tag, u.Email}] = true
+		for email := range emails {
+			served[taggedEmail{tag, email}] = true
 		}
 	}
 	return served

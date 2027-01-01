@@ -1501,8 +1501,8 @@ func (x *XrayAPI) addUserWithReplace(Protocol string, inboundTag string, user ma
 	return err
 }
 
-// TrojanUsers returns the passwords a running Trojan inbound admits, by email.
-func (x *XrayAPI) TrojanUsers(inboundTag string) (map[string]string, error) {
+// inboundUsers lists the users a running inbound admits.
+func (x *XrayAPI) inboundUsers(inboundTag string) ([]*protocol.User, error) {
 	if x.HandlerServiceClient == nil {
 		return nil, common.NewError("xray HandlerServiceClient is not initialized")
 	}
@@ -1510,10 +1510,19 @@ func (x *XrayAPI) TrojanUsers(inboundTag string) (map[string]string, error) {
 	defer cancel()
 	response, err := (*x.HandlerServiceClient).GetInboundUsers(ctx, &command.GetInboundUserRequest{Tag: inboundTag})
 	if err != nil {
-		return nil, fmt.Errorf("list trojan users: %w", err)
+		return nil, fmt.Errorf("list the users of inbound %q: %w", inboundTag, err)
 	}
-	users := make(map[string]string, len(response.GetUsers()))
-	for _, user := range response.GetUsers() {
+	return response.GetUsers(), nil
+}
+
+// TrojanUsers returns the passwords a running Trojan inbound admits, by email.
+func (x *XrayAPI) TrojanUsers(inboundTag string) (map[string]string, error) {
+	listed, err := x.inboundUsers(inboundTag)
+	if err != nil {
+		return nil, err
+	}
+	users := make(map[string]string, len(listed))
+	for _, user := range listed {
 		instance, err := user.GetAccount().GetInstance()
 		if err != nil {
 			return nil, fmt.Errorf("read trojan user: %w", err)
@@ -1527,31 +1536,39 @@ func (x *XrayAPI) TrojanUsers(inboundTag string) (map[string]string, error) {
 	return users, nil
 }
 
-// HysteriaAuths returns the auths a running Hysteria inbound admits, by email. The core
-// keys these users by auth, so one email can hold several.
-func (x *XrayAPI) HysteriaAuths(inboundTag string) (map[string][]string, error) {
-	if x.HandlerServiceClient == nil {
-		return nil, common.NewError("xray HandlerServiceClient is not initialized")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
-	defer cancel()
-	response, err := (*x.HandlerServiceClient).GetInboundUsers(ctx, &command.GetInboundUserRequest{Tag: inboundTag})
+// ServedUsers returns the emails whose only account on a running inbound is already the wanted one,
+// level included. Hysteria keys its users by auth, so there one email can hold several.
+func (x *XrayAPI) ServedUsers(inboundTag string, wanted []UserOp) (map[string]bool, error) {
+	listed, err := x.inboundUsers(inboundTag)
 	if err != nil {
-		return nil, fmt.Errorf("list hysteria users: %w", err)
+		return nil, err
 	}
-	auths := make(map[string][]string, len(response.GetUsers()))
-	for _, user := range response.GetUsers() {
-		instance, err := user.GetAccount().GetInstance()
-		if err != nil {
-			return nil, fmt.Errorf("read hysteria user: %w", err)
-		}
-		account, ok := instance.(*hysteriaAccount.Account)
-		if !ok {
-			return nil, fmt.Errorf("inbound %q serves %T users, not hysteria", inboundTag, instance)
-		}
-		auths[user.GetEmail()] = append(auths[user.GetEmail()], account.GetAuth())
+	live := make(map[string][]*protocol.User, len(listed))
+	for _, user := range listed {
+		live[user.GetEmail()] = append(live[user.GetEmail()], user)
 	}
-	return auths, nil
+	served := make(map[string]bool)
+	for _, u := range wanted {
+		if accounts := live[u.Email]; len(accounts) == 1 && sameUser(accounts[0], u) {
+			served[u.Email] = true
+		}
+	}
+	return served, nil
+}
+
+// sameUser compares a live user with what adding the wanted one would make the core hold.
+func sameUser(live *protocol.User, wanted UserOp) bool {
+	account, err := buildUserAccount(wanted.Protocol, wanted.User)
+	if err != nil || account == nil {
+		return false
+	}
+	level, _ := asUint32(wanted.User["level"])
+	parsed, err := (&protocol.User{Email: wanted.Email, Level: level, Account: account}).ToMemoryUser()
+	if err != nil || live.GetLevel() != level {
+		return false
+	}
+	running, err := live.GetAccount().GetInstance()
+	return err == nil && proto.Equal(running, parsed.Account.ToProto())
 }
 
 // AddUsers applies a batch of user additions concurrently over HTTP/2 gRPC.
