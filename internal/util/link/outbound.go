@@ -431,9 +431,12 @@ func RepeatedIdentity(identity string, n int) string {
 	return fmt.Sprintf("%s#%d", identity, n)
 }
 
-// OutdatedIdentity reports an identity stored when vmess still kept REALITY's per-request
-// params, with the one its link has now. A repeat number is dropped: it has to be given anew.
+// OutdatedIdentity reports an identity from before vmess dropped REALITY's per-request params or ss its
+// link's own cipher name, with the one its link has now, less a repeat number: that is given anew.
 func OutdatedIdentity(stored string) (current string, outdated bool) {
+	if server, isShadowsocks := strings.CutPrefix(stored, "ss:"); isShadowsocks {
+		return outdatedShadowsocksIdentity(stored, server)
+	}
 	raw, isVmess := strings.CutPrefix(stored, "vmess:")
 	if !isVmess {
 		return stored, false
@@ -444,6 +447,19 @@ func OutdatedIdentity(stored string) (current string, outdated bool) {
 	}
 	current = vmessIdentity(j)
 	return current, !strings.HasPrefix(stored, current)
+}
+
+func outdatedShadowsocksIdentity(stored, server string) (current string, outdated bool) {
+	method, rest, _ := strings.Cut(server, ":")
+	name := common.ShadowsocksClientMethod(method)
+	if name == method {
+		return stored, false
+	}
+	// The port ends an identity, so a "#" behind the last colon starts a repeat number.
+	if i := strings.LastIndexByte(rest, '#'); i > strings.LastIndexByte(rest, ':') {
+		rest = rest[:i]
+	}
+	return "ss:" + name + ":" + rest, true
 }
 
 // --- vless / trojan (URL forms) ---
@@ -573,7 +589,7 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 	}
 	// Stored subscription tags are keyed by the host as written, IPv6 brackets included.
 	writtenHost := hostPort[:strings.LastIndex(hostPort, ":")]
-	identity := "ss:" + method + ":" + pass + "@" + writtenHost + ":" + strconv.Itoa(port)
+	identity := "ss:" + common.ShadowsocksClientMethod(method) + ":" + pass + "@" + writtenHost + ":" + strconv.Itoa(port)
 	// The panel and v2rayN express shadowsocks tcp/http obfuscation only as the
 	// SIP002 plugin, so it has to become the header it stands for.
 	applyObfsLocalPlugin(params, rawQuery)

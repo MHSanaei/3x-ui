@@ -85,7 +85,7 @@ function streamParams(c: SubClient): Record<string, string> {
   return p;
 }
 
-// Mirrors ShadowsocksClientMethod (internal/web/service/inbound_aliases.go).
+// Mirrors ShadowsocksClientMethod (internal/util/common/shadowsocks.go).
 const CLIENT_SHADOWSOCKS_METHODS: Record<string, string> = {
   aead_aes_128_gcm: 'aes-128-gcm',
   aead_aes_256_gcm: 'aes-256-gcm',

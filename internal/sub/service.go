@@ -1923,7 +1923,7 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 	settings := s.linkSettings(inbound)
 	inboundPassword, _ := settings["password"].(string)
 	method, _ := settings["method"].(string)
-	method = service.ShadowsocksClientMethod(method)
+	method = common.ShadowsocksClientMethod(method)
 	streamNetwork, _ := stream["network"].(string)
 	params := make(map[string]string)
 	params["type"] = streamNetwork

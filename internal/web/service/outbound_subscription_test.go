@@ -314,6 +314,37 @@ func TestOutboundSubscriptionRefreshKeepsStoredVmessRealityTags(t *testing.T) {
 	}
 }
 
+// v3.13.5 and older named the cipher in a shadowsocks identity as the link did, and a 3x-ui provider
+// renames it with its update: a server removed in between must not hand its tag to the next one.
+func TestOutboundSubscriptionRefreshKeepsStoredShadowsocksCipherTags(t *testing.T) {
+	for _, served := range []string{"chacha20-ietf-poly1305", "chacha20-poly1305", "AEAD_CHACHA20_POLY1305"} {
+		t.Run("provider serves "+served, func(t *testing.T) {
+			setupSettingTestDB(t)
+			link := func(password, host, remark string) string {
+				return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(served+":"+password)) + "@" + host + ":8388#" + remark
+			}
+			subID := serveOutboundSubscription(t, "p-", func(int) string {
+				return link("p#1", "8.8.8.8", "Germany") + "\n" + link("pw", "[2001:db8::1]", "Sweden") + "\n" + link("pw", "[2001:db8::1]", "Norway") + "\n" + link("pw", "[2001:db8::1]", "Denmark")
+			})
+			if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
+				"link_identities": `{"ss:chacha20-poly1305:pw@1.1.1.1:8388":"p-france","ss:chacha20-poly1305:p#1@8.8.8.8:8388":"p-germany",` +
+					`"ss:chacha20-poly1305:pw@[2001:db8::1]:8388":"p-sweden","ss:chacha20-poly1305:pw@[2001:db8::1]:8388#1":"p-norway","ss:aead_chacha20_poly1305:pw@[2001:db8::1]:8388":"p-denmark"}`,
+				"last_fetched_outbounds": `[{"protocol":"shadowsocks","tag":"p-france"},{"protocol":"shadowsocks","tag":"p-germany"},` +
+					`{"protocol":"shadowsocks","tag":"p-sweden"},{"protocol":"shadowsocks","tag":"p-norway"},{"protocol":"shadowsocks","tag":"p-denmark"}]`,
+			}).Error; err != nil {
+				t.Fatalf("store identities: %v", err)
+			}
+
+			want := []string{"p-germany", "p-sweden", "p-norway", "p-denmark"}
+			for refresh := 1; refresh <= 2; refresh++ {
+				if got, _ := refreshOutboundTags(t, subID); !slices.Equal(got, want) {
+					t.Fatalf("refresh %d: tags = %v, want %v", refresh, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestOutboundSubscriptionRefreshAlignsPositionsPastCoreRejectedLink(t *testing.T) {
 	setupSettingTestDB(t)
 	// The unencrypted first link is dropped by the core; B and C then rotate their UUID.

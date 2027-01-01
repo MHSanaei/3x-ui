@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 )
 
 // clashProxyFromExternal converts a pasted share link into a mihomo/Clash proxy
@@ -66,7 +66,7 @@ func (s *SubClashService) clashProxyFromExternal(rawLink, name string) map[strin
 		proxy["type"] = "ss"
 		proxy["server"] = fmt.Sprint(settings["address"])
 		proxy["port"] = clashInt(settings["port"])
-		proxy["cipher"] = service.ShadowsocksClientMethod(method)
+		proxy["cipher"] = common.ShadowsocksClientMethod(method)
 		proxy["password"] = fmt.Sprint(settings["password"])
 		// No early return: the shared transport/security tail is what drops an
 		// obfs node Clash cannot express, exactly as buildProxy does for inbounds.

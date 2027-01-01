@@ -617,7 +617,7 @@ func (s *SubClashService) buildProxy(subReq *SubService, inbound *model.Inbound,
 		if method == "" {
 			return nil
 		}
-		proxy["cipher"] = service.ShadowsocksClientMethod(method)
+		proxy["cipher"] = common.ShadowsocksClientMethod(method)
 		if strings.HasPrefix(method, "2022") {
 			if serverPassword, ok := inboundSettings["password"].(string); ok && serverPassword != "" {
 				proxy["password"] = fmt.Sprintf("%s:%s", serverPassword, client.Password)
