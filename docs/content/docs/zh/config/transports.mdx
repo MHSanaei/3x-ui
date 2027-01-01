@@ -177,7 +177,7 @@ XDRIVE 没有自己的 TLS/REALITY 层——其流量就是存储 API 自身的 
 FinalMask 部分。
 
 `xicmp`、`turn` 和 `udphop` 都自己打开套接字，Xray 只接受其中一个，且必须在列表末尾。
-面板会把它放到末尾，并去掉另外两者旁边的 `udphop`。`xicmp` 与 `turn` 同时存在时面板保持原样，
+对于出站和链接，面板会把它放到末尾，并去掉另外两者旁边的 `udphop`。`xicmp` 与 `turn` 同时存在时面板保持原样，
 Xray 会拒绝连接：服务器需要前者，而去掉中继会让流量直接发出。
 
 `proxy-protocol`（Xray 26.12.22）在出站上写入 PROXY protocol 头（`version` 为 1 或 2），
