@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "Reset trafik grup {name}?",
       "resetConfirmContent": "Ini hanya mengatur ulang penghitung trafik grup. Penghitung tiap klien tidak terpengaruh.",
       "resetSuccess": "Trafik grup {name} direset.",
-      "adjustSuccess": "{count} klien di {name} disesuaikan.",
       "emptyForAction": "Grup ini belum memiliki klien.",
       "deleteGroupOnly": "Hapus grup (pertahankan klien)",
       "deleteClients": "Hapus klien di grup",

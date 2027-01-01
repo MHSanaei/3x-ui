@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "إعادة تعيين حركة المرور للمجموعة {name}؟",
       "resetConfirmContent": "يعيد تعيين عداد حركة مرور المجموعة فقط؛ ولا تتأثر عدادات العملاء الفرديين.",
       "resetSuccess": "تمت إعادة تعيين حركة مرور المجموعة {name}.",
-      "adjustSuccess": "تم ضبط {count} عميل في {name}.",
       "emptyForAction": "هذه المجموعة فارغة.",
       "deleteGroupOnly": "حذف المجموعة (مع الاحتفاظ بالعملاء)",
       "deleteClients": "حذف عملاء المجموعة",

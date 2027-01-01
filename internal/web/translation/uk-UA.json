@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "Скинути трафік групи {name}?",
       "resetConfirmContent": "Це скине лише лічильник трафіку групи. Лічильники окремих клієнтів не змінюються.",
       "resetSuccess": "Трафік групи {name} скинуто.",
-      "adjustSuccess": "Скориговано {count} клієнт(ів) у {name}.",
       "emptyForAction": "У цій групі ще немає клієнтів.",
       "deleteGroupOnly": "Видалити групу (зберегти клієнтів)",
       "deleteClients": "Видалити клієнтів групи",

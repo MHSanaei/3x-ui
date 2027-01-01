@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "Redefinir tráfego do grupo {name}?",
       "resetConfirmContent": "Isso redefine apenas o contador de tráfego do grupo. Os contadores de cada cliente não são afetados.",
       "resetSuccess": "Tráfego do grupo {name} redefinido.",
-      "adjustSuccess": "Ajustados {count} cliente(s) em {name}.",
       "emptyForAction": "Este grupo ainda não tem clientes.",
       "deleteGroupOnly": "Excluir grupo (manter clientes)",
       "deleteClients": "Excluir clientes do grupo",

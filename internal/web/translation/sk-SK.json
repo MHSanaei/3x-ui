@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "Vynulovať spotrebu skupiny {name}?",
       "resetConfirmContent": "Vynuluje sa iba počítadlo skupiny. Počítadlá jednotlivých klientov sa nezmenia.",
       "resetSuccess": "Spotreba skupiny {name} bola vynulovaná.",
-      "adjustSuccess": "Upravení klienti v skupine {name}: {count}.",
       "emptyForAction": "Táto skupina zatiaľ nemá žiadnych klientov.",
       "deleteGroupOnly": "Odstrániť skupinu (ponechať klientov)",
       "deleteClients": "Odstrániť klientov v skupine",

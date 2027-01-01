@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "{name} Grubunun Trafiğini Sıfırla?",
       "resetConfirmContent": "Bu yalnızca grubun trafik sayacını sıfırlar. Tek tek kullanıcı sayaçları etkilenmez.",
       "resetSuccess": "{name} grubunun trafiği sıfırlandı.",
-      "adjustSuccess": "{name} içinde {count} kullanıcı ayarlandı.",
       "emptyForAction": "Bu grupta henüz kullanıcı yok.",
       "deleteGroupOnly": "Grubu Sil (Kullanıcıları Tut)",
       "deleteClients": "Gruptaki Kullanıcıları Sil",

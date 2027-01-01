@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "Đặt lại lưu lượng nhóm {name}?",
       "resetConfirmContent": "Việc này chỉ đặt lại bộ đếm lưu lượng của nhóm. Bộ đếm của từng client không bị ảnh hưởng.",
       "resetSuccess": "Đã đặt lại lưu lượng nhóm {name}.",
-      "adjustSuccess": "Đã điều chỉnh {count} client trong {name}.",
       "emptyForAction": "Nhóm này chưa có client.",
       "deleteGroupOnly": "Xóa nhóm (giữ client)",
       "deleteClients": "Xóa client trong nhóm",

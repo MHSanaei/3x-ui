@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "Reset traffic for group {name}?",
       "resetConfirmContent": "This resets only the group's traffic counter. Individual client counters are not affected.",
       "resetSuccess": "Group {name} traffic reset.",
-      "adjustSuccess": "Adjusted {count} client(s) in {name}.",
       "emptyForAction": "This group has no clients yet.",
       "deleteGroupOnly": "Delete group (keep clients)",
       "deleteClients": "Delete clients in group",

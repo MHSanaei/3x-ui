@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "グループ {name} のトラフィックをリセット?",
       "resetConfirmContent": "グループのトラフィックカウンターのみをリセットします。個々のクライアントのカウンターには影響しません。",
       "resetSuccess": "グループ {name} のトラフィックをリセットしました。",
-      "adjustSuccess": "{name} 内の {count} クライアントを調整しました。",
       "emptyForAction": "このグループにはまだクライアントがありません。",
       "deleteGroupOnly": "グループ削除 (クライアントは保持)",
       "deleteClients": "グループのクライアントを削除",

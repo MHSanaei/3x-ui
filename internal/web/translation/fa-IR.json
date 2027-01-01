@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "بازنشانی ترافیک گروه {name}؟",
       "resetConfirmContent": "این فقط شمارنده‌ی ترافیک گروه را صفر می‌کند؛ شمارنده‌ی تک‌تک کاربران دست‌نخورده می‌ماند.",
       "resetSuccess": "ترافیک گروه {name} صفر شد.",
-      "adjustSuccess": "{count} کاربر در {name} تنظیم شد.",
       "emptyForAction": "این گروه هنوز کاربری ندارد.",
       "deleteGroupOnly": "حذف گروه (نگه داشتن کاربران)",
       "deleteClients": "حذف کاربران گروه",

@@ -1280,7 +1280,6 @@
       "resetConfirmTitle": "重置分组 {name} 的流量?",
       "resetConfirmContent": "这只会清零该分组的流量计数器，不影响各个客户端的计数器。",
       "resetSuccess": "已重置分组 {name} 的流量。",
-      "adjustSuccess": "已调整 {name} 中的 {count} 个客户端。",
       "emptyForAction": "此分组尚无客户端。",
       "deleteGroupOnly": "删除分组(保留客户端)",
       "deleteClients": "删除分组中的客户端",

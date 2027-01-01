@@ -839,11 +839,7 @@ export default function GroupsPage() {
                   adTag,
                   externalLinks,
                 );
-                if (!msg?.success || !msg.obj) return null;
-                messageApi.success(
-                  t('pages.groups.adjustSuccess', { count: msg.obj.adjusted, name: group }),
-                );
-                return msg.obj;
+                return (msg?.success && msg.obj) || null;
               }}
             />
           </LazyMount>
