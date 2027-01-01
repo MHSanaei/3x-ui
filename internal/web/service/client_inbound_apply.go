@@ -1615,6 +1615,10 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 				if !batch.acknowledge(updateUserOn(ctx, rt, oldInbound, oldEmail, clients[0])) {
 					return false
 				}
+				// A node up to v3.13.5 keeps a preshared key the update leaves out, so the whole inbound follows.
+				if oldClients[clientIndex].PreSharedKey != "" && clients[0].PreSharedKey == "" {
+					return false
+				}
 				return advancePushedInbound(ctx, rt, prevSettings, string(newSettings), oldInbound, batch)
 			})
 		} else {

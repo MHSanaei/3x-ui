@@ -10,6 +10,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 // seedTunnelPeers puts one client on a WireGuard and on a second tunnel inbound, with its own keys
@@ -208,5 +209,54 @@ func TestUpdateRefusesInboundsTheClientIsNotOn(t *testing.T) {
 	var ib model.Inbound
 	if err := database.GetDB().First(&ib, inbounds[0].Id).Error; err != nil || ib.Settings != inbounds[0].Settings {
 		t.Errorf("a refused update changed the inbound (err %v)", err)
+	}
+}
+
+// Nodes up to v3.13.5 keep a preshared key the update of one client leaves out, so the whole
+// inbound has to follow: the tunnel would fail on a key only the node still has.
+func TestRemovedPreSharedKeyReachesANodeThatKeepsIt(t *testing.T) {
+	setupBulkDB(t)
+	startSerializedWriter(t)
+	useTestRuntimeManager(t)
+	const email = "psk@node"
+	priv, pub := wgTestKeypair(t, 0x31)
+	psk, _ := wgTestKeypair(t, 0x32)
+	peer := model.Client{Email: email, SubID: "sub-psk", Enable: true, PrivateKey: priv, PublicKey: pub, PreSharedKey: psk, AllowedIPs: []string{"10.10.151.5/32"}}
+	fake := newFakeNodeHTTP(t)
+	ib := realNodeInbound(t, fake, 53400, []model.Client{peer})
+	db := database.GetDB()
+	if err := db.Model(ib).Update("protocol", model.WireGuard).Error; err != nil {
+		t.Fatal(err)
+	}
+	reconcile := func() string {
+		t.Helper()
+		var node model.Node
+		if err := db.First(&node, *ib.NodeID).Error; err != nil {
+			t.Fatal(err)
+		}
+		remote, err := runtime.GetManager().RemoteFor(&node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := (&InboundService{}).ReconcileNode(t.Context(), remote, &node); err != nil {
+			t.Fatal(err)
+		}
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if len(fake.updates) == 0 {
+			t.Fatal("the node never received the inbound")
+		}
+		return fake.updates[len(fake.updates)-1].Get("settings")
+	}
+	if delivered := reconcile(); !strings.Contains(delivered, psk) {
+		t.Fatalf("seed: the node holds %s, want the preshared key in it", delivered)
+	}
+
+	updateByEmailJSON(t, &ClientService{}, email, `{"preSharedKey":""}`)
+	if got := fake.hitCount("/clients/update/"); got != 1 {
+		t.Fatalf("client updates sent to the node = %d, want 1", got)
+	}
+	if delivered := reconcile(); strings.Contains(delivered, psk) {
+		t.Errorf("the node was left with %s, want the preshared key gone", delivered)
 	}
 }
