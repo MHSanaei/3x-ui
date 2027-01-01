@@ -73,6 +73,10 @@ function renderPage(readClient: (email: string) => Promise<Msg>) {
 
 async function rowAction(index: number, name: 'Clone' | 'Edit' | 'Client Information' | 'QR Code') {
   const row = await screen.findByRole('row', { name: new RegExp(rows[index]!.email) });
+  if (name === 'Clone' || name === 'Client Information') {
+    fireEvent.click(within(row).getByRole('button', { name: 'Actions' }));
+    return screen.findByRole('menuitem', { name });
+  }
   return within(row).getByRole('button', { name });
 }
 
@@ -177,9 +181,13 @@ describe('Clients page clone actions', () => {
     const post = renderPage((email) => (email === rows[0]!.email ? first.promise : second.promise));
     const user = userEvent.setup();
     fireEvent.click(await rowAction(0, 'Clone'));
-    const clone = await rowAction(1, 'Clone');
-    clone.focus();
+    const row = await screen.findByRole('row', { name: new RegExp(rows[1]!.email) });
+    const actions = within(row).getByRole('button', { name: 'Actions' });
+    act(() => actions.focus());
     await user.keyboard('{Enter}');
+    const clone = await screen.findByRole('menuitem', { name: 'Clone' });
+    act(() => clone.focus());
+    fireEvent.keyDown(clone, { key: 'Enter', keyCode: 13, which: 13 });
 
     await act(async () => second.resolve(hydrated(rows[1]!)));
     const dialog = await screen.findByRole('dialog');

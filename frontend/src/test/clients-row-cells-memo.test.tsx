@@ -99,6 +99,7 @@ describe('clients table row cells', () => {
   it('keeps the row actions wired to the right client across re-renders', async () => {
     const onShowQr = vi.fn();
     const onEdit = vi.fn();
+    const onShowInfo = vi.fn();
     const noop = vi.fn();
     let bump: () => void = () => {};
 
@@ -110,7 +111,7 @@ describe('clients table row cells', () => {
             <ClientRowActions
               email="alice@x"
               onShowQr={onShowQr}
-              onShowInfo={noop}
+              onShowInfo={onShowInfo}
               onResetTraffic={noop}
               onEdit={onEdit}
               onClone={noop}
@@ -125,16 +126,20 @@ describe('clients table row cells', () => {
       for (let i = 0; i < 3; i++) bump();
     });
 
-    // Queried by position rather than label: the suite loads the real en-US
-    // bundle, so the aria-labels are translated strings, not keys. Order is
-    // QR, info, clone (top row), reset traffic, edit, delete (bottom row).
     const buttons = screen.getAllByRole('button');
-    expect(buttons).toHaveLength(6);
-    await userEvent.click(buttons[0]);
-    await userEvent.click(buttons[4]);
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'QR Code',
+      'Edit',
+      'Actions',
+    ]);
+    await userEvent.click(screen.getByRole('button', { name: 'QR Code' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Actions' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Client Information' }));
 
     expect(onShowQr).toHaveBeenCalledExactlyOnceWith('alice@x');
     expect(onEdit).toHaveBeenCalledExactlyOnceWith('alice@x');
+    expect(onShowInfo).toHaveBeenCalledExactlyOnceWith('alice@x');
   });
 
   it('re-renders only the ClientStatusSpeedCell whose client speed actually changed', () => {

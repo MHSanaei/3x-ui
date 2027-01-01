@@ -1,11 +1,12 @@
 import { memo, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Popover, Switch, Tag, Tooltip } from 'antd';
+import { Button, Dropdown, Popover, Switch, Tag, Tooltip } from 'antd';
 import {
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
+  EllipsisOutlined,
   InfoCircleOutlined,
   QrcodeOutlined,
   RetweetOutlined,
@@ -48,69 +49,68 @@ export const ClientRowActions = memo(function ClientRowActions({
   const { t } = useTranslation();
   return (
     <div className="client-actions-cell-inner">
-      <div className="client-actions-grid">
-        <Tooltip title={t('pages.clients.qrCode')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<QrcodeOutlined aria-hidden />}
-            aria-label={t('pages.clients.qrCode')}
-            onClick={() => onShowQr(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.clients.clientInfo')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<InfoCircleOutlined aria-hidden />}
-            aria-label={t('pages.clients.clientInfo')}
-            onClick={() => onShowInfo(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.inbounds.clone')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<CopyOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.clone')}
-            onClick={() => onClone(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.inbounds.resetTraffic')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<RetweetOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.resetTraffic')}
-            onClick={() => onResetTraffic(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('edit')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<EditOutlined aria-hidden />}
-            aria-label={t('edit')}
-            onClick={() => onEdit(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('delete')}>
-          <Button
-            size="small"
-            type="text"
-            danger
-            style={ICON_BUTTON_STYLE}
-            icon={<DeleteOutlined aria-hidden />}
-            aria-label={t('delete')}
-            onClick={() => onDelete(email)}
-          />
-        </Tooltip>
-      </div>
+      <Tooltip title={t('pages.clients.qrCode')}>
+        <Button
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<QrcodeOutlined aria-hidden />}
+          aria-label={t('pages.clients.qrCode')}
+          onClick={() => onShowQr(email)}
+        />
+      </Tooltip>
+      <Tooltip title={t('edit')}>
+        <Button
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<EditOutlined aria-hidden />}
+          aria-label={t('edit')}
+          onClick={() => onEdit(email)}
+        />
+      </Tooltip>
+      <Dropdown
+        trigger={['hover', 'click']}
+        menu={{
+          items: [
+            {
+              key: 'info',
+              icon: <InfoCircleOutlined aria-hidden />,
+              label: t('pages.clients.clientInfo'),
+              onClick: () => onShowInfo(email),
+            },
+            {
+              key: 'clone',
+              icon: <CopyOutlined aria-hidden />,
+              label: t('pages.inbounds.clone'),
+              onClick: () => onClone(email),
+            },
+            {
+              key: 'reset',
+              icon: <RetweetOutlined aria-hidden />,
+              label: t('pages.inbounds.resetTraffic'),
+              onClick: () => onResetTraffic(email),
+            },
+            { type: 'divider' },
+            {
+              key: 'delete',
+              icon: <DeleteOutlined aria-hidden />,
+              label: t('delete'),
+              danger: true,
+              onClick: () => onDelete(email),
+            },
+          ],
+        }}
+      >
+        <Button
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<EllipsisOutlined aria-hidden />}
+          aria-label={t('pages.clients.actions')}
+          aria-haspopup="menu"
+        />
+      </Dropdown>
       {onToggleEnable && (
         <Switch
           checked={enabled}

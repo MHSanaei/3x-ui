@@ -54,7 +54,7 @@ it.each([
     const full = `Start After First Use: \u2066${label}\u2069`;
     expect((await screen.findByRole('tooltip')).textContent).toBe(full);
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Client Information' }));
+    fireEvent.click(tag);
     expect(within(await screen.findByRole('dialog')).getByText(full)).toBeTruthy();
   },
 );
