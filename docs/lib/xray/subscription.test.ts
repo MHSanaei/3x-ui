@@ -212,6 +212,24 @@ describe('buildJsonSubscription', () => {
     expect(cfg.outbounds[0].settings.method).toBe('aes-256-gcm');
   });
 
+  // The panel renames the cipher in links only; the JSON body keeps the stored name.
+  it('names a Shadowsocks cipher for client apps in the link, not in the JSON', () => {
+    const ss: SubClient = {
+      protocol: 'ss',
+      remark: 'S',
+      address: 'c',
+      port: 8388,
+      password: 'pw',
+      method: 'chacha20-poly1305',
+    };
+    expect(buildShareLinks([ss])).toEqual([
+      `ss://${btoa('chacha20-ietf-poly1305:pw').replace(/=+$/, '')}@c:8388#S`,
+    ]);
+    expect(JSON.parse(buildJsonSubscription([ss])).outbounds[0].settings.method).toBe(
+      'chacha20-poly1305',
+    );
+  });
+
   it('emits an array for multiple clients', () => {
     const json = buildJsonSubscription([vlessClient, { ...vlessClient, remark: 'HK-02' }]);
     expect(Array.isArray(JSON.parse(json))).toBe(true);

@@ -142,21 +142,9 @@ func useCanonicalNetworkList(settings map[string]any, key string) bool {
 	return true
 }
 
-// shadowsocksMethodAliases are names the core takes for a method that clients know by another one.
-var shadowsocksMethodAliases = map[string]string{
-	"aead_aes_128_gcm":        "aes-128-gcm",
-	"aead_aes_256_gcm":        "aes-256-gcm",
-	"aead_chacha20_poly1305":  "chacha20-ietf-poly1305",
-	"aead_xchacha20_poly1305": "xchacha20-ietf-poly1305",
-	"xchacha20-poly1305":      "xchacha20-ietf-poly1305",
-}
-
 func useCanonicalShadowsocksMethod(settings map[string]any) bool {
 	method, _ := settings["method"].(string)
-	canonical := strings.ToLower(method)
-	if alias, ok := shadowsocksMethodAliases[canonical]; ok {
-		canonical = alias
-	}
+	canonical := common.CanonicalShadowsocksMethod(method)
 	if canonical == method {
 		return false
 	}
