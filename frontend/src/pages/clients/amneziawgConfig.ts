@@ -1,4 +1,4 @@
-import type { HostEndpoint } from '@/lib/hosts/host-link';
+import type { TunnelEndpoint } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
 import { effectiveMtu } from '@/lib/xray/amneziawg-obfuscation';
@@ -47,7 +47,7 @@ export function buildAmneziaWGClientConfig(
   host = window.location.hostname,
   publicHost = '',
   addressOverride = '',
-  hostEndpoint?: HostEndpoint,
+  hostEndpoint?: TunnelEndpoint,
 ): string {
   const server = inbound?.awgServer;
   const endpointHost =

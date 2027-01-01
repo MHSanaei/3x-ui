@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { InboundOption } from '@/hooks/useClients';
 import { allHostsExcluded, hostLinksClosed, withHostEndpoints } from '@/lib/hosts/host-link';
-import { tunnelConfigEndpoints } from '@/pages/clients/tunnelEndpoints';
 import { InboundSchema } from '@/schemas/api/inbound';
 import type { HostRecord } from '@/schemas/api/host';
 
@@ -18,54 +16,33 @@ function hostRecord(overrides: Partial<HostRecord>): HostRecord {
   };
 }
 
-const tuicInbound = { id: 7, port: 8443, protocol: 'tuic', listen: '' } as unknown as InboundOption;
-
 // Mirrors the backend's closed case: enabled hosts exist and every one of them
-// is excluded from the format, so the inbound renders nothing there.
+// is excluded from raw subscriptions, so the inbound renders nothing.
 describe('allHostsExcluded', () => {
-  it('is true when every enabled host of the inbound excludes the format', () => {
+  it('is true when every enabled host of the inbound excludes raw', () => {
     const records = [
       hostRecord({ excludeFromSubTypes: ['raw'] }),
       hostRecord({ groupId: 'g2', excludeFromSubTypes: ['raw', 'clash'] }),
     ];
-    expect(allHostsExcluded(records, 7, 'raw')).toBe(true);
+    expect(allHostsExcluded(records, 7)).toBe(true);
   });
 
-  it('is false while one enabled host still serves the format', () => {
+  it('is false while one enabled host still serves raw', () => {
     const records = [
       hostRecord({ excludeFromSubTypes: ['raw'] }),
       hostRecord({ groupId: 'g2', excludeFromSubTypes: ['clash'] }),
     ];
-    expect(allHostsExcluded(records, 7, 'raw')).toBe(false);
+    expect(allHostsExcluded(records, 7)).toBe(false);
   });
 
   it('is false with no hosts, only disabled hosts, or hosts of other inbounds', () => {
-    expect(allHostsExcluded([], 7, 'raw')).toBe(false);
+    expect(allHostsExcluded([], 7)).toBe(false);
     expect(
-      allHostsExcluded([hostRecord({ isDisabled: true, excludeFromSubTypes: ['raw'] })], 7, 'raw'),
+      allHostsExcluded([hostRecord({ isDisabled: true, excludeFromSubTypes: ['raw'] })], 7),
     ).toBe(false);
     expect(
-      allHostsExcluded([hostRecord({ inboundIds: [8], excludeFromSubTypes: ['raw'] })], 7, 'raw'),
+      allHostsExcluded([hostRecord({ inboundIds: [8], excludeFromSubTypes: ['raw'] })], 7),
     ).toBe(false);
-  });
-});
-
-describe('tunnelConfigEndpoints with excluded hosts', () => {
-  it('yields no config when every host is excluded from the format', () => {
-    const hosts = [hostRecord({ excludeFromSubTypes: ['raw'] })];
-    expect(tunnelConfigEndpoints(tuicInbound, hosts, PANEL, '')).toEqual([]);
-  });
-
-  it('keeps the inbound own address when it has no enabled host', () => {
-    expect(tunnelConfigEndpoints(tuicInbound, [], PANEL, '')).toEqual([undefined]);
-    const disabled = [hostRecord({ isDisabled: true, excludeFromSubTypes: ['raw'] })];
-    expect(tunnelConfigEndpoints(tuicInbound, disabled, PANEL, '')).toEqual([undefined]);
-  });
-
-  it('still lists the hosts of a format they are not excluded from', () => {
-    const hosts = [hostRecord({ excludeFromSubTypes: ['raw'] })];
-    const clash = tunnelConfigEndpoints(tuicInbound, hosts, PANEL, '', 'clash');
-    expect(clash.map((ep) => ep?.dest)).toEqual(['edge.example.com']);
   });
 });
 

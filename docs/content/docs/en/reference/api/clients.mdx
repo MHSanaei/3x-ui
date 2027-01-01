@@ -830,15 +830,21 @@ _openapi:
           tunnel) contribute nothing.'
         id: return-every-url-for-one-client-across-all-attached-inbounds-one-per-advertised-endpoint-the-managed-hosts-of-the-inbound-else-its-streamsettingsexternalproxy-entries-else-its-own-address-supported-protocols-vmess-vless-trojan-shadowsocks-hysteria-mtproto-protocols-without-a-url-form-socks-http-mixed-wireguard-dokodemo-tunnel-contribute-nothing
     contents:
+      - content: tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the
+          hosts the client's configs use, after its own and its group's host
+          rules. An empty list means no host is open to the client there; an
+          inbound without hosts has no entry.
+        heading: fetch-one-client-by-email-including-the-inbound-ids-and-external-config-ids-it-is-attached-to
       - content: Query-parameter alias for the path endpoint. Use email=. or email=.. to
           manage legacy reserved names without URL dot-segment normalization.
         heading: fetch-one-client-by-email-including-the-inbound-ids-and-external-config-ids-it-is-attached-to-1
       - content: Matches the exact subscription ID and orders results by client ID.
           Returns an array of the same payloads as GET /clients/get/:email,
-          since multiple clients can share a subscription ID. Includes disabled,
-          expired and unattached clients. An unknown ID returns HTTP 200 with
-          success:false, obj:null and a record-not-found message, matching the
-          email lookup. Requires an admin token or a panel login session.
+          without tunnelEndpoints, since multiple clients can share a
+          subscription ID. Includes disabled, expired and unattached clients. An
+          unknown ID returns HTTP 200 with success:false, obj:null and a
+          record-not-found message, matching the email lookup. Requires an admin
+          token or a panel login session.
         heading: fetch-clients-by-subscription-id
       - content: Accepts up to 1,000 emails in a 1 MiB JSON body. Returns only id, email
           and subId for matching clients. Missing emails are omitted and

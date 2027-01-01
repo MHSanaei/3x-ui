@@ -210,6 +210,22 @@ export const ExternalLinkListSchema = z
   .nullable()
   .transform((v) => v ?? []);
 
+export const TunnelEndpointSchema = z.object({
+  dest: z.string(),
+  port: z.number().int(),
+  remark: z.string().optional(),
+  sni: z.string().optional(),
+  keepSniBlank: z.boolean().optional(),
+  alpn: z.array(z.string()).optional(),
+  allowInsecure: z.boolean().optional(),
+});
+export type TunnelEndpoint = z.infer<typeof TunnelEndpointSchema>;
+
+// The Hosts the client's own configs use per tunnel inbound: none for an inbound closed to it, no
+// entry for one that has no Hosts and is reached on its own address.
+export const TunnelEndpointsSchema = z.record(z.number().int(), z.array(TunnelEndpointSchema));
+export type TunnelEndpoints = z.infer<typeof TunnelEndpointsSchema>;
+
 // tunnelAllowedIPs carries the real, per-inbound AllowedIPs value (keyed by
 // inbound id) for every WireGuard/AmneziaWG inbound this client is attached
 // to. ClientRecord's own allowedIPs is a single string and cannot represent
@@ -221,6 +237,7 @@ export const ClientHydrateSchema = z.object({
   inboundIds: nullableNumberArray,
   externalLinks: ExternalLinkListSchema.optional(),
   tunnelAllowedIPs: z.record(z.number().int(), z.string()).optional(),
+  tunnelEndpoints: TunnelEndpointsSchema.nullish(),
 });
 
 export const BulkAdjustResultSchema = z.object({

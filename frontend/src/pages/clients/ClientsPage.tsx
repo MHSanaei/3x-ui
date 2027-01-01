@@ -62,7 +62,6 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { useClients } from '@/hooks/useClients';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
-import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type {
   ClientRecord,
@@ -70,6 +69,7 @@ import type {
   ExternalLink,
   ExternalLinkInput,
 } from '@/hooks/useClients';
+import type { TunnelEndpoints } from '@/schemas/client';
 import ClientTrafficCell from '@/components/clients/ClientTrafficCell';
 import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 import ClientCardComment from '@/components/clients/ClientCardComment';
@@ -397,15 +397,6 @@ export default function ClientsPage() {
   // Node list for the Nodes filter; the section only renders when the panel
   // actually manages nodes (#4997).
   const { nodes } = useNodesQuery();
-  // Tunnel configs advertise these Hosts, so an empty list must mean "no hosts"
-  // and not "not loaded yet" — the page gate waits for it.
-  const {
-    hosts,
-    fetched: hostsFetched,
-    fetchError: hostsFetchError,
-    refetch: refetchHosts,
-  } = useHostsQuery();
-  const hostsError = hosts.length > 0 ? '' : hostsFetchError;
 
   const [togglingEmail, setTogglingEmail] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -425,6 +416,7 @@ export default function ClientsPage() {
   const [infoClient, setInfoClient] = useState<ClientRecord | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrClient, setQrClient] = useState<ClientRecord | null>(null);
+  const [viewingTunnelEndpoints, setViewingTunnelEndpoints] = useState<TunnelEndpoints>();
   const [viewingTunnelAllowedIPs, setViewingTunnelAllowedIPs] = useState<Record<number, string>>(
     {},
   );
@@ -863,6 +855,7 @@ export default function ClientsPage() {
       if (turn !== dialogTurn.current) return;
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
+      setViewingTunnelEndpoints(full?.tunnelEndpoints ?? undefined);
       setInfoOpen(true);
     },
     [readClientDetail, claimDialogTurn],
@@ -877,6 +870,7 @@ export default function ClientsPage() {
       if (turn !== dialogTurn.current) return;
       setQrClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
+      setViewingTunnelEndpoints(full?.tunnelEndpoints ?? undefined);
       setQrOpen(true);
     },
     [readClientDetail, claimDialogTurn],
@@ -887,12 +881,12 @@ export default function ClientsPage() {
     pendingDetailReads.current.clear();
     setRefreshing(true);
     try {
-      await Promise.all([refresh(), refetchHosts()]);
+      await refresh();
     } finally {
       pendingDetailReads.current.clear();
       setRefreshing(false);
     }
-  }, [refresh, refetchHosts]);
+  }, [refresh]);
 
   const openText = useCallback((opts: { title: string; content: string; fileName?: string }) => {
     setTextTitle(opts.title);
@@ -1607,18 +1601,18 @@ export default function ClientsPage() {
           >
             <Spin
               aria-live="off"
-              spinning={!fetched || !hostsFetched}
+              spinning={!fetched}
               delay={200}
               description={t('loading')}
               size="large"
             >
-              {!fetched || !hostsFetched ? (
+              {!fetched ? (
                 <div className="loading-spacer" />
-              ) : fetchError || hostsError ? (
+              ) : fetchError ? (
                 <Result
                   status="error"
                   title={t('somethingWentWrong')}
-                  subTitle={fetchError || hostsError}
+                  subTitle={fetchError}
                   extra={
                     <Button type="primary" loading={refreshing} onClick={onRefreshClick}>
                       {t('refresh')}
@@ -2252,7 +2246,7 @@ export default function ClientsPage() {
             tunnelAllowedIPs={viewingTunnelAllowedIPs}
             isOnline={infoClient ? isOnline(infoClient.email) : false}
             subSettings={subSettings}
-            hosts={hosts}
+            tunnelEndpoints={viewingTunnelEndpoints}
             onOpenChange={setInfoOpen}
           />
         </LazyMount>
@@ -2263,7 +2257,7 @@ export default function ClientsPage() {
             inboundsById={inboundsById}
             tunnelAllowedIPs={viewingTunnelAllowedIPs}
             subSettings={subSettings}
-            hosts={hosts}
+            tunnelEndpoints={viewingTunnelEndpoints}
             onOpenChange={setQrOpen}
           />
         </LazyMount>

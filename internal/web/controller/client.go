@@ -237,7 +237,13 @@ func (a *ClientController) get(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
-	jsonObj(c, payloads[0], nil)
+	payload := payloads[0]
+	payload.TunnelEndpoints, err = a.inboundService.GetClientTunnelEndpoints(resolveHost(c), rec, payload.InboundIds)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, payload, nil)
 }
 
 const maxSubLinkLookupEmails = 1000

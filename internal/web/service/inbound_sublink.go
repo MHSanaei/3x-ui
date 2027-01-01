@@ -21,6 +21,24 @@ type ClientBatchLinkProvider interface {
 	LinksForClientInbounds(host string, inbounds []*model.Inbound, rec *model.ClientRecord, memberships map[int]model.ClientInbound) []string
 }
 
+// TunnelEndpoint is one address of a tunnel config the panel builds for a client, with what its host
+// overrides there.
+type TunnelEndpoint struct {
+	Dest          string   `json:"dest"`
+	Port          int      `json:"port"`
+	Remark        string   `json:"remark,omitempty"`
+	Sni           string   `json:"sni,omitempty"`
+	KeepSniBlank  bool     `json:"keepSniBlank,omitempty"`
+	Alpn          []string `json:"alpn,omitempty"`
+	AllowInsecure bool     `json:"allowInsecure,omitempty"`
+}
+
+// TunnelEndpointProvider lists the hosts the subscription of a client uses on each tunnel inbound: none
+// for an inbound closed to it, no entry for one that has no hosts.
+type TunnelEndpointProvider interface {
+	TunnelEndpointsForClient(host string, inbounds []*model.Inbound, rec *model.ClientRecord) (map[int][]TunnelEndpoint, error)
+}
+
 var (
 	subLinkProviderMu         sync.RWMutex
 	registeredSubLinkProvider SubLinkProvider
@@ -54,6 +72,34 @@ func (s *InboundService) GetHandImportSubLinks(host, subId string) ([]string, er
 		return nil, common.NewError("sub link provider not registered")
 	}
 	return provider.HandImportSubLinksForSubId(host, subId)
+}
+
+// GetClientTunnelEndpoints returns the hosts of the client on the WireGuard, AmneziaWG and TUIC inbounds
+// among inboundIds, keyed by inbound.
+func (s *InboundService) GetClientTunnelEndpoints(host string, rec *model.ClientRecord, inboundIds []int) (map[int][]TunnelEndpoint, error) {
+	provider, ok := subLinkProvider().(TunnelEndpointProvider)
+	if !ok {
+		return nil, nil
+	}
+	metas, errs := s.GetInboundMetaBatch(inboundIds)
+	var tunnels []*model.Inbound
+	for _, id := range inboundIds {
+		if err := errs[id]; err != nil {
+			return nil, err
+		}
+		meta := metas[id]
+		if meta == nil {
+			continue
+		}
+		switch meta.Protocol {
+		case model.WireGuard, model.AmneziaWG, model.TUIC:
+			tunnels = append(tunnels, meta.ToInboundShell())
+		}
+	}
+	if len(tunnels) == 0 {
+		return nil, nil
+	}
+	return provider.TunnelEndpointsForClient(host, tunnels, rec)
 }
 
 func (s *InboundService) GetAllInboundLinks(host string, userId int) ([]string, error) {

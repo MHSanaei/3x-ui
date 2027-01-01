@@ -14257,6 +14257,7 @@
         ],
         "summary": "Fetch one client by email, including the inbound IDs and external config IDs it is attached to.",
         "operationId": "get_panel_api_clients_get_email",
+        "description": "tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the hosts the client's configs use, after its own and its group's host rules. An empty list means no host is open to the client there; an inbound without hosts has no entry.",
         "parameters": [
           {
             "name": "email",
@@ -14349,7 +14350,7 @@
         ],
         "summary": "Fetch clients by subscription ID.",
         "operationId": "get_panel_api_clients_get_subId_subId",
-        "description": "Matches the exact subscription ID and orders results by client ID. Returns an array of the same payloads as GET /clients/get/:email, since multiple clients can share a subscription ID. Includes disabled, expired and unattached clients. An unknown ID returns HTTP 200 with success:false, obj:null and a record-not-found message, matching the email lookup. Requires an admin token or a panel login session.",
+        "description": "Matches the exact subscription ID and orders results by client ID. Returns an array of the same payloads as GET /clients/get/:email, without tunnelEndpoints, since multiple clients can share a subscription ID. Includes disabled, expired and unattached clients. An unknown ID returns HTTP 200 with success:false, obj:null and a record-not-found message, matching the email lookup. Requires an admin token or a panel login session.",
         "parameters": [
           {
             "name": "subId",

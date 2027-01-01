@@ -1,4 +1,4 @@
-import type { HostEndpoint } from '@/lib/hosts/host-link';
+import type { TunnelEndpoint } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
 import { normalizeTuicCongestionController } from '@/lib/tuic';
@@ -23,7 +23,7 @@ export function buildTuicClientConfig(
   inbound: InboundOption | undefined,
   host = window.location.hostname,
   publicHost = '',
-  hostEndpoint?: HostEndpoint,
+  hostEndpoint?: TunnelEndpoint,
 ): string {
   const endpointHost =
     hostEndpoint?.dest ||

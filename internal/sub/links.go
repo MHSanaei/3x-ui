@@ -78,6 +78,50 @@ func (p *LinkProvider) LinksForClientInbounds(host string, inbounds []*model.Inb
 	return out
 }
 
+// TunnelEndpointsForClient reads TUIC hosts as the Clash subscription does, the only config of it the
+// panel builds.
+func (p *LinkProvider) TunnelEndpointsForClient(host string, inbounds []*model.Inbound, rec *model.ClientRecord) (map[int][]service.TunnelEndpoint, error) {
+	svc := p.build(host)
+	if err := svc.loadSubscriptionHosts(inbounds); err != nil {
+		return nil, err
+	}
+	client := *rec.ToClient()
+	out := make(map[int][]service.TunnelEndpoint, len(inbounds))
+	for _, inbound := range inbounds {
+		format := "raw"
+		if inbound.Protocol == model.TUIC {
+			format = "clash"
+		}
+		eps, chosen := svc.hostEndpoints(inbound, format)
+		if !chosen {
+			eps, chosen = svc.selectHostEndpoints(inbound, client, format, eps)
+		}
+		if err := svc.requestErr(); err != nil {
+			return nil, err
+		}
+		if len(eps) == 0 && !chosen {
+			continue
+		}
+		endpoints := make([]service.TunnelEndpoint, len(eps))
+		for i, ep := range eps {
+			endpoints[i] = tunnelEndpoint(ep)
+		}
+		out[inbound.Id] = endpoints
+	}
+	return out, nil
+}
+
+func tunnelEndpoint(ep map[string]any) service.TunnelEndpoint {
+	e := externalProxyToEndpoint(ep)
+	out := service.TunnelEndpoint{Dest: strings.Trim(e.Address, "[]"), Port: e.Port, Remark: e.Remark, AllowInsecure: endpointAllowsInsecure(e)}
+	out.Sni, _ = externalProxySNI(ep)
+	out.KeepSniBlank, _ = ep["keepSniBlank"].(bool)
+	if alpn, ok := externalProxyALPN(ep["alpn"]); ok {
+		out.Alpn = strings.Split(alpn, ",")
+	}
+	return out
+}
+
 func (p *LinkProvider) linksForClientWithService(svc *SubService, inbound *model.Inbound, email string) []string {
 	svc.projectThroughFallbackMaster(inbound)
 	baseEps, closed := svc.hostEndpoints(inbound, "raw")

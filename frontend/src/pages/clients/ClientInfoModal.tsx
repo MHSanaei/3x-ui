@@ -34,7 +34,7 @@ import {
   isAmneziaWGClient,
 } from './amneziawgConfig';
 import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
-import type { HostRecord } from '@/schemas/api/host';
+import type { TunnelEndpoints } from '@/schemas/client';
 import './ClientInfoModal.css';
 
 const INBOUND_PROTOCOL_COLORS: Record<string, string> = {
@@ -71,11 +71,9 @@ interface ClientInfoModalProps {
   tunnelAllowedIPs?: Record<number, string>;
   isOnline: boolean;
   subSettings?: SubSettings;
-  hosts?: HostRecord[];
+  tunnelEndpoints?: TunnelEndpoints;
   onOpenChange: (open: boolean) => void;
 }
-
-const NO_HOSTS: HostRecord[] = [];
 
 interface ApiMsg<T = unknown> {
   success?: boolean;
@@ -105,7 +103,7 @@ export default function ClientInfoModal({
   tunnelAllowedIPs,
   isOnline,
   subSettings = DEFAULT_SUB,
-  hosts = NO_HOSTS,
+  tunnelEndpoints,
   onOpenChange,
 }: ClientInfoModalProps) {
   const { datepicker } = useDatepicker();
@@ -230,12 +228,19 @@ export default function ClientInfoModal({
       wgInbounds,
       wireguardDevices.data,
       tunnelAllowedIPs,
-      hosts,
+      tunnelEndpoints,
       window.location.hostname,
       subSettings.publicHost ?? '',
       true,
     );
-  }, [client, wgInbounds, wireguardDevices.data, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  }, [
+    client,
+    wgInbounds,
+    wireguardDevices.data,
+    tunnelAllowedIPs,
+    subSettings.publicHost,
+    tunnelEndpoints,
+  ]);
 
   const awgInbounds = useMemo(
     () => findAmneziaWGInbounds(client, inboundsById),
@@ -248,14 +253,14 @@ export default function ClientInfoModal({
     return awgInbounds
       .flatMap((ib) => {
         const address = tunnelAllowedIPs?.[ib.id] ?? '';
-        return tunnelConfigEndpoints(ib, hosts, host, publicHost).map((ep) => ({
+        return tunnelConfigEndpoints(ib, tunnelEndpoints).map((ep) => ({
           inbound: ib,
           endpoint: tunnelEndpointLabel(ep),
           text: buildAmneziaWGClientConfig(client, ib, host, publicHost, address, ep),
         }));
       })
       .filter((c) => !!c.text);
-  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, tunnelEndpoints]);
 
   async function copyValue(text: string) {
     if (!text) return;

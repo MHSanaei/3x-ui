@@ -40,7 +40,12 @@ function deferHydration() {
   return { promise, resolve, reject };
 }
 
-function renderPage(readClient: (email: string) => Promise<Msg>) {
+const vlessInbound = { id: 4, port: 443, tag: 'vless-4', protocol: 'vless', enable: true };
+
+function renderPage(
+  readClient: (email: string) => Promise<Msg>,
+  inbound: Record<string, unknown> = vlessInbound,
+) {
   localStorage.removeItem('clientsFilterState');
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
     if (url.startsWith(API + '/list/paged?')) {
@@ -49,11 +54,7 @@ function renderPage(readClient: (email: string) => Promise<Msg>) {
     if (url.startsWith(API + '/get/'))
       return readClient(decodeURIComponent(url.split('/').at(-1)!));
     if (url === '/panel/api/setting/all') return new Msg(true, '', {});
-    if (url === '/panel/api/inbounds/options') {
-      return new Msg(true, '', [
-        { id: 4, port: 443, tag: 'vless-4', protocol: 'vless', enable: true },
-      ]);
-    }
+    if (url === '/panel/api/inbounds/options') return new Msg(true, '', [inbound]);
     return new Msg(true, '', []);
   });
   const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
@@ -457,6 +458,39 @@ describe('Clients page dialog order', () => {
       ),
     );
   });
+});
+
+describe('Clients page tunnel configs', () => {
+  it.each(['Client Information', 'QR Code'] as const)(
+    '%s builds them for the hosts the server lists for the client',
+    async (view) => {
+      const client = {
+        ...rows[0]!,
+        privateKey: 'clientPrivateKey==',
+        publicKey: 'clientPublicKey==',
+        allowedIPs: '10.0.0.2/32',
+      };
+      const tunnelEndpoints = {
+        4: [
+          { dest: 'own.example.test', port: 443 },
+          { dest: 'second.example.test', port: 8443 },
+        ],
+      };
+      renderPage(async () => new Msg(true, '', { client, inboundIds: [4], tunnelEndpoints }), {
+        id: 4,
+        port: 51820,
+        tag: 'wg-4',
+        remark: 'WG',
+        protocol: 'wireguard',
+        enable: true,
+        wgPublicKey: 'serverPublicKey==',
+      });
+      fireEvent.click(await rowAction(0, view));
+      const dialog = await screen.findByRole('dialog');
+      expect(await within(dialog).findByText('WG - own.example.test:443')).toBeTruthy();
+      expect(within(dialog).getByText('WG - second.example.test:8443')).toBeTruthy();
+    },
+  );
 });
 
 describe('Clients page save retry', () => {

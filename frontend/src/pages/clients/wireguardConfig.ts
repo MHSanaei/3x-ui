@@ -1,5 +1,5 @@
 import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
-import type { HostEndpoint } from '@/lib/hosts/host-link';
+import type { TunnelEndpoint } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
 import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
@@ -31,7 +31,7 @@ export function buildWireguardClientConfig(
   host = window.location.hostname,
   publicHost = '',
   addressOverride = '',
-  hostEndpoint?: HostEndpoint,
+  hostEndpoint?: TunnelEndpoint,
 ): string {
   const endpointHost =
     hostEndpoint?.dest ||
@@ -64,7 +64,7 @@ export function buildWireguardDeviceConfigs(
   inbounds: InboundOption[],
   devices: import('@/schemas/client').WireguardDevices | undefined,
   addresses: Record<number, string> | undefined,
-  hosts: import('@/schemas/api/host').HostRecord[],
+  endpoints: import('@/schemas/client').TunnelEndpoints | undefined,
   host: string,
   publicHost: string,
   includeDisabled = false,
@@ -97,7 +97,7 @@ export function buildWireguardDeviceConfigs(
           },
         ];
     return identities.flatMap((device) =>
-      tunnelConfigEndpoints(inbound, hosts, host, publicHost).map((endpoint) => ({
+      tunnelConfigEndpoints(inbound, endpoints).map((endpoint) => ({
         inbound,
         deviceId: device.id,
         deviceName: device.name,

@@ -225,6 +225,8 @@ type ClientDetailPayload struct {
 	ExternalLinks    []model.ClientExternalLink `json:"externalLinks"`
 	UsedTraffic      int64                      `json:"usedTraffic"`
 	TunnelAllowedIPs map[int]string             `json:"tunnelAllowedIPs"`
+	// TunnelEndpoints is set for a client read on its own; see TunnelEndpointProvider.
+	TunnelEndpoints map[int][]TunnelEndpoint `json:"tunnelEndpoints,omitempty"`
 }
 
 // BuildClientPayloads builds detail payloads for one or more ClientRecords

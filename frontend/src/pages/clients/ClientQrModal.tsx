@@ -25,7 +25,7 @@ import {
 } from './amneziawgConfig';
 import { buildTuicClientConfig, findTuicInbound, isTuicClient } from './tuicConfig';
 import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
-import type { HostRecord } from '@/schemas/api/host';
+import type { TunnelEndpoints } from '@/schemas/client';
 
 interface SubSettings {
   enable: boolean;
@@ -42,11 +42,9 @@ interface ClientQrModalProps {
   inboundsById: Record<number, InboundOption>;
   tunnelAllowedIPs?: Record<number, string>;
   subSettings?: SubSettings;
-  hosts?: HostRecord[];
+  tunnelEndpoints?: TunnelEndpoints;
   onOpenChange: (open: boolean) => void;
 }
-
-const NO_HOSTS: HostRecord[] = [];
 
 interface ApiMsg<T = unknown> {
   success?: boolean;
@@ -227,7 +225,7 @@ function ClientQrModalContent({
   inboundsById,
   tunnelAllowedIPs,
   subSettings = DEFAULT_SUB,
-  hosts = NO_HOSTS,
+  tunnelEndpoints,
   onOpenChange,
 }: ClientQrModalProps) {
   const { t } = useTranslation();
@@ -333,12 +331,19 @@ function ClientQrModalContent({
       wgInbounds,
       wireguardDevices.data,
       tunnelAllowedIPs,
-      hosts,
+      tunnelEndpoints,
       window.location.hostname,
       subSettings.publicHost ?? '',
       true,
     );
-  }, [client, wgInbounds, wireguardDevices.data, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  }, [
+    client,
+    wgInbounds,
+    wireguardDevices.data,
+    tunnelAllowedIPs,
+    subSettings.publicHost,
+    tunnelEndpoints,
+  ]);
 
   const awgInbounds = useMemo(
     () => findAmneziaWGInbounds(client, inboundsById),
@@ -351,25 +356,25 @@ function ClientQrModalContent({
     return awgInbounds
       .flatMap((ib) => {
         const address = tunnelAllowedIPs?.[ib.id] ?? '';
-        return tunnelConfigEndpoints(ib, hosts, host, publicHost).map((ep) => ({
+        return tunnelConfigEndpoints(ib, tunnelEndpoints).map((ep) => ({
           inbound: ib,
           endpoint: tunnelEndpointLabel(ep),
           text: buildAmneziaWGClientConfig(client, ib, host, publicHost, address, ep),
         }));
       })
       .filter((c) => !!c.text);
-  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, tunnelEndpoints]);
 
   const tuicInbound = useMemo(() => findTuicInbound(client, inboundsById), [client, inboundsById]);
   const tuicConfigs = useMemo(() => {
     if (!client || !tuicInbound || !isTuicClient(client)) return [];
     const host = window.location.hostname;
     const publicHost = subSettings.publicHost ?? '';
-    return tunnelConfigEndpoints(tuicInbound, hosts, host, publicHost, 'clash').map((ep) => ({
+    return tunnelConfigEndpoints(tuicInbound, tunnelEndpoints).map((ep) => ({
       endpoint: tunnelEndpointLabel(ep),
       text: buildTuicClientConfig(client, tuicInbound, host, publicHost, ep),
     }));
-  }, [client, tuicInbound, subSettings.publicHost, hosts]);
+  }, [client, tuicInbound, subSettings.publicHost, tunnelEndpoints]);
 
   const hasAnything =
     !!subLink ||
