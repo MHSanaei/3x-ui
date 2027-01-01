@@ -431,23 +431,9 @@ func RepeatedIdentity(identity string, n int) string {
 	return fmt.Sprintf("%s#%d", identity, n)
 }
 
-// UnrepeatedIdentity drops the number RepeatedIdentity added. Only for ss and vmess: theirs end in a port
-// or a JSON object, so "#" and digits at the end can be nothing else.
-func UnrepeatedIdentity(identity string) string {
-	if i := strings.LastIndexByte(identity, '#'); i >= 0 {
-		if _, err := strconv.Atoi(identity[i+1:]); err == nil {
-			return identity[:i]
-		}
-	}
-	return identity
-}
-
-// OutdatedIdentity reports an identity from before vmess dropped REALITY's per-request params or ss its
-// link's own cipher name, with the one its link has now, less a repeat number: that is given anew.
+// OutdatedIdentity reports an identity stored when vmess still kept REALITY's per-request
+// params, with the one its link has now. A repeat number is dropped: it has to be given anew.
 func OutdatedIdentity(stored string) (current string, outdated bool) {
-	if server, isShadowsocks := strings.CutPrefix(stored, "ss:"); isShadowsocks {
-		return outdatedShadowsocksIdentity(stored, server)
-	}
 	raw, isVmess := strings.CutPrefix(stored, "vmess:")
 	if !isVmess {
 		return stored, false
@@ -460,13 +446,18 @@ func OutdatedIdentity(stored string) (current string, outdated bool) {
 	return current, !strings.HasPrefix(stored, current)
 }
 
-func outdatedShadowsocksIdentity(stored, server string) (current string, outdated bool) {
-	method, rest, _ := strings.Cut(server, ":")
-	name := common.ShadowsocksClientMethod(method)
-	if name == method {
-		return stored, false
+// ShadowsocksServer names the server of an ss identity the same under every name of its cipher. A repeat
+// number is dropped: an identity ends in the port, so a "#" and digits behind it are one.
+func ShadowsocksServer(identity string) (server string, ok bool) {
+	rest, ok := strings.CutPrefix(identity, "ss:")
+	if !ok {
+		return "", false
 	}
-	return "ss:" + name + ":" + UnrepeatedIdentity(rest), true
+	method, server, _ := strings.Cut(rest, ":")
+	if i := strings.LastIndexByte(server, '#'); i > strings.LastIndexByte(server, ':') {
+		server = server[:i]
+	}
+	return common.ShadowsocksClientMethod(method) + ":" + server, true
 }
 
 // --- vless / trojan (URL forms) ---
@@ -596,7 +587,7 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 	}
 	// Stored subscription tags are keyed by the host as written, IPv6 brackets included.
 	writtenHost := hostPort[:strings.LastIndex(hostPort, ":")]
-	identity := "ss:" + common.ShadowsocksClientMethod(method) + ":" + pass + "@" + writtenHost + ":" + strconv.Itoa(port)
+	identity := "ss:" + method + ":" + pass + "@" + writtenHost + ":" + strconv.Itoa(port)
 	// The panel and v2rayN express shadowsocks tcp/http obfuscation only as the
 	// SIP002 plugin, so it has to become the header it stands for.
 	applyObfsLocalPlugin(params, rawQuery)

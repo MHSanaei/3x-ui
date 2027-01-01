@@ -719,6 +719,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 	if sub.Id > 0 {
 		externalUsed = s.reservedExternalTags(sub.Id)
 	}
+	adoptRenamedCiphers(prev, keptIdentities, prevTagByIndex)
 	assigned := assignStableTagsWithExternal(keptLinks, keptIdentities, prev, prevTagByIndex, sub.Id, sub.TagPrefix, externalUsed)
 
 	// Persist identities for next time
@@ -794,30 +795,48 @@ func storedIdentityTags(raw string, tagByIndex map[int]string) map[string]string
 	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &tags) != nil {
 		return map[string]string{}
 	}
-	moving := map[string]string{} // tag -> current identity
-	coinciding := map[string]bool{}
+	outdated := map[string]string{} // tag -> current identity
 	for stored, tag := range tags {
 		if current, ok := link.OutdatedIdentity(stored); ok {
-			moving[tag] = current
-			coinciding[current] = true
-			delete(tags, stored)
-		}
-	}
-	// One that is current already is numbered with those that move onto it, or they would replace it.
-	for stored, tag := range tags {
-		if current := link.UnrepeatedIdentity(stored); coinciding[current] {
-			moving[tag] = current
+			outdated[tag] = current
 			delete(tags, stored)
 		}
 	}
 	seen := map[string]int{}
 	for _, i := range slices.Sorted(maps.Keys(tagByIndex)) {
-		if current, ok := moving[tagByIndex[i]]; ok {
+		if current, ok := outdated[tagByIndex[i]]; ok {
 			tags[link.RepeatedIdentity(current, seen[current])] = tagByIndex[i]
 			seen[current]++
 		}
 	}
 	return tags
+}
+
+// adoptRenamedCiphers finds the tag of a shadowsocks server whose provider now gives its cipher another
+// name. Identities stay stored as the links write them, so that an older release still finds them.
+func adoptRenamedCiphers(tags map[string]string, identities []string, tagByIndex map[int]string) {
+	held := map[string]bool{}
+	for _, identity := range identities {
+		held[tags[identity]] = true
+	}
+	free := map[string][]string{} // tags no link claims, by server and in list order
+	identityOf := make(map[string]string, len(tags))
+	for identity, tag := range tags {
+		identityOf[tag] = identity
+	}
+	for _, i := range slices.Sorted(maps.Keys(tagByIndex)) {
+		tag := tagByIndex[i]
+		if server, ok := link.ShadowsocksServer(identityOf[tag]); ok && !held[tag] {
+			free[server] = append(free[server], tag)
+		}
+	}
+	for _, identity := range identities {
+		server, ok := link.ShadowsocksServer(identity)
+		if _, known := tags[identity]; known || !ok || len(free[server]) == 0 {
+			continue
+		}
+		tags[identity], free[server] = free[server][0], free[server][1:]
+	}
 }
 
 // assignStableTags keeps a server's tag while its link identity holds, so rules naming the tag

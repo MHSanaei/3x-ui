@@ -320,14 +320,14 @@ func TestOutboundSubscriptionRefreshKeepsStoredShadowsocksCipherTags(t *testing.
 	for _, served := range []string{"chacha20-ietf-poly1305", "chacha20-poly1305", "AEAD_CHACHA20_POLY1305"} {
 		t.Run("provider serves "+served, func(t *testing.T) {
 			setupSettingTestDB(t)
-			link := func(password, host, remark string) string {
-				return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(served+":"+password)) + "@" + host + ":8388#" + remark
+			link := func(password, host string) string {
+				return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(served+":"+password)) + "@" + host + ":8388#new"
 			}
 			subID := serveOutboundSubscription(t, "p-", func(int) string {
-				return link("p#1", "8.8.8.8", "Germany") + "\n" + link("pw", "[2001:db8::1]", "Sweden") + "\n" + link("pw", "[2001:db8::1]", "Norway") + "\n" + link("pw", "[2001:db8::1]", "Denmark")
+				return link("p#1", "8.8.8.8") + strings.Repeat("\n"+link("pw", "[2001:db8::1]"), 3)
 			})
 			if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
-				"link_identities": `{"ss:chacha20-poly1305:pw@1.1.1.1:8388":"p-france","ss:chacha20-poly1305:p#1@8.8.8.8:8388":"p-germany",` +
+				"link_identities": `{"ss:chacha20-poly1305:p#2@1.1.1.1:8388":"p-france","ss:chacha20-poly1305:p#1@8.8.8.8:8388":"p-germany",` +
 					`"ss:chacha20-poly1305:pw@[2001:db8::1]:8388":"p-sweden","ss:chacha20-poly1305:pw@[2001:db8::1]:8388#1":"p-norway","ss:aead_chacha20_poly1305:pw@[2001:db8::1]:8388":"p-denmark"}`,
 				"last_fetched_outbounds": `[{"protocol":"shadowsocks","tag":"p-france"},{"protocol":"shadowsocks","tag":"p-germany"},` +
 					`{"protocol":"shadowsocks","tag":"p-sweden"},{"protocol":"shadowsocks","tag":"p-norway"},{"protocol":"shadowsocks","tag":"p-denmark"}]`,
@@ -340,6 +340,18 @@ func TestOutboundSubscriptionRefreshKeepsStoredShadowsocksCipherTags(t *testing.
 				if got, _ := refreshOutboundTags(t, subID); !slices.Equal(got, want) {
 					t.Fatalf("refresh %d: tags = %v, want %v", refresh, got, want)
 				}
+			}
+			// A panel rolled back to such a release looks a server up by the name its link has.
+			sub, err := (&OutboundSubscriptionService{}).Get(subID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := map[string]string{}
+			if err := json.Unmarshal([]byte(sub.LinkIdentities), &stored); err != nil {
+				t.Fatal(err)
+			}
+			if got := stored["ss:"+served+":p#1@8.8.8.8:8388"]; got != "p-germany" {
+				t.Errorf("stored identities = %v, want p-germany under the link's own cipher name", stored)
 			}
 		})
 	}
