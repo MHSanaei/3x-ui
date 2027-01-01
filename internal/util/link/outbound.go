@@ -431,6 +431,17 @@ func RepeatedIdentity(identity string, n int) string {
 	return fmt.Sprintf("%s#%d", identity, n)
 }
 
+// UnrepeatedIdentity drops the number RepeatedIdentity added. Only for ss and vmess: theirs end in a port
+// or a JSON object, so "#" and digits at the end can be nothing else.
+func UnrepeatedIdentity(identity string) string {
+	if i := strings.LastIndexByte(identity, '#'); i >= 0 {
+		if _, err := strconv.Atoi(identity[i+1:]); err == nil {
+			return identity[:i]
+		}
+	}
+	return identity
+}
+
 // OutdatedIdentity reports an identity from before vmess dropped REALITY's per-request params or ss its
 // link's own cipher name, with the one its link has now, less a repeat number: that is given anew.
 func OutdatedIdentity(stored string) (current string, outdated bool) {
@@ -455,11 +466,7 @@ func outdatedShadowsocksIdentity(stored, server string) (current string, outdate
 	if name == method {
 		return stored, false
 	}
-	// The port ends an identity, so a "#" behind the last colon starts a repeat number.
-	if i := strings.LastIndexByte(rest, '#'); i > strings.LastIndexByte(rest, ':') {
-		rest = rest[:i]
-	}
-	return "ss:" + name + ":" + rest, true
+	return "ss:" + name + ":" + UnrepeatedIdentity(rest), true
 }
 
 // --- vless / trojan (URL forms) ---

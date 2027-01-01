@@ -794,16 +794,25 @@ func storedIdentityTags(raw string, tagByIndex map[int]string) map[string]string
 	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &tags) != nil {
 		return map[string]string{}
 	}
-	outdated := map[string]string{} // tag -> current identity
+	moving := map[string]string{} // tag -> current identity
+	coinciding := map[string]bool{}
 	for stored, tag := range tags {
 		if current, ok := link.OutdatedIdentity(stored); ok {
-			outdated[tag] = current
+			moving[tag] = current
+			coinciding[current] = true
+			delete(tags, stored)
+		}
+	}
+	// One that is current already is numbered with those that move onto it, or they would replace it.
+	for stored, tag := range tags {
+		if current := link.UnrepeatedIdentity(stored); coinciding[current] {
+			moving[tag] = current
 			delete(tags, stored)
 		}
 	}
 	seen := map[string]int{}
 	for _, i := range slices.Sorted(maps.Keys(tagByIndex)) {
-		if current, ok := outdated[tagByIndex[i]]; ok {
+		if current, ok := moving[tagByIndex[i]]; ok {
 			tags[link.RepeatedIdentity(current, seen[current])] = tagByIndex[i]
 			seen[current]++
 		}

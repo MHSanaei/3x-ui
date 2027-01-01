@@ -345,6 +345,34 @@ func TestOutboundSubscriptionRefreshKeepsStoredShadowsocksCipherTags(t *testing.
 	}
 }
 
+// A list can hold one server under both cipher names. Its stored identities then coincide, and the one
+// that moves must not push out the tag of the one that is current already.
+func TestOutboundSubscriptionRefreshKeepsTagsOfAServerUnderTwoCipherNames(t *testing.T) {
+	setupSettingTestDB(t)
+	link := func(method, host string) string {
+		return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(method+":pw")) + "@" + host + ":8388#new"
+	}
+	const clientName, oldName = "chacha20-ietf-poly1305", "chacha20-poly1305"
+	subID := serveOutboundSubscription(t, "p-", func(int) string {
+		return strings.Join([]string{link(clientName, "1.1.1.1"), link(oldName, "1.1.1.1"), link(clientName, "1.1.1.1"), link(oldName, "8.8.8.8")}, "\n")
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
+		"link_identities": `{"ss:chacha20-poly1305:pw@9.9.9.9:8388":"p-gone","ss:chacha20-ietf-poly1305:pw@1.1.1.1:8388":"p-one","ss:chacha20-poly1305:pw@1.1.1.1:8388":"p-two",` +
+			`"ss:chacha20-ietf-poly1305:pw@1.1.1.1:8388#1":"p-three","ss:chacha20-poly1305:pw@8.8.8.8:8388":"p-other"}`,
+		"last_fetched_outbounds": `[{"protocol":"shadowsocks","tag":"p-gone"},{"protocol":"shadowsocks","tag":"p-one"},{"protocol":"shadowsocks","tag":"p-two"},` +
+			`{"protocol":"shadowsocks","tag":"p-three"},{"protocol":"shadowsocks","tag":"p-other"}]`,
+	}).Error; err != nil {
+		t.Fatalf("store identities: %v", err)
+	}
+
+	want := []string{"p-one", "p-two", "p-three", "p-other"}
+	for refresh := 1; refresh <= 2; refresh++ {
+		if got, _ := refreshOutboundTags(t, subID); !slices.Equal(got, want) {
+			t.Fatalf("refresh %d: tags = %v, want %v", refresh, got, want)
+		}
+	}
+}
+
 func TestOutboundSubscriptionRefreshAlignsPositionsPastCoreRejectedLink(t *testing.T) {
 	setupSettingTestDB(t)
 	// The unencrypted first link is dropped by the core; B and C then rotate their UUID.
