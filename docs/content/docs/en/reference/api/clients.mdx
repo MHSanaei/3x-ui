@@ -1171,7 +1171,9 @@ _openapi:
         heading: page-through-group-candidates-members-or-subscription-ids-pages-are-one-based-with-a-fixed-size-of-100-and-an-exact-total
       - content: 'The new usage holds on every server of the client: a node that counted
           more starts from zero again. A client its quota had switched off comes
-          back when the new usage is below the quota.'
+          back when the new usage is below the quota. Lowering it leaves the
+          total of the client’s group as it is. Negative values and unknown
+          clients are refused.'
         heading: manually-adjust-a-clients-upload--download-counters-useful-for-migrations-from-external-accounting-systems
 ---
 
