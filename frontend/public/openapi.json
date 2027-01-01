@@ -368,6 +368,9 @@
           "subHappLocalProxyAuth": {
             "type": "string"
           },
+          "subHappMobileXrayTun": {
+            "type": "string"
+          },
           "subHappNewUrl": {
             "type": "string"
           },
@@ -844,6 +847,7 @@
           "subHappExcludeRoutes",
           "subHappFallbackUrl",
           "subHappLocalProxyAuth",
+          "subHappMobileXrayTun",
           "subHappNewUrl",
           "subHappNoLimit",
           "subHappNotificationExpire",
@@ -1338,6 +1342,9 @@
           "subHappLocalProxyAuth": {
             "type": "string"
           },
+          "subHappMobileXrayTun": {
+            "type": "string"
+          },
           "subHappNewUrl": {
             "type": "string"
           },
@@ -1825,6 +1832,7 @@
           "subHappExcludeRoutes",
           "subHappFallbackUrl",
           "subHappLocalProxyAuth",
+          "subHappMobileXrayTun",
           "subHappNewUrl",
           "subHappNoLimit",
           "subHappNotificationExpire",

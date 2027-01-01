@@ -2046,6 +2046,8 @@
       "subHappTunModeDesc": "桌面端 TUN 使用的网络栈：system (系统网络栈) 或 gVisor (用户态协议栈)。",
       "subHappTunType": "TUN 隧道内核 (TUN Type)",
       "subHappTunTypeDesc": "桌面端 TUN 连接使用的内核：sing-box、tun2proxy、默认 (Happ TUN) 或 Xray。",
+      "subHappMobileXrayTun": "移动端 Xray TUN",
+      "subHappMobileXrayTunDesc": "在 Android 和 iOS 上使用 Xray TUN 建立 VPN 连接。Happ 要求为此设置 Provider ID。",
       "subHappExcludeRoutes": "排除直连网段 (CIDR)",
       "subHappExcludeRoutesDesc": "逗号分隔的 IP/CIDR 网段（例如 192.168.0.0/16, 10.0.0.0/8），这些网段的流量不经过 VPN 隧道。",
       "subHappExcludeApns": "排除苹果推送服务 (APNs)",

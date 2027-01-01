@@ -2046,6 +2046,8 @@
       "subHappTunModeDesc": "Masaüstünde TUN'un kullandığı ağ yığını: sistem (işletim sistemi yığını) veya gVisor (kullanıcı alanı yığını).",
       "subHappTunType": "TUN Motoru",
       "subHappTunTypeDesc": "Masaüstünde TUN bağlantısı için kullanılan çekirdek: sing-box, tun2proxy, varsayılan (Happ TUN) veya Xray.",
+      "subHappMobileXrayTun": "Mobilde Xray TUN",
+      "subHappMobileXrayTunDesc": "Android ve iOS'ta VPN bağlantısı için Xray TUN kullanılır. Happ bunun için Sağlayıcı Kimliği (Provider ID) gerektirir.",
       "subHappExcludeRoutes": "CIDR Yönlendirmelerini Hariç Tut",
       "subHappExcludeRoutesDesc": "VPN tünelinin dışında tutulacak, virgülle ayrılmış IP CIDR'leri (ör. 192.168.0.0/16, 10.0.0.0/8).",
       "subHappExcludeApns": "Apple APNs'i Hariç Tut",

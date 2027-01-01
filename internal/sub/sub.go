@@ -331,6 +331,7 @@ func (s *Server) buildRouter() (*gin.Engine, *SUBController, error) {
 	happCfg.AlwaysHwid, _ = s.settingService.GetSubHappAlwaysHwid()
 	happCfg.TunMode, _ = s.settingService.GetSubHappTunMode()
 	happCfg.TunType, _ = s.settingService.GetSubHappTunType()
+	happCfg.MobileXrayTun, _ = s.settingService.GetSubHappMobileXrayTun()
 	happCfg.ExcludeRoutes, _ = s.settingService.GetSubHappExcludeRoutes()
 	happCfg.ExcludeApns, _ = s.settingService.GetSubHappExcludeApns()
 	happCfg.ColorProfile, _ = s.settingService.GetSubHappColorProfile()

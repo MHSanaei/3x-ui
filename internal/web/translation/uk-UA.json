@@ -2046,6 +2046,8 @@
       "subHappTunModeDesc": "Мережевий стек TUN на комп'ютерах: системний (стек ОС) або gVisor (стек у просторі користувача).",
       "subHappTunType": "Рушій TUN",
       "subHappTunTypeDesc": "Ядро для TUN-з'єднання на комп'ютерах: sing-box, tun2proxy, за замовчуванням (Happ TUN) або Xray.",
+      "subHappMobileXrayTun": "Xray TUN на телефонах",
+      "subHappMobileXrayTunDesc": "Використовувати Xray TUN для VPN-з'єднання на Android та iOS. Для цього Happ потрібен Provider ID.",
       "subHappExcludeRoutes": "Виключити маршрути CIDR",
       "subHappExcludeRoutesDesc": "IP CIDR через кому (напр. 192.168.0.0/16, 10.0.0.0/8), трафік до яких обходить VPN-тунель.",
       "subHappExcludeApns": "Виключити Apple APNs",

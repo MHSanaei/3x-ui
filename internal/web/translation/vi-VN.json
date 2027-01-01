@@ -2046,6 +2046,8 @@
       "subHappTunModeDesc": "Ngăn xếp mạng mà TUN dùng trên máy tính: hệ thống (ngăn xếp của hệ điều hành) hoặc gVisor (ngăn xếp không gian người dùng).",
       "subHappTunType": "Lõi TUN",
       "subHappTunTypeDesc": "Lõi dùng cho kết nối TUN trên máy tính: sing-box, tun2proxy, mặc định (Happ TUN) hoặc Xray.",
+      "subHappMobileXrayTun": "Xray TUN trên điện thoại",
+      "subHappMobileXrayTunDesc": "Dùng Xray TUN cho kết nối VPN trên Android và iOS. Happ yêu cầu Provider ID cho tính năng này.",
       "subHappExcludeRoutes": "Loại trừ tuyến CIDR",
       "subHappExcludeRoutesDesc": "Các IP CIDR cách nhau bằng dấu phẩy (ví dụ 192.168.0.0/16, 10.0.0.0/8) sẽ bỏ qua đường hầm VPN.",
       "subHappExcludeApns": "Loại trừ Apple APNs",

@@ -2046,6 +2046,8 @@
       "subHappTunModeDesc": "Сетевой стек TUN на десктопе: системный (стек ОС) или gVisor (пользовательский стек).",
       "subHappTunType": "Движок TUN",
       "subHappTunTypeDesc": "Ядро для TUN-подключения на десктопе: sing-box, tun2proxy, по умолчанию (Happ TUN) или Xray.",
+      "subHappMobileXrayTun": "Xray TUN на телефонах",
+      "subHappMobileXrayTunDesc": "Использовать Xray TUN для VPN-подключения на Android и iOS. Для этого Happ нужен Provider ID.",
       "subHappExcludeRoutes": "Исключения маршрутов (CIDR)",
       "subHappExcludeRoutesDesc": "IP-подсети (CIDR) через запятую (например, 192.168.0.0/16, 10.0.0.0/8), трафик которых идёт мимо VPN-туннеля.",
       "subHappExcludeApns": "Исключить push-уведомления Apple (APNS)",

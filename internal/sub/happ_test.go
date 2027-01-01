@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -386,7 +387,7 @@ func TestApplyHappHeaders_LocalProxyAuth(t *testing.T) {
 	}
 }
 
-func TestHappProxyPingModeFromSavedSettings(t *testing.T) {
+func TestHappHeadersFromSavedSettings(t *testing.T) {
 	oldFS, oldMode := distFS, gin.Mode()
 	oldWriter, oldErrorWriter := gin.DefaultWriter, gin.DefaultErrorWriter
 	SetDistFS(testDistFS)
@@ -397,20 +398,23 @@ func TestHappProxyPingModeFromSavedSettings(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name, autoDetect, userAgent, mode, want string
+		name, autoDetect, userAgent, setting, value, header, want string
 	}{
-		{"Happ gets the saved mode", "true", "Happ/4.9.6 (Windows)", "keepalive", "keepalive"},
-		{"unset mode sends nothing", "true", "Happ/4.9.6 (Windows)", "", ""},
-		{"INCY gets nothing", "true", "INCY/3.0/ios", "keepalive", ""},
-		{"auto-detection off sends nothing", "false", "Happ/4.9.6 (Windows)", "keepalive", ""},
+		{"Happ gets the saved ping mode", "true", "Happ/4.9.6 (Windows)", "subHappProxyPingMode", "keepalive", "Proxy-Ping-Mode", "keepalive"},
+		{"unset ping mode sends nothing", "true", "Happ/4.9.6 (Windows)", "subHappProxyPingMode", "", "Proxy-Ping-Mode", ""},
+		{"INCY gets nothing", "true", "INCY/3.0/ios", "subHappProxyPingMode", "keepalive", "Proxy-Ping-Mode", ""},
+		{"auto-detection off sends nothing", "false", "Happ/4.9.6 (Windows)", "subHappProxyPingMode", "keepalive", "Proxy-Ping-Mode", ""},
+		{"mobile Xray TUN on", "true", "Happ/4.9 (Android)", "subHappMobileXrayTun", "true", "Xray-Tun-Enable", "true"},
+		{"mobile Xray TUN off is sent, not omitted", "true", "Happ/4.9 (Android)", "subHappMobileXrayTun", "false", "Xray-Tun-Enable", "false"},
+		{"unset mobile Xray TUN sends nothing", "true", "Happ/4.9 (Android)", "subHappMobileXrayTun", "", "Xray-Tun-Enable", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			initSubDB(t)
-			seedInfoEndpointSub(t, "ping-sub", "ping@example.com")
+			seedInfoEndpointSub(t, "happ-sub", "happ@example.com")
 			for key, value := range map[string]string{
-				"subPath":              "/sub/",
-				"subHappAutoDetect":    tc.autoDetect,
-				"subHappProxyPingMode": tc.mode,
+				"subPath":           "/sub/",
+				"subHappAutoDetect": tc.autoDetect,
+				tc.setting:          tc.value,
 			} {
 				if err := database.GetDB().Where("key = ?", key).Delete(&model.Setting{}).Error; err != nil {
 					t.Fatal(err)
@@ -423,15 +427,20 @@ func TestHappProxyPingModeFromSavedSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequest(http.MethodGet, "https://sub.example.com/sub/ping-sub", nil)
+			req := httptest.NewRequest(http.MethodGet, "https://sub.example.com/sub/happ-sub", nil)
 			req.Header.Set("User-Agent", tc.userAgent)
 			resp := httptest.NewRecorder()
 			router.ServeHTTP(resp, req)
 			if resp.Code != http.StatusOK {
 				t.Fatalf("status = %d; body=%s", resp.Code, resp.Body.String())
 			}
-			if got := resp.Header().Get("Proxy-Ping-Mode"); got != tc.want {
-				t.Fatalf("Proxy-Ping-Mode = %q, want %q", got, tc.want)
+			// Get reads a blank header as absent, so compare the sent values.
+			var want []string
+			if tc.want != "" {
+				want = []string{tc.want}
+			}
+			if got := resp.Header().Values(tc.header); !slices.Equal(got, want) {
+				t.Fatalf("%s = %q, want %q", tc.header, got, want)
 			}
 		})
 	}

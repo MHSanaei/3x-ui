@@ -128,6 +128,7 @@ export class AllSetting {
   subHappAlwaysHwid = false;
   subHappTunMode = '';
   subHappTunType = '';
+  subHappMobileXrayTun = '';
   subHappExcludeRoutes = '';
   subHappExcludeApns = false;
   subHappColorProfile = '';

@@ -342,6 +342,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappLocalProxyAuth": {
         "type": "string"
       },
+      "subHappMobileXrayTun": {
+        "type": "string"
+      },
       "subHappNewUrl": {
         "type": "string"
       },
@@ -818,6 +821,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappExcludeRoutes",
       "subHappFallbackUrl",
       "subHappLocalProxyAuth",
+      "subHappMobileXrayTun",
       "subHappNewUrl",
       "subHappNoLimit",
       "subHappNotificationExpire",
@@ -1312,6 +1316,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappLocalProxyAuth": {
         "type": "string"
       },
+      "subHappMobileXrayTun": {
+        "type": "string"
+      },
       "subHappNewUrl": {
         "type": "string"
       },
@@ -1799,6 +1806,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappExcludeRoutes",
       "subHappFallbackUrl",
       "subHappLocalProxyAuth",
+      "subHappMobileXrayTun",
       "subHappNewUrl",
       "subHappNoLimit",
       "subHappNotificationExpire",

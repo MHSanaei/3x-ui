@@ -2175,6 +2175,8 @@
       "subHappTunModeDesc": "Sieťová vrstva TUN na počítači: system (vrstva operačného systému) alebo gVisor (používateľská vrstva).",
       "subHappTunType": "Jadro TUN",
       "subHappTunTypeDesc": "Jadro pripojenia TUN na počítači: sing-box, tun2proxy, default (Happ TUN) alebo Xray.",
+      "subHappMobileXrayTun": "Xray TUN v mobile",
+      "subHappMobileXrayTunDesc": "Použiť Xray TUN na pripojenie VPN v systémoch Android a iOS. Happ na to vyžaduje ID poskytovateľa.",
       "subHappExcludeRoutes": "Vynechané trasy CIDR",
       "subHappExcludeRoutesDesc": "Rozsahy IP CIDR oddelené čiarkou (napr. 192.168.0.0/16, 10.0.0.0/8), ktoré obídu tunel VPN.",
       "subHappExcludeApns": "Vynechať Apple APNs",

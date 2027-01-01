@@ -2046,6 +2046,8 @@
       "subHappTunModeDesc": "پشته شبکه TUN در دسکتاپ: سیستمی (پشته سیستم‌عامل) یا gVisor (پشته فضای کاربری).",
       "subHappTunType": "موتور شبکه TUN",
       "subHappTunTypeDesc": "هسته مورد استفاده برای اتصال TUN در دسکتاپ: sing-box، tun2proxy، پیش‌فرض (Happ TUN) یا Xray.",
+      "subHappMobileXrayTun": "Xray TUN در موبایل",
+      "subHappMobileXrayTunDesc": "استفاده از Xray TUN برای اتصال VPN در Android و iOS. Happ برای این کار به Provider ID نیاز دارد.",
       "subHappExcludeRoutes": "مستثنی کردن مسیرهای CIDR",
       "subHappExcludeRoutesDesc": "رنج‌های IP جدا شده با کاما جهت دور زدن تونل VPN (مانند 192.168.0.0/16, 10.0.0.0/8).",
       "subHappExcludeApns": "مستثنی کردن سرویس‌های اعلان اپل (APNs)",

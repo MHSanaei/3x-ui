@@ -200,6 +200,7 @@ type AllSetting struct {
 	SubHappAlwaysHwid          bool   `json:"subHappAlwaysHwid" form:"subHappAlwaysHwid"`
 	SubHappTunMode             string `json:"subHappTunMode" form:"subHappTunMode"`
 	SubHappTunType             string `json:"subHappTunType" form:"subHappTunType"`
+	SubHappMobileXrayTun       string `json:"subHappMobileXrayTun" form:"subHappMobileXrayTun"`
 	SubHappExcludeRoutes       string `json:"subHappExcludeRoutes" form:"subHappExcludeRoutes"`
 	SubHappExcludeApns         bool   `json:"subHappExcludeApns" form:"subHappExcludeApns"`
 	SubHappColorProfile        string `json:"subHappColorProfile" form:"subHappColorProfile"`

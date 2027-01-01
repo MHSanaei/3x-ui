@@ -2046,6 +2046,8 @@
       "subHappTunModeDesc": "مكدس الشبكة الذي يستخدمه TUN على سطح المكتب: النظام (مكدس نظام التشغيل) أو gVisor (مكدس مساحة المستخدم).",
       "subHappTunType": "محرك TUN",
       "subHappTunTypeDesc": "النواة المستخدمة لاتصال TUN على سطح المكتب: sing-box أو tun2proxy أو الافتراضي (Happ TUN) أو Xray.",
+      "subHappMobileXrayTun": "Xray TUN على الهاتف",
+      "subHappMobileXrayTunDesc": "استخدام Xray TUN لاتصال VPN على Android وiOS. يتطلب Happ وجود Provider ID لذلك.",
       "subHappExcludeRoutes": "استثناء مسارات CIDR",
       "subHappExcludeRoutesDesc": "نطاقات CIDR لعناوين IP مفصولة بفواصل (مثل 192.168.0.0/16, 10.0.0.0/8) تتجاوز نفق VPN.",
       "subHappExcludeApns": "استثناء Apple APNs",

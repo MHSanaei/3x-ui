@@ -2046,6 +2046,8 @@
       "subHappTunModeDesc": "デスクトップで TUN が使用するネットワークスタック: システム (OS のスタック) または gVisor (ユーザー空間スタック)。",
       "subHappTunType": "TUN エンジン",
       "subHappTunTypeDesc": "デスクトップで TUN 接続に使用するコア: sing-box、tun2proxy、デフォルト (Happ TUN)、または Xray。",
+      "subHappMobileXrayTun": "モバイルの Xray TUN",
+      "subHappMobileXrayTunDesc": "Android と iOS の VPN 接続に Xray TUN を使用します。Happ ではプロバイダー ID が必要です。",
       "subHappExcludeRoutes": "CIDR ルートを除外",
       "subHappExcludeRoutesDesc": "VPN トンネルをバイパスする IP CIDR のカンマ区切りリスト (例: 192.168.0.0/16, 10.0.0.0/8)。",
       "subHappExcludeApns": "Apple APNs を除外",

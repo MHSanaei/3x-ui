@@ -144,6 +144,7 @@ export const AllSettingFieldsSchema = z
     subHappAlwaysHwid: z.boolean().optional(),
     subHappTunMode: z.string().optional(),
     subHappTunType: z.string().optional(),
+    subHappMobileXrayTun: z.string().optional(),
     subHappExcludeRoutes: z.string().optional(),
     subHappExcludeApns: z.boolean().optional(),
     subHappColorProfile: z.string().optional(),

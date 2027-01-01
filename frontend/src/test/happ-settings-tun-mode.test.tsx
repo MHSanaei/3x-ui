@@ -75,6 +75,8 @@ describe('Happ TUN Mode select', () => {
     ['Latency Ping Method', 'via Proxy (GET Latency)', { subHappPingType: 'proxy' }],
     ['Proxy Ping Mode', 'Two requests (Keep-Alive)', { subHappProxyPingMode: 'keepalive' }],
     ['TUN Engine', 'Default (Happ TUN)', { subHappTunType: 'default' }],
+    ['Xray TUN on Mobile', 'Enabled', { subHappMobileXrayTun: 'true' }],
+    ['Xray TUN on Mobile', 'Disabled', { subHappMobileXrayTun: 'false' }],
   ])('shows an unset %s as not sent and stores the first real choice', (title, option, patch) => {
     const updateSetting = vi.fn();
     renderWithProviders(
