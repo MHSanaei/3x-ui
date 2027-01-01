@@ -14,7 +14,7 @@ import {
 import { keys } from '@/api/queryKeys';
 import type { ClientRecord } from '@/hooks/useClients';
 import { ClientSubLinkIdentitySchema } from '@/generated/zod';
-import { HttpUtil } from '@/utils';
+import { ClipboardManager, HttpUtil } from '@/utils';
 
 interface SubSettings {
   enable: boolean;
@@ -159,10 +159,10 @@ export default function SubLinksModal({
             'text/plain': content().then((blob) => new Blob([blob], { type: 'text/plain' })),
           }),
         ]);
+        messageApi.success(t('copied'));
       } else {
-        await navigator.clipboard.writeText(await (await content()).text());
+        await copy(await (await content()).text());
       }
-      messageApi.success(t('copied'));
     } catch {
       messageApi.error(t('somethingWentWrong'));
     } finally {
@@ -171,12 +171,8 @@ export default function SubLinksModal({
   }
 
   async function copy(text: string, label?: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      messageApi.success(label || t('copied'));
-    } catch {
-      messageApi.error(t('somethingWentWrong'));
-    }
+    if (await ClipboardManager.copyText(text)) messageApi.success(label || t('copied'));
+    else messageApi.error(t('somethingWentWrong'));
   }
 
   function download() {
