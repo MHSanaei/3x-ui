@@ -37,13 +37,15 @@ type AllSetting struct {
 	WebBasePath   string `json:"webBasePath" form:"webBasePath"`
 	SessionMaxAge int    `json:"sessionMaxAge" form:"sessionMaxAge" validate:"gte=1,lte=525600"`
 	// 0 stops refreshing the detected public IP after the first success.
-	PublicIpRefreshMinutes  int    `json:"publicIpRefreshMinutes" form:"publicIpRefreshMinutes" validate:"gte=0,lte=10080"`
-	PublicIpv6Detect        bool   `json:"publicIpv6Detect" form:"publicIpv6Detect"`
-	PublicIpv4Override      string `json:"publicIpv4Override" form:"publicIpv4Override"`
-	PublicIpv6Override      string `json:"publicIpv6Override" form:"publicIpv6Override"`
-	TrustedProxyCIDRs       string `json:"trustedProxyCIDRs" form:"trustedProxyCIDRs"`
-	RealityScanCandidates   string `json:"realityScanCandidates" form:"realityScanCandidates"`
-	IpLimitAllowlist        string `json:"ipLimitAllowlist" form:"ipLimitAllowlist"`
+	PublicIpRefreshMinutes int    `json:"publicIpRefreshMinutes" form:"publicIpRefreshMinutes" validate:"gte=0,lte=10080"`
+	PublicIpv6Detect       bool   `json:"publicIpv6Detect" form:"publicIpv6Detect"`
+	PublicIpv4Override     string `json:"publicIpv4Override" form:"publicIpv4Override"`
+	PublicIpv6Override     string `json:"publicIpv6Override" form:"publicIpv6Override"`
+	TrustedProxyCIDRs      string `json:"trustedProxyCIDRs" form:"trustedProxyCIDRs"`
+	RealityScanCandidates  string `json:"realityScanCandidates" form:"realityScanCandidates"`
+	IpLimitAllowlist       string `json:"ipLimitAllowlist" form:"ipLimitAllowlist"`
+	// 0 keeps the default 30-minute IP retention window; 1..100 retains up to N most recent distinct IPs per client.
+	ClientIpHistoryLimit    *int   `json:"clientIpHistoryLimit,omitempty" form:"clientIpHistoryLimit" validate:"omitempty,gte=0,lte=100"`
 	PanelOutbound           string `json:"panelOutbound" form:"panelOutbound"`
 	NetworkTrafficMode      string `json:"networkTrafficMode" form:"networkTrafficMode" validate:"omitempty,oneof=legacy auto manual" example:"legacy"`
 	NetworkTrafficInterface string `json:"networkTrafficInterface" form:"networkTrafficInterface" example:"eth0"`

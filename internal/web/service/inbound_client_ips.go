@@ -22,8 +22,10 @@ import (
 func (s *InboundService) GetAllInboundClientIps() ([]model.InboundClientIps, error) {
 	db := database.GetDB()
 	var ips []model.InboundClientIps
-	err := db.Model(&model.InboundClientIps{}).Find(&ips).Error
-	return ips, err
+	if err := db.Model(&model.InboundClientIps{}).Find(&ips).Error; err != nil {
+		return nil, err
+	}
+	return filterFreshInboundClientIps(ips, time.Now().Unix()-clientIpStaleAfterSeconds), nil
 }
 
 // nodeHostedEmails is every client one node serves, its descendants' included.
@@ -50,34 +52,110 @@ func (s *InboundService) GetNodeInboundClientIps(nodeID int) ([]model.InboundCli
 		}
 		ips = append(ips, page...)
 	}
-	return ips, nil
+	return filterFreshInboundClientIps(ips, time.Now().Unix()-clientIpStaleAfterSeconds), nil
+}
+
+// filterFreshInboundClientIps keeps only 30-minute live entries for node sync so
+// retained history never bloats cluster payloads or resurrects cleared rows.
+func filterFreshInboundClientIps(rows []model.InboundClientIps, cutoff int64) []model.InboundClientIps {
+	out := make([]model.InboundClientIps, 0, len(rows))
+	for _, row := range rows {
+		if row.Ips == "" {
+			continue
+		}
+		var entries []model.ClientIpEntry
+		if err := json.Unmarshal([]byte(row.Ips), &entries); err != nil {
+			out = append(out, row)
+			continue
+		}
+		fresh := RetainClientIpEntries(nil, entries, cutoff, 0, false)
+		if len(fresh) == 0 {
+			continue
+		}
+		encoded, err := model.MarshalClientIpEntries(fresh)
+		if err != nil {
+			continue
+		}
+		row.Ips = encoded
+		out = append(out, row)
+	}
+	return out
 }
 
 // Match the scanner's 30-minute retention so sync cannot resurrect pruned IPs.
 const clientIpStaleAfterSeconds = int64(30 * 60)
 
-// mergeClientIpEntries keeps each fresh IP's maximum timestamp.
-func mergeClientIpEntries(old, incoming []model.ClientIpEntry, cutoff int64) []model.ClientIpEntry {
+// RetainClientIpEntries merges old and incoming IPs, keeping active addresses
+// and up to historyLimit newest historical entries (or only fresh ones when 0).
+func RetainClientIpEntries(old, incoming []model.ClientIpEntry, cutoff int64, historyLimit int, incomingAlwaysLive bool) []model.ClientIpEntry {
+	if historyLimit > MaxClientIpHistoryLimit {
+		historyLimit = MaxClientIpHistoryLimit
+	}
 	ipMap := make(map[string]int64, len(old)+len(incoming))
+	var liveSet map[string]bool
+	if historyLimit > 0 {
+		liveSet = make(map[string]bool, len(incoming))
+	}
 	for _, e := range old {
-		if e.Timestamp < cutoff {
+		if e.IP == "" {
 			continue
 		}
-		ipMap[e.IP] = e.Timestamp
-	}
-	for _, e := range incoming {
-		if e.Timestamp < cutoff {
+		if historyLimit <= 0 && e.Timestamp < cutoff {
 			continue
 		}
 		if cur, ok := ipMap[e.IP]; !ok || e.Timestamp > cur {
 			ipMap[e.IP] = e.Timestamp
 		}
+		if historyLimit > 0 && e.Timestamp >= cutoff {
+			liveSet[e.IP] = true
+		}
 	}
-	out := make([]model.ClientIpEntry, 0, len(ipMap))
+	for _, e := range incoming {
+		if e.IP == "" {
+			continue
+		}
+		if historyLimit <= 0 && !incomingAlwaysLive && e.Timestamp < cutoff {
+			continue
+		}
+		if cur, ok := ipMap[e.IP]; !ok || e.Timestamp > cur {
+			ipMap[e.IP] = e.Timestamp
+		}
+		if historyLimit > 0 && (incomingAlwaysLive || e.Timestamp >= cutoff) {
+			liveSet[e.IP] = true
+		}
+	}
+	if historyLimit <= 0 {
+		out := make([]model.ClientIpEntry, 0, len(ipMap))
+		for ip, ts := range ipMap {
+			out = append(out, model.ClientIpEntry{IP: ip, Timestamp: ts})
+		}
+		return out
+	}
+
+	active := make([]model.ClientIpEntry, 0, len(liveSet))
+	historical := make([]model.ClientIpEntry, 0, len(ipMap))
 	for ip, ts := range ipMap {
-		out = append(out, model.ClientIpEntry{IP: ip, Timestamp: ts})
+		entry := model.ClientIpEntry{IP: ip, Timestamp: ts}
+		if liveSet[ip] {
+			active = append(active, entry)
+		} else {
+			historical = append(historical, entry)
+		}
 	}
-	return out
+	if len(active) >= historyLimit || len(historical) == 0 {
+		return active
+	}
+	remaining := historyLimit - len(active)
+	if len(historical) > remaining {
+		model.SortClientIpEntries(historical)
+		historical = historical[len(historical)-remaining:]
+	}
+	return append(active, historical...)
+}
+
+// mergeClientIpEntries keeps each retained IP's maximum timestamp.
+func mergeClientIpEntries(old, incoming []model.ClientIpEntry, cutoff int64, historyLimit int) []model.ClientIpEntry {
+	return RetainClientIpEntries(old, incoming, cutoff, historyLimit, false)
 }
 
 // MergeInboundClientIps unions remote observations without losing concurrent scanner writes.
@@ -88,6 +166,10 @@ func (s *InboundService) MergeInboundClientIps(incomingIps []model.InboundClient
 func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, scope *flatNodeIPScope, incomingIps []model.InboundClientIps) error {
 	now := time.Now().Unix()
 	cutoff := now - clientIpStaleAfterSeconds
+	historyLimit, err := (&SettingService{}).ClampedClientIpHistoryLimit()
+	if err != nil {
+		return err
+	}
 
 	// All sync writers take row locks in email order to avoid PostgreSQL deadlocks.
 	sort.Slice(incomingIps, func(i, j int) bool {
@@ -154,8 +236,8 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, scope *flatNodeIPS
 
 		current, exists := currentMap[incoming.ClientEmail]
 		if !exists {
-			// A new row must contain at least one fresh observation.
-			fresh := mergeClientIpEntries(nil, incomingEntries, cutoff)
+			// A new row must contain at least one retained observation.
+			fresh := mergeClientIpEntries(nil, incomingEntries, cutoff, historyLimit)
 			if len(fresh) == 0 {
 				continue
 			}
@@ -187,7 +269,7 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, scope *flatNodeIPS
 
 		// check_client_ip_job rewrites this blob too; an unconditional Update loses
 		// whichever writer commits second and its remote IPs with it (#6587).
-		err := mergeExistingClientIps(tx, current, incomingEntries, cutoff, scope != nil)
+		err := mergeExistingClientIps(tx, current, incomingEntries, cutoff, historyLimit, scope != nil)
 		// The observation belongs to the email in the report. A concurrent
 		// delete or rename can remove it while the poll waits for the row.
 		if scope != nil && errors.Is(err, gorm.ErrRecordNotFound) {
@@ -226,7 +308,7 @@ func CasUpdateInboundClientIps(tx *gorm.DB, id int, expectedIps, newIps string) 
 }
 
 // Seed the first CAS from the preload; only a competing write requires a re-read.
-func mergeExistingClientIps(tx *gorm.DB, current *model.InboundClientIps, incoming []model.ClientIpEntry, cutoff int64, polled bool) error {
+func mergeExistingClientIps(tx *gorm.DB, current *model.InboundClientIps, incoming []model.ClientIpEntry, cutoff int64, historyLimit int, polled bool) error {
 	if polled {
 		// Keep the observed email in every CAS attempt even if the ID is
 		// still present after a concurrent rename.
@@ -237,7 +319,7 @@ func mergeExistingClientIps(tx *gorm.DB, current *model.InboundClientIps, incomi
 		if current.Ips != "" {
 			_ = json.Unmarshal([]byte(current.Ips), &oldEntries)
 		}
-		merged := mergeClientIpEntries(oldEntries, incoming, cutoff)
+		merged := mergeClientIpEntries(oldEntries, incoming, cutoff, historyLimit)
 		mergedStr, _ := model.MarshalClientIpEntries(merged)
 		if current.Ips == mergedStr {
 			return nil
@@ -355,22 +437,25 @@ func (s *InboundService) GetInboundClientIps(clientEmail string) (string, error)
 
 func (s *InboundService) ClearClientIps(clientEmail string) error {
 	db := database.GetDB()
-
-	result := db.Model(model.InboundClientIps{}).
-		Where("client_email = ?", clientEmail).
-		Update("ips", "")
-	err := result.Error
-	if err != nil {
-		return err
-	}
-	return nil
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(model.InboundClientIps{}).
+			Where("client_email = ?", clientEmail).
+			Update("ips", "").Error; err != nil {
+			return err
+		}
+		return tx.Where("email = ?", clientEmail).Delete(&model.NodeClientIp{}).Error
+	})
 }
 
-// PruneStaleClientIps enforces clientIpStaleAfterSeconds for rows the online
-// scan no longer rewrites: an offline client's addresses must still expire.
+// PruneStaleClientIps enforces the configured IP retention policy for rows the
+// online scan no longer rewrites.
 func (s *InboundService) PruneStaleClientIps() error {
 	db := database.GetDB()
 	cutoff := time.Now().Unix() - clientIpStaleAfterSeconds
+	historyLimit, err := (&SettingService{}).ClampedClientIpHistoryLimit()
+	if err != nil {
+		return err
+	}
 
 	var rows []model.InboundClientIps
 	if err := db.Find(&rows).Error; err != nil {
@@ -384,7 +469,7 @@ func (s *InboundService) PruneStaleClientIps() error {
 				continue
 			}
 		}
-		kept := mergeClientIpEntries(nil, entries, cutoff)
+		kept := mergeClientIpEntries(nil, entries, cutoff, historyLimit)
 		if len(kept) == 0 {
 			if err := db.Where(clientIpSnapshot(row.Id, row.Ips)).Delete(&model.InboundClientIps{}).Error; err != nil {
 				return err
@@ -399,7 +484,7 @@ func (s *InboundService) PruneStaleClientIps() error {
 			return err
 		}
 	}
-	return pruneStaleNodeClientIps(cutoff)
+	return pruneStaleNodeClientIps(cutoff, historyLimit)
 }
 
 func clientIpSnapshot(id int, ips string) clause.Expression {

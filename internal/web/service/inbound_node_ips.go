@@ -19,28 +19,9 @@ import (
 // inbound_client_ips is one list for the whole cluster, for the IP limit. NodeClientIp says where an address was
 // seen: a panel records its own under its GUID and adds what its nodes report, never what a parent pushed down.
 
-// Attribution excludes empty addresses and keeps each fresh IP's maximum timestamp.
-func mergeModelClientIpEntries(old, incoming []model.ClientIpEntry, cutoff int64) []model.ClientIpEntry {
-	ipMap := make(map[string]int64, len(old)+len(incoming))
-	for _, e := range old {
-		if e.IP == "" || e.Timestamp < cutoff {
-			continue
-		}
-		ipMap[e.IP] = e.Timestamp
-	}
-	for _, e := range incoming {
-		if e.IP == "" || e.Timestamp < cutoff {
-			continue
-		}
-		if cur, ok := ipMap[e.IP]; !ok || e.Timestamp > cur {
-			ipMap[e.IP] = e.Timestamp
-		}
-	}
-	out := make([]model.ClientIpEntry, 0, len(ipMap))
-	for ip, ts := range ipMap {
-		out = append(out, model.ClientIpEntry{IP: ip, Timestamp: ts})
-	}
-	return out
+// Attribution excludes empty addresses and keeps each retained IP's maximum timestamp.
+func mergeModelClientIpEntries(old, incoming []model.ClientIpEntry, cutoff int64, historyLimit int) []model.ClientIpEntry {
+	return RetainClientIpEntries(old, incoming, cutoff, historyLimit, false)
 }
 
 // Stay under SQLite's 999-parameter limit with up to five binds per row,
@@ -74,8 +55,12 @@ func mergeNodeClientIpAttribution(db *gorm.DB, reporter *model.Node, guid string
 	sort.Strings(emails)
 
 	cutoff := time.Now().Unix() - clientIpStaleAfterSeconds
+	historyLimit, err := (&SettingService{}).ClampedClientIpHistoryLimit()
+	if err != nil {
+		return err
+	}
 	for range ClientIpCasRetries {
-		changes, err := planNodeClientIpChanges(db, guid, emails, perEmail, cutoff)
+		changes, err := planNodeClientIpChanges(db, guid, emails, perEmail, cutoff, historyLimit)
 		if err != nil || len(changes) == 0 {
 			return err
 		}
@@ -94,7 +79,7 @@ func mergeNodeClientIpAttribution(db *gorm.DB, reporter *model.Node, guid string
 	return errNodeClientIpConflict
 }
 
-func planNodeClientIpChanges(db *gorm.DB, guid string, emails []string, perEmail map[string][]model.ClientIpEntry, cutoff int64) ([]nodeClientIpChange, error) {
+func planNodeClientIpChanges(db *gorm.DB, guid string, emails []string, perEmail map[string][]model.ClientIpEntry, cutoff int64, historyLimit int) ([]nodeClientIpChange, error) {
 	var existing []model.NodeClientIp
 	if err := db.Where("node_guid = ?", guid).Find(&existing).Error; err != nil {
 		return nil, err
@@ -111,7 +96,7 @@ func planNodeClientIpChanges(db *gorm.DB, guid string, emails []string, perEmail
 		if previous != nil && previous.Ips != "" {
 			_ = json.Unmarshal([]byte(previous.Ips), &old)
 		}
-		merged := mergeModelClientIpEntries(old, perEmail[email], cutoff)
+		merged := mergeModelClientIpEntries(old, perEmail[email], cutoff, historyLimit)
 		if len(merged) == 0 {
 			if previous != nil {
 				changes = append(changes, nodeClientIpChange{email: email, previous: previous})
@@ -272,7 +257,7 @@ func (s *InboundService) GetClientIpsByGuid() (map[string]map[string][]model.Cli
 		if err := json.Unmarshal([]byte(row.Ips), &entries); err != nil {
 			continue
 		}
-		fresh := mergeModelClientIpEntries(nil, entries, cutoff)
+		fresh := mergeModelClientIpEntries(nil, entries, cutoff, 0)
 		if len(fresh) == 0 {
 			continue
 		}
@@ -295,6 +280,10 @@ func (s *InboundService) GetClientIpNodeAttribution(email string) (map[string]st
 		return nil, err
 	}
 	cutoff := time.Now().Unix() - clientIpStaleAfterSeconds
+	historyLimit, err := (&SettingService{}).ClampedClientIpHistoryLimit()
+	if err != nil {
+		return nil, err
+	}
 	ipGuid := make(map[string]string)
 	ipTs := make(map[string]int64)
 	for _, row := range rows {
@@ -306,7 +295,7 @@ func (s *InboundService) GetClientIpNodeAttribution(email string) (map[string]st
 			continue
 		}
 		for _, e := range entries {
-			if e.IP == "" || e.Timestamp < cutoff {
+			if e.IP == "" || (historyLimit <= 0 && e.Timestamp < cutoff) {
 				continue
 			}
 			if cur, ok := ipTs[e.IP]; !ok || e.Timestamp > cur {
@@ -397,7 +386,7 @@ func (s *InboundService) nodeGuidNameMap() map[string]string {
 
 // pruneStaleNodeClientIps sweeps every attribution row: upsertNodeClientIps
 // only revisits emails present in a scan, so unobserved rows never expire there.
-func pruneStaleNodeClientIps(cutoff int64) error {
+func pruneStaleNodeClientIps(cutoff int64, historyLimit int) error {
 	db := database.GetDB()
 	var rows []model.NodeClientIp
 	if err := db.Find(&rows).Error; err != nil {
@@ -410,7 +399,7 @@ func pruneStaleNodeClientIps(cutoff int64) error {
 				continue
 			}
 		}
-		kept := mergeModelClientIpEntries(nil, entries, cutoff)
+		kept := mergeModelClientIpEntries(nil, entries, cutoff, historyLimit)
 		if len(kept) == 0 {
 			if err := db.Where(nodeClientIpSnapshot(row)).Delete(&model.NodeClientIp{}).Error; err != nil {
 				return err

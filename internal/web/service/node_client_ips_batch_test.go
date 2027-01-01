@@ -233,7 +233,7 @@ func TestPruneNodeClientIpsPreservesConcurrentRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
-			if err := pruneStaleNodeClientIps(cutoff); err != nil {
+			if err := pruneStaleNodeClientIps(cutoff, 0); err != nil {
 				t.Fatal(err)
 			}
 			tree, err := (&InboundService{}).GetClientIpsByGuid()

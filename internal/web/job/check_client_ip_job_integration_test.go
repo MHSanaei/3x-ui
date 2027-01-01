@@ -58,7 +58,7 @@ func setupIntegrationDB(t *testing.T) {
 // inside the transaction, publish only once it would have committed.
 func (j *CheckClientIpJob) enforceIpLimitForTest(t *testing.T, row *model.InboundClientIps, inbound *model.Inbound, email string, limit int, live []model.ClientIpEntry, observedAreLive bool) (banned bool, published []model.ClientIpEntry) {
 	t.Helper()
-	candidates, keptLive := j.updateInboundClientIps(database.GetDB(), row, inbound, email, limit, live, true, observedAreLive)
+	candidates, keptLive := j.updateInboundClientIps(database.GetDB(), row, inbound, email, limit, 0, live, true, observedAreLive)
 	actionable := j.selectAdvancedSinceLastBan(email, candidates)
 	done := j.publishBans([]pendingBan{{inbound: inbound, email: email, candidates: candidates, keptLive: keptLive}})
 	if len(done) == 0 {

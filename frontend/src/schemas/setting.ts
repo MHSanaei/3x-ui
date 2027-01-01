@@ -35,6 +35,7 @@ export const AllSettingFieldsSchema = z
     trustedProxyCIDRs: z.string().optional(),
     realityScanCandidates: z.string().optional(),
     ipLimitAllowlist: z.string().optional(),
+    clientIpHistoryLimit: z.number().int().min(0).max(100).optional(),
     panelOutbound: z.string().optional(),
     networkTrafficMode: NetworkTrafficModeSchema.optional(),
     networkTrafficInterface: z.string().max(255).optional(),

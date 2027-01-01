@@ -233,7 +233,7 @@ func TestNodeTrafficSyncMergesFourOverlappingIPReports(t *testing.T) {
 		t.Fatalf("no linked inbound for %s", email)
 	}
 	single := []model.ClientIpEntry{{IP: common, Timestamp: now}}
-	bans, kept := scanner.updateInboundClientIps(db, &flat, inbound, email, size, single, true, true)
+	bans, kept := scanner.updateInboundClientIps(db, &flat, inbound, email, size, 0, single, true, true)
 	oldest := model.ClientIpEntry{IP: "192.0.2.4", Timestamp: now - 3}
 	if kept != size || !slices.Equal(bans, []model.ClientIpEntry{oldest}) {
 		t.Fatalf("recent remote IPs after membership upgrade: kept=%d, bans=%v", kept, bans)
@@ -250,7 +250,7 @@ func TestNodeTrafficSyncMergesFourOverlappingIPReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	flat.Ips = history
-	bans, kept = scanner.updateInboundClientIps(db, &flat, inbound, email, 1, single, true, true)
+	bans, kept = scanner.updateInboundClientIps(db, &flat, inbound, email, 1, 0, single, true, true)
 	if len(bans) != 0 || kept != 1 {
 		t.Fatalf("persisted peer history counted as live: kept=%d, bans=%v", kept, bans)
 	}
