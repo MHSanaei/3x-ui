@@ -1966,10 +1966,11 @@ EOF
                 exit 1
             fi
 
-            # Read again: the database may have been chosen just now, and a new one holds no certificate.
+            # Read again: the database may have been chosen just now. A new one holds no certificate, and
+            # one of another server names a file that is not here.
             cert_readable=true
             existing_cert=$(read_existing_cert) || cert_readable=false
-            if [[ "$cert_readable" == true && -z "$existing_cert" ]]; then
+            if [[ "$cert_readable" == true && ! -s "$existing_cert" ]]; then
                 echo ""
                 echo -e "${green}═══════════════════════════════════════════${plain}"
                 echo -e "${green}     SSL Certificate Setup (RECOMMENDED)   ${plain}"

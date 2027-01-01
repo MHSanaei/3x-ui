@@ -68,7 +68,8 @@ case "$1" in
             cert_diagnostic) printf 'get cert file failed, error info: database is locked\ncert: \nkey: \n' ;;
             ssl_failure | loopback_failure | ssl_restart* | cert_empty) echo 'cert: ' ;;
             new_database) if [[ -s "$state/writes" ]]; then echo 'cert: '; else echo 'cert: /tmp/old-database.pem'; fi ;;
-            *) echo 'cert: /tmp/panel.example/fullchain.pem' ;;
+            other_server) echo "cert: $state/only-on-the-old-server.pem" ;;
+            *) echo "cert: $state/panel.example/fullchain.pem" ;;
         esac
         exit 0 ;;
     -getApiToken) echo 'apiToken: test-token'; exit 0 ;;
@@ -119,10 +120,13 @@ func runScriptConfig(t *testing.T, script, path string, defaults bool, mode stri
 	if defaults {
 		username, password = "admin", "admin"
 	}
+	if err := os.Mkdir(filepath.Join(dir, "panel.example"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, value := range map[string]string{
 		"path": path, "username": username, "password": password,
 		"default": fmt.Sprint(defaults), "port": "54321", "x-ui": settingsCLIMock,
-		"writes": "", "path-writes": "", "restarts": "", "lifecycle": "", "x-ui.service": "test unit",
+		"writes": "", "path-writes": "", "restarts": "", "lifecycle": "", "x-ui.service": "test unit", "panel.example/fullchain.pem": "certificate",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o700); err != nil {
 			t.Fatal(err)
@@ -497,14 +501,19 @@ func TestInstallerStopsOpenRCPanelBeforeMigrating(t *testing.T) {
 	}
 }
 
-// The database is chosen after the first lookup, and a new one does not hold the old certificate.
-func TestInstallerOffersSSLForANewDatabase(t *testing.T) {
-	dir, out, err := runScriptConfig(t, "install.sh", "/", true, "new_database", 1, false)
-	if err != nil {
-		t.Fatalf("configuration failed: %v\n%s", err, out)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "ssl")); err != nil {
-		t.Fatalf("SSL setup was not offered: %v\n%s", err, out)
+// The database is chosen after the first lookup: a new one does not hold the old certificate, and one
+// of another server names a file that is not here, with which the panel would serve plain HTTP.
+func TestInstallerOffersSSLForTheChosenDatabase(t *testing.T) {
+	for _, mode := range []string{"new_database", "other_server"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, out, err := runScriptConfig(t, "install.sh", "/", true, mode, 1, false)
+			if err != nil {
+				t.Fatalf("configuration failed: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "ssl")); err != nil {
+				t.Fatalf("SSL setup was not offered: %v\n%s", err, out)
+			}
+		})
 	}
 }
 
