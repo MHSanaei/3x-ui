@@ -26,6 +26,10 @@ import { setMessageInstance } from '@/utils/messageBus';
 import type { BulkAddHostValues } from '@/schemas/api/host';
 import HostList, { sortHosts } from './HostList';
 import HostFormModal from './HostFormModal';
+import type { InboundOption } from '@/schemas/client';
+
+// One empty list: a fresh one per render would rebuild the table's lookups each time.
+const NO_INBOUNDS: InboundOption[] = [];
 
 export default function HostsPage() {
   const { t } = useTranslation();
@@ -37,10 +41,20 @@ export default function HostsPage() {
     setMessageInstance(messageApi);
   }, [messageApi]);
 
-  const { hosts, loading, fetched, fetchError, refreshError, refetch } = useHostsQuery();
+  const hostsQuery = useHostsQuery();
+  const { hosts } = hostsQuery;
   const { bulkCreate, update, remove, setEnable, reorder, bulkSetEnable, bulkDel } =
     useHostMutations();
-  const { data: inboundOptions = [] } = useInboundOptions();
+  // Without the inbounds the form would offer none to put a host on.
+  const inboundsQuery = useInboundOptions();
+  const inboundOptions = inboundsQuery.data ?? NO_INBOUNDS;
+  const loading = hostsQuery.loading || inboundsQuery.isFetching;
+  const fetched = hostsQuery.fetched || inboundsQuery.isLoadingError;
+  const fetchError =
+    hostsQuery.fetchError || (inboundsQuery.isLoadingError ? inboundsQuery.error.message : '');
+  const refreshError =
+    hostsQuery.refreshError || (inboundsQuery.isRefetchError ? inboundsQuery.error.message : '');
+  const refetch = () => Promise.all([hostsQuery.refetch(), inboundsQuery.refetch()]);
 
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');

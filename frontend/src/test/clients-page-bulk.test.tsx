@@ -146,6 +146,31 @@ describe('Clients page bulk actions', () => {
     expect(screen.getByText('Local (this panel)')).toBeTruthy();
   });
 
+  // The node filter is turned into inbound ids here, which needs the list of inbounds.
+  it('says that the inbounds did not load instead of finding no clients on the node', async () => {
+    const asked = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => String(input instanceof Request ? input.url : input))
+        .filter((url) => url.includes('/clients/list/paged'))
+        .map((url) => new URL(url, 'http://panel.test').searchParams.get('inbound'));
+    let inbounds: Reply = { success: false, msg: REFUSED, obj: null };
+    replies['/panel/api/inbounds/options'] = () => inbounds;
+    localStorage.setItem('clientsFilterState', JSON.stringify({ filters: { nodeIds: [7] } }));
+    const page = renderPage();
+
+    expect(await screen.findByText(REFUSED)).toBeTruthy();
+    expect(asked()).toEqual([]);
+
+    inbounds = ok([
+      { id: 4, nodeId: 7, port: 443, tag: 'vless-4', protocol: 'vless', enable: true },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await page;
+    expect(screen.queryByText(REFUSED)).toBeNull();
+    expect(asked()).toEqual(['4']);
+  });
+
   it.each([
     ['Attach', '/panel/api/clients/bulkAttach', { attached: [ALICE], skipped: [], errors: [] }],
     ['Detach', '/panel/api/clients/bulkDetach', { detached: [ALICE], skipped: [], errors: [] }],

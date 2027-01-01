@@ -7,11 +7,11 @@ import { parseMsg } from '@/utils/zodValidate';
 import type { GroupBulkScope, GroupClientSelection } from '@/api/groupClients';
 import { keys } from '@/api/queryKeys';
 import { clientManagementPath } from '@/api/client-management';
+import { useInboundOptions } from '@/api/queries/useInboundOptions';
 import { markLocalInvalidate } from '@/api/invalidationTracker';
 import {
   ClientHydrateSchema,
   ClientPageResponseSchema,
-  InboundOptionsSchema,
   OnlinesSchema,
   BulkAdjustResultSchema,
   BulkAttachResultSchema,
@@ -145,13 +145,6 @@ async function fetchClientPage(params: ClientQueryParams): Promise<ClientPageRes
   return validated.obj;
 }
 
-async function fetchInboundOptions(): Promise<InboundOption[]> {
-  const msg = await HttpUtil.get('/panel/api/inbounds/options', undefined, { silent: true });
-  if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch inbound options');
-  const validated = parseMsg(msg, InboundOptionsSchema, 'inbounds/options');
-  return Array.isArray(validated.obj) ? validated.obj : [];
-}
-
 export interface UseClientsOptions {
   // Pass false when only the mutations are needed (bulk modals, groups page): mounting
   // the list starts a second 5-second poll that runs the full summary aggregate.
@@ -208,12 +201,7 @@ export function useClients(options: UseClientsOptions = {}) {
     placeholderData: keepPreviousData,
   });
 
-  const inboundOptionsQuery = useQuery({
-    queryKey: keys.inbounds.options(),
-    queryFn: fetchInboundOptions,
-    enabled: withList,
-    staleTime: Infinity,
-  });
+  const inboundOptionsQuery = useInboundOptions({ enabled: withList });
 
   const defaultsQuery = useQuery(defaultSettingsQuery);
 
@@ -233,14 +221,19 @@ export function useClients(options: UseClientsOptions = {}) {
   const total = listQuery.data?.total ?? 0;
   const filtered = listQuery.data?.filtered ?? 0;
   const allGroups = listQuery.data?.groups ?? NO_GROUPS;
-  const fetched = listQuery.data !== undefined || listQuery.isError;
-  const fetchError = listQuery.isLoadingError ? listQuery.error.message : '';
-  const refreshError = listQuery.isRefetchError ? listQuery.error.message : '';
+  // Without the inbounds the page would offer none to attach to and find no client on a node.
+  const fetched =
+    listQuery.data !== undefined || listQuery.isError || inboundOptionsQuery.isLoadingError;
+  const fetchError =
+    [listQuery, inboundOptionsQuery].find((query) => query.isLoadingError)?.error?.message ?? '';
+  const refreshError =
+    [listQuery, inboundOptionsQuery].find((query) => query.isRefetchError)?.error?.message ?? '';
   // isFetching is deliberately not read: tracking it renders the whole page twice per 5s
   // poll. isPlaceholderData is true only for kept rows of another filter, sort or page.
   const transitioning = listQuery.isPlaceholderData;
 
   const inbounds = useMemo(() => inboundOptionsQuery.data ?? [], [inboundOptionsQuery.data]);
+  const inboundsLoaded = inboundOptionsQuery.data !== undefined;
   const onlines = useMemo(() => onlinesQuery.data ?? [], [onlinesQuery.data]);
 
   const defaults = defaultsQuery.data ?? {};
@@ -850,6 +843,7 @@ export function useClients(options: UseClientsOptions = {}) {
     query,
     setQuery,
     inbounds,
+    inboundsLoaded,
     onlines,
     transitioning,
     fetched,

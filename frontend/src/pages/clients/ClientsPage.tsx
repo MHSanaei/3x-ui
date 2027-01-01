@@ -354,6 +354,7 @@ export default function ClientsPage() {
     allGroups,
     setQuery,
     inbounds,
+    inboundsLoaded,
     onlines,
     transitioning,
     fetched,
@@ -518,6 +519,7 @@ export default function ClientsPage() {
   // 0 is the local panel: inbounds without a nodeId (#4997).
   const effectiveInboundCsv = useMemo(() => {
     if (!filters.nodeIds.length) return filters.inboundIds.join(',');
+    if (!inboundsLoaded) return null;
     const nodeSet = new Set(filters.nodeIds);
     const nodeInboundIds = inbounds.filter((ib) => nodeSet.has(ib.nodeId ?? 0)).map((ib) => ib.id);
     const pool = filters.inboundIds.length
@@ -526,11 +528,11 @@ export default function ClientsPage() {
     // Nothing matches the selected nodes: send an impossible id so the filter
     // yields an honest empty result instead of being silently ignored.
     return pool.length ? pool.join(',') : '-1';
-  }, [filters.nodeIds, filters.inboundIds, inbounds]);
+  }, [filters.nodeIds, filters.inboundIds, inbounds, inboundsLoaded]);
 
   useEffect(() => {
-    // Any query built now would use a guessed size and be thrown away when the real one arrives.
-    if (resolvedPageSize === null) return;
+    // Any query built now would use a guessed size or node and be thrown away when the real one arrives.
+    if (resolvedPageSize === null || effectiveInboundCsv === null) return;
     setQuery({
       page: currentPage,
       pageSize: tablePageSize,

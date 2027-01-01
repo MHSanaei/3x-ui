@@ -19,6 +19,7 @@ const host = (groupId: string) => ({
 let stored: ReturnType<typeof host>[];
 let answer: { success: boolean; msg: string };
 let listFails: boolean;
+let inboundsFail: boolean;
 let posts: { url: string; body: unknown }[];
 
 const toasts = () =>
@@ -59,12 +60,16 @@ describe('Hosts page', () => {
     stored = ['a', 'b', 'c'].map(host);
     answer = { success: true, msg: 'server message' };
     listFails = false;
+    inboundsFail = false;
     posts = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href).pathname;
       if (init?.method !== 'POST') {
         if (listFails && url.includes('/hosts/')) {
           return Response.json({ success: false, msg: 'list failed' });
+        }
+        if (inboundsFail && url.endsWith('/inbounds/options')) {
+          return Response.json({ success: false, msg: 'inbounds failed' });
         }
         return Response.json({
           success: true,
@@ -95,6 +100,18 @@ describe('Hosts page', () => {
       url: '/panel/api/hosts/bulk/setEnable',
       body: JSON.stringify({ ids: ['b'], enable: false }),
     });
+  });
+
+  // Without them the form offers no inbound to put a host on.
+  it('says that the inbounds did not load', async () => {
+    inboundsFail = true;
+    const page = openHosts();
+    expect(await screen.findByText('inbounds failed')).toBeTruthy();
+
+    inboundsFail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await page;
+    expect(screen.queryByText('inbounds failed')).toBeNull();
   });
 
   it('keeps the list when reading it again fails, and says so', async () => {
