@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostRecord } from '@/api/queries/useHostsQuery';
@@ -49,12 +50,24 @@ describe('Host form validation', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('refuses a tag the subscription cannot carry', async () => {
-    const save = openForm({ tags: ['EU', 'not valid'] });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  it('refuses a new tag the rule does not allow', async () => {
+    const user = userEvent.setup();
+    const save = openForm({ tags: ['EU'] });
+    await user.type(screen.getByRole('combobox', { name: 'Tags' }), 'cdn{Enter}');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Invalid tag')).toBeTruthy();
     expect(activeTabs()[0]).toBe('Basic');
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it('saves a host whose stored tags are older than the rule', async () => {
+    const save = openForm({ tags: ['cdn', 'not valid'] });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Remark' }), {
+      target: { value: 'renamed' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]![0]).toMatchObject({ remark: 'renamed', tags: ['cdn', 'not valid'] });
   });
 
   it('saves a mux the host has switched off as it was', async () => {

@@ -62,6 +62,12 @@ interface HostFormModalProps {
 
 const asString = (v: unknown): string => (typeof v === 'string' ? v : '');
 
+// A blank entry inherits the inbound's address. Alone it is what an empty field means.
+function namedAddresses(hosts: string[]): string[] {
+  const entries = [...new Set(hosts.map((h) => h.trim()))];
+  return entries.some(Boolean) ? entries : [];
+}
+
 function defaultsFor(host: HostRecord | null): FormShape {
   const initialSnis =
     host?.snis && host.snis.length > 0
@@ -72,7 +78,7 @@ function defaultsFor(host: HostRecord | null): FormShape {
 
   return {
     inboundIds: host?.inboundIds ?? [],
-    hosts: (host?.hosts || []).filter((h) => h && h.trim() !== ''),
+    hosts: namedAddresses(host?.hosts ?? []),
     sortOrder: host?.sortOrder ?? 0,
     remark: host?.remark ?? '',
     serverDescription: host?.serverDescription ?? '',
@@ -138,7 +144,7 @@ function resolveHostCertPinPlan(
   if (!supportsTcpTlsCertProbe(inbound.protocol, inbound.network, alpn))
     return { fetchable: false };
 
-  const entries = (values.hosts ?? []).map((h) => h.trim()).filter(Boolean);
+  const entries = namedAddresses(values.hosts ?? []);
   if (entries.length > 1 || entries.some((h) => h.includes('/'))) return { fetchable: false };
 
   const cleanedSnis = (values.snis ?? []).map((s) => s.trim()).filter(Boolean);
@@ -234,6 +240,13 @@ function HostFormSession({
   const uid = useId();
   const { isMobile } = useMediaQuery();
   const methods = useForm<FormShape>({ defaultValues: defaultsFor(mode === 'edit' ? host : null) });
+  // Tags stored before the rule stay as they are: judging them would refuse every other edit of the host.
+  const validateNewTags = (tags: string[]) => {
+    const stored = methods.formState.defaultValues?.tags ?? [];
+    return rhfZodValidate(BulkAddHostSchema.shape.tags)(
+      tags.filter((tag) => !stored.includes(tag)),
+    );
+  };
   const [messageApi, messageContextHolder] = message.useMessage();
   const [modal, modalContextHolder] = Modal.useModal();
   const [loading, setLoading] = useState(false);
@@ -430,7 +443,7 @@ function HostFormSession({
     const cleanedSnis = (rest.snis || []).map((s) => s.trim()).filter(Boolean);
     const payload: BulkAddHostValues = {
       ...rest,
-      hosts: (rest.hosts || []).filter((h) => h && h.trim() !== ''),
+      hosts: namedAddresses(rest.hosts ?? []),
       sni: cleanedSnis[0] ?? '',
       snis: cleanedSnis,
       sniSharedRandom: cleanedSnis.length > 1 && Boolean(rest.sniSharedRandom),
@@ -557,7 +570,7 @@ function HostFormSession({
                       name="tags"
                       label={t('pages.hosts.fields.tags')}
                       tooltip={t('pages.hosts.hints.tags')}
-                      rules={{ validate: rhfZodValidate(BulkAddHostSchema.shape.tags) }}
+                      rules={{ validate: validateNewTags }}
                     >
                       <Select
                         mode="tags"
