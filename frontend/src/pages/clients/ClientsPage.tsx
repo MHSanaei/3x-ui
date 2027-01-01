@@ -3,6 +3,7 @@ import type { FocusEvent, ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -62,7 +63,6 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { useClients } from '@/hooks/useClients';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
-import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type {
   ClientRecord,
@@ -70,6 +70,7 @@ import type {
   ExternalLink,
   ExternalLinkInput,
 } from '@/hooks/useClients';
+import type { TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 import ClientTrafficCell from '@/components/clients/ClientTrafficCell';
 import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 import ClientCardComment from '@/components/clients/ClientCardComment';
@@ -101,13 +102,14 @@ import {
   useClientColumnWidths,
 } from './useColumnWidths';
 import type { ClientColumnKey } from './useColumnWidths';
-import { emptyFilters, activeFilterCount } from './filters';
+import { emptyFilters, activeFilterCount, groupFilterCsv } from './filters';
 import { useClientSelection } from './useClientSelection';
 import type { ClientFilters } from './filters';
 import './ClientsPage.css';
 
 const FILTER_STATE_KEY = 'clientsFilterState';
-const DISABLED_PAGE_SIZE = 200;
+// The server never returns more rows than this in one page (clientPageMaxSize).
+const MAX_PAGE_SIZE = 200;
 const DEFAULT_TABLE_PAGE_SIZE = 25;
 
 // Memoised shell so WebSocket speed ticks on ClientsPage do not re-render every
@@ -155,9 +157,8 @@ function UngroupIcon() {
   );
 }
 
-// The server sends exact counters but caps the email arrays behind them, so a
-// panel with thousands of depleted clients neither ships nor renders them all.
-// The trailing chip reports what the popover left out.
+// The server caps the email arrays but not the counters, so the trailing chip reports
+// how many the popover left out.
 function ClientEmailList({ emails, total }: { emails: string[]; total: number }) {
   const hidden = total - emails.length;
   return (
@@ -210,9 +211,8 @@ interface PersistedFilterState {
   searchKey: string;
   filters: ClientFilters;
   sort: string;
-  // The page size resolved on the previous visit. Without it the first list
-  // request has to wait for /setting/defaultSettings just to learn how many rows
-  // to ask for, which serialises two round trips on every load.
+  // The size resolved on the previous visit; without it the first list request waits for
+  // /setting/defaultSettings.
   pageSize: number | null;
 }
 
@@ -234,6 +234,9 @@ const INBOUND_CHIP_LIMIT = 1;
 // A shared empty array keeps the memoised chip cell from seeing a fresh prop for
 // every unattached client on every render.
 const EMPTY_INBOUND_IDS: number[] = [];
+
+// Among the inbound ids of an update, the client itself: no inbound has this id.
+const CLIENT_WITHOUT_INBOUNDS = 0;
 
 function readFilterState(): PersistedFilterState {
   try {
@@ -351,10 +354,12 @@ export default function ClientsPage() {
     allGroups,
     setQuery,
     inbounds,
+    inboundsLoaded,
     onlines,
     transitioning,
     fetched,
     fetchError,
+    refreshError,
     subSettings,
     tgBotEnable,
     expireDiff,
@@ -397,15 +402,6 @@ export default function ClientsPage() {
   // Node list for the Nodes filter; the section only renders when the panel
   // actually manages nodes (#4997).
   const { nodes } = useNodesQuery();
-  // Tunnel configs advertise these Hosts, so an empty list must mean "no hosts"
-  // and not "not loaded yet" — the page gate waits for it.
-  const {
-    hosts,
-    fetched: hostsFetched,
-    fetchError: hostsFetchError,
-    refetch: refetchHosts,
-  } = useHostsQuery();
-  const hostsError = hosts.length > 0 ? '' : hostsFetchError;
 
   const [togglingEmail, setTogglingEmail] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -419,10 +415,14 @@ export default function ClientsPage() {
     externalLinks?: ExternalLink[];
     tunnelAllowedIPs?: Record<number, string>;
   }>({ id: 0, mode: 'add', client: null });
+  // What this form session has saved so far: a retry goes on from there, not from the opened client.
+  const savedState = useRef({ session: 0, email: '', inboundIds: [] as number[] });
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoClient, setInfoClient] = useState<ClientRecord | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrClient, setQrClient] = useState<ClientRecord | null>(null);
+  const [viewingTunnelEndpoints, setViewingTunnelEndpoints] = useState<TunnelEndpoints>();
+  const [viewingTunnelPeers, setViewingTunnelPeers] = useState<TunnelPeers>();
   const [viewingTunnelAllowedIPs, setViewingTunnelAllowedIPs] = useState<Record<number, string>>(
     {},
   );
@@ -460,18 +460,17 @@ export default function ClientsPage() {
   const [sortColumn, setSortColumn] = useState<string | null>(initialSort.column);
   const [sortOrder, setSortOrder] = useState<'ascend' | 'descend' | null>(initialSort.order);
   const [currentPage, setCurrentPage] = useState(1);
-  // Derived, not mirrored into state by an effect: an effect lags one render
-  // behind the settings arriving, and that lag is what made the page fetch the
-  // list once with the placeholder size and again with the real one.
+  // Derived rather than mirrored by an effect: an effect lags one render behind the
+  // settings, which fetched the list twice.
   const [pageSizeChoice, setPageSizeChoice] = useState<number | null>(null);
-  const settingsPageSize = settingsReady ? (pageSize > 0 ? pageSize : DISABLED_PAGE_SIZE) : null;
-  // Last visit's resolved size stands in until the settings land, so the list
-  // request goes out with the page mount instead of queueing behind them. If the
-  // admin has since changed the setting the authoritative value replaces it and
-  // costs one refetch — only on the load that follows the change. Null means
-  // nothing is known yet, which is the one case worth waiting for.
+  const settingsPageSize = settingsReady ? pageSize || MAX_PAGE_SIZE : null;
+  // Last visit's size stands in until the settings land; a changed setting costs one
+  // refetch. Null means nothing is known yet, the one case worth waiting for.
   const resolvedPageSize = pageSizeChoice ?? settingsPageSize ?? initial.pageSize;
-  const tablePageSize = resolvedPageSize ?? DEFAULT_TABLE_PAGE_SIZE;
+  const tablePageSize = Math.min(resolvedPageSize ?? DEFAULT_TABLE_PAGE_SIZE, MAX_PAGE_SIZE);
+  // Deleting the rows of the last page leaves it empty, so the open page follows the list down.
+  const lastPage = Math.max(1, Math.ceil(filtered / tablePageSize));
+  if (fetched && !fetchError && !transitioning && currentPage > lastPage) setCurrentPage(lastPage);
   // debouncedSearch lags behind the input so we don't spam the server on every
   // keystroke; the search box still feels instant locally.
   const [debouncedSearch, setDebouncedSearch] = useState(searchKey);
@@ -516,11 +515,11 @@ export default function ClientsPage() {
     setCurrentPage(1);
   }
 
-  // The node filter maps onto inbound ids client-side (#4997): the paging API
-  // already accepts an inbound CSV, so nodes never have to reach the backend.
-  // Sentinel 0 = "local panel" (inbounds without a nodeId).
+  // Nodes map onto inbound ids here because the paging API already takes an inbound CSV.
+  // 0 is the local panel: inbounds without a nodeId (#4997).
   const effectiveInboundCsv = useMemo(() => {
     if (!filters.nodeIds.length) return filters.inboundIds.join(',');
+    if (!inboundsLoaded) return null;
     const nodeSet = new Set(filters.nodeIds);
     const nodeInboundIds = inbounds.filter((ib) => nodeSet.has(ib.nodeId ?? 0)).map((ib) => ib.id);
     const pool = filters.inboundIds.length
@@ -529,13 +528,11 @@ export default function ClientsPage() {
     // Nothing matches the selected nodes: send an impossible id so the filter
     // yields an honest empty result instead of being silently ignored.
     return pool.length ? pool.join(',') : '-1';
-  }, [filters.nodeIds, filters.inboundIds, inbounds]);
+  }, [filters.nodeIds, filters.inboundIds, inbounds, inboundsLoaded]);
 
   useEffect(() => {
-    // With no remembered size and no settings yet, any query we build would be a
-    // guess, and issuing it costs a full server round trip that is thrown away as
-    // soon as the real size arrives.
-    if (resolvedPageSize === null) return;
+    // Any query built now would use a guessed size or node and be thrown away when the real one arrives.
+    if (resolvedPageSize === null || effectiveInboundCsv === null) return;
     setQuery({
       page: currentPage,
       pageSize: tablePageSize,
@@ -550,7 +547,7 @@ export default function ClientsPage() {
       autoRenew: filters.autoRenew || undefined,
       hasTgId: filters.hasTgId || undefined,
       hasComment: filters.hasComment || undefined,
-      group: filters.groups.join(',') || undefined,
+      group: groupFilterCsv(filters.groups) || undefined,
       sort: sortColumn || undefined,
       order: sortOrder || undefined,
     });
@@ -568,11 +565,8 @@ export default function ClientsPage() {
 
   const activeCount = activeFilterCount(filters);
 
-  // Row handlers take an email and look the row up here at call time. Keying
-  // them on the record object instead would defeat the memoised cells: every
-  // traffic push replaces the row object of every client whose counters moved,
-  // so the memo would miss on exactly the rows that are busy. Reading through
-  // the ref also means a modal opened mid-poll shows current usage.
+  // Row handlers look the row up by email at call time: every traffic push replaces the
+  // row objects, so handlers keyed on them would defeat the memoised cells.
   const clientsByEmail = useMemo(() => {
     const map = new Map<string, ClientRecord>();
     for (const c of clients) map.set(c.email, c);
@@ -618,6 +612,11 @@ export default function ClientsPage() {
     return formatInboundLabel(ib?.tag, ib?.remark);
   }
 
+  function nodeFilterLabel(id: number) {
+    if (id === 0) return t('pages.clients.filters.localPanel');
+    return nodes.find((n) => n.id === id)?.name || `#${id}`;
+  }
+
   const clientBucket = useCallback(
     (row: ClientRecord | null | undefined): Bucket | null => {
       if (!row) return null;
@@ -651,10 +650,7 @@ export default function ClientsPage() {
     }
   }
 
-  // The list page renders rows the server already sorted, filtered, and
-  // paginated. Local filtering is gone — keep the variable name so the rest
-  // of the file (table dataSource, mobile cards, select-all) doesn't need
-  // a rename.
+  // The server already sorted, filtered and paginated these rows.
   const filteredClients = clients;
 
   // Sort is server-side now; the page already arrives in the requested
@@ -714,16 +710,13 @@ export default function ClientsPage() {
       pendingDetailReads.current.delete(row.email);
       setTogglingEmail(row.email);
       try {
-        const msg = await setEnable(row, next);
-        if (!msg?.success) {
-          messageApi.error(msg?.msg || t('somethingWentWrong'));
-        }
+        await setEnable(row, next);
       } finally {
         pendingDetailReads.current.delete(row.email);
         setTogglingEmail(null);
       }
     },
-    [setEnable, messageApi, t],
+    [setEnable],
   );
 
   // Info, QR, Edit and Clone open only after a read; every dialog entry point claims
@@ -734,8 +727,8 @@ export default function ClientsPage() {
     return ++dialogTurn.current;
   }, []);
 
-  // Edit, Clone and the enable switch keep their own reads, so a strict form read never
-  // takes a display result; a settled read only removes its own entry.
+  // Edit and Clone keep their own reads, so a strict form read never takes a display
+  // result; a settled read only removes its own entry.
   const readClientDetail = useCallback(
     (email: string) => {
       const pending = pendingDetailReads.current.get(email);
@@ -808,6 +801,15 @@ export default function ClientsPage() {
     [formSession.id],
   );
 
+  // A reply can arrive after the operator picked other rows; those stay selected.
+  const deselect = useCallback(
+    (emails: string[]) => {
+      const done = new Set(emails);
+      setSelectedRowKeys((prev) => prev.filter((email) => !done.has(email)));
+    },
+    [setSelectedRowKeys],
+  );
+
   const onDelete = useCallback(
     (email: string) => {
       const row = rowsByEmail.current.get(email);
@@ -822,12 +824,12 @@ export default function ClientsPage() {
         onOk: async () => {
           const msg = await remove(row.email);
           if (!msg?.success) return;
-          setSelectedRowKeys((prev) => prev.filter((email) => email !== row.email));
+          deselect([row.email]);
           messageApi.success(t('pages.clients.toasts.deleted'));
         },
       });
     },
-    [modal, t, remove, messageApi, setSelectedRowKeys, claimDialogTurn],
+    [modal, t, remove, messageApi, deselect, claimDialogTurn],
   );
 
   const onResetTraffic = useCallback(
@@ -861,6 +863,8 @@ export default function ClientsPage() {
       if (turn !== dialogTurn.current) return;
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
+      setViewingTunnelEndpoints(full?.tunnelEndpoints ?? undefined);
+      setViewingTunnelPeers(full?.tunnelPeers ?? undefined);
       setInfoOpen(true);
     },
     [readClientDetail, claimDialogTurn],
@@ -875,6 +879,8 @@ export default function ClientsPage() {
       if (turn !== dialogTurn.current) return;
       setQrClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
+      setViewingTunnelEndpoints(full?.tunnelEndpoints ?? undefined);
+      setViewingTunnelPeers(full?.tunnelPeers ?? undefined);
       setQrOpen(true);
     },
     [readClientDetail, claimDialogTurn],
@@ -885,12 +891,12 @@ export default function ClientsPage() {
     pendingDetailReads.current.clear();
     setRefreshing(true);
     try {
-      await Promise.all([refresh(), refetchHosts()]);
+      await refresh();
     } finally {
       pendingDetailReads.current.clear();
       setRefreshing(false);
     }
-  }, [refresh, refetchHosts]);
+  }, [refresh]);
 
   const openText = useCallback((opts: { title: string; content: string; fileName?: string }) => {
     setTextTitle(opts.title);
@@ -1038,7 +1044,7 @@ export default function ClientsPage() {
       onOk: async () => {
         const msg = await bulkRemoveFromGroup(emails);
         if (msg?.success) {
-          setSelectedRowKeys([]);
+          deselect(emails);
           const affected =
             (msg.obj as { affected?: number } | undefined)?.affected ?? emails.length;
           messageApi.success(t('pages.clients.ungroupSuccessToast', { count: affected }));
@@ -1066,11 +1072,12 @@ export default function ClientsPage() {
       cancelText: t('cancel'),
       onOk: async () => {
         const msg = enable ? await bulkEnable(emails) : await bulkDisable(emails);
-        setSelectedRowKeys([]);
         const changed = msg?.obj?.changed ?? 0;
+        if (!msg?.success && changed === 0) return;
+        deselect(emails);
         const skipped = msg?.obj?.skipped ?? [];
         const failed = skipped.length;
-        const firstError = skipped[0]?.reason ?? msg?.msg ?? '';
+        const firstError = skipped[0]?.reason ?? '';
         const okKey = enable
           ? 'pages.clients.toasts.bulkEnabled'
           : 'pages.clients.toasts.bulkDisabled';
@@ -1102,11 +1109,12 @@ export default function ClientsPage() {
       cancelText: t('cancel'),
       onOk: async () => {
         const msg = await bulkDelete(emails);
-        setSelectedRowKeys([]);
         const ok = msg?.obj?.deleted ?? 0;
+        if (!msg?.success && ok === 0) return;
+        deselect(emails);
         const skipped = msg?.obj?.skipped ?? [];
         const failed = skipped.length;
-        const firstError = skipped[0]?.reason ?? msg?.msg ?? '';
+        const firstError = skipped[0]?.reason ?? '';
         if (failed === 0 && msg?.success) {
           messageApi.success(t('pages.clients.toasts.bulkDeleted', { count: ok }));
         } else {
@@ -1133,34 +1141,61 @@ export default function ClientsPage() {
             externalLinks: ExternalLinkInput[];
           },
     ) => {
-      if (!meta.isEdit) {
+      const session = formSession.id;
+      const opened = formSession.attachedIds ?? [];
+      const saved = savedState.current.session === session ? savedState.current : null;
+      if (!meta.isEdit && !saved) {
         const createMsg = await create(payload);
         if (!createMsg?.success) return createMsg;
+        const { inboundIds } = payload as { inboundIds: number[] };
+        savedState.current = { session, email: meta.email, inboundIds };
         if (meta.email && meta.externalLinks.length > 0) {
           const r = await setExternalLinks(meta.email, meta.externalLinks);
           if (!r?.success) return r;
         }
         return createMsg;
       }
-      const updateMsg = await update(meta.email, payload);
+
+      const client = (meta.isEdit ? payload : (payload as { client: unknown }).client) as {
+        email?: string;
+      };
+      const wanted = meta.isEdit
+        ? [...opened.filter((id) => !meta.detach.includes(id)), ...meta.attach]
+        : (payload as { inboundIds: number[] }).inboundIds;
+      const progress = {
+        session,
+        email: saved?.email ?? meta.email,
+        inboundIds: saved?.inboundIds ?? opened,
+      };
+      const staying = progress.inboundIds.filter((id) => wanted.includes(id));
+      const toAttach = wanted.filter((id) => !progress.inboundIds.includes(id));
+      const toDetach = progress.inboundIds.filter((id) => !wanted.includes(id));
+      // The client is saved first, as a new inbound checks what is stored, and without the inbounds it
+      // leaves, which may refuse values meant for the others.
+      const updateMsg = await update(
+        progress.email,
+        client,
+        toDetach.length > 0 ? [CLIENT_WITHOUT_INBOUNDS, ...staying] : undefined,
+      );
       if (!updateMsg?.success) return updateMsg;
-      const rawEmail = (payload as { email?: unknown }).email;
-      const emailKey =
-        typeof rawEmail === 'string' && rawEmail.trim() ? rawEmail.trim() : meta.email;
-      if (Array.isArray(meta.attach) && meta.attach.length > 0) {
-        const r = await attach(emailKey, meta.attach);
+      progress.email = client.email?.trim() || progress.email;
+      savedState.current = progress;
+      if (toAttach.length > 0) {
+        const r = await attach(progress.email, toAttach, client);
         if (!r?.success) return r;
+        progress.inboundIds = [...progress.inboundIds, ...toAttach];
       }
-      if (Array.isArray(meta.detach) && meta.detach.length > 0) {
-        const r = await detach(emailKey, meta.detach);
+      if (toDetach.length > 0) {
+        const r = await detach(progress.email, toDetach);
         if (!r?.success) return r;
+        progress.inboundIds = wanted;
       }
       // Always replace the client's external links (an empty set clears them).
-      const r = await setExternalLinks(emailKey, meta.externalLinks);
+      const r = await setExternalLinks(progress.email, meta.externalLinks);
       if (!r?.success) return r;
       return updateMsg;
     },
-    [create, update, attach, detach, setExternalLinks],
+    [create, update, attach, detach, setExternalLinks, formSession],
   );
 
   const pageClass = useMemo(() => {
@@ -1588,18 +1623,18 @@ export default function ClientsPage() {
           >
             <Spin
               aria-live="off"
-              spinning={!fetched || !hostsFetched}
+              spinning={!fetched}
               delay={200}
               description={t('loading')}
               size="large"
             >
-              {!fetched || !hostsFetched ? (
+              {!fetched ? (
                 <div className="loading-spacer" />
-              ) : fetchError || hostsError ? (
+              ) : fetchError ? (
                 <Result
                   status="error"
                   title={t('somethingWentWrong')}
-                  subTitle={fetchError || hostsError}
+                  subTitle={fetchError}
                   extra={
                     <Button type="primary" loading={refreshing} onClick={onRefreshClick}>
                       {t('refresh')}
@@ -1608,6 +1643,20 @@ export default function ClientsPage() {
                 />
               ) : (
                 <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
+                  {refreshError && (
+                    <Col span={24}>
+                      <Alert
+                        type="warning"
+                        showIcon
+                        title={refreshError}
+                        action={
+                          <Button size="small" loading={refreshing} onClick={onRefreshClick}>
+                            {t('refresh')}
+                          </Button>
+                        }
+                      />
+                    </Col>
+                  )}
                   <Col span={24}>
                     <Card size="small" hoverable className="summary-card">
                       <Row gutter={[16, 12]}>
@@ -1926,6 +1975,21 @@ export default function ClientsPage() {
                               {inboundLabel(id)}
                             </Tag>
                           ))}
+                          {filters.nodeIds.map((id) => (
+                            <Tag
+                              key={`n-${id}`}
+                              closable
+                              color="magenta"
+                              onClose={() =>
+                                setFilters({
+                                  ...filters,
+                                  nodeIds: filters.nodeIds.filter((x) => x !== id),
+                                })
+                              }
+                            >
+                              {nodeFilterLabel(id)}
+                            </Tag>
+                          ))}
                           {filters.groups.map((g) => (
                             <Tag
                               key={`g-${g}`}
@@ -2233,7 +2297,8 @@ export default function ClientsPage() {
             tunnelAllowedIPs={viewingTunnelAllowedIPs}
             isOnline={infoClient ? isOnline(infoClient.email) : false}
             subSettings={subSettings}
-            hosts={hosts}
+            tunnelEndpoints={viewingTunnelEndpoints}
+            tunnelPeers={viewingTunnelPeers}
             onOpenChange={setInfoOpen}
           />
         </LazyMount>
@@ -2244,7 +2309,8 @@ export default function ClientsPage() {
             inboundsById={inboundsById}
             tunnelAllowedIPs={viewingTunnelAllowedIPs}
             subSettings={subSettings}
-            hosts={hosts}
+            tunnelEndpoints={viewingTunnelEndpoints}
+            tunnelPeers={viewingTunnelPeers}
             onOpenChange={setQrOpen}
           />
         </LazyMount>
@@ -2263,8 +2329,9 @@ export default function ClientsPage() {
             count={selectedRowKeys.length}
             onOpenChange={setBulkAdjustOpen}
             onSubmit={async (addDays, addBytes, flow, limitHwid, adTag, externalLinks) => {
+              const emails = [...selectedRowKeys];
               const msg = await bulkAdjust(
-                [...selectedRowKeys],
+                emails,
                 addDays,
                 addBytes,
                 flow,
@@ -2273,7 +2340,7 @@ export default function ClientsPage() {
                 externalLinks,
               );
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                deselect(emails);
                 return msg.obj ?? { adjusted: 0 };
               }
               return null;
@@ -2296,9 +2363,10 @@ export default function ClientsPage() {
             groups={allGroups}
             onOpenChange={setBulkGroupOpen}
             onSubmit={async (group) => {
-              const msg = await bulkAddToGroup([...selectedRowKeys], group);
+              const emails = [...selectedRowKeys];
+              const msg = await bulkAddToGroup(emails, group);
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                deselect(emails);
                 return (msg.obj as { affected?: number } | undefined) ?? { affected: 0 };
               }
               return null;
@@ -2312,9 +2380,10 @@ export default function ClientsPage() {
             inbounds={inbounds}
             onOpenChange={setBulkAttachOpen}
             onSubmit={async (inboundIds) => {
-              const msg = await bulkAttach([...selectedRowKeys], inboundIds);
+              const emails = [...selectedRowKeys];
+              const msg = await bulkAttach(emails, inboundIds);
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                deselect(emails);
                 return msg.obj ?? { attached: [], skipped: [], errors: [] };
               }
               return null;
@@ -2328,9 +2397,10 @@ export default function ClientsPage() {
             inbounds={inbounds}
             onOpenChange={setBulkDetachOpen}
             onSubmit={async (inboundIds) => {
-              const msg = await bulkDetach([...selectedRowKeys], inboundIds);
+              const emails = [...selectedRowKeys];
+              const msg = await bulkDetach(emails, inboundIds);
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                deselect(emails);
                 return msg.obj ?? { detached: [], skipped: [], errors: [] };
               }
               return null;

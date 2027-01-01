@@ -12,12 +12,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-// remarkContext carries the per-client data a remark template can interpolate.
-// stats holds the live traffic record when one exists; when it doesn't, the
-// caller synthesizes a minimal one from the client so expiry/total/status tokens
-// still resolve. hostRemark is the host endpoint's own remark; it backs the
-// {{HOST}} token only — it never substitutes the inbound's remark as the config
-// name (use {{INBOUND}} and {{HOST}} side by side to show both).
+// remarkContext is what a remark template can interpolate for one client. hostRemark backs {{HOST}} only
+// and never replaces the inbound's remark as the config name.
 type remarkContext struct {
 	client     model.Client
 	stats      xray.ClientTraffic
@@ -48,9 +44,8 @@ type remarkToken struct {
 	end   int
 }
 
-// remarkTokens locates every {{TOKEN}} in seg. Both the template-level filter and
-// the value-level expansion walk a segment through this, so they share one notion
-// of where a token begins and ends and what the literal text between two of them is.
+// remarkTokens locates every {{TOKEN}} in seg, so the template filter and the value expansion agree on
+// where a token begins and ends.
 func remarkTokens(seg string) []remarkToken {
 	locs := remarkVarRe.FindAllStringSubmatchIndex(seg, -1)
 	tokens := make([]remarkToken, len(locs))
@@ -60,14 +55,12 @@ func remarkTokens(seg string) []remarkToken {
 	return tokens
 }
 
-// unlimitedMark is the value the human-readable quota/expiry tokens render when
-// the client has no limit. A segment built only around such a token carries no
-// information, so it is dropped rather than printed as "∞" (see expandRemarkVars).
+// unlimitedMark is what quota and expiry tokens render for a client without a limit. A segment built only
+// on it is dropped (see expandRemarkVars).
 const unlimitedMark = "∞"
 
-// unlimitedDropTokens are the tokens that render unlimitedMark for an unlimited
-// client. A "|"-separated segment whose only value comes from one of these is
-// dropped whole when unlimited, so the operator never sees "📊∞|⏳∞D".
+// unlimitedDropTokens render unlimitedMark for an unlimited client; a "|" segment whose only value is one
+// of them is dropped whole, so nobody sees "📊∞|⏳∞D".
 var unlimitedDropTokens = map[string]bool{
 	"TRAFFIC_LEFT":  true,
 	"TRAFFIC_TOTAL": true,
@@ -75,9 +68,8 @@ var unlimitedDropTokens = map[string]bool{
 	"TIME_LEFT":     true,
 }
 
-// uiTokenMap translates user-friendly single-brace tokens (used in the frontend
-// Remark/Host Name fields) to their internal double-brace equivalents. Tokens
-// not present in this map are left untouched.
+// uiTokenMap maps the single-brace tokens of the Remark and Host Name fields to the internal ones. Unknown
+// tokens are left untouched.
 var uiTokenMap = map[string]string{
 	"EMAIL":              "EMAIL",
 	"DATA_USAGE":         "TRAFFIC_USED",
@@ -94,9 +86,8 @@ var uiTokenMap = map[string]string{
 	"SECURITY":           "SECURITY",
 }
 
-// translateUISingleBrackets converts user-friendly single-brace tokens to the
-// internal double-brace format before regex expansion. Only {TOKEN} patterns
-// that are NOT part of {{TOKEN}} are translated. Unknown tokens stay as-is.
+// translateUISingleBrackets rewrites known {TOKEN} patterns to {{TOKEN}}, skipping those already inside
+// double braces.
 func translateUISingleBrackets(template string) string {
 	var result strings.Builder
 	i := 0
@@ -123,13 +114,8 @@ func translateUISingleBrackets(template string) string {
 	return result.String()
 }
 
-// expandRemarkVars substitutes every {{TOKEN}} in template with its per-client
-// value. Unknown tokens resolve to "" (never the literal text). The template is
-// split on "|" into segments: a segment whose only value is an unlimited quota
-// or expiry (∞) drops out whole — decoration and separator included — so an
-// unlimited client gets "host" instead of "host|📊∞|⏳∞D". Inside a surviving
-// segment expandSegment also elides a hyphen separator an empty token would
-// leave dangling.
+// expandRemarkVars fills in every {{TOKEN}}; an unknown one becomes "". A "|" segment whose only value is
+// an unlimited quota or expiry drops out whole, separator included.
 func expandRemarkVars(template string, ctx remarkContext) string {
 	template = translateUISingleBrackets(template)
 	if !strings.Contains(template, "{{") {
@@ -145,21 +131,8 @@ func expandRemarkVars(template string, ctx remarkContext) string {
 	return strings.Join(kept, "|")
 }
 
-// expandSegment expands one "|" segment and reports whether it should be dropped.
-// A segment that contains tokens is dropped when none of them resolve to a real
-// value — whether because they render the unlimited (∞) mark or the empty string
-// — so it leaves no stray "|" separator or dangling decoration. A segment mixing,
-// say, {{EMAIL}} with {{TRAFFIC_LEFT}} is kept, and a pure-literal segment (no
-// tokens) is always kept.
-//
-// A hyphen standing alone between two adjacent tokens is treated as their
-// separator and elided when no token before it has produced a value yet or when
-// the token after it resolves to nothing. "{{INBOUND}}-{{EMAIL}}" gives "john"
-// for an inbound with no remark, "🌐{{INBOUND}}-{{EMAIL}}" gives "🌐john" so
-// leading decoration does not keep the separator alive, and
-// "{{EMAIL}}-{{INBOUND}}-{{EMAIL}}" keeps a single separator when the middle
-// token is empty. A hyphen anywhere else in the segment is literal text and is
-// kept as written.
+// expandSegment expands one "|" segment and reports whether to drop it: it has tokens and none gave a value.
+// A hyphen alone between two tokens is their separator and goes when either side is empty.
 func expandSegment(seg string, ctx remarkContext) (string, bool) {
 	tokens := remarkTokens(seg)
 	hasToken, hasOtherValue := len(tokens) > 0, false
@@ -400,9 +373,8 @@ func timeLeftLabel(expiryMs int64) string {
 	return fmt.Sprintf("%dm", mins)
 }
 
-// jalaliExpireDateLabel converts a Gregorian expiry timestamp to Jalali
-// (Persian/Solar Hijri) date format "YYYY/MM/DD". Returns "" for unlimited
-// or delayed-start expiries.
+// jalaliExpireDateLabel formats an expiry as a Jalali "YYYY/MM/DD", or "" when it is unlimited or a
+// delayed start.
 func jalaliExpireDateLabel(expiryMs int64) string {
 	if expiryMs <= 0 {
 		return ""
@@ -412,9 +384,8 @@ func jalaliExpireDateLabel(expiryMs int64) string {
 	return fmt.Sprintf("%d/%02d/%02d", y, m, d)
 }
 
-// gregorianToJalali converts a Gregorian date to Jalali (Solar Hijri) date.
-// Uses a reference-date approach: counts days from a known reference point
-// (2024-01-01 = 1402-10-11 JAL) and walks the Jalali calendar forward/backward.
+// gregorianToJalali counts days from a known date (2024-01-01 = 1402-10-11) and walks the Jalali calendar
+// from there.
 func gregorianToJalali(gy, gm, gd int) (jy, jm, jd int) {
 	// Compute Julian Day Number for the input Gregorian date
 	a := (14 - gm) / 12
@@ -488,25 +459,19 @@ func isJalaliLeap(y int) bool {
 	return false
 }
 
-// statsForClient returns the client's live traffic record, or a minimal one
-// synthesized from the client (enable/expiry/total) when no live stats exist —
-// so expiry/total/status tokens still resolve on links that have no counters yet.
+// statsForClient returns the client's traffic record, or one made from its enable, expiry and total when
+// it has no counters yet, so those tokens still resolve.
 func (s *SubService) statsForClient(inbound *model.Inbound, client model.Client) xray.ClientTraffic {
 	if stats, ok := s.findClientStats(inbound, client.Email); ok {
 		return stats
 	}
-	// client_traffics.email is globally unique, so a client shared across several
-	// inbounds of one subscription has a single traffic row owned by exactly one
-	// inbound. On every other inbound's link findClientStats misses; fall back to
-	// the per-request map built from all the subscription's inbounds so
-	// {{TRAFFIC_*}} reflect real usage instead of the full quota (#5443).
+	// A client on several inbounds has one traffic row, owned by one of them, so the others miss above. The
+	// per-request map of all its inbounds shows real usage (#5443).
 	if stats, ok := s.statsByEmail[client.Email]; ok {
 		return stats
 	}
-	// Both in-memory paths key off client_traffics.inbound_id, which goes stale
-	// when an inbound is deleted and recreated, orphaning the row from every
-	// loaded inbound. Fall back to a direct lookup by the globally-unique email
-	// so usage still resolves for clients predating that recreation (#5567).
+	// client_traffics.inbound_id goes stale when an inbound is deleted and recreated, which hides the row from
+	// both lookups above; the email is globally unique (#5567).
 	if stats, ok := s.statsByEmailFromDB(client.Email); ok {
 		return stats
 	}
@@ -517,9 +482,8 @@ func (s *SubService) statsForClient(inbound *model.Inbound, client model.Client)
 	}
 }
 
-// lookupClient resolves the full client (TgID, SubID, comment, …) for an email,
-// needed when a global remark template references client-only tokens. Falls back
-// to an email-only client if not found.
+// lookupClient resolves the full client for an email, for templates with client-only tokens. Falls back to
+// a client that has only the email.
 func (s *SubService) lookupClient(inbound *model.Inbound, email string) model.Client {
 	if c, ok := s.clientForLink(inbound, email); ok {
 		return c
@@ -543,10 +507,8 @@ var connectionTokens = map[string]bool{
 
 var displayRemoveTokens = mergeTokenSets(usageInfoTokens, connectionTokens)
 
-// firstLinkOnlyBodyTokens are stripped from every subscription-body link after a
-// client's first one: the usage/info tokens plus the per-client EMAIL/USERNAME
-// identity. A client app needs the email once, so repeating it on every link of
-// the same subscription is noise — show it on the first link only, like traffic.
+// firstLinkOnlyBodyTokens are stripped from every link of a subscription body after the client's first:
+// an app needs usage and identity once.
 var firstLinkOnlyBodyTokens = mergeTokenSets(usageInfoTokens, map[string]bool{
 	"EMAIL":    true,
 	"USERNAME": true,
@@ -573,12 +535,8 @@ func filterRemarkTemplate(template string, remove map[string]bool) string {
 	return strings.Join(kept, "|")
 }
 
-// filterRemarkSegment drops whole token categories from one segment while it is
-// still a template, before any value is known. Literal text touching a removed
-// token goes with it and the surviving runs rejoin with a space, so filtering the
-// usage tokens out of "{{EMAIL}} 📊{{TRAFFIC_LEFT}}" leaves "{{EMAIL}}". This is
-// the template-level counterpart to expandSegment, which works one layer later on
-// tokens that survive here but resolve to an empty value.
+// filterRemarkSegment removes token categories from a segment before values are known, with the literal
+// text touching them: "{{EMAIL}} 📊{{TRAFFIC_LEFT}}" without usage is "{{EMAIL}}".
 func filterRemarkSegment(seg string, remove map[string]bool) string {
 	tokens := remarkTokens(seg)
 	hasRemove := false
@@ -655,17 +613,20 @@ func inboundSecurity(inbound *model.Inbound) string {
 	return security
 }
 
-// genTemplatedRemark expands the remark template for one client. hostRemark is
-// the host endpoint's remark (empty for a plain inbound); it backs the {{HOST}}
-// token only and never substitutes the inbound remark as the config name.
+// genTemplatedRemark expands the remark template for one client. hostRemark backs {{HOST}} only and never
+// replaces the inbound's remark as the config name.
 func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
+	return s.templatedRemark(inbound, client, hostRemark, transport, inboundSecurity(inbound))
+}
+
+func (s *SubService) templatedRemark(inbound *model.Inbound, client model.Client, hostRemark, transport, security string) string {
 	ctx := remarkContext{
 		client:     client,
 		stats:      s.statsForClient(inbound, client),
 		inbound:    inbound,
 		hostRemark: hostRemark,
 		transport:  transport,
-		security:   inboundSecurity(inbound),
+		security:   security,
 	}
 	var tmpl string
 	if s.subscriptionBody {
@@ -679,13 +640,11 @@ func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Cli
 	return ctx.configName()
 }
 
-// genHostRemark builds one host endpoint's remark for a specific client. With a
-// remark template set it is template-driven (body shows the full template on the
-// first link and the name-only part thereafter; displays render the name-only
-// part). With no template it falls back to inbound, host and email joined by "-".
-func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
+// genHostRemark builds a host's remark for one client: the template, in full on the first link only, or
+// inbound, host and email joined by "-" without one.
+func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark, transport, security string) string {
 	if s.remarkTemplate != "" {
-		return s.genTemplatedRemark(inbound, client, hostRemark, transport)
+		return s.templatedRemark(inbound, client, hostRemark, transport, security)
 	}
 	return fallbackRemark(inbound.Remark, hostRemark, client.Email)
 }

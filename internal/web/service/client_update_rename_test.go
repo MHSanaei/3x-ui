@@ -1,6 +1,8 @@
 package service
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -451,5 +453,112 @@ func TestNodeSnapshotSubIDRotationReapsUnownedHwids(t *testing.T) {
 	var cnt int64
 	if err := db.Model(&model.ClientHwid{}).Where("sub_id = ?", "node-sub-old").Count(&cnt).Error; err != nil || cnt != 0 {
 		t.Fatalf("node snapshot old subId hwid count = %d (err=%v), want 0", cnt, err)
+	}
+}
+
+// namesOfClient lists every name the panel holds for its one client: record, usage row and inbound settings.
+func namesOfClient(t *testing.T, inboundSvc *InboundService, inboundIDs ...int) []string {
+	t.Helper()
+	var names, usage []string
+	db := database.GetDB()
+	if err := db.Model(&model.ClientRecord{}).Pluck("email", &names).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Pluck("email", &usage).Error; err != nil {
+		t.Fatal(err)
+	}
+	names = append(names, usage...)
+	for _, id := range inboundIDs {
+		inbound, err := inboundSvc.GetInbound(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients, err := inboundSvc.GetClients(inbound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range clients {
+			names = append(names, client.Email)
+		}
+	}
+	return names
+}
+
+func TestRenameReachesEveryInboundOfTheClientOrNone(t *testing.T) {
+	const refusedTag = `{"email":"robert","totalGB":5000,"adTag":"not-hex"}`
+	for _, tc := range []struct {
+		name, body string
+		second     model.Protocol
+		onlyFirst  bool
+		wantName   string
+		wantQuota  int64
+		wantErr    string
+	}{
+		{"edit limited to one inbound", `{"email":"robert","totalGB":5000}`, model.VLESS, true, "robert", 5000, ""},
+		{"only the case changes", `{"email":"Bob"}`, model.VLESS, true, "Bob", 1000, ""},
+		{"a name one inbound refuses", `{"email":"bo:b"}`, model.MASQUE, false, "bob", 1000, `client email "bo:b" cannot contain ":"`},
+		{"another field one inbound refuses", refusedTag, model.MTProto, false, "bob", 1000, "ad tag must be 32 hex characters"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			svc, inboundSvc := &ClientService{}, &InboundService{}
+			core := &recordingBatchRuntime{}
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(core)
+			first := mkInbound(t, 22051, model.VLESS, `{"decryption":"none","clients":[]}`)
+			second := mkInbound(t, 22052, tc.second, `{"decryption":"none","clients":[]}`)
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: "bob", SubID: "sub-bob", Enable: true, TotalGB: 1000},
+				InboundIds: []int{first.Id, second.Id},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "bob", Up: 400, Down: 500}}); err != nil {
+				t.Fatal(err)
+			}
+			core.resetCounts()
+
+			var only []int
+			if tc.onlyFirst {
+				only = []int{first.Id}
+			}
+			_, err := svc.UpdateByEmailJSON(inboundSvc, "bob", []byte(tc.body), only...)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("update error = %v, want %q", err, tc.wantErr)
+			}
+
+			want := []string{tc.wantName, tc.wantName, tc.wantName, tc.wantName}
+			if got := namesOfClient(t, inboundSvc, first.Id, second.Id); !slices.Equal(got, want) {
+				t.Fatalf("names after the update = %q, want %q", got, want)
+			}
+			if got := lookupClientRecord(t, tc.wantName).TotalGB; got != tc.wantQuota {
+				t.Errorf("quota = %d, want %d", got, tc.wantQuota)
+			}
+			if tc.onlyFirst && !slices.Equal(core.removedEmails, []string{"bob", "bob"}) {
+				t.Errorf("the core dropped %q, want bob on both inbounds", core.removedEmails)
+			}
+			if tc.onlyFirst && !slices.Equal(core.addedEmails, []string{tc.wantName, tc.wantName}) {
+				t.Errorf("the core got %q, want %s on both inbounds", core.addedEmails, tc.wantName)
+			}
+
+			// A save of the other inbound must find the client there, not make a second one.
+			saved, err := inboundSvc.GetInbound(second.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved.Remark = "saved again"
+			if _, _, err := inboundSvc.UpdateInbound(saved); err != nil {
+				t.Fatal(err)
+			}
+			if got := namesOfClient(t, inboundSvc, first.Id, second.Id); !slices.Equal(got, want) {
+				t.Errorf("names after saving the other inbound = %q, want %q", got, want)
+			}
+			var usage xray.ClientTraffic
+			if err := database.GetDB().Where("email = ?", tc.wantName).First(&usage).Error; err != nil {
+				t.Fatal(err)
+			}
+			if usage.Up+usage.Down != 900 {
+				t.Errorf("usage = %d, want 900", usage.Up+usage.Down)
+			}
+		})
 	}
 }

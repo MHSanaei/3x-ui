@@ -1225,6 +1225,7 @@ export type InboundFallback = z.infer<typeof InboundFallbackSchema>;
 
 export const InboundInfoPageSchema = z.object({
   inbound: z.lazy(() => InboundSchema).nullable().optional(),
+  peerEndpoints: z.record(z.string(), z.array(z.lazy(() => TunnelEndpointSchema))).optional(),
   peerOffset: z.number().int(),
   totalPeers: z.number().int(),
 });
@@ -2079,6 +2080,18 @@ export const TuicServerSettingsSchema = z.object({
   zero_rtt_handshake: z.boolean(),
 });
 export type TuicServerSettings = z.infer<typeof TuicServerSettingsSchema>;
+
+export const TunnelEndpointSchema = z.object({
+  allowInsecure: z.boolean().optional(),
+  alpn: z.array(z.string()).optional(),
+  dest: z.string(),
+  finalMask: z.string().optional(),
+  keepSniBlank: z.boolean().optional(),
+  port: z.number().int(),
+  remark: z.string().optional(),
+  sni: z.string().optional(),
+});
+export type TunnelEndpoint = z.infer<typeof TunnelEndpointSchema>;
 
 export const UserSchema = z.object({
   id: z.number().int(),

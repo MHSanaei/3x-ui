@@ -96,6 +96,46 @@ func TestUpdateInbound_ExternalProxyChangeRetargetsImportedHost(t *testing.T) {
 	}
 }
 
+// Saving the form unchanged is no edit: it stores an empty SNI list as null, and the host stopped
+// following externalProxy from then on.
+func TestUpdateInbound_ExternalProxyChangeRetargetsHostSavedUnchanged(t *testing.T) {
+	setupConflictDB(t)
+	created := addExternalProxyInbound(t, "edge-saved", 8080, `{"network":"ws","security":"none","wsSettings":{"path":"/ws"},
+		"externalProxy":[{"forceTls":"tls","dest":"a.cdn.example","port":8443,"remark":"A"}]}`)
+	hostSvc := &HostService{}
+	group, err := hostSvc.GetHostGroup(onlyHost(t, created.Id).GroupId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostSvc.UpdateHostGroup(group.GroupId, group); err != nil {
+		t.Fatal(err)
+	}
+
+	updateStreamSettings(t, created, `{"network":"ws","security":"none","wsSettings":{"path":"/ws"},
+		"externalProxy":[{"forceTls":"tls","dest":"a2.cdn.example","port":443,"remark":"A"}]}`)
+
+	if after := onlyHost(t, created.Id); after.Address != "a2.cdn.example" || after.Port != 443 {
+		t.Fatalf("host = %s:%d, want it to follow to a2.cdn.example:443", after.Address, after.Port)
+	}
+}
+
+// A host imported before hosts had a pool of SNIs holds its one SNI without the pool, and no admin did that.
+func TestUpdateInbound_ExternalProxyChangeRetargetsHostFromBeforeSniPools(t *testing.T) {
+	setupConflictDB(t)
+	created := addExternalProxyInbound(t, "edge-legacy", 8080, `{"network":"ws","security":"none","wsSettings":{"path":"/ws"},
+		"externalProxy":[{"forceTls":"tls","dest":"a.cdn.example","port":8443,"remark":"A","sni":"a.sni.example"}]}`)
+	if err := database.GetDB().Model(&model.Host{}).Where("inbound_id = ?", created.Id).UpdateColumn("snis", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	updateStreamSettings(t, created, `{"network":"ws","security":"none","wsSettings":{"path":"/ws"},
+		"externalProxy":[{"forceTls":"tls","dest":"a2.cdn.example","port":443,"remark":"A","sni":"a2.sni.example"}]}`)
+
+	if after := onlyHost(t, created.Id); after.Address != "a2.cdn.example" || after.Port != 443 || after.Sni != "a2.sni.example" {
+		t.Fatalf("host = %s:%d sni %q, want it to follow to a2.cdn.example:443", after.Address, after.Port, after.Sni)
+	}
+}
+
 // Only hosts still exactly as imported follow externalProxy; an imported host
 // the admin edited and a host the admin created are theirs and stay as they are.
 func TestUpdateInbound_ExternalProxyChangeKeepsAdminHosts(t *testing.T) {

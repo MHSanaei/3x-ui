@@ -60,9 +60,10 @@ function normPath(p: string): string {
 export function buildSubscriptionUrls(i: SubUrlInput): SubUrls {
   if (!i.subId) return { base64: '', json: '' };
   const origin = i.behindProxy ? `${i.scheme}://${i.host}` : `${i.scheme}://${i.host}:${i.port}`;
+  const id = encodeURIComponent(i.subId);
   return {
-    base64: `${origin}${normPath(i.subPath)}${i.subId}`,
-    json: `${origin}${normPath(i.jsonPath)}${i.subId}`,
+    base64: `${origin}${normPath(i.subPath)}${id}`,
+    json: `${origin}${normPath(i.jsonPath)}${id}`,
   };
 }
 

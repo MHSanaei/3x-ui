@@ -1356,6 +1356,7 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "InboundInfoPage": {
     "inbound": null,
+    "peerEndpoints": {},
     "peerOffset": 50,
     "totalPeers": 120
   },
@@ -2299,6 +2300,18 @@ export const EXAMPLES: Record<string, unknown> = {
     "sni": "",
     "udp_relay_mode": "",
     "zero_rtt_handshake": false
+  },
+  "TunnelEndpoint": {
+    "allowInsecure": false,
+    "alpn": [
+      ""
+    ],
+    "dest": "edge.example.com",
+    "finalMask": "",
+    "keepSniBlank": false,
+    "port": 443,
+    "remark": "",
+    "sni": ""
   },
   "User": {
     "id": 0,

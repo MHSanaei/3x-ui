@@ -307,11 +307,11 @@ func writeGroupSubscriptionExport(dst io.Writer, links service.PanelSubscription
 			}
 		}
 		first = false
-		if _, err := fmt.Fprintf(out, "%s\t%s%s", email, links.URI, subID); err != nil {
+		if _, err := fmt.Fprintf(out, "%s\t%s", email, common.SubscriptionURL(links.URI, subID)); err != nil {
 			return err
 		}
 		if links.JSONEnable && links.JSONURI != "" {
-			_, err := fmt.Fprintf(out, "\t%s%s", links.JSONURI, subID)
+			_, err := fmt.Fprintf(out, "\t%s", common.SubscriptionURL(links.JSONURI, subID))
 			return err
 		}
 		return nil

@@ -1,10 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import ClientInfoModal from '@/pages/clients/ClientInfoModal';
 import ClientQrModal from '@/pages/clients/ClientQrModal';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
-import type { HostRecord } from '@/schemas/api/host';
 import { renderWithProviders } from './test-utils';
 
 const deAwgInbound: InboundOption = {
@@ -186,14 +185,12 @@ describe('Multi-tunnel Client Modals', () => {
 
   // The subscription beside these configs advertises the inbound's Hosts, so
   // the panel-built configs must too — one per Host address.
-  const edgeHosts: HostRecord[] = [
-    {
-      groupId: 'cdn',
-      inboundIds: [201],
-      hosts: ['edge.example.com:443', 'edge2.example.com'],
-      remark: 'CDN',
-    },
-  ];
+  const edgeEndpoints = {
+    201: [
+      { dest: 'edge.example.com', port: 443, remark: 'CDN' },
+      { dest: 'edge2.example.com', port: 51820, remark: 'CDN' },
+    ],
+  };
   const edgeClient = { ...multiWgClient, inboundIds: [201] } as ClientRecord;
   const edgeLabels = [
     'US · New York - edge.example.com:443',
@@ -207,7 +204,7 @@ describe('Multi-tunnel Client Modals', () => {
         client={edgeClient}
         inboundsById={{ 201: usWgInbound }}
         isOnline={false}
-        hosts={edgeHosts}
+        tunnelEndpoints={edgeEndpoints}
         onOpenChange={() => {}}
       />,
     );
@@ -222,7 +219,7 @@ describe('Multi-tunnel Client Modals', () => {
           open
           client={edgeClient}
           inboundsById={{ 201: usWgInbound }}
-          hosts={edgeHosts}
+          tunnelEndpoints={edgeEndpoints}
           onOpenChange={() => {}}
         />
       </MemoryRouter>,
@@ -231,37 +228,57 @@ describe('Multi-tunnel Client Modals', () => {
     for (const label of edgeLabels) expect(screen.getByText(label)).toBeTruthy();
   });
 
-  it('builds the TUIC Clash config only from Hosts the Clash subscription serves', () => {
-    const tuicInbound = { id: 301, remark: 'tuic', protocol: 'tuic', port: 8443 } as InboundOption;
-    const tuicClient = {
-      id: 'c4',
-      email: 'TUIC-CLIENT',
-      uuid: 'e79b9107-1607-4e6c-a496-d8f99e4f0dc5',
-      password: 'secret',
-      inboundIds: [301],
-    } as unknown as ClientRecord;
-    const hosts: HostRecord[] = [
-      { groupId: 'clash', inboundIds: [301], hosts: ['clash.example.com:443'] },
-      {
-        groupId: 'raw-only',
-        inboundIds: [301],
-        hosts: ['raw.example.com:443'],
-        excludeFromSubTypes: ['clash'],
-      },
-    ];
+  const tuicInbounds = {
+    301: { id: 301, remark: 'DE', protocol: 'tuic', port: 8443 } as InboundOption,
+    302: { id: 302, remark: 'FI', protocol: 'tuic', port: 9443 } as InboundOption,
+  };
+  const tuicClient = {
+    id: 'c4',
+    email: 'TUIC-CLIENT',
+    uuid: 'e79b9107-1607-4e6c-a496-d8f99e4f0dc5',
+    password: 'secret',
+    inboundIds: [301, 302],
+  } as unknown as ClientRecord;
+  const tuicEndpoints = {
+    301: [
+      { dest: 'clash.example.com', port: 443 },
+      { dest: 'clash2.example.com', port: 443 },
+    ],
+  };
+  const tuicLabels = ['DE - clash.example.com:443', 'DE - clash2.example.com:443', 'FI'];
+
+  it('builds a TUIC config per inbound and Host in ClientQrModal', () => {
     renderWithProviders(
       <MemoryRouter initialEntries={['/clients']}>
         <ClientQrModal
           open
           client={tuicClient}
-          inboundsById={{ 301: tuicInbound }}
-          hosts={hosts}
+          inboundsById={tuicInbounds}
+          tunnelEndpoints={tuicEndpoints}
           onOpenChange={() => {}}
         />
       </MemoryRouter>,
     );
 
-    expect(screen.getAllByText('TUIC config (Clash)')).toHaveLength(1);
-    expect(screen.queryByText('raw.example.com:443')).toBeNull();
+    for (const label of tuicLabels) expect(screen.getByText(label)).toBeTruthy();
+  });
+
+  it('builds the same TUIC configs in ClientInfoModal', () => {
+    renderWithProviders(
+      <ClientInfoModal
+        open
+        client={tuicClient}
+        inboundsById={tuicInbounds}
+        isOnline={false}
+        tunnelEndpoints={tuicEndpoints}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    const configs = [...document.querySelectorAll<HTMLElement>('.config-block')];
+    expect(configs).toHaveLength(3);
+    for (const [i, label] of tuicLabels.entries()) {
+      expect(within(configs[i]!).getByText(label)).toBeTruthy();
+    }
   });
 });

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -31,7 +32,11 @@ func (s *ClientService) UpdateByEmailClient(inboundSvc *InboundService, email st
 	}
 	keys := payloadKeys{names: presentKeys}
 	fillAbsentClientFields(rec, &updated, &limitHwid, keys)
-	return s.update(inboundSvc, rec.Id, updated, limitHwid, !keys.has("flow"), inboundFilter)
+	return s.update(inboundSvc, rec.Id, updated, limitHwid, clientUpdateScope{
+		inboundIDs:       inboundFilter,
+		keepFlows:        !keys.has("flow"),
+		dropPreSharedKey: keys.has("preSharedKey") && updated.PreSharedKey == "",
+	})
 }
 
 // payloadKeys is a struct so tools/openapigen, which exports every named
@@ -118,6 +123,40 @@ func fillAbsentClientFields(rec *model.ClientRecord, updated *model.Client, limi
 	if !keys.has("limitHwid") {
 		*limitHwid = rec.LimitHwid
 	}
+}
+
+// sharedClientFields is what a client has in common on all its inbounds, as opposed to its credentials,
+// its tunnel peers and its flow.
+func sharedClientFields(rec *model.ClientRecord) (shared model.Client) {
+	var limitHwid int
+	fillAbsentClientFields(rec, &shared, &limitHwid, payloadKeys{})
+	return shared
+}
+
+// readd prepares a client that is added again: what its request changes is saved on the inbounds it is on
+// first, and further ones then get the stored values. The returned device limit waits for the add.
+func (s *ClientService) readd(inboundSvc *InboundService, payload *ClientCreatePayload, client *model.Client, rec *model.ClientRecord, storedFlow string) (limitHwid int, needRestart bool, err error) {
+	limitHwid = payload.LimitHwid
+	if payload.sent != nil {
+		fillAbsentClientFields(rec, client, &limitHwid, *payload.sent)
+		if !payload.sent.has("flow") {
+			client.Flow = storedFlow
+		}
+	}
+	changed := sharedClientFields(client.ToRecord())
+	changed.Email = rec.Email
+	if reflect.DeepEqual(changed, sharedClientFields(rec)) {
+		return limitHwid, false, nil
+	}
+	if err := checkSubIDFree(database.GetDB(), rec.SubID, rec.Email); err != nil {
+		return limitHwid, false, err
+	}
+	if err := checkInboundsExist(payload.InboundIds); err != nil {
+		return limitHwid, false, err
+	}
+	changed.SubID = rec.SubID
+	needRestart, err = s.update(inboundSvc, rec.Id, changed, rec.LimitHwid, clientUpdateScope{keepFlows: true})
+	return limitHwid, needRestart, err
 }
 
 // inboundFlowOverrides returns each linked inbound's flow_override: the reliable

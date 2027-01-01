@@ -4,21 +4,8 @@ import { Alert, Modal, Select, Typography, message } from 'antd';
 
 import { SelectAllClearButtons, selectTagRender } from '@/components/form';
 import type { InboundOption } from '@/hooks/useClients';
-import { formatInboundLabel } from '@/lib/inbounds/label';
+import { clientInboundOptions } from '@/lib/inbounds/client-options';
 import type { BulkDetachResult } from '@/schemas/client';
-
-const MULTI_USER_PROTOCOLS = new Set([
-  'vmess',
-  'vless',
-  'trojan',
-  'hysteria',
-  'shadowsocks',
-  'wireguard',
-  'mtproto',
-  'amneziawg',
-  'tuic',
-  'masque',
-]);
 
 interface BulkDetachInboundsModalProps {
   open: boolean;
@@ -48,14 +35,7 @@ export default function BulkDetachInboundsModal({
     if (open) setTargetIds([]);
   }
 
-  const targetOptions = useMemo(() => {
-    return (inbounds || [])
-      .filter((ib) => MULTI_USER_PROTOCOLS.has((ib.protocol || '').toLowerCase()))
-      .map((ib) => ({
-        value: ib.id,
-        label: formatInboundLabel(ib.tag, ib.remark),
-      }));
-  }, [inbounds]);
+  const targetOptions = useMemo(() => clientInboundOptions(inbounds || []), [inbounds]);
 
   async function submit() {
     if (targetIds.length === 0 || count === 0) return;
@@ -87,7 +67,8 @@ export default function BulkDetachInboundsModal({
         title={t('pages.clients.detachFromInboundsTitle', { count })}
         okText={t('pages.clients.detach')}
         cancelText={t('cancel')}
-        okButtonProps={{ danger: true, disabled: targetIds.length === 0, loading: submitting }}
+        confirmLoading={submitting}
+        okButtonProps={{ danger: true, disabled: targetIds.length === 0 }}
         onCancel={() => onOpenChange(false)}
         onOk={submit}
         destroyOnHidden

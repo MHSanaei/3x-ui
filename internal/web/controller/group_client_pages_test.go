@@ -323,3 +323,24 @@ func testGroupSubscriptionExportAndPaging(t *testing.T, size int) {
 		}
 	}
 }
+
+func TestGroupSubscriptionExportEscapesSubIdHTTP(t *testing.T) {
+	router := groupTestRouter(t)
+	rows := createTestGroupClients(t, 1, 1)
+	db := database.GetDB()
+	if err := db.Model(&rows[0]).UpdateColumn("sub_id", "vip#1").Error; err != nil {
+		t.Fatal(err)
+	}
+	for key, val := range map[string]string{
+		"subEnable": "true", "subURI": "https://sub.example.test/plain", "subJsonEnable": "true", "subJsonURI": "https://sub.example.test/json/",
+	} {
+		if err := db.Where("key = ?", key).Assign(model.Setting{Value: val}).FirstOrCreate(&model.Setting{}, model.Setting{Key: key}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := groupAPIRequest(router, http.MethodGet, "/groups/subLinks/export?group=staff", "").Body.String()
+	want := rows[0].Email + "\thttps://sub.example.test/plain/vip%231\thttps://sub.example.test/json/vip%231"
+	if got != want {
+		t.Fatalf("export = %q, want %q", got, want)
+	}
+}

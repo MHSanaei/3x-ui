@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { SubSettings } from '../useInbounds';
+import type { GenTunnelFanoutInput } from '@/lib/xray/inbound-link';
 import type { HostRecord } from '@/schemas/api/host';
 
 export interface ClientStats {
@@ -80,6 +81,7 @@ export interface InboundInfoModalProps {
   dbInbound: DBInboundLike | null;
   clientIndex?: number;
   peerOffset?: number;
+  peerEndpoints?: GenTunnelFanoutInput['peerEndpoints'];
   peerTools?: ReactNode;
   feedback?: ReactNode;
   loading?: boolean;

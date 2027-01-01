@@ -66,13 +66,8 @@ export const ClientRecordSchema = z
   })
   .loose();
 
-// AmneziaWG's server block, used by the clients page to render a
-// downloadable per-client .conf without a second round trip. Unlike
-// WireGuard's flattened wgPublicKey/wgMtu/wgDns below, this stays a nested
-// object — AmneziaWG has many more fields (the obfuscation parameter set) and
-// buildAmneziaWGClientConfig (pages/clients/amneziawgConfig.ts) already
-// expects this exact nested shape. Mirrors the backend's
-// InboundOption.AwgServer (internal/web/service/inbound.go).
+// Mirrors InboundOption.AwgServer in Go. Nested, unlike WireGuard's flat wg* fields,
+// because buildAmneziaWGClientConfig takes this exact shape.
 export const AwgServerOptionSchema = z
   .object({
     publicKey: z.string().optional(),
@@ -145,9 +140,8 @@ export const InboundOptionSchema = z
     mtprotoDomain: z.string().optional(),
     // Hosting node id; absent/null for this panel's own inbounds (#4997).
     nodeId: z.number().nullable().optional(),
-    // Share-host resolution inputs, mirroring the backend resolveInboundAddress so
-    // the clients page picks the same WireGuard endpoint host as the subscription:
-    // the hosting node address, the inbound listen, and its share-address strategy.
+    // Inputs of resolveInboundAddress in Go, so the panel picks the same WireGuard endpoint
+    // host as the subscription.
     nodeAddress: z.string().optional(),
     listen: z.string().optional(),
     shareAddr: z.string().optional(),
@@ -210,17 +204,43 @@ export const ExternalLinkListSchema = z
   .nullable()
   .transform((v) => v ?? []);
 
-// tunnelAllowedIPs carries the real, per-inbound AllowedIPs value (keyed by
-// inbound id) for every WireGuard/AmneziaWG inbound this client is attached
-// to. ClientRecord's own allowedIPs is a single string and cannot represent
-// two different addresses when one identity holds both a WireGuard and an
-// AmneziaWG attachment at once -- this is what lets the edit form show each
-// protocol's real, distinct address instead of one ambiguous shared field.
+export const TunnelEndpointSchema = z.object({
+  dest: z.string(),
+  port: z.number().int(),
+  remark: z.string().optional(),
+  sni: z.string().optional(),
+  keepSniBlank: z.boolean().optional(),
+  alpn: z.array(z.string()).optional(),
+  allowInsecure: z.boolean().optional(),
+  finalMask: z.string().optional(),
+});
+export type TunnelEndpoint = z.infer<typeof TunnelEndpointSchema>;
+
+// The Hosts the client's own configs use per tunnel inbound: none for an inbound closed to it, no
+// entry for one that has no Hosts and is reached on its own address.
+export const TunnelEndpointsSchema = z.record(z.number().int(), z.array(TunnelEndpointSchema));
+export type TunnelEndpoints = z.infer<typeof TunnelEndpointsSchema>;
+
+// What each tunnel inbound has for the client. The record mirrors only the one saved last.
+export const TunnelPeerSchema = z.object({
+  privateKey: z.string().optional(),
+  publicKey: z.string().optional(),
+  preSharedKey: z.string().optional(),
+  keepAlive: OptionalClientKeepAliveSchema,
+  password: z.string().optional(),
+});
+export const TunnelPeersSchema = z.record(z.number().int(), TunnelPeerSchema);
+export type TunnelPeers = z.infer<typeof TunnelPeersSchema>;
+
+// tunnelAllowedIPs holds the address per tunnel inbound id: the record's allowedIPs is
+// one string and cannot hold both addresses of a client on two of them.
 export const ClientHydrateSchema = z.object({
   client: ClientRecordSchema,
   inboundIds: nullableNumberArray,
   externalLinks: ExternalLinkListSchema.optional(),
   tunnelAllowedIPs: z.record(z.number().int(), z.string()).optional(),
+  tunnelEndpoints: TunnelEndpointsSchema.nullish(),
+  tunnelPeers: TunnelPeersSchema.nullish(),
 });
 
 export const BulkAdjustResultSchema = z.object({

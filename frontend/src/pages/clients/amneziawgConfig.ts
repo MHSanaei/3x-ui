@@ -1,16 +1,14 @@
-import type { HostEndpoint } from '@/lib/hosts/host-link';
+import type { TunnelEndpoint, TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
 import { effectiveMtu } from '@/lib/xray/amneziawg-obfuscation';
 import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
 import { AmneziaWGKeepAliveRangeSchema } from '@/schemas/primitives/keepalive';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
+import { clientOnTunnel, tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
 
-// AmneziaWG clients are wire-identical to WireGuard clients (same
-// privateKey/publicKey/allowedIPs/preSharedKey/keepAlive fields on
-// model.Client — see wireguardConfig.ts's isWireguardClient), so this duck
-// type can't tell the two protocols apart on its own; findAmneziaWGInbounds's
-// protocol==='amneziawg' filter below is what actually disambiguates.
+// WireGuard clients carry the same fields, so this cannot tell the two apart; the
+// protocol filter in findAmneziaWGInbounds does.
 export function isAmneziaWGClient(client: ClientRecord | null | undefined): boolean {
   if (!client) return false;
   return !!(
@@ -31,23 +29,48 @@ export function findAmneziaWGInbounds(
     .filter((ib): ib is InboundOption => ib?.protocol === 'amneziawg');
 }
 
+export function buildAmneziaWGConfigs(
+  client: ClientRecord | null | undefined,
+  inboundsById: Record<number, InboundOption>,
+  allowedIPs: Record<number, string> | undefined,
+  endpoints: TunnelEndpoints | undefined,
+  publicHost = '',
+  peers?: TunnelPeers,
+): { inbound: InboundOption; endpoint: string; text: string }[] {
+  if (!client || !isAmneziaWGClient(client)) return [];
+  return findAmneziaWGInbounds(client, inboundsById)
+    .flatMap((inbound) =>
+      tunnelConfigEndpoints(inbound, endpoints).map((ep) => ({
+        inbound,
+        endpoint: tunnelEndpointLabel(ep),
+        text: buildAmneziaWGClientConfig(
+          clientOnTunnel(client, inbound, peers),
+          inbound,
+          window.location.hostname,
+          publicHost,
+          allowedIPs?.[inbound.id] ?? '',
+          ep,
+        ),
+      })),
+    )
+    .filter((config) => !!config.text);
+}
+
 // h4Line renders one H magic-header line, matching the Go backend's
 // hOrDefault fallback (blank -> the classic 1/2/3/4 WireGuard message type).
 function hLine(key: string, value: string | undefined, fallback: string): string {
   return `${key} = ${value && value.trim() !== '' ? value : fallback}`;
 }
 
-// addressOverride carries this inbound's own AllowedIPs (ClientHydrateSchema's
-// tunnelAllowedIPs). ClientRecord.allowedIPs is a single shared column, so for
-// an identity attached to both WireGuard and AmneziaWG it holds the WireGuard
-// address — writing that into the AmneziaWG .conf yields an unroutable peer.
+// addressOverride is this inbound's own address (tunnelAllowedIPs): allowedIPs is one
+// shared column and holds the WireGuard address of a client attached to both.
 export function buildAmneziaWGClientConfig(
   client: ClientRecord,
   inbound: InboundOption | undefined,
   host = window.location.hostname,
   publicHost = '',
   addressOverride = '',
-  hostEndpoint?: HostEndpoint,
+  hostEndpoint?: TunnelEndpoint,
 ): string {
   const server = inbound?.awgServer;
   const endpointHost =

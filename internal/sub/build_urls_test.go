@@ -159,3 +159,23 @@ func TestBuildURLs_MalformedSubURIFallsBackToRequestBase(t *testing.T) {
 		t.Fatalf("clashURL = %q, want fallback to request base %q", clashURL, "http://sub.example.com:2096/clash/ABC")
 	}
 }
+
+// A subId may hold characters that end or change a URL path when left raw.
+func TestBuildURLs_EscapesSubIdAndKeepsDevice(t *testing.T) {
+	initSubDB(t)
+	s := &SubService{}
+	s.PrepareForRequest("sub.example.com")
+	s.wireguardDevice = "phone"
+
+	subURL, jsonURL, clashURL := s.BuildURLs("/sub/", "/json/", "/clash/", "vip#1?a%2F")
+
+	for got, want := range map[string]string{
+		subURL:   "http://sub.example.com:2096/sub/vip%231%3Fa%252F?wgDevice=phone",
+		jsonURL:  "http://sub.example.com:2096/json/vip%231%3Fa%252F?wgDevice=phone",
+		clashURL: "http://sub.example.com:2096/clash/vip%231%3Fa%252F?wgDevice=phone",
+	} {
+		if got != want {
+			t.Errorf("URL = %q, want %q", got, want)
+		}
+	}
+}

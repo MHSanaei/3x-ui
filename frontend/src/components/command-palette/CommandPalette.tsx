@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { ConfigProvider, Tag, Tooltip, message } from 'antd';
 import {
   ApartmentOutlined,
@@ -33,10 +34,11 @@ import {
   ToolOutlined,
 } from '@ant-design/icons';
 
+import { subscriptionUrl } from '@/lib/clients/subscription-url';
 import { ClipboardManager, HttpUtil, SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
-import { useAllSettings } from '@/api/queries/useAllSettings';
+import { defaultSettingsQuery } from '@/api/queries/defaultSettings';
 import { themeModeKey, useTheme } from '@/hooks/useTheme';
 import { PANEL_ROUTES } from '@/routes/panelRoutes';
 import type { ClientRecord, InboundOption } from '@/schemas/client';
@@ -93,7 +95,8 @@ export default function CommandPalette() {
   const navigate = useNavigate();
   const { mode, isDark, isUltra, cycleTheme: advanceTheme, antdThemeConfig } = useTheme();
   const { isOpen, close } = useCommandPalette();
-  const { allSetting } = useAllSettings();
+  const { data: defaults } = useQuery({ ...defaultSettingsQuery, enabled: isOpen });
+  const subBase = defaults?.subEnable ? (defaults.subURI as string) : '';
   const { data: inbounds = [] } = useInboundOptions();
 
   const [query, setQuery] = useState('');
@@ -218,16 +221,11 @@ export default function CommandPalette() {
   }, [isOpen, debouncedQuery]);
 
   const copySubscription = useCallback(
-    async (client: ClientRecord) => {
-      if (!client.subId || !allSetting.subURI) {
-        messageApi.warning(t('pages.clients.noSubId'));
-        return;
-      }
-      const link = `${allSetting.subURI}${client.subId}`;
+    async (link: string) => {
       const ok = await ClipboardManager.copyText(link);
       if (ok) messageApi.success(t('copied'));
     },
-    [allSetting.subURI, messageApi, t],
+    [messageApi, t],
   );
 
   const restartXray = useCallback(async () => {
@@ -272,6 +270,7 @@ export default function CommandPalette() {
         const trafficUsed = SizeFormatter.sizeFormat(up + down);
         const trafficTotal = total > 0 ? SizeFormatter.sizeFormat(total) : '∞';
         const isOnline = c.enable !== false;
+        const subLink = subscriptionUrl(subBase, c.subId);
 
         list.push({
           id: `client-${c.id ?? c.email}`,
@@ -287,17 +286,16 @@ export default function CommandPalette() {
             close();
             navigate(`/clients?search=${encodeURIComponent(c.email)}`);
           },
-          secondaryAction:
-            c.subId && allSetting.subURI
-              ? {
-                  label: t('commandPalette.copySubscription'),
-                  icon: <CopyOutlined aria-hidden />,
-                  execute: (e) => {
-                    e.stopPropagation();
-                    copySubscription(c);
-                  },
-                }
-              : undefined,
+          secondaryAction: subLink
+            ? {
+                label: t('commandPalette.copySubscription'),
+                icon: <CopyOutlined aria-hidden />,
+                execute: (e) => {
+                  e.stopPropagation();
+                  void copySubscription(subLink);
+                },
+              }
+            : undefined,
         });
       });
     }
@@ -592,7 +590,7 @@ export default function CommandPalette() {
     mode,
     isDark,
     isUltra,
-    allSetting.subURI,
+    subBase,
     t,
     close,
     navigate,

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Input, Modal, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, Button, Input, Modal, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 
 import {
@@ -11,6 +11,7 @@ import {
   type GroupClientSelection,
 } from '@/api/groupClients';
 import type { GroupClientRow } from '@/generated/zod';
+import { getMessage } from '@/utils/messageBus';
 
 interface GroupClientsModalProps {
   group: string;
@@ -26,7 +27,6 @@ export default function GroupClientsModal({
   onSubmit,
 }: GroupClientsModalProps) {
   const { t } = useTranslation();
-  const [messages, holder] = message.useMessage();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -75,7 +75,7 @@ export default function GroupClientsModal({
       else next.delete(row.id);
     }
     if (next.size > (frozen ? MAX_GROUP_EXCLUSIONS : 50_000)) {
-      messages.warning(
+      getMessage().warning(
         t('pages.groups.selectionLimit', { count: frozen ? MAX_GROUP_EXCLUSIONS : 50_000 }),
       );
       return;
@@ -106,7 +106,7 @@ export default function GroupClientsModal({
         search: debouncedSearch,
       });
     } catch (error) {
-      messages.error((error instanceof Error && error.message) || t('somethingWentWrong'));
+      getMessage().error((error instanceof Error && error.message) || t('somethingWentWrong'));
     } finally {
       action.current = false;
       setBusy(undefined);
@@ -128,7 +128,7 @@ export default function GroupClientsModal({
         : { mode: 'explicit', clientIds: [...choices] };
       const result = await onSubmit(selection);
       if (result) {
-        messages.success(
+        getMessage().success(
           t(add ? 'pages.groups.addToGroupResult' : 'pages.groups.removeFromGroupResult', {
             count: result.affected ?? 0,
             name: group,
@@ -185,7 +185,6 @@ export default function GroupClientsModal({
       })}
       width={720}
     >
-      {holder}
       <Typography.Paragraph type="secondary">
         {t(add ? 'pages.groups.addToGroupDesc' : 'pages.groups.removeFromGroupDesc')}
       </Typography.Paragraph>

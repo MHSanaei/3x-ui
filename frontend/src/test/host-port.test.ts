@@ -17,6 +17,15 @@ describe('withHostPort', () => {
     ]);
   });
 
+  it('keeps the prefix of a range bracketed around its address alone', () => {
+    const ranges = ['[2001:db8::]/64', '[2001:db8:1::]/64:443', '[2001:db8:2::/64]:443'];
+    expect(withHostPort(ranges, 9443)).toEqual([
+      '[2001:db8::/64]:9443',
+      '[2001:db8:1::/64]:9443',
+      '[2001:db8:2::/64]:9443',
+    ]);
+  });
+
   it('keeps a port-only entry port-only', () => {
     expect(withHostPort([':8443'], 9443)).toEqual([':9443']);
   });

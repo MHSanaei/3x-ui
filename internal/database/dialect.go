@@ -1,12 +1,13 @@
 package database
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
-// TrafficMax caps every traffic counter safely below math.MaxInt64 (~9.22e18)
-// so that one more delta can never overflow int64. SQLite silently promotes an
-// overflowing INTEGER to REAL, after which the column no longer scans into the
-// Go int64 field and every reader of the table fails (#5762).
-const TrafficMax = int64(9_000_000_000_000_000_000)
+// TrafficMax caps every stored traffic counter. The longest sum, up and down with a delta each, stays
+// an int64: past that PostgreSQL fails the query and SQLite stores a REAL no reader can scan (#5762).
+const TrafficMax = int64(math.MaxInt64 / 4)
 
 func ClampedAddExpr(col string) string {
 	if IsPostgres() {
