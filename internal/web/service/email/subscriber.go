@@ -219,7 +219,7 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 				subject = host + " " + i18n("tgbot.messages.loginFailed")
 				content := status("red", "email.statusFailed")
 				if data.Reason != "" {
-					content += kv(i18n("email.labelReason"), data.Reason)
+					content += kv(i18n("email.labelReason"), data.ReasonText(i18n))
 				}
 				content += kvMarkup(i18n("email.labelUsername"), data.Username)
 				content += kv(i18n("email.labelIP"), data.IP)

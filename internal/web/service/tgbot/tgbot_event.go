@@ -210,7 +210,7 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 			msg := t.I18nBot("tgbot.messages.loginFailed")
 			msg += t.I18nBot("tgbot.messages.hostname", "Hostname=="+host)
 			if data.Reason != "" {
-				msg += t.I18nBot("tgbot.messages.reason", "Reason=="+data.Reason)
+				msg += t.I18nBot("tgbot.messages.reason", "Reason=="+data.ReasonText(t.I18nBot))
 			}
 			msg += t.I18nBot("tgbot.messages.username", "Username=="+oneLine(data.Username))
 			msg += t.I18nBot("tgbot.messages.ip", "IP=="+data.IP)
