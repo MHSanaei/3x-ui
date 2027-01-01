@@ -1397,19 +1397,19 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 		return false, err
 	}
 
-	if string(newSettings) == oldInbound.Settings {
-		return false, nil
-	}
-
-	prevSettings := oldInbound.Settings
-	oldInbound.Settings = string(newSettings)
-
 	// From the stamped wire entry, not from clients[0]: created_at, the
 	// preserved subId and the WireGuard carry-forward land on interfaceClients.
 	changedClients, err := settingsEntriesToClients(interfaceClients[:1])
 	if err != nil {
 		return false, err
 	}
+
+	if string(newSettings) == oldInbound.Settings {
+		return false, s.followUnchangedSettings(inboundSvc, oldInbound, changedClients)
+	}
+
+	prevSettings := oldInbound.Settings
+	oldInbound.Settings = string(newSettings)
 	var detachEmails []string
 	if len(oldEmail) > 0 && oldEmail != clients[0].Email {
 		detachEmails = []string{oldEmail}
@@ -1470,6 +1470,10 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 			wasTrafficDisabled = disabled
 		}
+		if e := commitEditedClients(tx, oldInbound, prevSettings, changedClients); e != nil {
+			return e
+		}
+		clients[0].Enable, clients[0].ExpiryTime = changedClients[0].Enable, changedClients[0].ExpiryTime
 		if len(clients[0].Email) > 0 {
 			if len(oldEmail) > 0 {
 				emailUnchanged := strings.EqualFold(oldEmail, clients[0].Email)
@@ -1523,9 +1527,6 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 		}
 
-		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
-			return e
-		}
 		// Renamed in the transaction of the settings JSON, so SyncInbound never sees only one of them. Compared by
 		// bytes: a case-only edit must rename too, or a duplicate row appears.
 		if len(oldEmail) > 0 && oldEmail != clients[0].Email {
@@ -1631,6 +1632,24 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 
 	return needRestart, nil
+}
+
+// followUnchangedSettings gives the record and the usage row of a client what the settings already had: the
+// core is served by the record, so an edit that changes nothing here can still have to change those.
+func (s *ClientService) followUnchangedSettings(inboundSvc *InboundService, inbound *model.Inbound, edited []model.Client) error {
+	return runSerializedTx(func(tx *gorm.DB) error {
+		var current string
+		if err := tx.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Select("settings").Take(&current).Error; err != nil {
+			return err
+		}
+		if err := followTrafficTick(inbound.Settings, current, edited); err != nil {
+			return err
+		}
+		if err := inboundSvc.UpdateClientStat(tx, edited[0].Email, &edited[0]); err != nil {
+			return err
+		}
+		return s.ApplyInboundClientDelta(tx, inbound.Id, edited, nil)
+	})
 }
 
 func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (restartNeeded bool, saveErr error) {

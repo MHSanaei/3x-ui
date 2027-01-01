@@ -1915,7 +1915,15 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		UpdateColumn("updated_at", time.Now().UnixMilli()).Error; err != nil {
 		return needRestart, err
 	}
-	return needRestart, nil
+	if !updated.Enable || s.FromNodeSync || (updated.TotalGB == existing.TotalGB && updated.ExpiryTime == existing.ExpiryTime) {
+		return needRestart, nil
+	}
+	cutOff, err := cutOffWhileSaving(updated.Email, existing.TotalGB, existing.ExpiryTime)
+	if err != nil || !cutOff {
+		return needRestart, err
+	}
+	restored, err := s.restoreClients(inboundSvc, []string{updated.Email})
+	return needRestart || restored, err
 }
 
 // clientDrift compares the settings of a client's inbounds with its links and record: lost are those that

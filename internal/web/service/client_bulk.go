@@ -1488,7 +1488,7 @@ func (s *ClientService) tryAdjustInboundClients(
 		if len(res.stale) > 0 {
 			return errAdjustStaleClients
 		}
-		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
+		if err := commitEditedClients(tx, oldInbound, prevSettings, changedClients); err != nil {
 			return err
 		}
 		if err := s.ApplyInboundClientDelta(tx, inboundId, changedClients, nil); err != nil {
@@ -3318,13 +3318,13 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		if _, err := scope.inboundRecords(tx, inboundId, emails); err != nil {
 			return err
 		}
-		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
+		if e := commitEditedClients(tx, oldInbound, prevSettings, changedClients); e != nil {
 			return e
 		}
-		if err := s.ApplyInboundClientDelta(tx, inboundId, changedClients, nil); err != nil {
-			return err
+		for i := range changed {
+			changed[i].client = changedClients[i]
 		}
-		return nil
+		return s.ApplyInboundClientDelta(tx, inboundId, changedClients, nil)
 	})
 	if txErr != nil {
 		if !errors.Is(txErr, errGroupSelectionStale) {

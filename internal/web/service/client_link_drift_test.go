@@ -348,3 +348,51 @@ func TestMendingADriftKeepsWhatTheInboundHadForTheClient(t *testing.T) {
 		}
 	}
 }
+
+// TestAnEditClosesADriftTheSettingsAlreadyAnswer: with the client off in settings the panel itself wrote, switching
+// it off changes nothing there. The edit stopped at that, and the record and usage row kept it running for good.
+func TestAnEditClosesADriftTheSettingsAlreadyAnswer(t *testing.T) {
+	const email = "answered@drift"
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	offs := map[string]func() error{
+		"bot": func() error {
+			_, _, err := svc.ToggleClientEnableByEmail(inboundSvc, email)
+			return err
+		},
+		"panel": func() error {
+			_, err := svc.UpdateByEmailJSON(inboundSvc, email, []byte(`{"enable":false}`))
+			return err
+		},
+	}
+	for name, switchOff := range offs {
+		for _, protocol := range []model.Protocol{model.VLESS, model.WireGuard} {
+			t.Run(name+" "+string(protocol), func(t *testing.T) {
+				setupBulkDB(t)
+				settings := `{"clients":[],"decryption":"none"}`
+				if protocol == model.WireGuard {
+					settings = wgServerSettings()
+				}
+				ib := mkInbound(t, 21260, protocol, settings)
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client: model.Client{Email: email, SubID: "sub-answered", Enable: true}, InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				db := database.GetDB()
+				for range 2 {
+					if err := switchOff(); err != nil {
+						t.Fatal(err)
+					}
+					if entry, record, usage := inboundClientByEmail(t, ib.Id, email), lookupClientRecord(t, email), trafficOf(t, email); entry.Enable || record.Enable || usage.Enable {
+						t.Fatalf("switched off, but on in the settings %t, the record %t, the usage row %t", entry.Enable, record.Enable, usage.Enable)
+					}
+					for _, table := range []string{"clients", "client_traffics"} {
+						if err := db.Table(table).Where("email = ?", email).Update("enable", true).Error; err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			})
+		}
+	}
+}
