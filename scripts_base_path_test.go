@@ -66,7 +66,8 @@ case "$1" in
         case "$TEST_READ_MODE" in
             cert_failure) exit 1 ;;
             cert_diagnostic) printf 'get cert file failed, error info: database is locked\ncert: \nkey: \n' ;;
-            ssl_failure | loopback_failure | ssl_restart | cert_empty) echo 'cert: ' ;;
+            ssl_failure | loopback_failure | ssl_restart* | cert_empty) echo 'cert: ' ;;
+            new_database) if [[ -s "$state/writes" ]]; then echo 'cert: '; else echo 'cert: /tmp/old-database.pem'; fi ;;
             *) echo 'cert: /tmp/panel.example/fullchain.pem' ;;
         esac
         exit 0 ;;
@@ -142,6 +143,7 @@ tag_version=test
 script_ref=main
 NONINTERACTIVE=1
 release=ubuntu
+if [[ "$TEST_READ_MODE" == *_openrc ]]; then release=alpine; fi
 SSL_SCHEME=https
 SSL_HOST=panel.example
 LOGI() { printf '%s\n' "$1"; }
@@ -164,7 +166,13 @@ systemctl() {
         stop) rm -f "$TEST_SETTINGS_DIR/running" ;;
     esac
 }
-rc-service() { printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"; }
+rc-service() {
+    printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"
+    case "$2" in
+        start | restart) touch "$TEST_SETTINGS_DIR/running" ;;
+        stop) rm -f "$TEST_SETTINGS_DIR/running" ;;
+    esac
+}
 prompt_and_setup_ssl() {
     printf '%s\n' "$*" > "$TEST_SETTINGS_DIR/ssl"
     if [[ "$TEST_READ_MODE" == ssl_failure ]]; then
@@ -175,9 +183,9 @@ prompt_and_setup_ssl() {
         printf 'ssl\n' >> "$TEST_SETTINGS_DIR/lifecycle"
         return 2
     fi
-    if [[ "$TEST_READ_MODE" == ssl_restart ]]; then
+    if [[ "$TEST_READ_MODE" == ssl_restart* ]]; then
         printf 'ssl\n' >> "$TEST_SETTINGS_DIR/lifecycle"
-        systemctl restart x-ui
+        if [[ $release == alpine ]]; then rc-service x-ui restart; else systemctl restart x-ui; fi
     fi
 }
 write_install_result() { printf '%s\n' "$@" > "$TEST_SETTINGS_DIR/result"; }
@@ -426,7 +434,10 @@ func TestInstallerSSLFailureKeepsServiceSetup(t *testing.T) {
 
 // #7925: a failed -getCert read as "no certificate" and replaced a working domain certificate.
 func TestInstallerKeepsTLSWhenCertificateLookupFails(t *testing.T) {
-	for _, path := range []string{"/a/", "/"} {
+	for _, panel := range []struct {
+		path     string
+		defaults bool
+	}{{"/a/", false}, {"/", false}, {"/", true}} {
 		for _, tc := range []struct {
 			mode     string
 			wantSSL  bool
@@ -437,8 +448,8 @@ func TestInstallerKeepsTLSWhenCertificateLookupFails(t *testing.T) {
 			{"cert_empty", true, false},
 			{"", false, false},
 		} {
-			t.Run(fmt.Sprintf("path=%q/mode=%q", path, tc.mode), func(t *testing.T) {
-				dir, out, err := runScriptConfig(t, "install.sh", path, false, tc.mode, 1, false)
+			t.Run(fmt.Sprintf("path=%q default login=%t/mode=%q", panel.path, panel.defaults, tc.mode), func(t *testing.T) {
+				dir, out, err := runScriptConfig(t, "install.sh", panel.path, panel.defaults, tc.mode, 1, false)
 				if err != nil {
 					t.Fatalf("configuration failed: %v\n%s", err, out)
 				}
@@ -467,6 +478,51 @@ func TestInstallerMigratesAfterSSLReloadStartedPanel(t *testing.T) {
 	} {
 		if actual := readScriptState(t, dir, name); actual != want {
 			t.Errorf("%s = %q, want %q", name, actual, want)
+		}
+	}
+}
+
+// The harness has no /etc/init.d, so the install ends at the service file, after the migration.
+func TestInstallerStopsOpenRCPanelBeforeMigrating(t *testing.T) {
+	dir, out, err := runScriptConfig(t, "install.sh", "/a/", false, "ssl_restart_openrc", 1, true)
+	if err == nil || !strings.Contains(out, "x-ui.rc is empty") {
+		t.Fatalf("the install must get as far as the service file: %v\n%s", err, out)
+	}
+	for name, want := range map[string]string{
+		"lifecycle": "ssl\nmigrate\nfail2ban\n", "restarts": "x-ui restart\nx-ui stop\n",
+	} {
+		if actual := readScriptState(t, dir, name); actual != want {
+			t.Errorf("%s = %q, want %q", name, actual, want)
+		}
+	}
+}
+
+// The database is chosen after the first lookup, and a new one does not hold the old certificate.
+func TestInstallerOffersSSLForANewDatabase(t *testing.T) {
+	dir, out, err := runScriptConfig(t, "install.sh", "/", true, "new_database", 1, false)
+	if err != nil {
+		t.Fatalf("configuration failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ssl")); err != nil {
+		t.Fatalf("SSL setup was not offered: %v\n%s", err, out)
+	}
+}
+
+// A panel that serves TLS keeps its certificate, so the summary must not send the operator to http.
+func TestInstallerSummaryOfAPanelThatKeepsItsCertificate(t *testing.T) {
+	for mode, want := range map[string]string{
+		"":             "SSL Certificate: Enabled and configured",
+		"cert_failure": "SSL Certificate: unknown",
+	} {
+		dir, out, err := runScriptConfig(t, "install.sh", "/", true, mode, 1, false)
+		if err != nil {
+			t.Fatalf("configuration failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, want) {
+			t.Errorf("mode %q: summary lacks %q:\n%s", mode, want, out)
+		}
+		if result := readScriptState(t, dir, "result"); !strings.Contains(result, "\nhttps\n203.0.113.10\n") {
+			t.Errorf("mode %q: install result = %q, want https on the server address", mode, result)
 		}
 	}
 }

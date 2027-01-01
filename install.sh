@@ -1966,16 +1966,26 @@ EOF
                 exit 1
             fi
 
-            echo ""
-            echo -e "${green}═══════════════════════════════════════════${plain}"
-            echo -e "${green}     SSL Certificate Setup (RECOMMENDED)   ${plain}"
-            echo -e "${green}═══════════════════════════════════════════${plain}"
-            echo -e "${yellow}SSL is strongly recommended. Skip only if a reverse proxy${plain}"
-            echo -e "${yellow}or SSH tunnel handles TLS for you.${plain}"
-            echo -e "${yellow}Let's Encrypt now supports both domains and IP addresses!${plain}"
-            echo ""
+            # Read again: the database may have been chosen just now, and a new one holds no certificate.
+            cert_readable=true
+            existing_cert=$(read_existing_cert) || cert_readable=false
+            if [[ "$cert_readable" == true && -z "$existing_cert" ]]; then
+                echo ""
+                echo -e "${green}═══════════════════════════════════════════${plain}"
+                echo -e "${green}     SSL Certificate Setup (RECOMMENDED)   ${plain}"
+                echo -e "${green}═══════════════════════════════════════════${plain}"
+                echo -e "${yellow}SSL is strongly recommended. Skip only if a reverse proxy${plain}"
+                echo -e "${yellow}or SSH tunnel handles TLS for you.${plain}"
+                echo -e "${yellow}Let's Encrypt now supports both domains and IP addresses!${plain}"
+                echo ""
 
-            prompt_and_setup_ssl "${config_port}" "${config_webBasePath}" "${server_ip}" || [[ $? != 2 ]] || return 2
+                prompt_and_setup_ssl "${config_port}" "${config_webBasePath}" "${server_ip}" || [[ $? != 2 ]] || return 2
+            else
+                [[ "$cert_readable" == true ]] ||
+                    echo -e "${red}Unable to read certificate settings; leaving TLS unchanged.${plain}" >&2
+                SSL_SCHEME="https"
+                SSL_HOST="${server_ip}"
+            fi
 
             # Retrieve the API token for display
             local config_apiToken=$(${xui_folder}/x-ui setting -getApiToken | grep -Eo 'apiToken: .+' | awk '{print $2}')
@@ -1994,7 +2004,9 @@ EOF
             echo -e "${green}API Token:   ${config_apiToken}${plain}"
             echo -e "${green}═══════════════════════════════════════════${plain}"
             echo -e "${yellow}⚠ IMPORTANT: Save these credentials securely!${plain}"
-            if [[ "$SSL_SCHEME" == "https" ]]; then
+            if [[ "$cert_readable" != true ]]; then
+                echo -e "${yellow}⚠ SSL Certificate: unknown — its settings could not be read and were left unchanged.${plain}"
+            elif [[ "$SSL_SCHEME" == "https" ]]; then
                 echo -e "${yellow}⚠ SSL Certificate: Enabled and configured${plain}"
             else
                 echo -e "${yellow}⚠ SSL Certificate: Skipped — panel is HTTP-only. Use a reverse proxy or SSH tunnel.${plain}"
