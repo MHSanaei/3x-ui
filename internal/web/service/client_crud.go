@@ -126,6 +126,8 @@ func validateClientRenewal(client model.Client) error {
 	return nil
 }
 
+var errNegativeQuota = errors.New("totalGB must be >= 0")
+
 // prepareNewClient checks and normalizes a client that a batch is about to create.
 func prepareNewClient(client *model.Client) error {
 	client.Email = strings.TrimSpace(client.Email)
@@ -139,7 +141,7 @@ func prepareNewClient(client *model.Client) error {
 		return err
 	}
 	if client.TotalGB < 0 {
-		return errors.New("totalGB must be >= 0")
+		return errNegativeQuota
 	}
 	if err := validateClientResetMax(client.ResetMax); err != nil {
 		return err
@@ -321,6 +323,9 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	} else {
 		if err := validateClientsNames([]model.Client{client}); err != nil {
 			return false, err
+		}
+		if client.TotalGB < 0 {
+			return false, errNegativeQuota
 		}
 	}
 	if err := validateClientRenewal(client); err != nil {
@@ -1512,6 +1517,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if !s.FromNodeSync {
 		if err := validateClientSubID(updated.SubID); err != nil {
 			return false, err
+		}
+		if updated.TotalGB < 0 && updated.TotalGB != existing.TotalGB {
+			return false, errNegativeQuota
 		}
 	}
 	if err := validateClientRenewal(updated); err != nil {

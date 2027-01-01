@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -157,5 +158,35 @@ func TestUpdateByEmailJSONOmittedFlowKeepsEachInboundsFlow(t *testing.T) {
 	updateByEmailJSON(t, svc, seed.Email, `{"flow": ""}`)
 	if got := inboundClientByEmail(t, reality.Id, seed.Email); got.Flow != "" {
 		t.Fatalf("an explicit empty flow must clear Vision, got %q", got.Flow)
+	}
+}
+
+// Every limit check reads a quota below zero as no quota at all.
+func TestANegativeQuotaIsRefused(t *testing.T) {
+	setupBulkDB(t)
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	ib := mkInbound(t, 52115, model.VLESS, `{"clients":[]}`)
+	client := model.Client{Email: "quota@x", SubID: "sub-quota", Enable: true, TotalGB: -1}
+	if _, err := svc.CreateOne(inboundSvc, ib.Id, client); err == nil || !strings.Contains(err.Error(), "totalGB") {
+		t.Fatalf("create error = %v, want the quota named", err)
+	}
+	client.TotalGB = 1000
+	if _, err := svc.CreateOne(inboundSvc, ib.Id, client); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateByEmailJSON(inboundSvc, client.Email, []byte(`{"totalGB":-5}`)); err == nil || !strings.Contains(err.Error(), "totalGB") {
+		t.Fatalf("update error = %v, want the quota named", err)
+	}
+	if got := lookupClientRecord(t, client.Email).TotalGB; got != 1000 {
+		t.Fatalf("quota = %d after a refused update, want 1000", got)
+	}
+
+	// One stored by an older version must not block the other edits of its client.
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", client.Email).Update("total_gb", -7).Error; err != nil {
+		t.Fatal(err)
+	}
+	updateByEmailJSON(t, svc, client.Email, `{"comment":"kept"}`)
+	if got := lookupClientRecord(t, client.Email).Comment; got != "kept" {
+		t.Fatalf("comment = %q, want the edit", got)
 	}
 }
