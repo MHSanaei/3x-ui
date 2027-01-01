@@ -1501,30 +1501,62 @@ func (x *XrayAPI) addUserWithReplace(Protocol string, inboundTag string, user ma
 	return err
 }
 
-// TrojanUsers returns the passwords a running Trojan inbound admits, by email.
-func (x *XrayAPI) TrojanUsers(inboundTag string) (map[string]string, error) {
+// eachInboundUser visits the users a running inbound admits. T is the account type of its protocol.
+func eachInboundUser[T any](x *XrayAPI, inboundTag string, visit func(user *protocol.User, account T)) error {
 	if x.HandlerServiceClient == nil {
-		return nil, common.NewError("xray HandlerServiceClient is not initialized")
+		return common.NewError("xray HandlerServiceClient is not initialized")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
 	defer cancel()
 	response, err := (*x.HandlerServiceClient).GetInboundUsers(ctx, &command.GetInboundUserRequest{Tag: inboundTag})
 	if err != nil {
-		return nil, fmt.Errorf("list trojan users: %w", err)
+		return fmt.Errorf("list the users of inbound %q: %w", inboundTag, err)
 	}
-	users := make(map[string]string, len(response.GetUsers()))
 	for _, user := range response.GetUsers() {
 		instance, err := user.GetAccount().GetInstance()
 		if err != nil {
-			return nil, fmt.Errorf("read trojan user: %w", err)
+			return fmt.Errorf("read a user of inbound %q: %w", inboundTag, err)
 		}
-		account, ok := instance.(*trojan.Account)
+		account, ok := instance.(T)
 		if !ok {
-			return nil, fmt.Errorf("inbound %q serves %T users, not trojan", inboundTag, instance)
+			return fmt.Errorf("inbound %q serves %T users, not %T", inboundTag, instance, account)
 		}
-		users[user.GetEmail()] = account.GetPassword()
+		visit(user, account)
 	}
-	return users, nil
+	return nil
+}
+
+// TrojanUsers returns the passwords a running Trojan inbound admits, by email.
+func (x *XrayAPI) TrojanUsers(inboundTag string) (map[string]string, error) {
+	users := make(map[string]string)
+	err := eachInboundUser(x, inboundTag, func(user *protocol.User, account *trojan.Account) {
+		users[user.GetEmail()] = account.GetPassword()
+	})
+	return users, err
+}
+
+// HysteriaUser is what a Hysteria inbound knows of a client besides its email.
+type HysteriaUser struct {
+	Auth  string
+	Level uint32
+}
+
+// WantedHysteriaUser reads from a client of the config what AddUser would hand the core.
+func WantedHysteriaUser(user map[string]any) HysteriaUser {
+	auth, _ := user["auth"].(string)
+	level, _ := asUint32(user["level"])
+	return HysteriaUser{Auth: auth, Level: level}
+}
+
+// HysteriaUsers returns the users a running Hysteria inbound admits, by email. The core keys
+// them by auth, so one email can hold several.
+func (x *XrayAPI) HysteriaUsers(inboundTag string) (map[string][]HysteriaUser, error) {
+	users := make(map[string][]HysteriaUser)
+	err := eachInboundUser(x, inboundTag, func(user *protocol.User, account *hysteriaAccount.Account) {
+		email := user.GetEmail()
+		users[email] = append(users[email], HysteriaUser{Auth: account.GetAuth(), Level: user.GetLevel()})
+	})
+	return users, err
 }
 
 // AddUsers applies a batch of user additions concurrently over HTTP/2 gRPC.
