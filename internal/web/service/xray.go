@@ -3349,21 +3349,22 @@ type taggedEmail struct{ tag, email string }
 // Hysteria accepts a repeated add, and the sessions of the first then outlive the user (#7923).
 func servedHysteriaUsers(api *xray.XrayAPI, added []xray.UserOp) map[taggedEmail]bool {
 	served := make(map[taggedEmail]bool)
-	live := make(map[string]map[string][]string)
+	live := make(map[string]map[string][]xray.HysteriaUser)
 	for _, u := range added {
+		// Elsewhere the repeated add also brings back a client whose shared login went with another one.
 		if u.Protocol != string(model.Hysteria) {
 			continue
 		}
-		auths, listed := live[u.Tag]
+		users, listed := live[u.Tag]
 		if !listed {
 			var err error
-			if auths, err = api.HysteriaAuths(u.Tag); err != nil {
+			if users, err = api.HysteriaUsers(u.Tag); err != nil {
 				logger.Warning("hot apply: cannot tell which clients the core already serves:", err)
+				users = nil
 			}
-			live[u.Tag] = auths
+			live[u.Tag] = users
 		}
-		auth, _ := u.User["auth"].(string)
-		if slices.Equal(auths[u.Email], []string{auth}) {
+		if slices.Equal(users[u.Email], []xray.HysteriaUser{xray.WantedHysteriaUser(u.User)}) {
 			served[taggedEmail{u.Tag, u.Email}] = true
 		}
 	}

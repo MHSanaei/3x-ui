@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -119,7 +120,7 @@ func TestHotApplyLeavesAServedHysteriaClientAlone(t *testing.T) {
 	}
 }
 
-// Skipping any other client would leave it without its new auth, or a replaced auth working.
+// Skipping any other client would leave it without its new auth or level.
 func TestServedHysteriaUsersHoldTheWantedAuthAlone(t *testing.T) {
 	ib, _ := hysteriaTestInbound(t)
 	ib.Settings = hysteriaTestSettings(
@@ -127,6 +128,8 @@ func TestServedHysteriaUsersHoldTheWantedAuthAlone(t *testing.T) {
 		map[string]any{"email": "same@test", "auth": "same-auth"},
 		map[string]any{"email": "changed@test", "auth": "changed-old"},
 		map[string]any{"email": "both@test", "auth": "both-old"},
+		map[string]any{"email": "level@test", "auth": "level-auth", "level": 1},
+		map[string]any{"email": "leveled@test", "auth": "leveled-auth", "level": 1},
 	)
 	api := startIsolationCore(t, withInbound(isolationConfig(t), ib))
 	if err := api.AddUser("hysteria", ib.Tag, map[string]any{"email": "both@test", "auth": "both-new"}); err != nil {
@@ -135,14 +138,18 @@ func TestServedHysteriaUsersHoldTheWantedAuthAlone(t *testing.T) {
 	wants := func(tag, email, auth string) xray.UserOp {
 		return xray.UserOp{Tag: tag, Protocol: "hysteria", Email: email, User: map[string]any{"email": email, "auth": auth}}
 	}
+	leveled := wants(ib.Tag, "leveled@test", "leveled-auth")
+	leveled.User["level"] = json.Number("1")
 	got := servedHysteriaUsers(api, []xray.UserOp{
 		wants(ib.Tag, "same@test", "same-auth"),
 		wants(ib.Tag, "changed@test", "changed-new"),
 		wants(ib.Tag, "both@test", "both-new"),
 		wants(ib.Tag, "absent@test", "absent-auth"),
 		wants("unlisted-inbound", "same@test", "same-auth"),
+		wants(ib.Tag, "level@test", "level-auth"),
+		leveled,
 	})
-	if want := map[taggedEmail]bool{{ib.Tag, "same@test"}: true}; !maps.Equal(got, want) {
+	if want := map[taggedEmail]bool{{ib.Tag, "same@test"}: true, {ib.Tag, "leveled@test"}: true}; !maps.Equal(got, want) {
 		t.Fatalf("served = %v, want %v", got, want)
 	}
 }
