@@ -2,10 +2,12 @@ package service
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 // seedDriftedClient links one client to two inbounds and replaces the settings of the second.
@@ -175,6 +177,61 @@ func TestTheCoreLosesAClientItsInboundSettingsDoNotServe(t *testing.T) {
 						t.Errorf("a new config is asked for: %t, want %t", restart, served)
 					}
 				})
+			}
+		}
+	}
+}
+
+// TestAnEditReachesAClientItsInboundSettingsDoNotServe: the edit failed with "empty client ID" where the
+// settings had lost the client, and left the core serving it where they already had it switched off.
+func TestAnEditReachesAClientItsInboundSettingsDoNotServe(t *testing.T) {
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	for state, settings := range map[string]string{
+		"lost": `{"clients":[],"decryption":"none"}`,
+		"off":  `{"clients":[{"email":"drift@edit","id":"11111111-1111-1111-1111-111111111111","subId":"sub-drift@edit","enable":false}],"decryption":"none"}`,
+	} {
+		for _, besideNode := range []bool{false, true} {
+			for _, served := range []bool{true, false} {
+				for _, body := range []string{`{"enable":false}`, `{"enable":false,"totalGB":1000}`} {
+					t.Run(fmt.Sprintf("%s besideNode=%t served=%t %s", state, besideNode, served, body), func(t *testing.T) {
+						setupBulkDB(t)
+						runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
+						t.Cleanup(func() { runtime.SetManager(nil) })
+						rec, ids := seedDriftedClient(t, "drift@edit", 21180, false, settings)
+						db := database.GetDB()
+						if besideNode {
+							node := mkNodeInbound(t, 21190, model.VLESS, settings)
+							if err := db.Model(&model.Inbound{}).Where("id = ?", ids[0]).
+								Update("node_id", db.Model(&model.Inbound{}).Select("node_id").Where("id = ?", node.Id)).Error; err != nil {
+								t.Fatal(err)
+							}
+						} else if _, err := svc.Detach(inboundSvc, rec.Id, []int{ids[0]}); err != nil {
+							t.Fatal(err)
+						}
+						if !served {
+							if err := db.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Update("enable", false).Error; err != nil {
+								t.Fatal(err)
+							}
+						}
+
+						restart, err := svc.UpdateByEmailJSON(inboundSvc, rec.Email, []byte(body))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if restart != served {
+							t.Errorf("a new config is asked for: %t, want %t", restart, served)
+						}
+						entry, record := inboundClientByEmail(t, ids[1], rec.Email), lookupClientRecord(t, rec.Email)
+						want := int64(0)
+						if strings.Contains(body, "totalGB") {
+							want = 1000
+						}
+						if entry.Enable || entry.TotalGB != want || record.Enable || record.TotalGB != want {
+							t.Errorf("settings: enable %t, quota %d; record: enable %t, quota %d; want false and %d",
+								entry.Enable, entry.TotalGB, record.Enable, record.TotalGB, want)
+						}
+					})
+				}
 			}
 		}
 	}

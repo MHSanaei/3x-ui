@@ -1459,6 +1459,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		scope.dropPreSharedKey = updated.PublicKey != "" && updated.PreSharedKey == ""
 	}
 	keepInboundFlows := scope.keepFlows
+	generation := database.ConnectionGeneration()
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
@@ -1682,6 +1683,17 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if err != nil {
 		return false, err
 	}
+	lost, onlyInCore, err := clientDrift(existing.Email, inboundIds)
+	if err != nil {
+		return false, err
+	}
+	needRestart := false
+	// A node answers its master with the error instead, and gets the whole inbound.
+	if len(lost) > 0 && !s.FromNodeSync {
+		if needRestart, err = s.restoreLostEntries(inboundSvc, existing, lost, generation); err != nil {
+			return needRestart, err
+		}
+	}
 	// Built before any inbound is written, as in Create: fillProtocolDefaults
 	// mints the shared credentials on the first inbound, later ones reuse them.
 	applies := make([]inboundApply, 0, len(inboundIds))
@@ -1703,11 +1715,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 				if err := database.GetDB().
 					Where("client_id = ? AND inbound_id = ?", id, ibId).
 					Delete(&model.ClientInbound{}).Error; err != nil {
-					return false, err
+					return needRestart, err
 				}
 				continue
 			}
-			return false, getErr
+			return needRestart, getErr
 		}
 		if existing.Email == "" {
 			continue
@@ -1715,7 +1727,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		clientForInbound := updated
 		s.keepInboundPassword(&clientForInbound, existing.Password, ownPasswords[ibId], shadowsocksMethodOf(inbound))
 		if err := s.fillProtocolDefaultsAgainstExisting(&clientForInbound, inbound, existingClientsByInbound[ibId], existing.Email); err != nil {
-			return false, err
+			return needRestart, err
 		}
 		propagateMintedCredentials(&updated, clientForInbound)
 		if inbound.Protocol == model.WireGuard && tunnelCount > 1 {
@@ -1732,7 +1744,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 		clientForInbound.AllowedIPsByInbound = nil
 		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, existing.Email); err != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, err)
+			return needRestart, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
 		var entry any = clientWithInboundFlow(clientForInbound, inbound)
 		if isTunnel && scope.dropPreSharedKey {
@@ -1740,7 +1752,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 		settingsPayload, mErr := json.Marshal(map[string][]any{"clients": {entry}})
 		if mErr != nil {
-			return false, mErr
+			return needRestart, mErr
 		}
 		data := &model.Inbound{Id: ibId, Settings: string(settingsPayload)}
 		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
@@ -1750,11 +1762,18 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// Each apply marks only its OWN node dirty, so between the first and last
 	// one a merge could resurrect the pre-edit email as a second client.
 	if err := markInboundNodesDirty(attachedIds); err != nil {
-		return false, err
+		return needRestart, err
 	}
-	needRestart, applyErr := fanoutInboundApplies(applies)
+	applyRestart, applyErr := fanoutInboundApplies(applies)
+	needRestart = needRestart || applyRestart
 	if applyErr != nil {
 		return needRestart, applyErr
+	}
+	if !updated.Enable {
+		for _, inbound := range onlyInCore {
+			noteLocalXrayRevocation(inbound)
+			needRestart = true
+		}
 	}
 
 	// UpdateInboundClient renames the record atomically with each inbound's
@@ -1908,6 +1927,51 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	return needRestart, nil
 }
 
+// clientDrift compares the settings of a client's inbounds with its links and record: lost are those that
+// do not hold it, onlyInCore those that have it switched off while the core serves it.
+func clientDrift(email string, inboundIDs []int) (lost []int, onlyInCore []*model.Inbound, err error) {
+	if email == "" {
+		return nil, nil, nil
+	}
+	db := database.GetDB()
+	inbounds, indexes, err := readInboundsForClientWrite(db, inboundIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, id := range inboundIDs {
+		inbound, index := inbounds[id], indexes[id]
+		if inbound == nil || index == nil {
+			continue
+		}
+		pos, found := index.findFoldIndex(email)
+		if !found {
+			lost = append(lost, id)
+			continue
+		}
+		if index.spans[pos].enable {
+			continue
+		}
+		served, err := xrayServesAny(db, inbound, []string{email})
+		if err != nil {
+			return nil, nil, err
+		}
+		if served {
+			onlyInCore = append(onlyInCore, inbound)
+		}
+	}
+	return lost, onlyInCore, nil
+}
+
+// restoreLostEntries attaches a client again where the settings lost it, so that an edit finds an entry.
+func (s *ClientService) restoreLostEntries(inboundSvc *InboundService, existing *model.ClientRecord, inboundIDs []int, generation uint64) (bool, error) {
+	record := *existing
+	result, needRestart, err := s.bulkAttachRecords(inboundSvc, []*model.ClientRecord{&record}, inboundIDs, &BulkAttachResult{}, generation)
+	if err == nil && len(result.Errors) > 0 {
+		err = errors.New(strings.Join(result.Errors, "; "))
+	}
+	return needRestart, err
+}
+
 type updateWritePlan struct {
 	inbound      *model.Inbound
 	prevSettings string
@@ -1954,10 +2018,12 @@ func (s *ClientService) updateBatchedNonTunnel(
 	defer unlock()
 
 	var plans []updateWritePlan
+	var onlyInCore []*model.Inbound
 	wasTrafficDisabled := false
 	nowMs := time.Now().UnixMilli()
 
 	txErr := runSerializedTx(func(tx *gorm.DB) error {
+		onlyInCore = nil
 		inboundsByID, idxByID, err := loadInboundsForClientWrite(tx, inboundIds)
 		if err != nil {
 			return err
@@ -2052,6 +2118,15 @@ func (s *ClientService) updateBatchedNonTunnel(
 			}
 			if hasPreservedCreated {
 				newMap["created_at"] = preservedCreated
+			}
+			if !oldClient.Enable && !clientForInbound.Enable {
+				served, err := xrayServesAny(tx, ib, []string{existing.Email})
+				if err != nil {
+					return err
+				}
+				if served {
+					onlyInCore = append(onlyInCore, ib)
+				}
 			}
 			if sameClientConfigExceptUpdatedAt(oldClientMap, newMap) {
 				ibCopy := *ib
@@ -2183,6 +2258,10 @@ func (s *ClientService) updateBatchedNonTunnel(
 	if txErr != nil {
 		return false, true, txErr
 	}
+	needRestart := len(onlyInCore) > 0
+	for _, ib := range onlyInCore {
+		noteLocalXrayRevocation(ib)
+	}
 	activePlans := make([]updateWritePlan, 0, len(plans))
 	for i := range plans {
 		wp := plans[i]
@@ -2200,14 +2279,13 @@ func (s *ClientService) updateBatchedNonTunnel(
 		activePlans = append(activePlans, wp)
 	}
 	if len(activePlans) == 0 {
-		return false, true, nil
+		return needRestart, true, nil
 	}
 
 	planIDs := make([]int, len(activePlans))
 	for i := range activePlans {
 		planIDs[i] = activePlans[i].inbound.Id
 	}
-	needRestart := false
 	var errs []error
 	outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
 		wp := activePlans[i]
