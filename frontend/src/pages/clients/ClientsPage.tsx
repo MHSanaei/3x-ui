@@ -1297,8 +1297,9 @@ export default function ClientsPage() {
                 title={record.email}
                 aria-label={`${t('copy')} ${record.email}`}
                 onClick={async () => {
-                  if (await ClipboardManager.copyText(record.email))
-                    messageApi.success(t('copied'));
+                  const copied = await ClipboardManager.copyText(record.email);
+                  if (copied) messageApi.success(t('copied'));
+                  else messageApi.error(t('copyFail'));
                 }}
               >
                 {record.email}

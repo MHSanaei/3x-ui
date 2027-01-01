@@ -3,12 +3,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ConfigProvider } from 'antd';
 import i18next from 'i18next';
-import { expect, spyOn, waitFor, within } from 'storybook/test';
+import { expect, fireEvent, spyOn, waitFor, within } from 'storybook/test';
 import { MemoryRouter } from 'react-router';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 import { FullbleedHost, MOBILE_VIEWPORTS } from '@/test/storybook-mobile';
-import { SizeFormatter } from '@/utils';
+import { ClipboardManager, SizeFormatter } from '@/utils';
 import faIR from '../../../../internal/web/translation/fa-IR.json';
 import esES from '../../../../internal/web/translation/es-ES.json';
 import ClientsPage from './ClientsPage';
@@ -1007,6 +1007,51 @@ export const DesktopClientNameCopiesAndRowOpensDetails: Story = {
     releaseDetail(ACTIVE);
     await settle();
     await expect(dialogTitles()).toEqual([]);
+  },
+};
+
+export const DesktopClientNameReportsCopyFailure: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const copyName = await within(canvasElement).findByRole('button', { name: `Copy ${ACTIVE}` });
+    const copyText = spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+    try {
+      await userEvent.click(copyName);
+      await waitFor(() =>
+        expect(within(document.body).getByText(i18next.t('copyFail'))).toBeVisible(),
+      );
+      await expect(detailEmails()).toEqual([]);
+    } finally {
+      copyText.mockRestore();
+    }
+  },
+};
+
+export const DesktopRowClickKeepsSelectingText: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const activeSubId = await canvas.findByText(WORST_CASE_CLIENTS[0]!.subId);
+    const expiringSubId = canvas.getByText(WORST_CASE_CLIENTS[1]!.subId);
+    const selection = document.getSelection()!;
+    try {
+      selection.selectAllChildren(activeSubId);
+      fireEvent.click(activeSubId);
+      await expect(detailEmails()).toEqual([]);
+
+      selection.selectAllChildren(expiringSubId);
+      fireEvent.click(activeSubId);
+      await expect(detailEmails()).toEqual([ACTIVE]);
+      releaseDetail(ACTIVE);
+      await expectOnlyDialog(infoTitle(ACTIVE));
+      await closeDialogs();
+    } finally {
+      selection.removeAllRanges();
+    }
   },
 };
 
