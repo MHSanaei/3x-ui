@@ -3,6 +3,7 @@ import type { FocusEvent, ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -107,7 +108,8 @@ import type { ClientFilters } from './filters';
 import './ClientsPage.css';
 
 const FILTER_STATE_KEY = 'clientsFilterState';
-const DISABLED_PAGE_SIZE = 200;
+// The server never returns more rows than this in one page (clientPageMaxSize).
+const MAX_PAGE_SIZE = 200;
 const DEFAULT_TABLE_PAGE_SIZE = 25;
 
 // Memoised shell so WebSocket speed ticks on ClientsPage do not re-render every
@@ -355,6 +357,7 @@ export default function ClientsPage() {
     transitioning,
     fetched,
     fetchError,
+    refreshError,
     subSettings,
     tgBotEnable,
     expireDiff,
@@ -458,14 +461,17 @@ export default function ClientsPage() {
   // behind the settings arriving, and that lag is what made the page fetch the
   // list once with the placeholder size and again with the real one.
   const [pageSizeChoice, setPageSizeChoice] = useState<number | null>(null);
-  const settingsPageSize = settingsReady ? (pageSize > 0 ? pageSize : DISABLED_PAGE_SIZE) : null;
+  const settingsPageSize = settingsReady ? pageSize || MAX_PAGE_SIZE : null;
   // Last visit's resolved size stands in until the settings land, so the list
   // request goes out with the page mount instead of queueing behind them. If the
   // admin has since changed the setting the authoritative value replaces it and
   // costs one refetch — only on the load that follows the change. Null means
   // nothing is known yet, which is the one case worth waiting for.
   const resolvedPageSize = pageSizeChoice ?? settingsPageSize ?? initial.pageSize;
-  const tablePageSize = resolvedPageSize ?? DEFAULT_TABLE_PAGE_SIZE;
+  const tablePageSize = Math.min(resolvedPageSize ?? DEFAULT_TABLE_PAGE_SIZE, MAX_PAGE_SIZE);
+  // Deleting the rows of the last page leaves it empty, so the open page follows the list down.
+  const lastPage = Math.max(1, Math.ceil(filtered / tablePageSize));
+  if (fetched && !fetchError && !transitioning && currentPage > lastPage) setCurrentPage(lastPage);
   // debouncedSearch lags behind the input so we don't spam the server on every
   // keystroke; the search box still feels instant locally.
   const [debouncedSearch, setDebouncedSearch] = useState(searchKey);
@@ -1621,6 +1627,20 @@ export default function ClientsPage() {
                 />
               ) : (
                 <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
+                  {refreshError && (
+                    <Col span={24}>
+                      <Alert
+                        type="warning"
+                        showIcon
+                        title={refreshError}
+                        action={
+                          <Button size="small" loading={refreshing} onClick={onRefreshClick}>
+                            {t('refresh')}
+                          </Button>
+                        }
+                      />
+                    </Col>
+                  )}
                   <Col span={24}>
                     <Card size="small" hoverable className="summary-card">
                       <Row gutter={[16, 12]}>

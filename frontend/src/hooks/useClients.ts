@@ -240,7 +240,8 @@ export function useClients(options: UseClientsOptions = {}) {
   const filtered = listQuery.data?.filtered ?? 0;
   const allGroups = listQuery.data?.groups ?? NO_GROUPS;
   const fetched = listQuery.data !== undefined || listQuery.isError;
-  const fetchError = listQuery.error ? (listQuery.error as Error).message : '';
+  const fetchError = listQuery.isLoadingError ? listQuery.error.message : '';
+  const refreshError = listQuery.isRefetchError ? listQuery.error.message : '';
   // isFetching is deliberately NOT read here. Touching it makes it a tracked
   // property, so the 5s refetchInterval notifies twice per cycle — two whole
   // page renders even when structural sharing leaves the data identical, and
@@ -855,6 +856,7 @@ export function useClients(options: UseClientsOptions = {}) {
     transitioning,
     fetched,
     fetchError,
+    refreshError,
     subSettings,
     ipLimitEnable,
     tgBotEnable,

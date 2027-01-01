@@ -149,9 +149,11 @@ function InboundsPageView({
     hosts,
     fetched: hostsFetched,
     loading: hostsLoading,
-    fetchError: hostsError,
+    fetchError: hostsFetchError,
+    refreshError: hostsRefreshError,
     refetch: refetchHosts,
   } = useHostsQuery();
+  const hostsError = hostsFetchError || hostsRefreshError;
   const hostsReady = hostsFetched && !hostsLoading && !hostsError;
   const nodesReady = nodesFetched && !nodesLoading && !nodesError;
   const tableState = summaryTableState(fetched && !fetchError, !fetched, !!fetchError);

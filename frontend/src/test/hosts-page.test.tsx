@@ -18,6 +18,7 @@ const host = (groupId: string) => ({
 
 let stored: ReturnType<typeof host>[];
 let answer: { success: boolean; msg: string };
+let listFails: boolean;
 let posts: { url: string; body: unknown }[];
 
 const toasts = () =>
@@ -57,10 +58,14 @@ describe('Hosts page', () => {
     vi.restoreAllMocks();
     stored = ['a', 'b', 'c'].map(host);
     answer = { success: true, msg: 'server message' };
+    listFails = false;
     posts = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href).pathname;
       if (init?.method !== 'POST') {
+        if (listFails && url.includes('/hosts/')) {
+          return Response.json({ success: false, msg: 'list failed' });
+        }
         return Response.json({
           success: true,
           msg: '',
@@ -90,6 +95,18 @@ describe('Hosts page', () => {
       url: '/panel/api/hosts/bulk/setEnable',
       body: JSON.stringify({ ids: ['b'], enable: false }),
     });
+  });
+
+  it('keeps the list when reading it again fails, and says so', async () => {
+    await openHosts();
+    listFails = true;
+    await click('a', 'Move down');
+    expect(await screen.findByText('list failed')).toBeTruthy();
+    expect(row('c')).toBeTruthy();
+
+    listFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText('list failed')).toBeNull());
   });
 
   // The server answers each of these with a message of its own, which every request already shows.

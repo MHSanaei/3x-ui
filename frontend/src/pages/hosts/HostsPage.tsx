@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Button,
   Card,
   Col,
@@ -36,7 +37,7 @@ export default function HostsPage() {
     setMessageInstance(messageApi);
   }, [messageApi]);
 
-  const { hosts, loading, fetched, fetchError, refetch } = useHostsQuery();
+  const { hosts, loading, fetched, fetchError, refreshError, refetch } = useHostsQuery();
   const { bulkCreate, update, remove, setEnable, reorder, bulkSetEnable, bulkDel } =
     useHostMutations();
   const { data: inboundOptions = [] } = useInboundOptions();
@@ -190,6 +191,20 @@ export default function HostsPage() {
                 />
               ) : (
                 <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
+                  {refreshError && (
+                    <Col span={24}>
+                      <Alert
+                        type="warning"
+                        showIcon
+                        title={refreshError}
+                        action={
+                          <Button size="small" loading={loading} onClick={() => refetch()}>
+                            {t('refresh')}
+                          </Button>
+                        }
+                      />
+                    </Col>
+                  )}
                   <Col span={24}>
                     <Card size="small" hoverable className="summary-card">
                       <Row gutter={[16, 12]}>
