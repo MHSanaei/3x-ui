@@ -352,6 +352,10 @@ export default function ClientFormModal({
     }
   }
 
+  // What this opened form already sent: a save can fail after the server took a field, so a field
+  // changed back is no longer equal to what is stored.
+  const sentPayload = useRef<Record<string, unknown>>({});
+
   // Closing or unmounting the form drops a share-link check still in flight.
   const linkCheck = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -364,6 +368,7 @@ export default function ClientFormModal({
 
   useEffect(() => {
     if (!open) return;
+    sentPayload.current = {};
 
     if (isEdit && client) {
       const policies = clientPolicySeed(client, attachedIds);
@@ -563,10 +568,12 @@ export default function ClientFormModal({
   useEffect(() => {
     if (!ss2022Method) return;
     const current = methods.getValues('password');
+    // A stored password also serves the other inbounds; the server keys this one by itself.
+    if (isEdit && current) return;
     if (!RandomUtil.isShadowsocks2022Password(current, ss2022Method)) {
       methods.setValue('password', RandomUtil.randomShadowsocksPassword(ss2022Method));
     }
-  }, [ss2022Method, methods]);
+  }, [isEdit, ss2022Method, methods]);
 
   useEffect(() => {
     if (showMtproto && !secret) {
@@ -750,7 +757,8 @@ export default function ClientFormModal({
       isEdit &&
       typeof client?.keepAlive === 'number' &&
       client.keepAlive > 65535 &&
-      values.wgKeepAlive === client.keepAlive;
+      values.wgKeepAlive === client.keepAlive &&
+      !('keepAlive' in sentPayload.current);
     if (showAmneziawg && !unchangedLegacyKeepAlive) {
       const keepAliveSchema = showWireguard
         ? OptionalNumericKeepAliveInputSchema
@@ -833,7 +841,8 @@ export default function ClientFormModal({
     // One flow for the whole client is sent only when it was changed here: left out, every inbound
     // keeps its own.
     const flowValue = showFlow || !inboundsKnown ? values.flow || '' : '';
-    if (!isEdit || flowValue !== (client?.flow || '')) clientPayload.flow = flowValue;
+    if (!isEdit || flowValue !== (client?.flow || '') || 'flow' in sentPayload.current)
+      clientPayload.flow = flowValue;
     const securityValue = showSecurity || !inboundsKnown ? values.security : '';
     clientPayload.security = securityValue || 'auto';
     const reverseTagValue =
@@ -844,10 +853,12 @@ export default function ClientFormModal({
       // Both protocols have the same peer fields, so they share one set of inputs.
       clientPayload.privateKey = values.wgPrivateKey;
       clientPayload.publicKey = values.wgPublicKey;
-      if (isEdit || values.wgPreSharedKey) clientPayload.preSharedKey = values.wgPreSharedKey;
+      if (isEdit || values.wgPreSharedKey || 'preSharedKey' in sentPayload.current)
+        clientPayload.preSharedKey = values.wgPreSharedKey;
       if (!unchangedLegacyKeepAlive) {
         if (values.wgKeepAlive !== undefined) clientPayload.keepAlive = values.wgKeepAlive;
-        else if (isEdit && client?.keepAlive) clientPayload.keepAlive = 0;
+        else if ((isEdit && client?.keepAlive) || sentPayload.current.keepAlive)
+          clientPayload.keepAlive = 0;
       }
       const addresses = tunnelAddressesByInbound(
         addressedInbounds.map((ib) => ib.id),
@@ -885,6 +896,7 @@ export default function ClientFormModal({
     setSubmitting(true);
     try {
       if (await refuseBrokenShareLinks(values.externalLinks)) return;
+      sentPayload.current = { ...sentPayload.current, ...clientPayload };
       let msg;
       if (isEdit && client) {
         const original = new Set(attachedIds || []);

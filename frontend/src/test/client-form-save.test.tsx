@@ -1,0 +1,83 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+
+import ClientFormModal from '@/pages/clients/ClientFormModal';
+import type { ClientRecord, InboundOption } from '@/hooks/useClients';
+import { renderWithProviders } from './test-utils';
+
+const inbound = (id: number, protocol: string, rest: Partial<InboundOption> = {}) =>
+  ({ id, port: 40000 + id, protocol, tag: `in-${id}`, enable: true, ...rest }) as InboundOption;
+
+const TROJAN = inbound(1, 'trojan');
+const SS_2022 = inbound(2, 'shadowsocks', { ssMethod: '2022-blake3-aes-128-gcm' });
+const REALITY = inbound(3, 'vless', { tlsFlowCapable: true });
+const AWG = inbound(4, 'amneziawg');
+
+function renderForm(client: Partial<ClientRecord>, inbounds: InboundOption[]) {
+  const save = vi.fn().mockResolvedValue({ success: false });
+  renderWithProviders(
+    <ClientFormModal
+      open
+      mode="edit"
+      client={{ email: 'alice', subId: 'alice-sub', enable: true, ...client } as ClientRecord}
+      inbounds={inbounds}
+      attachedIds={inbounds.map((row) => row.id)}
+      save={save}
+      onOpenChange={() => {}}
+    />,
+  );
+  return save;
+}
+
+async function saved(save: ReturnType<typeof vi.fn>, call: number) {
+  const button = screen.getByRole('button', { name: /save/i });
+  fireEvent.click(button);
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(call));
+  await waitFor(() => expect(button.className).not.toContain('loading'));
+  return save.mock.calls[call - 1][0] as Record<string, unknown>;
+}
+
+const openCredentials = async () =>
+  fireEvent.click(await screen.findByRole('tab', { name: 'Credentials' }));
+
+async function pickFlow(label: string) {
+  fireEvent.mouseDown(await screen.findByLabelText('Flow'));
+  const option = await waitFor(() => {
+    const found = [...document.querySelectorAll('.ant-select-item-option')].filter(
+      (el) => el.textContent === label,
+    );
+    expect(found).not.toHaveLength(0);
+    return found.at(-1)!;
+  });
+  fireEvent.click(option);
+}
+
+describe('ClientFormModal save', () => {
+  // Trojan and Shadowsocks 2022 share the field, and the server gives the latter a key of its own.
+  it('leaves the password of a client alone when one of its inbounds wants a 2022 key', async () => {
+    const save = renderForm({ password: 'letters-of-alice' }, [TROJAN, SS_2022]);
+    await openCredentials();
+    const password = (await screen.findByLabelText('Password')) as HTMLInputElement;
+    expect(password.value).toBe('letters-of-alice');
+    expect((await saved(save, 1)).password).toBe('letters-of-alice');
+  });
+
+  it('sends a flow again that was changed back after a save that failed halfway', async () => {
+    const save = renderForm({ flow: '' }, [REALITY]);
+    await openCredentials();
+    await pickFlow('xtls-rprx-vision');
+    expect((await saved(save, 1)).flow).toBe('xtls-rprx-vision');
+    await pickFlow('None');
+    expect((await saved(save, 2)).flow).toBe('');
+  });
+
+  it('sends a keepalive again that was emptied after a save that failed halfway', async () => {
+    const save = renderForm({ privateKey: 'stored', publicKey: 'stored' }, [AWG]);
+    await openCredentials();
+    const keepAlive = await screen.findByLabelText('Keepalive (seconds)');
+    fireEvent.change(keepAlive, { target: { value: '25' } });
+    expect((await saved(save, 1)).keepAlive).toBe(25);
+    fireEvent.change(keepAlive, { target: { value: '' } });
+    expect((await saved(save, 2)).keepAlive).toBe(0);
+  });
+});
