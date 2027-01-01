@@ -446,6 +446,20 @@ func OutdatedIdentity(stored string) (current string, outdated bool) {
 	return current, !strings.HasPrefix(stored, current)
 }
 
+// ShadowsocksServer names the server of an ss identity the same under every name of its cipher. A repeat
+// number is dropped: an identity ends in the port, so a "#" and digits behind it are one.
+func ShadowsocksServer(identity string) (server string, ok bool) {
+	rest, ok := strings.CutPrefix(identity, "ss:")
+	if !ok {
+		return "", false
+	}
+	method, server, _ := strings.Cut(rest, ":")
+	if i := strings.LastIndexByte(server, '#'); i > strings.LastIndexByte(server, ':') {
+		server = server[:i]
+	}
+	return common.ShadowsocksClientMethod(method) + ":" + server, true
+}
+
 // --- vless / trojan (URL forms) ---
 
 func parseVless(link string) (*ParseResult, error) {
