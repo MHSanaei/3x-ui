@@ -31,7 +31,7 @@ import {
 } from './wireguardConfig';
 import { buildAmneziaWGConfigs } from './amneziawgConfig';
 import { buildTuicConfigs } from './tuicConfig';
-import type { TunnelEndpoints } from '@/schemas/client';
+import type { TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 import './ClientInfoModal.css';
 
 const INBOUND_PROTOCOL_COLORS: Record<string, string> = {
@@ -69,6 +69,7 @@ interface ClientInfoModalProps {
   isOnline: boolean;
   subSettings?: SubSettings;
   tunnelEndpoints?: TunnelEndpoints;
+  tunnelPeers?: TunnelPeers;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -106,6 +107,7 @@ function ClientInfoModalContent({
   isOnline,
   subSettings = DEFAULT_SUB,
   tunnelEndpoints,
+  tunnelPeers,
   onOpenChange,
 }: ClientInfoModalProps) {
   const { datepicker } = useDatepicker();
@@ -232,6 +234,7 @@ function ClientInfoModalContent({
       window.location.hostname,
       subSettings.publicHost ?? '',
       true,
+      tunnelPeers,
     );
   }, [
     client,
@@ -240,6 +243,7 @@ function ClientInfoModalContent({
     tunnelAllowedIPs,
     subSettings.publicHost,
     tunnelEndpoints,
+    tunnelPeers,
   ]);
 
   const awgConfigs = useMemo(
@@ -250,12 +254,14 @@ function ClientInfoModalContent({
         tunnelAllowedIPs,
         tunnelEndpoints,
         subSettings.publicHost,
+        tunnelPeers,
       ),
-    [client, inboundsById, tunnelAllowedIPs, tunnelEndpoints, subSettings.publicHost],
+    [client, inboundsById, tunnelAllowedIPs, tunnelEndpoints, subSettings.publicHost, tunnelPeers],
   );
   const tuicConfigs = useMemo(
-    () => buildTuicConfigs(client, inboundsById, tunnelEndpoints, subSettings.publicHost),
-    [client, inboundsById, tunnelEndpoints, subSettings.publicHost],
+    () =>
+      buildTuicConfigs(client, inboundsById, tunnelEndpoints, subSettings.publicHost, tunnelPeers),
+    [client, inboundsById, tunnelEndpoints, subSettings.publicHost, tunnelPeers],
   );
 
   async function copyValue(text: string) {

@@ -1705,12 +1705,12 @@ export const sections: readonly Section[] = [
         summary:
           'Fetch one client by email, including the inbound IDs and external config IDs it is attached to.',
         description:
-          "tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the hosts the client's configs use, after its own and its group's host rules. An empty list means no host is open to the client there; an inbound without hosts has no entry.",
+          "tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the hosts the client's configs use, after its own and its group's host rules. An empty list means no host is open to the client there; an inbound without hosts has no entry. tunnelPeers holds, per such inbound ID, the keys, preshared key and keepalive of its own WireGuard or AmneziaWG peer, or its own TUIC password; the client record mirrors only one of them.",
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
         ],
         response:
-          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ],\n    "tunnelEndpoints": { "5": [{ "dest": "cdn.example.com", "port": 51820, "remark": "CDN" }] }\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ],\n    "tunnelPeers": { "5": { "privateKey": "...", "publicKey": "...", "keepAlive": 25 } },\n    "tunnelEndpoints": { "5": [{ "dest": "cdn.example.com", "port": 51820, "remark": "CDN" }] }\n  }\n}',
       },
       {
         method: 'GET',
@@ -1730,7 +1730,7 @@ export const sections: readonly Section[] = [
           },
         ],
         response:
-          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ],\n    "tunnelEndpoints": { "5": [{ "dest": "cdn.example.com", "port": 51820, "remark": "CDN" }] }\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ],\n    "tunnelPeers": { "5": { "privateKey": "...", "publicKey": "...", "keepAlive": 25 } },\n    "tunnelEndpoints": { "5": [{ "dest": "cdn.example.com", "port": 51820, "remark": "CDN" }] }\n  }\n}',
       },
       {
         method: 'GET',
@@ -1757,6 +1757,19 @@ export const sections: readonly Section[] = [
               externalLinks: { type: 'array', items: { type: 'object' } },
               usedTraffic: { type: 'integer', format: 'int64' },
               tunnelAllowedIPs: { type: 'object', additionalProperties: { type: 'string' } },
+              tunnelPeers: {
+                type: 'object',
+                additionalProperties: {
+                  type: 'object',
+                  properties: {
+                    privateKey: { type: 'string' },
+                    publicKey: { type: 'string' },
+                    preSharedKey: { type: 'string' },
+                    keepAlive: { oneOf: [{ type: 'integer' }, { type: 'string' }] },
+                    password: { type: 'string' },
+                  },
+                },
+              },
             },
           },
         },

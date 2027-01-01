@@ -220,6 +220,17 @@ export type TunnelEndpoint = z.infer<typeof TunnelEndpointSchema>;
 export const TunnelEndpointsSchema = z.record(z.number().int(), z.array(TunnelEndpointSchema));
 export type TunnelEndpoints = z.infer<typeof TunnelEndpointsSchema>;
 
+// What each tunnel inbound has for the client. The record mirrors only the one saved last.
+export const TunnelPeerSchema = z.object({
+  privateKey: z.string().optional(),
+  publicKey: z.string().optional(),
+  preSharedKey: z.string().optional(),
+  keepAlive: OptionalClientKeepAliveSchema,
+  password: z.string().optional(),
+});
+export const TunnelPeersSchema = z.record(z.number().int(), TunnelPeerSchema);
+export type TunnelPeers = z.infer<typeof TunnelPeersSchema>;
+
 // tunnelAllowedIPs holds the address per tunnel inbound id: the record's allowedIPs is
 // one string and cannot hold both addresses of a client on two of them.
 export const ClientHydrateSchema = z.object({
@@ -228,6 +239,7 @@ export const ClientHydrateSchema = z.object({
   externalLinks: ExternalLinkListSchema.optional(),
   tunnelAllowedIPs: z.record(z.number().int(), z.string()).optional(),
   tunnelEndpoints: TunnelEndpointsSchema.nullish(),
+  tunnelPeers: TunnelPeersSchema.nullish(),
 });
 
 export const BulkAdjustResultSchema = z.object({

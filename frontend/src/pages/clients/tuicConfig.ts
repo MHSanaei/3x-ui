@@ -1,9 +1,9 @@
-import type { TunnelEndpoint, TunnelEndpoints } from '@/schemas/client';
+import type { TunnelEndpoint, TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
 import { normalizeTuicCongestionController } from '@/lib/tuic';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
+import { clientOnTunnel, tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
 
 export function isTuicClient(client: ClientRecord | null | undefined): boolean {
   if (!client) return false;
@@ -15,6 +15,7 @@ export function buildTuicConfigs(
   inboundsById: Record<number, InboundOption>,
   endpoints: TunnelEndpoints | undefined,
   publicHost = '',
+  peers?: TunnelPeers,
 ): { inbound: InboundOption; endpoint: string; text: string }[] {
   if (!client || !isTuicClient(client)) return [];
   return (client.inboundIds ?? [])
@@ -24,7 +25,13 @@ export function buildTuicConfigs(
       tunnelConfigEndpoints(inbound, endpoints).map((ep) => ({
         inbound,
         endpoint: tunnelEndpointLabel(ep),
-        text: buildTuicClientConfig(client, inbound, window.location.hostname, publicHost, ep),
+        text: buildTuicClientConfig(
+          clientOnTunnel(client, inbound, peers),
+          inbound,
+          window.location.hostname,
+          publicHost,
+          ep,
+        ),
       })),
     );
 }

@@ -8,7 +8,7 @@ import '@/pages/clients/ClientFormModal';
 import '@/pages/clients/ClientInfoModal';
 import '@/pages/clients/ClientQrModal';
 import ClientsPage from '@/pages/clients/ClientsPage';
-import { HttpUtil, Msg } from '@/utils';
+import { ClipboardManager, HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
 const API = '/panel/api/clients';
@@ -489,6 +489,38 @@ describe('Clients page tunnel configs', () => {
       const dialog = await screen.findByRole('dialog');
       expect(await within(dialog).findByText('WG - own.example.test:443')).toBeTruthy();
       expect(within(dialog).getByText('WG - second.example.test:8443')).toBeTruthy();
+    },
+  );
+});
+
+describe('Clients page tunnel keys', () => {
+  it.each(['Client Information', 'QR Code'] as const)(
+    '%s offers the key of the tunnel, not the one of the record',
+    async (view) => {
+      const copied: string[] = [];
+      vi.spyOn(ClipboardManager, 'copyText').mockImplementation(async (text) => {
+        copied.push(String(text));
+        return true;
+      });
+      const client = { ...rows[0]!, privateKey: 'recordKey==', allowedIPs: '10.0.0.2/32' };
+      const tunnelPeers = { 4: { privateKey: 'tunnelKey==', publicKey: 'tunnelPublicKey==' } };
+      renderPage(async () => new Msg(true, '', { client, inboundIds: [4], tunnelPeers }), {
+        id: 4,
+        port: 51820,
+        tag: 'awg-4',
+        remark: 'AWG',
+        protocol: 'amneziawg',
+        enable: true,
+        awgServer: { publicKey: 'serverPublicKey==' },
+      });
+      fireEvent.click(await rowAction(0, view));
+      const dialog = await screen.findByRole('dialog');
+      // The QR canvas is a copy button too, and copies an image.
+      for (const copy of await within(dialog).findAllByRole('button', { name: 'Copy' })) {
+        if (copy.tagName === 'BUTTON') fireEvent.click(copy);
+      }
+      await waitFor(() => expect(copied.join('\n')).toContain('PrivateKey = '));
+      expect(copied.join('\n')).toContain('PrivateKey = tunnelKey==');
     },
   );
 });

@@ -21,7 +21,7 @@ import {
 } from './wireguardConfig';
 import { buildAmneziaWGConfigs } from './amneziawgConfig';
 import { buildTuicConfigs } from './tuicConfig';
-import type { TunnelEndpoints } from '@/schemas/client';
+import type { TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 
 interface SubSettings {
   enable: boolean;
@@ -39,6 +39,7 @@ interface ClientQrModalProps {
   tunnelAllowedIPs?: Record<number, string>;
   subSettings?: SubSettings;
   tunnelEndpoints?: TunnelEndpoints;
+  tunnelPeers?: TunnelPeers;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -221,6 +222,7 @@ function ClientQrModalContent({
   tunnelAllowedIPs,
   subSettings = DEFAULT_SUB,
   tunnelEndpoints,
+  tunnelPeers,
   onOpenChange,
 }: ClientQrModalProps) {
   const { t } = useTranslation();
@@ -328,6 +330,7 @@ function ClientQrModalContent({
       window.location.hostname,
       subSettings.publicHost ?? '',
       true,
+      tunnelPeers,
     );
   }, [
     client,
@@ -336,6 +339,7 @@ function ClientQrModalContent({
     tunnelAllowedIPs,
     subSettings.publicHost,
     tunnelEndpoints,
+    tunnelPeers,
   ]);
 
   const awgConfigs = useMemo(
@@ -346,12 +350,14 @@ function ClientQrModalContent({
         tunnelAllowedIPs,
         tunnelEndpoints,
         subSettings.publicHost,
+        tunnelPeers,
       ),
-    [client, inboundsById, tunnelAllowedIPs, tunnelEndpoints, subSettings.publicHost],
+    [client, inboundsById, tunnelAllowedIPs, tunnelEndpoints, subSettings.publicHost, tunnelPeers],
   );
   const tuicConfigs = useMemo(
-    () => buildTuicConfigs(client, inboundsById, tunnelEndpoints, subSettings.publicHost),
-    [client, inboundsById, tunnelEndpoints, subSettings.publicHost],
+    () =>
+      buildTuicConfigs(client, inboundsById, tunnelEndpoints, subSettings.publicHost, tunnelPeers),
+    [client, inboundsById, tunnelEndpoints, subSettings.publicHost, tunnelPeers],
   );
 
   const hasAnything =

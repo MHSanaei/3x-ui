@@ -138,8 +138,8 @@ func (s *ClientService) GetInboundIdsForRecord(id int) ([]int, error) {
 	return ids, nil
 }
 
-func (s *ClientService) loadTunnelAllowedIPsByInbound(inboundSvc *InboundService, inboundIDs []int) (map[int]map[string]string, error) {
-	out := make(map[int]map[string]string)
+func (s *ClientService) loadTunnelClientsByInbound(inboundSvc *InboundService, inboundIDs []int) (map[int]map[string]model.Client, error) {
+	out := make(map[int]map[string]model.Client)
 	if len(inboundIDs) == 0 {
 		return out, nil
 	}
@@ -172,14 +172,14 @@ func (s *ClientService) loadTunnelAllowedIPsByInbound(inboundSvc *InboundService
 		if err != nil {
 			return nil, err
 		}
-		byEmail := make(map[string]string, len(clients))
+		byEmail := make(map[string]model.Client, len(clients))
 		for i := range clients {
 			if clients[i].Email == "" {
 				continue
 			}
 			key := strings.ToLower(clients[i].Email)
 			if _, exists := byEmail[key]; !exists {
-				byEmail[key] = strings.Join(clients[i].AllowedIPs, ",")
+				byEmail[key] = clients[i]
 			}
 		}
 		out[ibId] = byEmail
@@ -194,19 +194,29 @@ func (s *ClientService) TunnelAllowedIPsByInbound(inboundSvc *InboundService, em
 	if len(inboundIds) == 0 || email == "" {
 		return result, nil
 	}
-	byInbound, err := s.loadTunnelAllowedIPsByInbound(inboundSvc, inboundIds)
+	byInbound, err := s.loadTunnelClientsByInbound(inboundSvc, inboundIds)
 	if err != nil {
 		return nil, err
 	}
 	emailKey := strings.ToLower(email)
 	for _, ibId := range inboundIds {
 		if byEmail, ok := byInbound[ibId]; ok {
-			if allowed, exists := byEmail[emailKey]; exists {
-				result[ibId] = allowed
+			if client, exists := byEmail[emailKey]; exists {
+				result[ibId] = strings.Join(client.AllowedIPs, ",")
 			}
 		}
 	}
 	return result, nil
+}
+
+// TunnelPeer is what one WireGuard, AmneziaWG or TUIC inbound has for a client. The record mirrors only
+// the tunnel saved last.
+type TunnelPeer struct {
+	PrivateKey   string                `json:"privateKey,omitempty"`
+	PublicKey    string                `json:"publicKey,omitempty"`
+	PreSharedKey string                `json:"preSharedKey,omitempty"`
+	KeepAlive    *model.KeepAliveValue `json:"keepAlive,omitempty"`
+	Password     string                `json:"password,omitempty"`
 }
 
 // ClientDetailPayload matches the JSON shape returned by /clients/get endpoints.
@@ -216,6 +226,7 @@ type ClientDetailPayload struct {
 	ExternalLinks    []model.ClientExternalLink `json:"externalLinks"`
 	UsedTraffic      int64                      `json:"usedTraffic"`
 	TunnelAllowedIPs map[int]string             `json:"tunnelAllowedIPs"`
+	TunnelPeers      map[int]TunnelPeer         `json:"tunnelPeers,omitempty"`
 	// TunnelEndpoints is set for a client read on its own; see TunnelEndpointProvider.
 	TunnelEndpoints map[int][]TunnelEndpoint `json:"tunnelEndpoints,omitempty"`
 }
@@ -245,21 +256,31 @@ func (s *ClientService) BuildClientPayloads(inboundSvc *InboundService, records 
 
 	inboundIdsByClient := make(map[int][]int, len(clientIDs))
 	flowByClient := make(map[int]string, len(clientIDs))
+	tuicPeersByClient := make(map[int]map[int]TunnelPeer)
 	allInboundSet := make(map[int]struct{})
 	for _, batch := range chunkInts(clientIDs, sqlInChunk) {
 		var links []struct {
 			ClientId     int
 			InboundId    int
 			FlowOverride string
+			Password     string
+			Protocol     model.Protocol
 		}
-		if err := db.Table("client_inbounds").
-			Select("client_id, inbound_id, flow_override").
-			Where("client_id IN ?", batch).
-			Order("inbound_id ASC").
+		if err := db.Table("client_inbounds ci").
+			Joins("LEFT JOIN inbounds i ON i.id = ci.inbound_id").
+			Select("ci.client_id, ci.inbound_id, ci.flow_override, ci.password, i.protocol").
+			Where("ci.client_id IN ?", batch).
+			Order("ci.inbound_id ASC").
 			Scan(&links).Error; err != nil {
 			return nil, err
 		}
 		for _, l := range links {
+			if l.Protocol == model.TUIC && l.Password != "" {
+				if tuicPeersByClient[l.ClientId] == nil {
+					tuicPeersByClient[l.ClientId] = make(map[int]TunnelPeer)
+				}
+				tuicPeersByClient[l.ClientId][l.InboundId] = TunnelPeer{Password: l.Password}
+			}
 			inboundIdsByClient[l.ClientId] = append(inboundIdsByClient[l.ClientId], l.InboundId)
 			allInboundSet[l.InboundId] = struct{}{}
 			if l.FlowOverride != "" && flowByClient[l.ClientId] == "" {
@@ -301,14 +322,14 @@ func (s *ClientService) BuildClientPayloads(inboundSvc *InboundService, records 
 		}
 	}
 
-	var tunnelAllowedByInbound map[int]map[string]string
+	var tunnelClients map[int]map[string]model.Client
 	if len(allInboundSet) > 0 {
 		allInboundIDs := make([]int, 0, len(allInboundSet))
 		for id := range allInboundSet {
 			allInboundIDs = append(allInboundIDs, id)
 		}
 		var err error
-		tunnelAllowedByInbound, err = s.loadTunnelAllowedIPsByInbound(inboundSvc, allInboundIDs)
+		tunnelClients, err = s.loadTunnelClientsByInbound(inboundSvc, allInboundIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -335,13 +356,21 @@ func (s *ClientService) BuildClientPayloads(inboundSvc *InboundService, records 
 			usedTraffic = t.Up + t.Down
 		}
 		tunnelAllowedIPs := make(map[int]string)
-		if len(tunnelAllowedByInbound) > 0 && r.Email != "" {
+		peers := tuicPeersByClient[r.Id]
+		if len(tunnelClients) > 0 && r.Email != "" {
 			emailKey := strings.ToLower(r.Email)
 			for _, ibId := range ibIds {
-				if byEmail, ok := tunnelAllowedByInbound[ibId]; ok {
-					if allowed, exists := byEmail[emailKey]; exists {
-						tunnelAllowedIPs[ibId] = allowed
-					}
+				client, exists := tunnelClients[ibId][emailKey]
+				if !exists {
+					continue
+				}
+				tunnelAllowedIPs[ibId] = strings.Join(client.AllowedIPs, ",")
+				if peers == nil {
+					peers = make(map[int]TunnelPeer)
+				}
+				peers[ibId] = TunnelPeer{
+					PrivateKey: client.PrivateKey, PublicKey: client.PublicKey,
+					PreSharedKey: client.PreSharedKey, KeepAlive: client.KeepAlive,
 				}
 			}
 		}
@@ -351,6 +380,7 @@ func (s *ClientService) BuildClientPayloads(inboundSvc *InboundService, records 
 			ExternalLinks:    extLinks,
 			UsedTraffic:      usedTraffic,
 			TunnelAllowedIPs: tunnelAllowedIPs,
+			TunnelPeers:      peers,
 		})
 	}
 	return out, nil

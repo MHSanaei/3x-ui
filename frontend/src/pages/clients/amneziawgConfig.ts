@@ -1,11 +1,11 @@
-import type { TunnelEndpoint, TunnelEndpoints } from '@/schemas/client';
+import type { TunnelEndpoint, TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
 import { effectiveMtu } from '@/lib/xray/amneziawg-obfuscation';
 import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
 import { AmneziaWGKeepAliveRangeSchema } from '@/schemas/primitives/keepalive';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
+import { clientOnTunnel, tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
 
 // WireGuard clients carry the same fields, so this cannot tell the two apart; the
 // protocol filter in findAmneziaWGInbounds does.
@@ -35,6 +35,7 @@ export function buildAmneziaWGConfigs(
   allowedIPs: Record<number, string> | undefined,
   endpoints: TunnelEndpoints | undefined,
   publicHost = '',
+  peers?: TunnelPeers,
 ): { inbound: InboundOption; endpoint: string; text: string }[] {
   if (!client || !isAmneziaWGClient(client)) return [];
   return findAmneziaWGInbounds(client, inboundsById)
@@ -43,7 +44,7 @@ export function buildAmneziaWGConfigs(
         inbound,
         endpoint: tunnelEndpointLabel(ep),
         text: buildAmneziaWGClientConfig(
-          client,
+          clientOnTunnel(client, inbound, peers),
           inbound,
           window.location.hostname,
           publicHost,

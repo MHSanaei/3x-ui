@@ -1,5 +1,5 @@
-import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
-import type { TunnelEndpoint } from '@/schemas/client';
+import { clientOnTunnel, tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
+import type { TunnelEndpoint, TunnelPeers } from '@/schemas/client';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { joinConfLines, peerAllowedIPsLine } from '@/lib/xray/conf-lines';
 import { formatUrlHost, preferPublicHost, resolveShareHost } from '@/lib/xray/inbound-link';
@@ -68,8 +68,10 @@ export function buildWireguardDeviceConfigs(
   host: string,
   publicHost: string,
   includeDisabled = false,
+  peers?: TunnelPeers,
 ) {
   return inbounds.flatMap((inbound) => {
+    const owner = clientOnTunnel(client, inbound, peers);
     const entries = devices?.inbounds.find((entry) => entry.inboundId === inbound.id)?.devices;
     const identities = entries
       ? entries
@@ -79,7 +81,7 @@ export function buildWireguardDeviceConfigs(
             name: device.name,
             enabled: device.enable,
             client: {
-              ...client,
+              ...owner,
               privateKey: device.privateKey,
               publicKey: device.publicKey,
               preSharedKey: device.preSharedKey,
@@ -92,7 +94,7 @@ export function buildWireguardDeviceConfigs(
             id: 'primary',
             name: '',
             enabled: client.enable !== false,
-            client,
+            client: owner,
             address: addresses?.[inbound.id] ?? '',
           },
         ];

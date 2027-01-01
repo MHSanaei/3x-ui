@@ -70,7 +70,7 @@ import type {
   ExternalLink,
   ExternalLinkInput,
 } from '@/hooks/useClients';
-import type { TunnelEndpoints } from '@/schemas/client';
+import type { TunnelEndpoints, TunnelPeers } from '@/schemas/client';
 import ClientTrafficCell from '@/components/clients/ClientTrafficCell';
 import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 import ClientCardComment from '@/components/clients/ClientCardComment';
@@ -418,6 +418,7 @@ export default function ClientsPage() {
   const [qrOpen, setQrOpen] = useState(false);
   const [qrClient, setQrClient] = useState<ClientRecord | null>(null);
   const [viewingTunnelEndpoints, setViewingTunnelEndpoints] = useState<TunnelEndpoints>();
+  const [viewingTunnelPeers, setViewingTunnelPeers] = useState<TunnelPeers>();
   const [viewingTunnelAllowedIPs, setViewingTunnelAllowedIPs] = useState<Record<number, string>>(
     {},
   );
@@ -858,6 +859,7 @@ export default function ClientsPage() {
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setViewingTunnelEndpoints(full?.tunnelEndpoints ?? undefined);
+      setViewingTunnelPeers(full?.tunnelPeers ?? undefined);
       setInfoOpen(true);
     },
     [readClientDetail, claimDialogTurn],
@@ -873,6 +875,7 @@ export default function ClientsPage() {
       setQrClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setViewingTunnelEndpoints(full?.tunnelEndpoints ?? undefined);
+      setViewingTunnelPeers(full?.tunnelPeers ?? undefined);
       setQrOpen(true);
     },
     [readClientDetail, claimDialogTurn],
@@ -2280,6 +2283,7 @@ export default function ClientsPage() {
             isOnline={infoClient ? isOnline(infoClient.email) : false}
             subSettings={subSettings}
             tunnelEndpoints={viewingTunnelEndpoints}
+            tunnelPeers={viewingTunnelPeers}
             onOpenChange={setInfoOpen}
           />
         </LazyMount>
@@ -2291,6 +2295,7 @@ export default function ClientsPage() {
             tunnelAllowedIPs={viewingTunnelAllowedIPs}
             subSettings={subSettings}
             tunnelEndpoints={viewingTunnelEndpoints}
+            tunnelPeers={viewingTunnelPeers}
             onOpenChange={setQrOpen}
           />
         </LazyMount>

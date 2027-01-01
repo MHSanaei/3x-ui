@@ -833,7 +833,10 @@ _openapi:
       - content: tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the
           hosts the client's configs use, after its own and its group's host
           rules. An empty list means no host is open to the client there; an
-          inbound without hosts has no entry.
+          inbound without hosts has no entry. tunnelPeers holds, per such
+          inbound ID, the keys, preshared key and keepalive of its own WireGuard
+          or AmneziaWG peer, or its own TUIC password; the client record mirrors
+          only one of them.
         heading: fetch-one-client-by-email-including-the-inbound-ids-and-external-config-ids-it-is-attached-to
       - content: Query-parameter alias for the path endpoint. Use email=. or email=.. to
           manage legacy reserved names without URL dot-segment normalization.

@@ -14257,7 +14257,7 @@
         ],
         "summary": "Fetch one client by email, including the inbound IDs and external config IDs it is attached to.",
         "operationId": "get_panel_api_clients_get_email",
-        "description": "tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the hosts the client's configs use, after its own and its group's host rules. An empty list means no host is open to the client there; an inbound without hosts has no entry.",
+        "description": "tunnelEndpoints lists, per WireGuard, AmneziaWG or TUIC inbound ID, the hosts the client's configs use, after its own and its group's host rules. An empty list means no host is open to the client there; an inbound without hosts has no entry. tunnelPeers holds, per such inbound ID, the keys, preshared key and keepalive of its own WireGuard or AmneziaWG peer, or its own TUIC password; the client record mirrors only one of them.",
         "parameters": [
           {
             "name": "email",
@@ -14405,6 +14405,36 @@
                             "type": "object",
                             "additionalProperties": {
                               "type": "string"
+                            }
+                          },
+                          "tunnelPeers": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "object",
+                              "properties": {
+                                "privateKey": {
+                                  "type": "string"
+                                },
+                                "publicKey": {
+                                  "type": "string"
+                                },
+                                "preSharedKey": {
+                                  "type": "string"
+                                },
+                                "keepAlive": {
+                                  "oneOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "string"
+                                    }
+                                  ]
+                                },
+                                "password": {
+                                  "type": "string"
+                                }
+                              }
                             }
                           }
                         }
