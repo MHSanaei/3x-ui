@@ -206,16 +206,17 @@ with a **strategy**:
 
 | Strategy      | Picks…                                          | Needs a monitor          |
 | ------------- | ----------------------------------------------- | ------------------------ |
-| `random`      | a random member per connection                  | no                       |
-| `roundRobin`  | members in rotation                             | no                       |
+| `random`      | a random member per connection                  | only with a fallback     |
+| `roundRobin`  | members in rotation                             | only with a fallback     |
 | `leastPing`   | the lowest-latency member                       | **`observatory`**        |
 | `leastLoad`   | the most stable member by sampled load          | **`burstObservatory`**   |
 
 Reference a balancer from a rule via `balancerTag`. `leastPing` and `leastLoad`
 need a health monitor, which Xray places at the **top level** of the config
-(`observatory` / `burstObservatory`, **not** inside `routing`). The panel can
-report balancer status and **override** a balancer to a specific outbound for
-testing.
+(`observatory` / `burstObservatory`, **not** inside `routing`). `random` and
+`roundRobin` need a `burstObservatory` once the balancer has a fallback. The
+panel can report balancer status and **override** a balancer to a specific
+outbound for testing.
 
 Build the routing block — rules, balancers, and the matching observatory — here:
 

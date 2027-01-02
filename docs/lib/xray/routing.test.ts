@@ -105,6 +105,17 @@ describe('buildRouting', () => {
     expect(out.burstObservatory).toBeDefined();
   });
 
+  it('uses a burstObservatory for a random/roundRobin balancer with a fallback', () => {
+    for (const strategy of ['random', 'roundRobin'] as const) {
+      const out = buildRouting({
+        ...base,
+        balancers: [{ tag: 'lb', selector: ['proxy'], strategy, fallbackTag: 'direct' }],
+      }) as Record<string, Record<string, unknown>>;
+      expect(out.burstObservatory?.subjectSelector).toEqual(['proxy']);
+      expect('observatory' in out).toBe(false);
+    }
+  });
+
   it('carries domainStrategy when set', () => {
     const out = buildRouting({ ...base, domainStrategy: 'IPIfNonMatch' }) as {
       routing: Record<string, unknown>;
@@ -112,7 +123,7 @@ describe('buildRouting', () => {
     expect(out.routing.domainStrategy).toBe('IPIfNonMatch');
   });
 
-  it('does not auto-add an observatory for random/roundRobin balancers', () => {
+  it('does not auto-add an observatory for random/roundRobin balancers without a fallback', () => {
     const out = buildRouting(base) as Record<string, unknown>;
     expect('observatory' in out).toBe(false);
     expect('burstObservatory' in out).toBe(false);
