@@ -23,6 +23,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -436,6 +437,9 @@ func buildBatchTestConfig(items []*httpBatchItem, allOutbounds []any, ports []in
 		if !ok {
 			bridged = append(bridged, ob)
 			continue
+		}
+		if stream, ok := m["streamSettings"].(map[string]any); ok {
+			maskcompat.NormalizeSocketMask(stream["finalmask"]) // as the running config has it
 		}
 		if p, _ := m["protocol"].(string); !strings.EqualFold(p, "amneziawg") {
 			bridged = append(bridged, ob)

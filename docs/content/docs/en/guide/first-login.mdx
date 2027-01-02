@@ -77,7 +77,8 @@ step or with `x-ui setting -resetTwoFactor`.
 - **Generic errors:** the login page reports "wrong username or password" for
   both bad credentials and bad 2FA codes, so it leaks nothing.
 - **Sessions** last `sessionMaxAge` minutes (default **360** = 6 hours) and are
-  invalidated when you change credentials.
+  invalidated when you change credentials. Logging out ends that session and
+  every copy of its cookie; other browsers stay signed in.
 - **LDAP** can be enabled as an auth fallback in Panel Settings.
 
 ## Essential hardening checklist

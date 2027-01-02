@@ -78,7 +78,7 @@ func (a *HostController) get(c *gin.Context) {
 func (a *HostController) byInbound(c *gin.Context) {
 	inboundId, err := strconv.Atoi(c.Param("inboundId"))
 	if err != nil {
-		jsonMsg(c, I18nWeb(c, "get"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	hosts, err := a.hostService.GetHostsByInbound(inboundId)
@@ -105,7 +105,7 @@ func (a *HostController) add(c *gin.Context) {
 	}
 	created, err := a.hostService.AddHostGroup(req)
 	if err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.add"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsgObj(c, I18nWeb(c, "pages.hosts.toasts.add"), created, nil)
@@ -119,7 +119,7 @@ func (a *HostController) update(c *gin.Context) {
 	}
 	updated, err := a.hostService.UpdateHostGroup(groupId, req)
 	if err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsgObj(c, I18nWeb(c, "pages.hosts.toasts.update"), updated, nil)
@@ -128,7 +128,7 @@ func (a *HostController) update(c *gin.Context) {
 func (a *HostController) del(c *gin.Context) {
 	groupId := c.Param("groupId")
 	if err := a.hostService.DeleteHostGroup(groupId); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.delete"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.delete"), nil)
@@ -140,11 +140,11 @@ func (a *HostController) setEnable(c *gin.Context) {
 		Enable bool `json:"enable" form:"enable"`
 	}{}
 	if err := c.ShouldBind(&body); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	if err := a.hostService.SetHostGroupEnable(groupId, body.Enable); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), nil)
@@ -155,11 +155,11 @@ func (a *HostController) reorder(c *gin.Context) {
 		Ids []string `json:"ids" form:"ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	if err := a.hostService.ReorderHostGroups(req.Ids); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), nil)
@@ -171,11 +171,11 @@ func (a *HostController) bulkSetEnable(c *gin.Context) {
 		Enable bool     `json:"enable" form:"enable"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	if err := a.hostService.SetHostsGroupEnable(req.Ids, req.Enable); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.update"), nil)
@@ -186,11 +186,11 @@ func (a *HostController) bulkDel(c *gin.Context) {
 		Ids []string `json:"ids" form:"ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.delete"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	if err := a.hostService.DeleteHostsGroup(req.Ids); err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.delete"), err)
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.delete"), nil)

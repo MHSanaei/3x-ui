@@ -143,7 +143,7 @@ export default function FilterDrawer({
           />
         </Form.Item>
 
-        {nodes.length > 0 && (
+        {(nodes.length > 0 || filters.nodeIds.length > 0) && (
           <Form.Item label={t('pages.clients.filters.nodes')} htmlFor={`${uid}-nodes`}>
             <Select
               id={`${uid}-nodes`}

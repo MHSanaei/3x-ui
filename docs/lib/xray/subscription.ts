@@ -60,9 +60,10 @@ function normPath(p: string): string {
 export function buildSubscriptionUrls(i: SubUrlInput): SubUrls {
   if (!i.subId) return { base64: '', json: '' };
   const origin = i.behindProxy ? `${i.scheme}://${i.host}` : `${i.scheme}://${i.host}:${i.port}`;
+  const id = encodeURIComponent(i.subId);
   return {
-    base64: `${origin}${normPath(i.subPath)}${i.subId}`,
-    json: `${origin}${normPath(i.jsonPath)}${i.subId}`,
+    base64: `${origin}${normPath(i.subPath)}${id}`,
+    json: `${origin}${normPath(i.jsonPath)}${id}`,
   };
 }
 
@@ -82,6 +83,21 @@ function streamParams(c: SubClient): Record<string, string> {
     p['support-x25519mlkem768'] = 'true';
   }
   return p;
+}
+
+// Mirrors ShadowsocksClientMethod (internal/util/common/shadowsocks.go).
+const CLIENT_SHADOWSOCKS_METHODS: Record<string, string> = {
+  aead_aes_128_gcm: 'aes-128-gcm',
+  aead_aes_256_gcm: 'aes-256-gcm',
+  aead_chacha20_poly1305: 'chacha20-ietf-poly1305',
+  aead_xchacha20_poly1305: 'xchacha20-ietf-poly1305',
+  'chacha20-poly1305': 'chacha20-ietf-poly1305',
+  'xchacha20-poly1305': 'xchacha20-ietf-poly1305',
+};
+
+function clientShadowsocksMethod(method: string): string {
+  const name = method.toLowerCase();
+  return CLIENT_SHADOWSOCKS_METHODS[name] ?? name;
 }
 
 function shareLink(c: SubClient): string {
@@ -127,7 +143,7 @@ function shareLink(c: SubClient): string {
       });
     case 'ss':
       return buildShadowsocks({
-        method: c.method || '',
+        method: clientShadowsocksMethod(c.method ?? ''),
         password: c.password ?? '',
         address: c.address,
         port: c.port,

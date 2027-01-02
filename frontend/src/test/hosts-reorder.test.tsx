@@ -153,14 +153,16 @@ describe('Hosts page reordering', () => {
   });
 
   it('restores the visible order after failed persistence', async () => {
-    vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) =>
-      url === '/panel/api/setting/defaultSettings'
-        ? new Msg(true, '', {})
-        : new Msg(false, 'Cannot save order'),
+    let refuse!: (result: Msg<unknown>) => void;
+    vi.spyOn(HttpUtil, 'post').mockReturnValue(
+      new Promise<Msg<unknown>>((resolve) => {
+        refuse = resolve;
+      }),
     );
     await openHosts();
     drag('a', 'c', true);
-    await screen.findByText('Cannot save order', {}, { timeout: 5000 });
+    await waitFor(() => expect(rowOrder()).toEqual(['b', 'c', 'a']));
+    await act(async () => refuse(new Msg(false, 'Cannot save order')));
     expect(rowOrder()).toEqual(['a', 'b', 'c']);
   });
 

@@ -28,6 +28,13 @@ export function emptyFilters(): ClientFilters {
   };
 }
 
+/** The group filter as the API reads it: a CSV list, with quotes around a name that needs them. */
+export function groupFilterCsv(groups: string[]): string {
+  return groups
+    .map((name) => (/[",]/.test(name) ? `"${name.replaceAll('"', '""')}"` : name))
+    .join(',');
+}
+
 export function activeFilterCount(f: ClientFilters): number {
   let n = 0;
   if (f.buckets.length) n++;

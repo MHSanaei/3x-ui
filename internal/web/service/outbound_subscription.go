@@ -719,6 +719,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 	if sub.Id > 0 {
 		externalUsed = s.reservedExternalTags(sub.Id)
 	}
+	adoptRenamedCiphers(prev, keptIdentities, prevTagByIndex)
 	assigned := assignStableTagsWithExternal(keptLinks, keptIdentities, prev, prevTagByIndex, sub.Id, sub.TagPrefix, externalUsed)
 
 	// Persist identities for next time
@@ -809,6 +810,33 @@ func storedIdentityTags(raw string, tagByIndex map[int]string) map[string]string
 		}
 	}
 	return tags
+}
+
+// adoptRenamedCiphers finds the tag of a shadowsocks server whose provider now gives its cipher another
+// name. Identities stay stored as the links write them, so that an older release still finds them.
+func adoptRenamedCiphers(tags map[string]string, identities []string, tagByIndex map[int]string) {
+	held := map[string]bool{}
+	for _, identity := range identities {
+		held[tags[identity]] = true
+	}
+	free := map[string][]string{} // tags no link claims, by server and in list order
+	identityOf := make(map[string]string, len(tags))
+	for identity, tag := range tags {
+		identityOf[tag] = identity
+	}
+	for _, i := range slices.Sorted(maps.Keys(tagByIndex)) {
+		tag := tagByIndex[i]
+		if server, ok := link.ShadowsocksServer(identityOf[tag]); ok && !held[tag] {
+			free[server] = append(free[server], tag)
+		}
+	}
+	for _, identity := range identities {
+		server, ok := link.ShadowsocksServer(identity)
+		if _, known := tags[identity]; known || !ok || len(free[server]) == 0 {
+			continue
+		}
+		tags[identity], free[server] = free[server][0], free[server][1:]
+	}
 }
 
 // assignStableTags keeps a server's tag while its link identity holds, so rules naming the tag
@@ -1038,6 +1066,9 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 			// The panel's own switch: a provider's copy of it must not read as disabled here.
 			if outbound, ok := ob.(map[string]any); ok {
 				delete(outbound, "enabled")
+				if stream, ok := outbound["streamSettings"].(map[string]any); ok {
+					normalizeStreamSocketMask(stream)
+				}
 			}
 		}
 		arr, _ = filterOutboundsRejectedByCore(fmt.Sprintf("outbound sub %d", sub.Id), arr)

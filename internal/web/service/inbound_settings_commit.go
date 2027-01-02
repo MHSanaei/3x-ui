@@ -34,6 +34,37 @@ func commitInboundClientSettings(tx *gorm.DB, ib *model.Inbound, base string) er
 	return tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", ib.Settings).Error
 }
 
+// commitEditedClients commits a client op's edit and gives its clients the switch and the deadline the
+// settings hold then, so that a traffic tick after the op's read survives in the client's other rows too.
+func commitEditedClients(tx *gorm.DB, ib *model.Inbound, base string, edited []model.Client) error {
+	ours := ib.Settings
+	if err := commitInboundClientSettings(tx, ib, base); err != nil {
+		return err
+	}
+	return followTrafficTick(ours, ib.Settings, edited)
+}
+
+func followTrafficTick(read, current string, edited []model.Client) error {
+	if read == current {
+		return nil
+	}
+	var settings struct {
+		Clients []model.Client `json:"clients"`
+	}
+	if err := json.Unmarshal([]byte(current), &settings); err != nil {
+		return err
+	}
+	for i := range edited {
+		for j := range settings.Clients {
+			if stored := &settings.Clients[j]; stored.Email == edited[i].Email {
+				edited[i].Enable, edited[i].ExpiryTime = stored.Enable, stored.ExpiryTime
+				break
+			}
+		}
+	}
+	return nil
+}
+
 // commitInboundSettingsDirectWithIdx writes settings already patched inside
 // the active serialized transaction and stages the updated index for commit.
 func commitInboundSettingsDirectWithIdx(tx *gorm.DB, inboundId int, newSettings string, newIdx *fastSettingsIndex) error {

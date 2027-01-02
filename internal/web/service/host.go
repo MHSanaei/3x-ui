@@ -2,6 +2,8 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,7 +21,19 @@ import (
 
 type HostService struct{}
 
+// bareHostAddr drops the brackets of an IPv6 address, also those closed in front of its /prefix.
+func bareHostAddr(addr string) string {
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		addr = addr[1 : len(addr)-1]
+	}
+	if inner, prefix, ok := strings.Cut(addr, "]/"); ok && strings.HasPrefix(inner, "[") {
+		return inner[1:] + "/" + prefix
+	}
+	return addr
+}
+
 func formatHostAddr(addr string, port int) string {
+	addr = bareHostAddr(addr)
 	if port <= 0 {
 		return addr
 	}
@@ -71,6 +85,7 @@ func newHostGroup(h *model.Host, groupId string) *entity.HostGroup {
 
 func groupHosts(hosts []*model.Host) []*entity.HostGroup {
 	groupsMap := make(map[string]*entity.HostGroup)
+	mixedPorts := make(map[string]bool)
 	var orderedGroupIds []string
 
 	for _, h := range hosts {
@@ -106,6 +121,13 @@ func groupHosts(hosts []*model.Host) []*entity.HostGroup {
 		if h.SniSharedRandom {
 			g.SniSharedRandom = true
 		}
+		if h.Port != g.Port {
+			mixedPorts[gId] = true
+		}
+	}
+	// Port fills in for an address that names none, so it can only be one they all have.
+	for gId := range mixedPorts {
+		groupsMap[gId].Port = 0
 	}
 
 	res := make([]*entity.HostGroup, 0, len(orderedGroupIds))
@@ -139,9 +161,19 @@ func buildHostRows(groupId string, req *entity.HostGroup) []*model.Host {
 		hostsToProcess = []string{""}
 	}
 	var rows []*model.Host
+	type place struct {
+		addr          string
+		port, inbound int
+	}
+	seen := make(map[place]bool)
 	for _, hostStr := range hostsToProcess {
 		addr, port := parseHostAndPort(hostStr, req.Port)
 		for _, inboundId := range req.InboundIds {
+			at := place{addr, port, inboundId}
+			if seen[at] {
+				continue
+			}
+			seen[at] = true
 			rows = append(rows, &model.Host{
 				GroupId:                groupId,
 				InboundId:              inboundId,
@@ -213,9 +245,48 @@ func adoptedHostRowBudget(db *gorm.DB, nodeID int) (int, error) {
 	return max(maxAdoptedHostRows-int(held), 0), err
 }
 
+// adoptedGroupIds names the groups of a node here: their own ids, unique on the node alone, unless
+// hosts of another inbound have one; then it is told apart by the node, for all of its inbounds.
+func adoptedGroupIds(tx *gorm.DB, nodeID int, groups []*entity.HostGroup) (map[string]string, error) {
+	here := make(map[string]string, len(groups))
+	apart := make(map[string]string, len(groups))
+	ids := make([]string, 0, 2*len(groups))
+	for _, g := range groups {
+		here[g.GroupId] = g.GroupId
+		apart[g.GroupId] = fmt.Sprintf("%s-n%d", g.GroupId, nodeID)
+		ids = append(ids, g.GroupId, apart[g.GroupId])
+	}
+	elsewhere := make(map[string]bool)
+	ofNode := make(map[string]bool)
+	for _, batch := range chunkStrings(ids, sqlInChunk) {
+		var held []struct {
+			GroupId string
+			NodeId  *int
+		}
+		if err := tx.Table("hosts").Joins("JOIN inbounds ON inbounds.id = hosts.inbound_id").
+			Where("hosts.group_id IN ?", batch).
+			Distinct("hosts.group_id AS group_id", "inbounds.node_id AS node_id").Scan(&held).Error; err != nil {
+			return nil, err
+		}
+		for _, h := range held {
+			if h.NodeId != nil && *h.NodeId == nodeID {
+				ofNode[h.GroupId] = true
+			} else {
+				elsewhere[h.GroupId] = true
+			}
+		}
+	}
+	for id, name := range apart {
+		if elsewhere[id] || ofNode[name] {
+			here[id] = name
+		}
+	}
+	return here, nil
+}
+
 // adoptedHostRows projects a node's host groups onto a freshly adopted central
 // inbound, building at most budget rows; it also returns how many groups that left out.
-func adoptedHostRows(groups []*entity.HostGroup, nodeInboundId, centralInboundId, budget int) ([]*model.Host, int) {
+func adoptedHostRows(groups []*entity.HostGroup, groupIds map[string]string, nodeInboundId, centralInboundId, budget int) ([]*model.Host, int) {
 	var rows []*model.Host
 	skipped := 0
 	for _, g := range groups {
@@ -228,21 +299,26 @@ func adoptedHostRows(groups []*entity.HostGroup, nodeInboundId, centralInboundId
 		}
 		scoped := *g
 		scoped.InboundIds = []int{centralInboundId}
-		rows = append(rows, buildHostRows(g.GroupId, &scoped)...)
+		scoped.Port = 0 // each address names its port; older nodes report the first one's for the group
+		rows = append(rows, buildHostRows(groupIds[g.GroupId], &scoped)...)
 	}
 	return rows, skipped
 }
 
 // adoptedHostIds tells which of rows, created for centralInboundId, stands for which host row of the node.
-func adoptedHostIds(groups []*entity.HostGroup, nodeInboundId int, rows []*model.Host, into map[int]int) {
-	type place struct{ group, host string }
+func adoptedHostIds(groups []*entity.HostGroup, groupIds map[string]string, nodeInboundId int, rows []*model.Host, into map[int]int) {
+	type place struct {
+		group, addr string
+		port        int
+	}
 	created := make(map[place]int, len(rows))
 	for _, row := range rows {
-		created[place{row.GroupId, formatHostAddr(row.Address, row.Port)}] = row.Id
+		created[place{row.GroupId, row.Address, row.Port}] = row.Id
 	}
 	for _, g := range groups {
 		for _, there := range g.Rows {
-			if id, ok := created[place{g.GroupId, there.Host}]; ok && there.InboundId == nodeInboundId {
+			addr, port := parseHostAndPort(there.Host, 0)
+			if id, ok := created[place{groupIds[g.GroupId], addr, port}]; ok && there.InboundId == nodeInboundId {
 				into[there.Id] = id
 			}
 		}
@@ -332,13 +408,22 @@ func (s *HostService) GetHostGroup(groupId string) (*entity.HostGroup, error) {
 		return nil, err
 	}
 	if len(hosts) == 0 {
-		return nil, common.NewError("host not found")
+		return nil, errHostNotFound
 	}
 	grouped := groupHosts(hosts)
 	if len(grouped) == 0 {
-		return nil, common.NewError("host not found")
+		return nil, errHostNotFound
 	}
 	return grouped[0], nil
+}
+
+func validateHostGroup(req *entity.HostGroup) error {
+	if route := strings.TrimSpace(req.VlessRoute); route != "" {
+		if _, err := strconv.ParseUint(route, 10, 16); err != nil {
+			return errors.New("vlessRoute must be a number from 0 to 65535")
+		}
+	}
+	return validateFinalMaskJSONSalamander(req.FinalMask)
 }
 
 func (s *HostService) AddHostGroup(req *entity.HostGroup) ([]*model.Host, error) {
@@ -346,7 +431,7 @@ func (s *HostService) AddHostGroup(req *entity.HostGroup) ([]*model.Host, error)
 	if groupId == "" {
 		groupId = random.NumLower(16)
 	}
-	if err := validateFinalMaskJSONSalamander(req.FinalMask); err != nil {
+	if err := validateHostGroup(req); err != nil {
 		return nil, err
 	}
 	created := buildHostRows(groupId, req)
@@ -354,6 +439,24 @@ func (s *HostService) AddHostGroup(req *entity.HostGroup) ([]*model.Host, error)
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
 		if err := validateInboundsExist(tx, req.InboundIds); err != nil {
 			return err
+		}
+		var taken int64
+		if err := tx.Model(&model.Host{}).Where("group_id = ?", groupId).Count(&taken).Error; err != nil {
+			return err
+		}
+		if taken > 0 {
+			return common.NewError("host group already exists")
+		}
+		if req.SortOrder == 0 {
+			var last int
+			if err := tx.Model(&model.Host{}).Select("COALESCE(MAX(sort_order), 0)").Scan(&last).Error; err != nil {
+				return err
+			}
+			if last > 0 {
+				for _, h := range created {
+					h.SortOrder = last + 1
+				}
+			}
 		}
 		if len(created) > 0 {
 			return tx.Create(&created).Error
@@ -367,7 +470,7 @@ func (s *HostService) AddHostGroup(req *entity.HostGroup) ([]*model.Host, error)
 }
 
 func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]*model.Host, error) {
-	if err := validateFinalMaskJSONSalamander(req.FinalMask); err != nil {
+	if err := validateHostGroup(req); err != nil {
 		return nil, err
 	}
 	desired := buildHostRows(groupId, req)
@@ -378,7 +481,7 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 			return err
 		}
 		if len(existing) == 0 {
-			return common.NewError("host not found")
+			return errHostNotFound
 		}
 		if err := validateInboundsExist(tx, req.InboundIds); err != nil {
 			return err
@@ -392,7 +495,7 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 		}
 		byKey := make(map[hostKey][]*model.Host)
 		for _, h := range existing {
-			k := hostKey{h.InboundId, h.Address, h.Port}
+			k := hostKey{h.InboundId, bareHostAddr(h.Address), h.Port}
 			byKey[k] = append(byKey[k], h)
 		}
 		var toInsert, toUpdate []*model.Host
@@ -457,7 +560,7 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 }
 
 // MoveInboundSni follows a REALITY inbound to a new SNI: a Host's own SNI overrides serverNames in
-// links. Only this inbound's rows change, because a shared group's other inbounds keep their target.
+// links. The other inbounds of a shared group keep their target, so this one's rows leave it.
 func (s *HostService) MoveInboundSni(inboundId int, oldNames []string, newSni string) error {
 	move := func(sni string) string {
 		if slices.Contains(oldNames, sni) {
@@ -470,6 +573,7 @@ func (s *HostService) MoveInboundSni(inboundId int, oldNames []string, newSni st
 		if err := tx.Where("inbound_id = ? AND security IN ?", inboundId, []string{"", "same", "reality"}).Find(&rows).Error; err != nil {
 			return err
 		}
+		ownGroup := make(map[string]string)
 		for _, h := range rows {
 			sni := move(h.Sni)
 			pool := make([]string, 0, len(h.Snis))
@@ -480,7 +584,14 @@ func (s *HostService) MoveInboundSni(inboundId int, oldNames []string, newSni st
 			if sni == h.Sni && slices.Equal(pool, h.Snis) {
 				continue
 			}
-			h.Sni, h.Snis = sni, pool
+			if _, ok := ownGroup[h.GroupId]; !ok {
+				own, err := groupOfInboundAlone(tx, h.GroupId, inboundId)
+				if err != nil {
+					return err
+				}
+				ownGroup[h.GroupId] = own
+			}
+			h.Sni, h.Snis, h.GroupId = sni, pool, ownGroup[h.GroupId]
 			if err := tx.Save(h).Error; err != nil {
 				return err
 			}
@@ -489,26 +600,49 @@ func (s *HostService) MoveInboundSni(inboundId int, oldNames []string, newSni st
 	})
 }
 
+// groupOfInboundAlone returns the id the rows of one inbound in a host group take when they alone
+// change: the group's own when no other inbound is in it, else a new one bound to the same clients.
+func groupOfInboundAlone(tx *gorm.DB, groupId string, inboundId int) (string, error) {
+	var others int64
+	if err := tx.Model(&model.Host{}).Where("group_id = ? AND inbound_id <> ?", groupId, inboundId).Count(&others).Error; err != nil {
+		return "", err
+	}
+	if others == 0 {
+		return groupId, nil
+	}
+	var bound []model.HostGroupClientGroup
+	if err := tx.Where("host_group_id = ?", groupId).Find(&bound).Error; err != nil {
+		return "", err
+	}
+	own := random.NumLower(16)
+	if len(bound) == 0 {
+		return own, nil
+	}
+	for i := range bound {
+		bound[i].HostGroupId = own
+	}
+	return own, tx.Create(&bound).Error
+}
+
+var errHostNotFound = errors.New("host not found")
+
 func (s *HostService) DeleteHostGroup(groupId string) error {
-	return database.GetDB().Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("host_group_id = ?", groupId).
-			Delete(&model.HostGroupClientGroup{}).Error; err != nil {
-			return err
-		}
-		_, err := database.DeleteHosts(tx, "group_id = ?", groupId)
-		return err
-	})
+	return s.DeleteHostsGroup([]string{groupId})
 }
 
 func (s *HostService) SetHostGroupEnable(groupId string, enable bool) error {
-	return database.GetDB().Model(&model.Host{}).Where("group_id = ?", groupId).Update("is_disabled", !enable).Error
+	return s.SetHostsGroupEnable([]string{groupId}, enable)
 }
 
 func (s *HostService) SetHostsGroupEnable(groupIds []string, enable bool) error {
 	if len(groupIds) == 0 {
 		return nil
 	}
-	return database.GetDB().Model(&model.Host{}).Where("group_id IN ?", groupIds).Update("is_disabled", !enable).Error
+	changed := database.GetDB().Model(&model.Host{}).Where("group_id IN ?", groupIds).Update("is_disabled", !enable)
+	if changed.Error == nil && changed.RowsAffected == 0 {
+		return errHostNotFound
+	}
+	return changed.Error
 }
 
 func (s *HostService) DeleteHostsGroup(groupIds []string) error {
@@ -520,7 +654,10 @@ func (s *HostService) DeleteHostsGroup(groupIds []string) error {
 			Delete(&model.HostGroupClientGroup{}).Error; err != nil {
 			return err
 		}
-		_, err := database.DeleteHosts(tx, "group_id IN ?", groupIds)
+		deleted, err := database.DeleteHosts(tx, "group_id IN ?", groupIds)
+		if err == nil && deleted == 0 {
+			return errHostNotFound
+		}
 		return err
 	})
 }
@@ -598,18 +735,10 @@ func parseHostAndPort(hostStr string, defaultPort int) (string, int) {
 	if lastColon != -1 && lastColon < len(hostStr)-1 {
 		pStr := hostStr[lastColon+1:]
 		if p, err := strconv.Atoi(pStr); err == nil && p >= 0 && p <= 65535 {
-			addr := hostStr[:lastColon]
-			if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
-				addr = addr[1 : len(addr)-1]
-			}
-			return addr, p
+			return bareHostAddr(hostStr[:lastColon]), p
 		}
 	}
-	addr := hostStr
-	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
-		addr = addr[1 : len(addr)-1]
-	}
-	return addr, defaultPort
+	return bareHostAddr(hostStr), defaultPort
 }
 
 func clampRandomCount(n int) int {

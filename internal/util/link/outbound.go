@@ -446,6 +446,20 @@ func OutdatedIdentity(stored string) (current string, outdated bool) {
 	return current, !strings.HasPrefix(stored, current)
 }
 
+// ShadowsocksServer names the server of an ss identity the same under every name of its cipher. A repeat
+// number is dropped: an identity ends in the port, so a "#" and digits behind it are one.
+func ShadowsocksServer(identity string) (server string, ok bool) {
+	rest, ok := strings.CutPrefix(identity, "ss:")
+	if !ok {
+		return "", false
+	}
+	method, server, _ := strings.Cut(rest, ":")
+	if i := strings.LastIndexByte(server, '#'); i > strings.LastIndexByte(server, ':') {
+		server = server[:i]
+	}
+	return common.ShadowsocksClientMethod(method) + ":" + server, true
+}
+
 // --- vless / trojan (URL forms) ---
 
 func parseVless(link string) (*ParseResult, error) {
@@ -653,6 +667,17 @@ func rawQueryPlugin(rawQuery string) string {
 
 // --- hysteria2 ---
 
+// Hysteria2HopPorts is the hop range a link asks for in mport or in its address. An outbound drops it
+// beside a relay, while a client that knows no relay still hops.
+func Hysteria2HopPorts(link string) string {
+	link, hopPorts := cutHysteria2HopPorts(strings.TrimSpace(link))
+	u, _, err := parseShareURL(link)
+	if err != nil {
+		return ""
+	}
+	return firstNonEmpty(strings.TrimSpace(firstParam(u.Query(), "mport")), hopPorts)
+}
+
 func parseHysteria2(link string) (*ParseResult, error) {
 	link, hopPorts := cutHysteria2HopPorts(link)
 	u, remark, err := parseShareURL(link)
@@ -690,6 +715,7 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	applyFinalMask(stream, params)
 	applyHysteria2Obfs(stream, params)
 	applyHysteria2Hop(stream, params)
+	maskcompat.NormalizeSocketMask(stream["finalmask"])
 
 	identity := "hysteria2:" + auth + "@" + host + ":" + strconv.Itoa(port) + "?" + canonicalQuery(params)
 
@@ -1181,11 +1207,11 @@ func applyFinalMask(stream map[string]any, p url.Values) {
 			sanitizeFinalMaskQuicParams(parsed)
 			maskcompat.UpgradeLegacyXdns(parsed)
 			maskcompat.UpgradeLegacyUDPHop(parsed)
-			maskcompat.NormalizeSocketMask(parsed)
 			stream["finalmask"] = parsed
 		}
 	}
 	applyMkcpLegacyFromShare(stream, p)
+	maskcompat.NormalizeSocketMask(stream["finalmask"])
 	streamcompat.ReplaceRefusedValues(stream)
 }
 
@@ -1346,17 +1372,11 @@ func applyHysteria2Obfs(stream map[string]any, p url.Values) {
 // already supplied via fm= wins.
 func applyHysteria2Hop(stream map[string]any, p url.Values) {
 	ports := firstParam(p, "mport")
-	if ports == "" {
+	if ports == "" || maskcompat.HasUDPHopMask(stream["finalmask"]) {
 		return
 	}
 	finalmask := ensureChildMap(stream, "finalmask")
 	masks, _ := finalmask["udp"].([]any)
-	for _, rawMask := range masks {
-		mask, _ := rawMask.(map[string]any)
-		if maskType, _ := mask["type"].(string); maskType == "udphop" {
-			return
-		}
-	}
 	finalmask["udp"] = append(masks, map[string]any{
 		"type": "udphop",
 		"settings": map[string]any{

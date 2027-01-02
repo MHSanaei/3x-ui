@@ -119,13 +119,17 @@ function linkMasks(finalmask: Raw, layer: Layer): Raw[] {
   });
 }
 
-// The core takes one socket-dialing mask, last in the list; a relay outranks a hop range,
-// which would bypass it.
+// The core takes one socket-dialing mask, last in the list; xicmp and turn outrank a hop range. The
+// two together stay for the core to refuse: dropping the relay would send the traffic out directly.
 function withSocketMaskLast(udp: unknown[]): unknown[] {
-  const ofType = (type: string) => udp.filter((mask) => lowerType(mask) === type);
-  const socketMask = ofType('turn').at(-1) ?? ofType('udphop').at(-1);
-  if (socketMask === undefined) return udp;
-  return [...udp.filter((mask) => !['turn', 'udphop'].includes(lowerType(mask))), socketMask];
+  const lastOf = (type: string) => udp.filter((mask) => lowerType(mask) === type).at(-1);
+  const [xicmp, turn] = [lastOf('xicmp'), lastOf('turn')];
+  const socketMask = xicmp ?? turn ?? lastOf('udphop');
+  if (socketMask === undefined || (xicmp && turn)) return udp;
+  return [
+    ...udp.filter((mask) => !['xicmp', 'turn', 'udphop'].includes(lowerType(mask))),
+    socketMask,
+  ];
 }
 
 function hasContent(value: unknown): boolean {
@@ -194,11 +198,14 @@ function parseHostFinalMask(text: string | undefined): Raw | undefined {
   }
 }
 
-function mergeFinalMask(own: Raw, host: Raw): Raw {
+// Masks of a Host add up; its QUIC params, like its other fields, replace the inbound's.
+function mergeHostFinalMask(own: Raw, hostMask: Raw): Raw {
+  const host = upgradeLegacyUdpHop(hostMask).next;
+  const quicParams = asRaw(host.quicParams);
   return {
     tcp: [...masksOf(own, 'tcp'), ...masksOf(host, 'tcp')],
     udp: [...masksOf(own, 'udp'), ...masksOf(host, 'udp')].map(withoutRefusedValues),
-    quicParams: own.quicParams ?? host.quicParams,
+    quicParams: quicParams && Object.keys(quicParams).length > 0 ? quicParams : own.quicParams,
   };
 }
 
@@ -211,6 +218,6 @@ export function clientFinalMaskParam(inboundMask: unknown, hostMask?: string): s
     quicParams: quicParams && dialerQuicParams(quicParams),
   });
   const host = parseHostFinalMask(hostMask);
-  const link = host ? linkFinalMask(mergeFinalMask(own ?? {}, host)) : own;
+  const link = host ? linkFinalMask(mergeHostFinalMask(own ?? {}, host)) : own;
   return link ? JSON.stringify(link) : '';
 }

@@ -101,7 +101,7 @@ describe('ClientBulkAddModal subscription IDs', () => {
     const onOpenChange = renderModal();
     fillBatch('3', 'test123');
     await submit();
-    await screen.findByText('Could not allocate subscription IDs');
+    await waitFor(() => expect(bulkCreate).toHaveBeenCalledTimes(1));
     expect(onOpenChange).not.toHaveBeenCalled();
     expect((screen.getByLabelText('Subscription ID') as HTMLInputElement).value).toBe('test123');
     await submit();
@@ -118,5 +118,31 @@ describe('ClientBulkAddModal subscription IDs', () => {
     expect(subIds).toHaveLength(3);
     expect(new Set(subIds).size).toBe(3);
     for (const subId of subIds) expect(subId).toMatch(/^[a-z0-9]{16}$/);
+  });
+});
+
+describe('ClientBulkAddModal number range', () => {
+  beforeEach(() => {
+    bulkCreate.mockClear();
+    bulkCreate.mockResolvedValue(new Msg(true, '', { created: 1, skipped: [] }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('moves the last number along when the first one passes it', async () => {
+    mockHttp();
+    renderModal();
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    fireEvent.mouseDown(screen.getByLabelText('Method'));
+    fireEvent.click(await screen.findByTitle('Prefix + Num + Postfix'));
+    fireEvent.change(screen.getByLabelText('Prefix'), { target: { value: 'user' } });
+    fireEvent.change(screen.getByLabelText('First'), { target: { value: '5' } });
+    await submit();
+
+    await waitFor(() => expect(bulkCreate).toHaveBeenCalledTimes(1));
+    const payloads = bulkCreate.mock.calls[0][0] as { client: { email: string } }[];
+    expect(payloads.map((p) => p.client.email)).toEqual(['user5']);
   });
 });

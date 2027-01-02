@@ -99,12 +99,7 @@ func (a *ClientController) beginBulkAttach(c *gin.Context, targets []int, select
 		clientSvc := a.clientService
 		clientSvc.WriteOrigin = origin
 		result, restart, err := clientSvc.BulkAttachSelection(ctx, &a.inboundService, targets, selection)
-		if restart {
-			a.xrayService.SetToNeedRestart()
-		}
-		if err == nil {
-			notifyClientsChanged()
-		}
+		a.afterClientWrite(restart, err)
 		return result, err
 	})
 	if err != nil {

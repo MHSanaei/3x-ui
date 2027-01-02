@@ -72,6 +72,16 @@ func TestClashExternalHysteriaPreservesStreamOptions(t *testing.T) {
 			},
 		},
 		{
+			name:  "hopping range survives a relay that Mihomo does not know",
+			query: "mport=20000-30000&fm=" + url.QueryEscape(`{"udp":[{"type":"turn","settings":{"servers":[{"server":"192.0.2.9:3478","username":"u","password":"p"}]}}]}`),
+			want:  map[string]any{"ports": "20000-30000"},
+		},
+		{
+			name:  "hopping mask in another letter case takes precedence over the URI option",
+			query: "mport=1-2&fm=" + url.QueryEscape(`{"udp":[{"type":"UDPHop","settings":{"mode":"intervalRemote","remotePorts":"30000-40000"}}]}`),
+			want:  map[string]any{"ports": "30000-40000"},
+		},
+		{
 			name:  "legacy hopping range survives conversion",
 			query: "fm=" + url.QueryEscape(`{"quicParams":{"udpHop":{"ports":" 20000-30000 "}}}`),
 			want:  map[string]any{"ports": "20000-30000"},

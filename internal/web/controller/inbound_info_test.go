@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/sub"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
@@ -252,6 +254,62 @@ func TestInboundInfoPagesAndExportPreserveTunnelPeerOrder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestInboundInfoAndExportListTheHostsOfEachPeer: the Inbounds page built the configs of every peer from
+// every host of the inbound, also from those the host rules of its client or group leave out.
+func TestInboundInfoAndExportListTheHostsOfEachPeer(t *testing.T) {
+	router := newInboundInfoTestRouter(t)
+	service.RegisterSubLinkProvider(sub.NewLinkProvider())
+	t.Cleanup(func() { service.RegisterSubLinkProvider(nil) })
+	db := database.GetDB()
+	create := func(row any) {
+		t.Helper()
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbound := model.Inbound{
+		UserId: 1, Protocol: model.WireGuard, Tag: "peer-hosts", Port: 50136, Enable: true,
+		Settings: `{"secretKey":"k","clients":[{"email":"Ruled@e"},{"email":"grouped@e"},{"email":"closed@e"},{"email":"free@e"}]}`,
+	}
+	create(&inbound)
+	own := model.Host{InboundId: inbound.Id, GroupId: "own", Address: "own.example", Port: 443, Remark: "Own", FinalMask: `{"udp":[]}`}
+	off := model.Host{InboundId: inbound.Id, GroupId: "off", Address: "off.example", IsDisabled: true}
+	vip := model.Host{InboundId: inbound.Id, GroupId: "vip", Address: "vip.example"}
+	group := model.ClientGroup{Name: "VIP"}
+	for _, row := range []any{&own, &off, &vip, &group} {
+		create(row)
+	}
+	create(&model.HostGroupClientGroup{HostGroupId: "vip", ClientGroupId: group.Id})
+	for _, client := range []model.ClientRecord{
+		{Email: "ruled@e", ClientHostRuleIds: []int{own.Id}},
+		{Email: "grouped@e", Group: group.Name},
+		{Email: "closed@e", ClientHostRuleIds: []int{off.Id}},
+		{Email: "free@e"},
+	} {
+		client.Enable = true
+		create(&client)
+		create(&model.ClientInbound{ClientId: client.Id, InboundId: inbound.Id})
+	}
+
+	want := map[string][]service.TunnelEndpoint{
+		"Ruled@e":   {{Dest: "own.example", Port: 443, Remark: "Own", FinalMask: `{"udp":[]}`}},
+		"grouped@e": {{Dest: "vip.example", Port: 50136}},
+		"closed@e":  {},
+	}
+	id := strconv.Itoa(inbound.Id)
+	page := decodeInboundInfoPage(t, getInboundInfoTestResponse(router, id+"/info"))
+	if !reflect.DeepEqual(page.PeerEndpoints, want) {
+		t.Errorf("info lists %v, want %v", page.PeerEndpoints, want)
+	}
+	var exported service.InboundInfoPage
+	if err := json.Unmarshal(getInboundInfoTestResponse(router, id+"/peerExport").Body.Bytes(), &exported); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(exported.PeerEndpoints, want) {
+		t.Errorf("the export lists %v, want %v", exported.PeerEndpoints, want)
 	}
 }
 

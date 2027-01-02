@@ -193,6 +193,38 @@ func TestBuildBatchTestConfigOpensNoReverseTunnel(t *testing.T) {
 	}
 }
 
+// The running config puts a socket mask last, or the core refuses every dial. A test that does not
+// calls a working outbound dead.
+func TestBuildBatchTestConfigPutsSocketMasksLast(t *testing.T) {
+	outbound := func(tag string) map[string]any {
+		return map[string]any{"tag": tag, "protocol": "vless", "streamSettings": map[string]any{
+			"network": "kcp", "finalmask": map[string]any{"udp": []any{
+				map[string]any{"type": "xicmp"}, map[string]any{"type": "mkcp-legacy"},
+			}},
+		}}
+	}
+	items := []*httpBatchItem{{tag: "template"}, {tag: "subscription", outbound: outbound("subscription")}}
+	cfg := buildBatchTestConfig(items, []any{outbound("template")}, []int{61021, 61022})
+	var built []struct {
+		Tag            string `json:"tag"`
+		StreamSettings struct {
+			Finalmask struct {
+				UDP []struct {
+					Type string `json:"type"`
+				} `json:"udp"`
+			} `json:"finalmask"`
+		} `json:"streamSettings"`
+	}
+	if err := json.Unmarshal(cfg.OutboundConfigs, &built); err != nil || len(built) != 2 {
+		t.Fatalf("outbounds = %s, err %v, want both", cfg.OutboundConfigs, err)
+	}
+	for _, ob := range built {
+		if masks := ob.StreamSettings.Finalmask.UDP; len(masks) != 2 || masks[1].Type != "xicmp" {
+			t.Errorf("%s: udp masks = %v, want xicmp last", ob.Tag, masks)
+		}
+	}
+}
+
 func TestBuildBatchTestConfig(t *testing.T) {
 	items := []*httpBatchItem{
 		{tag: "wg-sub", outbound: map[string]any{"tag": "wg-sub", "protocol": "wireguard"}},

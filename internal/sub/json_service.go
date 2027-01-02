@@ -416,6 +416,9 @@ func (s *SubJsonService) getJSONForRequest(ctx context.Context, subId, host, adv
 			maps.Copy(newConfigJson, s.bakedTemplate())
 			newConfigJson["outbounds"] = newOutbounds
 			newConfigJson["remarks"] = remark
+			if el.Description != "" {
+				newConfigJson["meta"] = map[string]any{"serverDescription": el.Description}
+			}
 			newConfig, _ := json.Marshal(newConfigJson)
 			if subReq.strictDownload && !subReq.rendered.take(len(newConfig)) {
 				return "", "", ErrSubscriptionPayloadTooLarge
@@ -839,13 +842,14 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 	delete(stream, "externalProxy")
 	network, _ := stream["network"].(string)
 	originalSecurity, _ := stream["security"].(string)
+	client.Flow = servedFlow(subReq, inbound, client.Flow, network, originalSecurity)
 
 	for _, ep := range externalProxies {
 		extPrxy, ok := ep.(map[string]any)
 		if !ok {
 			continue
 		}
-		forceTls, _ := extPrxy["forceTls"].(string)
+		forceTls := forcedSecurity(inbound, extPrxy)
 		if inbound.Protocol == model.Shadowsocks && originalSecurity == "reality" && (forceTls == "none" || forceTls == "tls") {
 			continue
 		}
@@ -922,7 +926,7 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 				continue
 			}
 			newOutbounds = append(newOutbounds, wgOutbound)
-		case "amneziawg", "tuic":
+		case "amneziawg", "tuic", "mtproto":
 			continue
 		}
 

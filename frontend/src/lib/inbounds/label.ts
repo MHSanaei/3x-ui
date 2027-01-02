@@ -13,6 +13,7 @@ export function formatTunnelConfigMeta(
   email?: string,
   totalCount = 1,
   endpoint = '',
+  extension = 'conf',
 ): {
   label?: string;
   fileName: string;
@@ -31,7 +32,7 @@ export function formatTunnelConfigMeta(
     .join('-');
   const safeSuffix = suffix ? `-${suffix.replace(/[^\w.-]+/g, '_')}` : '';
   const emailPrefix = email || 'client';
-  const fileName = `${emailPrefix}${totalCount > 1 ? safeSuffix : ''}.conf`;
+  const fileName = `${emailPrefix}${totalCount > 1 ? safeSuffix : ''}.${extension}`;
   const qrRemark = totalCount > 1 && name ? [name, email].filter(Boolean).join(' - ') : email || '';
 
   return { label, fileName, qrRemark };

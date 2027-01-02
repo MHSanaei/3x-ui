@@ -1,13 +1,5 @@
-// Package service implements the panel's business-logic layer.
-//
-// ClientService owns the lifecycle of VPN clients: creation, update, deletion,
-// attach/detach to inbounds, bulk operations, group membership, traffic resets,
-// and the paginated clients listing. Its surface is split across client_*.go
-// files by responsibility (see each file's contents); they all belong to the
-// same package, so the split is purely organizational. ClientService and
-// InboundService are mutually dependent — most ClientService methods take an
-// *InboundService and InboundService embeds a ClientService — which is why the
-// client code lives in package service rather than a sub-package.
+// Package service implements the panel's business-logic layer. ClientService lives here, split over
+// client_*.go, because it and InboundService depend on each other.
 package service
 
 import (
@@ -59,18 +51,23 @@ type ClientService struct {
 	WriteOrigin ClientWriteOrigin
 }
 
-// ErrClientNotInInbound is returned (wrapped) when a client cannot be located
-// in an inbound's settings during deletion. Deletion treats it as non-fatal so
-// the operation stays idempotent and tolerant of pre-existing data drift
-// between the clients table and the inbound's settings JSON.
+// ErrClientNotInInbound means an inbound's settings do not hold the client. Deletion treats it as
+// non-fatal, so it tolerates drift from the clients table.
 var ErrClientNotInInbound = errors.New("client not found in inbound")
 
+// ClientCreatePayload is one client to create. Traffic and ExternalLinks are part of
+// the export format, and only an import restores them.
 type ClientCreatePayload struct {
-	Client      model.Client           `json:"client"`
-	InboundIds  []int                  `json:"inboundIds"`
-	LimitHwid   int                    `json:"-"`
-	Traffic     *ClientPortableTraffic `json:"traffic,omitempty"`
-	SubIDPrefix string                 `json:"subIdPrefix,omitempty"`
+	Client        model.Client           `json:"client"`
+	InboundIds    []int                  `json:"inboundIds"`
+	LimitHwid     int                    `json:"-"`
+	Traffic       *ClientPortableTraffic `json:"traffic,omitempty"`
+	ExternalLinks []ExternalLinkInput    `json:"externalLinks,omitempty"`
+	SubIDPrefix   string                 `json:"subIdPrefix,omitempty"`
+	// PerInbound is read by an import only; an add gives every inbound the values of client.
+	PerInbound map[int]PortableInboundValues `json:"perInbound,omitempty"`
+	// sent names the client fields of the JSON body; nil means the caller set every field on purpose.
+	sent *payloadKeys
 }
 
 const sqlInChunk = 400
@@ -100,10 +97,12 @@ func (p *clientPayloadWithHwid) UnmarshalJSON(data []byte) error {
 
 func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Client      json.RawMessage        `json:"client"`
-		InboundIds  []int                  `json:"inboundIds"`
-		Traffic     *ClientPortableTraffic `json:"traffic"`
-		SubIDPrefix string                 `json:"subIdPrefix"`
+		Client        json.RawMessage               `json:"client"`
+		InboundIds    []int                         `json:"inboundIds"`
+		Traffic       *ClientPortableTraffic        `json:"traffic"`
+		ExternalLinks []ExternalLinkInput           `json:"externalLinks"`
+		SubIDPrefix   string                        `json:"subIdPrefix"`
+		PerInbound    map[int]PortableInboundValues `json:"perInbound"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -118,27 +117,32 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	p.InboundIds = raw.InboundIds
 	p.LimitHwid = withHwid.LimitHwid
 	p.Traffic = raw.Traffic
+	p.ExternalLinks = raw.ExternalLinks
 	p.SubIDPrefix = raw.SubIDPrefix
+	p.PerInbound = raw.PerInbound
 	// Omit enable → true (legacy API); explicit false is preserved (#6478).
-	var keys map[string]json.RawMessage
-	if len(raw.Client) > 0 && json.Unmarshal(raw.Client, &keys) == nil {
-		if _, ok := keys["enable"]; !ok {
-			p.Client.Enable = true
-		}
+	sent := clientPayloadKeys(raw.Client)
+	p.sent = &sent
+	if len(raw.Client) > 0 && !sent.has("enable") {
+		p.Client.Enable = true
 	}
 	return nil
 }
 
 func (p ClientCreatePayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Client      clientPayloadWithHwid  `json:"client"`
-		InboundIds  []int                  `json:"inboundIds"`
-		Traffic     *ClientPortableTraffic `json:"traffic,omitempty"`
-		SubIDPrefix string                 `json:"subIdPrefix,omitempty"`
+		Client        clientPayloadWithHwid         `json:"client"`
+		InboundIds    []int                         `json:"inboundIds"`
+		Traffic       *ClientPortableTraffic        `json:"traffic,omitempty"`
+		ExternalLinks []ExternalLinkInput           `json:"externalLinks,omitempty"`
+		SubIDPrefix   string                        `json:"subIdPrefix,omitempty"`
+		PerInbound    map[int]PortableInboundValues `json:"perInbound,omitempty"`
 	}{
-		Client:      clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
-		InboundIds:  p.InboundIds,
-		Traffic:     p.Traffic,
-		SubIDPrefix: p.SubIDPrefix,
+		Client:        clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
+		InboundIds:    p.InboundIds,
+		Traffic:       p.Traffic,
+		ExternalLinks: p.ExternalLinks,
+		SubIDPrefix:   p.SubIDPrefix,
+		PerInbound:    p.PerInbound,
 	})
 }

@@ -23,7 +23,10 @@ load_function() {
 
 load_function is_port_in_use
 load_function config_after_install
-# The original installer has no selection helpers; its integration tests still run.
+# An older installer lacks the helpers below; its integration tests still run.
+if grep -q '^read_existing_cert() {' "$installer"; then
+    load_function read_existing_cert
+fi
 if grep -q '^select_panel_port() {' "$installer"; then
     load_function normalize_panel_port
     load_function select_panel_port

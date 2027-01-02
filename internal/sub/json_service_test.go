@@ -608,14 +608,19 @@ func TestSubJsonServiceSkipsAmneziaWG(t *testing.T) {
 	}
 }
 
-func TestSubJsonServiceSkipsTUIC(t *testing.T) {
-	if got := NewSubJsonService("", "", "", "", nil).getConfig(
-		&SubService{address: "sub.example.com"},
-		&model.Inbound{Listen: "203.0.113.8", Port: 8443, Protocol: model.TUIC},
-		model.Client{},
-		"sub.example.com",
-	); len(got) != 0 {
-		t.Fatalf("getConfig emitted %d unsupported TUIC Xray config(s)", len(got))
+// A profile without an outbound for the server is listed by the app and never connects.
+func TestSubJsonServiceSkipsProtocolsXrayCannotDial(t *testing.T) {
+	for _, protocol := range []model.Protocol{model.TUIC, model.AmneziaWG, model.MTProto} {
+		t.Run(string(protocol), func(t *testing.T) {
+			if got := NewSubJsonService("", "", "", "", nil).getConfig(
+				&SubService{address: "sub.example.com"},
+				&model.Inbound{Listen: "203.0.113.8", Port: 8443, Protocol: protocol},
+				model.Client{},
+				"sub.example.com",
+			); len(got) != 0 {
+				t.Fatalf("getConfig emitted %d config(s): %s", len(got), got)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -15,25 +16,15 @@ import (
 
 const defaultWireguardBase = "10.0.0.0/24"
 
-// wireguardSubnetSettings is the subset of a WireGuard inbound's top-level
-// settings JSON this package cares about for subnet resolution. Unlike
-// AmneziaWG (whose whole settings shape is a typed struct in
-// internal/amneziawg), plain WireGuard has no dedicated Go struct on this
-// fork's side at all -- everything else is handled as untyped
-// map[string]any -- so this stays a narrow, local decode rather than
-// introducing a full struct just for two fields.
+// wireguardSubnetSettings is the part of a WireGuard inbound's settings that subnet resolution reads; the
+// rest is handled as map[string]any.
 type wireguardSubnetSettings struct {
 	SubnetIP   string `json:"subnetIp"`
 	SubnetCIDR int    `json:"subnetCidr"`
 }
 
-// explicitWireguardSubnetBase resolves an admin-configured subnet base out
-// of settingsJSON's own subnetIp/subnetCidr fields, mirroring AmneziaWG's
-// defaultAmneziaWGSubnetBases. Returns "" when either field is unset/empty
-// or doesn't parse as a valid prefix -- callers fall back to
-// wireguardAllocationBase's existing infer-from-clients behavior in that
-// case, so an inbound saved before this field existed (or one that simply
-// never set it) keeps behaving exactly as it always has.
+// explicitWireguardSubnetBase returns the subnet configured in subnetIp/subnetCidr, or "" when unset or
+// invalid, which makes the caller infer it from the clients.
 func explicitWireguardSubnetBase(settingsJSON string) string {
 	var parsed wireguardSubnetSettings
 	if err := json.Unmarshal([]byte(settingsJSON), &parsed); err != nil {
@@ -86,13 +77,10 @@ func wireguardAllocationBase(used []string, fallback string) string {
 
 const wireguardPoolFloorBits = 16
 
-// allocateWireguardAddress returns the first free single-host address in base
-// not already in used, starting at the second host (the server holds the first).
-//
-// allowWidening retries in the containing /16 once base's pool is exhausted.
-// True for Xray-native WireGuard, whose AllowedIPs aren't tied to a kernel
-// interface subnet; AmneziaWG must pass false and fail loudly instead, since an
-// address outside its interface's own Address would be silently unroutable.
+var errTunnelPoolFull = errors.New("wireguard: no free address available in")
+
+// allocateWireguardAddress returns the first free host address in base; the server holds the first one.
+// allowWidening retries in the /16, which AmneziaWG cannot route and must not ask for.
 func allocateWireguardAddress(used []string, base string, allowWidening bool) (string, error) {
 	if base == "" {
 		base = defaultWireguardBase
@@ -148,7 +136,7 @@ func allocateWireguardAddress(used []string, base string, allowWidening bool) (s
 			return addr.String() + "/" + hostBits, nil
 		}
 	}
-	return "", common.NewError("wireguard: no free address available in", scopes[len(scopes)-1].String())
+	return "", fmt.Errorf("%w %s", errTunnelPoolFull, scopes[len(scopes)-1])
 }
 
 // lastPrefixAddr is the highest address of p.
@@ -276,26 +264,8 @@ func defaultTunnelPeerKeypair(c *model.Client) error {
 	return nil
 }
 
-// defaultWireguardClients fills in blank WireGuard credentials for newly added
-// clients: a generated keypair when none was provided, a derived public key when
-// only a private key was given, and a unique tunnel address allocated from the
-// inbound's subnet. It mutates both the typed clients and the parallel raw client
-// maps that get persisted into the inbound settings. Existing values are never
-// overwritten, so editing a client never rotates its keys.
-//
-// crossInboundUsed maps AllowedIPs already claimed by clients on every OTHER
-// WireGuard/AmneziaWG inbound on this panel to a human-readable description
-// of which inbound holds it (see otherTunnelAllowedIPs). It is folded into
-// used only AFTER the base subnet is resolved, so an unrelated inbound's
-// subnet can never skew this inbound's own base-subnet resolution — it only
-// ever narrows which addresses are free to hand out or accept, and lets a
-// manual-entry collision name the other inbound instead of just the address.
-//
-// settingsJSON is checked first for an admin-configured subnetIp/subnetCidr
-// (see explicitWireguardSubnetBase) — set explicitly, that always wins.
-// Only when it's unset does base fall back to inferring from existing
-// clients' own addresses, and finally to defaultWireguardBase, exactly as
-// before this field existed.
+// defaultWireguardClients gives new clients keys and a free address, in the typed clients and the raw maps,
+// and never overwrites a value. crossInboundUsed narrows what is free, never the base subnet.
 func defaultWireguardClients(settingsJSON string, existing, clients []model.Client, interfaceClients []any, crossInboundUsed map[string]string) error {
 	used := make([]string, 0)
 	for i := range existing {

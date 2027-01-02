@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Form, Input, InputNumber, Modal, Select, Tabs, message } from 'antd';
+import { Alert, Form, Input, InputNumber, Modal, Select, Tabs } from 'antd';
 import { FormProvider, useForm } from 'react-hook-form';
 
 import {
@@ -15,6 +15,7 @@ import {
 } from '@/schemas/external-link';
 import { TLS_FLOW_CONTROL } from '@/schemas/primitives/flow';
 import { FormField } from '@/components/form/rhf';
+import { getMessage } from '@/utils/messageBus';
 import ClientExternalLinksFields from './ClientExternalLinksFields';
 import './ClientBulkAdjustModal.css';
 
@@ -52,7 +53,6 @@ export default function ClientBulkAdjustModal({
   onSubmit,
 }: ClientBulkAdjustModalProps) {
   const { t } = useTranslation();
-  const [messageApi, messageContextHolder] = message.useMessage();
   const [submitting, setSubmitting] = useState(false);
   const [mode, setMode] = useState('adjust');
   const methods = useForm<ClientBulkAdjustFormValues & ExternalLinksFormValues>({
@@ -84,7 +84,7 @@ export default function ClientBulkAdjustModal({
             adTag: values.adTag?.trim() ?? '',
           });
     if (!validated.success) {
-      messageApi.warning(t(validated.error.issues[0]?.message ?? 'somethingWentWrong'));
+      getMessage().warning(t(validated.error.issues[0]?.message ?? 'somethingWentWrong'));
       return;
     }
     const data = validated.data;
@@ -107,13 +107,13 @@ export default function ClientBulkAdjustModal({
           clients: ok,
           ...result.externalLinks,
         });
-        if (result.externalLinks.errors > 0) messageApi.warning(summary);
-        else messageApi.success(summary);
+        if (result.externalLinks.errors > 0) getMessage().warning(summary);
+        else getMessage().success(summary);
       } else if (skipped === 0) {
-        messageApi.success(t('pages.clients.toasts.bulkAdjusted', { count: ok }));
+        getMessage().success(t('pages.clients.toasts.bulkAdjusted', { count: ok }));
       } else {
         const firstReason = result.skipped?.[0]?.reason ?? '';
-        messageApi.warning(
+        getMessage().warning(
           firstReason
             ? `${t('pages.clients.toasts.bulkAdjustedMixed', { ok, skipped })} — ${firstReason}`
             : t('pages.clients.toasts.bulkAdjustedMixed', { ok, skipped }),
@@ -121,7 +121,7 @@ export default function ClientBulkAdjustModal({
       }
       onOpenChange(false);
     } catch {
-      messageApi.error(t('somethingWentWrong'));
+      getMessage().error(t('somethingWentWrong'));
     } finally {
       setSubmitting(false);
     }
@@ -129,7 +129,6 @@ export default function ClientBulkAdjustModal({
 
   return (
     <>
-      {messageContextHolder}
       <Modal
         open={open}
         title={t('pages.clients.bulkAdjustTitle', { count })}

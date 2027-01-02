@@ -33,6 +33,13 @@
         },
         {
           "forceTls": "same",
+          "dest": "icmp.example.test",
+          "port": 51822,
+          "remark": "icmp.example.test",
+          "finalMask": "{\"udp\": [{\"type\": \"xicmp\", \"settings\": {\"ips\": [\"203.0.113.9\"]}}, {\"type\": \"noise\", \"settings\": {\"reset\": \"30\"}}]}"
+        },
+        {
+          "forceTls": "same",
           "dest": "plain.example.test",
           "port": 51821,
           "remark": "plain.example.test"
@@ -113,9 +120,7 @@
             }
           ],
           "quicParams": {
-            "congestion": "brutal",
-            "brutalUp": "20 mbps",
-            "brutalDown": "50 mbps"
+            "congestion": "bbr"
           }
         }
       }
@@ -153,6 +158,44 @@
                     "password": "p"
                   }
                 ]
+              }
+            }
+          ],
+          "quicParams": {
+            "congestion": "brutal",
+            "brutalUp": "20 mbps",
+            "brutalDown": "50 mbps"
+          }
+        }
+      }
+    },
+    {
+      "scheme": "wireguard",
+      "userinfo": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+      "host": "icmp.example.test",
+      "port": 51822,
+      "params": {
+        "address": "10.0.0.2/32",
+        "mtu": "1420",
+        "publickey": "Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+        "fm": {
+          "udp": [
+            {
+              "type": "salamander",
+              "settings": {
+                "password": "own"
+              }
+            },
+            {
+              "type": "noise",
+              "settings": {
+                "reset": "30"
+              }
+            },
+            {
+              "type": "xicmp",
+              "settings": {
+                "ips": ["203.0.113.9"]
               }
             }
           ],

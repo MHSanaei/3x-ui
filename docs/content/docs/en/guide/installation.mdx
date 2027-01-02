@@ -73,14 +73,16 @@ docker run -d \
   -e XUI_ENABLE_FAIL2BAN=true \
   -v $PWD/db/:/etc/x-ui/ \
   -v $PWD/cert/:/root/cert/ \
+  -v $PWD/acme/:/root/.acme.sh/ \
   --network=host \
   --restart=unless-stopped \
   --name 3x-ui \
   ghcr.io/mhsanaei/3x-ui:latest
 ```
 
-The `db/` volume holds the SQLite database (`/etc/x-ui/x-ui.db`) and `cert/`
-holds TLS certificates, so your data survives upgrades.
+The `db/` volume holds the SQLite database (`/etc/x-ui/x-ui.db`), `cert/` holds
+TLS certificates and `acme/` the acme.sh state that renews them, so your data
+survives upgrades.
 
 </Tab>
 

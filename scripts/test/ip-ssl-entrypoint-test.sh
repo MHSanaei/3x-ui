@@ -46,6 +46,46 @@ prompt_and_setup_ssl 2053 / 198.51.100.8 <<< $'\ny\nn\n' > "$TEMP/rejected" 2>&1
 [[ -z "$captured" ]] || fail 'interactive installer included a rejected address'
 printf 'PASS: installer consent, explicit configuration, no unattended prompts, and validation before service stop\n'
 
+# Invoked by the real cron helper loaded above.
+# shellcheck disable=SC2317,SC2329
+ps() { printf 'STAT COMMAND\nS    x-ui\n%s\n' "${CROND_PROCESS:-}"; }
+# shellcheck disable=SC2317,SC2329
+crond() { printf 'crond\n' >> "$TEMP/container-cron"; [[ "${CROND_FAILS:-0}" == 0 ]]; }
+CROND_PROCESS='S    crond' ip_ssl_enable_openrc_cron alpine
+[[ ! -e "$TEMP/container-cron" ]] || fail 'a running crond was started twice'
+ip_ssl_enable_openrc_cron alpine || fail 'Alpine without OpenRC aborted IP certificate setup'
+[[ "$(cat "$TEMP/container-cron")" == crond ]] || fail 'Alpine without OpenRC did not start crond'
+CROND_PROCESS='Z    crond' ip_ssl_enable_openrc_cron alpine
+[[ "$(cat "$TEMP/container-cron")" == $'crond\ncrond' ]] || fail 'a crond that died was taken for a running one'
+if CROND_FAILS=1 ip_ssl_enable_openrc_cron alpine 2> "$TEMP/crond-failed"; then fail 'a crond that did not start was reported as running'; fi
+grep -q 'Could not start crond' "$TEMP/crond-failed" || fail 'a crond that did not start has no diagnostic'
+printf 'PASS: Alpine without OpenRC starts crond directly\n'
+
+# The entrypoint's own certificate block, with its fixed paths moved into the sandbox.
+run_entrypoint_block() {
+    : > "$TEMP/entrypoint-calls"
+    awk '/^# Certificate auto-renewal/ {on=1} /^# Run x-ui$/ {on=0} on {print}' "$ROOT/DockerEntrypoint.sh" |
+        sed "s#/usr/bin/x-ui#$TEMP/box/x-ui#g; s#/root/#$TEMP/box/#g" > "$TEMP/entrypoint-block"
+    PATH="$TEMP/box:$PATH" sh "$TEMP/entrypoint-block" 2> "$TEMP/entrypoint-errors"
+}
+mkdir -p "$TEMP/box/.acme.sh" "$TEMP/box/cert/ip/.xui-ip-ssl/current"
+for name in x-ui crond .acme.sh/acme.sh; do
+    printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >> "%s"\n' "${name##*/}" "$TEMP/entrypoint-calls" > "$TEMP/box/$name"
+    chmod +x "$TEMP/box/$name"
+done
+run_entrypoint_block
+[[ "$(cat "$TEMP/entrypoint-calls")" == $'acme.sh --install-cronjob\ncrond ' ]] || { cat "$TEMP/entrypoint-calls"; fail 'a container without an IP certificate did not just start its cron'; }
+: > "$TEMP/box/cert/ip/.xui-ip-ssl/renew-v1"
+: > "$TEMP/box/cert/ip/.xui-ip-ssl/current/config"
+run_entrypoint_block
+[[ "$(cat "$TEMP/entrypoint-calls")" == $'acme.sh --install-cronjob\nx-ui restore-ip-ssl-job\ncrond ' ]] || { cat "$TEMP/entrypoint-calls"; fail 'a recreated container did not restore the IP certificate job'; }
+[[ ! -s "$TEMP/entrypoint-errors" ]] || { cat "$TEMP/entrypoint-errors"; fail 'a container that renews printed a warning'; }
+rm "$TEMP/box/.acme.sh/acme.sh"
+run_entrypoint_block
+[[ "$(cat "$TEMP/entrypoint-calls")" == 'crond ' ]] || { cat "$TEMP/entrypoint-calls"; fail 'a container without acme.sh did not just start crond'; }
+grep -q 'IP certificate will not renew' "$TEMP/entrypoint-errors" || fail 'a certificate that cannot renew is not reported'
+printf 'PASS: the container entrypoint restores the renewal jobs and reports a certificate that cannot renew\n'
+
 setup_ip_certificate() { return 1; }
 systemctl() { :; }
 rc-service() {

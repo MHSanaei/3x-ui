@@ -26,6 +26,22 @@ func (s *ClientService) renewalReenables(email string, newTotal, newExpiry int64
 	return err == nil && len(still) == 0
 }
 
+// cutOffWhileSaving reports a client that a traffic tick switched off during its save, by the limits that
+// the save replaced: under those it has now it would have stayed on.
+func cutOffWhileSaving(email string, oldTotal, oldExpiry int64) (bool, error) {
+	db := database.GetDB()
+	var now []xray.ClientTraffic
+	if err := db.Where("email = ? AND enable = ?", email, false).Find(&now).Error; err != nil || len(now) == 0 {
+		return false, err
+	}
+	if depleted, err := depletedByAnyServer(db, now); err != nil || len(depleted) > 0 {
+		return false, err
+	}
+	now[0].Total, now[0].ExpiryTime = oldTotal, oldExpiry
+	depleted, err := depletedByAnyServer(db, now)
+	return len(depleted) > 0, err
+}
+
 // storedTrafficLimits reads a client's enforcement row; ok is false when the
 // client has no row, in which case no quota state can be projected for it.
 func storedTrafficLimits(email string) (total, expiry int64, ok bool) {

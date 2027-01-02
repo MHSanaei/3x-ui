@@ -7,19 +7,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-// ShareEndpoint is one render target for a subscription link: the address/port
-// to dial plus an optional set of TLS overrides. It unifies two sources behind
-// one type so the per-protocol link builders don't branch on where the override
-// came from:
-//
-//   - a legacy externalProxy entry (Phase 1): the source map is carried in `ep`
-//     and applied through the unchanged applyExternalProxyTLS* helpers, so the
-//     emitted link is byte-identical to the pre-refactor output;
-//   - a Host row (Phase 4): leaves `ep` nil and uses typed override fields.
-//
-// ForceTls is the verbatim "same"/"tls"/"none"/"" value — never pre-resolved,
-// because three behaviors branch on the raw string (keep-base, obj["tls"]
-// rewrite, none-strip).
+// ShareEndpoint is one address a link is rendered for: a legacy externalProxy entry keeps its map in ep,
+// a host uses the typed fields. ForceTls stays verbatim ("same"/"tls"/"none"/""): three behaviors read it.
 type ShareEndpoint struct {
 	Address           string
 	Port              int
@@ -45,9 +34,8 @@ func externalProxyToEndpoint(ep map[string]any) ShareEndpoint {
 	return e
 }
 
-// inboundDefaultEndpoint is the endpoint for an inbound's own resolved
-// address/port (the no-externalProxy default). forceTls "same" keeps the base
-// security; no per-endpoint TLS override.
+// inboundDefaultEndpoint is the inbound's own address and port with its base security, used without
+// an externalProxy.
 func (s *SubService) inboundDefaultEndpoint(inbound *model.Inbound) ShareEndpoint {
 	return ShareEndpoint{
 		Address:  s.resolveInboundAddress(inbound),
@@ -74,9 +62,7 @@ func (s *SubService) advertisedEndpoints(inbound *model.Inbound) []ShareEndpoint
 	return []ShareEndpoint{s.inboundDefaultEndpoint(inbound)}
 }
 
-// applyEndpointTLSParams applies an endpoint's TLS overrides onto a URL-param
-// map. External-proxy endpoints delegate to the unchanged helper; host/default
-// endpoints carry no override yet (Phase 4).
+// applyEndpointTLSParams applies an endpoint's TLS overrides onto a URL-param map.
 func applyEndpointTLSParams(e ShareEndpoint, params map[string]string, security string) {
 	if e.ep != nil {
 		applyExternalProxyTLSParams(e.ep, params, security)
@@ -111,10 +97,8 @@ func dropBaseRealityParams(params map[string]string, baseSecurity, securityToApp
 	}
 }
 
-// buildEndpointLinks renders one URL-param link per endpoint (vless/trojan/ss).
-// securityToApply mirrors the legacy externalProxy loop: "same" keeps the base
-// security, otherwise the endpoint's forceTls wins; "none" strips TLS hint
-// fields at emit time.
+// buildEndpointLinks renders one URL-param link per endpoint (vless/trojan/ss). "same" keeps the base
+// security, any other ForceTls wins, and "none" strips the TLS fields.
 func (s *SubService) buildEndpointLinks(
 	eps []ShareEndpoint,
 	params map[string]string,
@@ -177,8 +161,12 @@ func (s *SubService) buildEndpointVmessLinks(eps []ShareEndpoint, baseObj map[st
 			newObj["serverDescription"] = e.ServerDescription
 		}
 		applyEndpointTLSObj(e, newObj, securityToApply)
+		applyEndpointRealityObj(e, newObj, securityToApply)
 		applyEndpointHostPathObj(e, newObj)
 		applyEndpointFinalMaskObj(e, newObj)
+		if securityToApply == "tls" && endpointAllowsInsecure(e) {
+			newObj["insecure"] = "1" // the key v2rayN and v2rayNG read
+		}
 		if index > 0 {
 			links.WriteString("\n")
 		}

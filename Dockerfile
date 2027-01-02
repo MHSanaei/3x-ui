@@ -46,7 +46,8 @@ RUN apk add --no-cache --update \
   curl \
   openssl \
   openvpn \
-  nftables
+  nftables \
+  socat
 
 COPY --from=builder /app/build/ /app/
 COPY --from=builder /app/DockerEntrypoint.sh /app/

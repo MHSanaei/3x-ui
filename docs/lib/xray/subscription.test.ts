@@ -44,6 +44,12 @@ describe('buildSubscriptionUrls', () => {
     expect(u.base64).toBe('http://sub.example.com:2096/sub/ABC');
   });
 
+  it('escapes a subId that would end the path', () => {
+    const u = buildSubscriptionUrls({ ...base, subId: 'vip#1' });
+    expect(u.base64).toBe('http://sub.example.com:2096/sub/vip%231');
+    expect(u.json).toBe('http://sub.example.com:2096/json/vip%231');
+  });
+
   it('returns empty strings for an empty subId', () => {
     const u = buildSubscriptionUrls({ ...base, subId: '' });
     expect(u.base64).toBe('');
@@ -204,6 +210,24 @@ describe('buildJsonSubscription', () => {
     const cfg = JSON.parse(buildJsonSubscription([ss]));
     expect(cfg.outbounds[0].protocol).toBe('shadowsocks');
     expect(cfg.outbounds[0].settings.method).toBe('aes-256-gcm');
+  });
+
+  // The panel renames the cipher in links only; the JSON body keeps the stored name.
+  it('names a Shadowsocks cipher for client apps in the link, not in the JSON', () => {
+    const ss: SubClient = {
+      protocol: 'ss',
+      remark: 'S',
+      address: 'c',
+      port: 8388,
+      password: 'pw',
+      method: 'chacha20-poly1305',
+    };
+    expect(buildShareLinks([ss])).toEqual([
+      `ss://${btoa('chacha20-ietf-poly1305:pw').replace(/=+$/, '')}@c:8388#S`,
+    ]);
+    expect(JSON.parse(buildJsonSubscription([ss])).outbounds[0].settings.method).toBe(
+      'chacha20-poly1305',
+    );
   });
 
   it('emits an array for multiple clients', () => {

@@ -16,13 +16,13 @@ const host = {
   hosts: [ipv6, cidr],
 } as HostRecord;
 
-function renderHost() {
+function renderHost(hosts = [ipv6, cidr]) {
   const save = vi.fn().mockResolvedValue({ success: true });
   renderWithProviders(
     <HostFormModal
       open
       mode="edit"
-      host={host}
+      host={{ ...host, hosts } as HostRecord}
       inboundOptions={[{ id: 1, remark: 'In', tag: 'in', protocol: 'vless' }]}
       existingHosts={[host]}
       save={save}
@@ -31,6 +31,8 @@ function renderHost() {
   );
   return save;
 }
+
+const inherited = ['', 'a.example:443'];
 
 describe('Host address tags', () => {
   beforeEach(() => {
@@ -176,5 +178,31 @@ describe('Host address tags', () => {
     await user.click(saveButton);
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ hosts: ['corrected.test', cidr] }));
+  });
+
+  it('keeps the inherited address of a host that also names one', async () => {
+    const save = renderHost(inherited);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]![0].hosts).toEqual(inherited);
+  });
+
+  it('removes the inherited address when its tag is removed', async () => {
+    const save = renderHost(inherited);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Inherits' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]![0].hosts).toEqual(['a.example:443']);
+  });
+
+  it('keeps an entry of a port alone when the port goes back to inherited', async () => {
+    const save = renderHost([':8443', 'a.example:8443']);
+    const port = screen.getByRole('spinbutton', { name: 'Port' });
+    fireEvent.change(port, { target: { value: '1' } });
+    fireEvent.change(port, { target: { value: '0' } });
+    fireEvent.blur(port);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]![0].hosts).toEqual(['', 'a.example']);
   });
 });

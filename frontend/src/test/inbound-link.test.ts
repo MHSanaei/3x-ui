@@ -163,6 +163,48 @@ describe('genWireguardLink peer parameters', () => {
     expect(params.get('keepalive')).toBe('25');
     expect(params.get('dns')).toBe('1.1.1.1, 1.0.0.1');
   });
+
+  // Matches maskcompat.NormalizeSocketMask: a relay beside xicmp stays, and the core refuses the pair.
+  it('drops a Host hop range beside xicmp but never a Host relay', () => {
+    const settings = {
+      secretKey: '',
+      peers: [{ privateKey: 'cLI', allowedIPs: ['10.0.0.2/32'] }],
+    } as unknown as WireguardInboundSettings;
+    const xicmpMask = {
+      udp: [{ type: 'xicmp', settings: { ips: ['1.1.1.1'] } }],
+    } as never;
+    const fmFor = (hostFinalMask: string) =>
+      JSON.parse(
+        new URL(
+          genWireguardLink({
+            settings,
+            address: 'wg.example.test',
+            port: 51820,
+            peerIndex: 0,
+            finalmask: xicmpMask,
+            hostFinalMask,
+          }),
+        ).searchParams.get('fm') ?? '{}',
+      );
+
+    const relay = {
+      type: 'turn',
+      settings: { servers: [{ server: '127.0.0.1:3478', username: 'u', password: 'p' }] },
+    };
+    expect(fmFor(JSON.stringify({ udp: [relay] }))).toEqual({
+      udp: [{ type: 'xicmp', settings: { ips: ['1.1.1.1'] } }, relay],
+    });
+
+    expect(
+      fmFor(
+        JSON.stringify({
+          quicParams: { udpHop: { ports: '20000-30000', interval: '5-10' } },
+        }),
+      ),
+    ).toEqual({
+      udp: [{ type: 'xicmp', settings: { ips: ['1.1.1.1'] } }],
+    });
+  });
 });
 
 // Real AmneziaVPN app's import path (confirmed by reading its own source)
@@ -477,26 +519,18 @@ describe('resolveAddr precedence', () => {
   });
 });
 
-// #4829: reaching the panel through an SSH tunnel (127.0.0.1/localhost) must not
-// leak the loopback host into share/QR links; a configured public host wins.
-describe('preferPublicHost (loopback fallback)', () => {
-  it('keeps a routable browser host as-is even when a public host is configured', () => {
-    expect(preferPublicHost('panel.example.com', 'sub.example.com')).toBe('panel.example.com');
-    expect(preferPublicHost('203.0.113.7', 'sub.example.com')).toBe('203.0.113.7');
-  });
+// The links beside these configs come from the server, which names the configured domain before the host of
+// the request: a browser behind a CDN, or on an SSH tunnel (#4829), is on a host no client can reach.
+describe('preferPublicHost', () => {
+  it.each(['panel.example.com', '203.0.113.7', '127.0.0.1', 'localhost', '[::1]'])(
+    'names the configured public host before the browser host %s',
+    (browserHost) => {
+      expect(preferPublicHost(browserHost, 'sub.example.com')).toBe('sub.example.com');
+      expect(preferPublicHost(browserHost, '')).toBe(browserHost);
+    },
+  );
 
-  it('substitutes the public host for loopback browser hosts', () => {
-    for (const loop of ['127.0.0.1', 'localhost', '::1', '[::1]', '127.5.6.7']) {
-      expect(preferPublicHost(loop, 'sub.example.com')).toBe('sub.example.com');
-    }
-  });
-
-  it('leaves loopback untouched when no public host is configured', () => {
-    expect(preferPublicHost('127.0.0.1', '')).toBe('127.0.0.1');
-    expect(preferPublicHost('localhost', '')).toBe('localhost');
-  });
-
-  it('an explicit per-inbound listen still wins over the loopback fallback', () => {
+  it('an explicit per-inbound listen still wins over the public host', () => {
     const inbound = { listen: '203.0.113.9', port: 443, protocol: 'vless' as const };
     expect(
       resolveAddr(inbound as never, '', preferPublicHost('127.0.0.1', 'sub.example.com')),

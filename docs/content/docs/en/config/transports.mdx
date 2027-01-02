@@ -193,9 +193,13 @@ An `xdns` domain can set its own `alphabet` (Xray 26.12.22): 32 different letter
 digits that carry the data in the queried names. Both ends must use the same one.
 
 `turn` (Xray 26.12.22) sends an outbound's UDP through a TURN relay. List one or more
-`servers` with a username and password each; they are tried in order. It opens the
-socket itself, so the panel keeps it last in the list and drops a `udphop` beside it.
+`servers` with a username and password each; they are tried in order.
 A **Freedom** outbound takes it too: open its FinalMask section in the outbound form.
+
+`xicmp`, `turn` and `udphop` each open the socket themselves, and Xray takes only one of
+them, last in the list. For an outbound or a link the panel puts it there and drops a
+`udphop` beside one of the others. It leaves `xicmp` and `turn` together as they are, and Xray refuses to connect:
+the server needs the first, and without the relay your traffic would go out directly.
 
 `proxy-protocol` (Xray 26.12.22) writes a PROXY protocol header (`version` 1 or 2) on
 an outbound, and requires one on an inbound. Keep it last in the TCP list so that the
