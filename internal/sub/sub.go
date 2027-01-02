@@ -461,6 +461,7 @@ func (s *Server) buildRouter() (*gin.Engine, *SUBController, error) {
 		WithSUBHideSettings(SubHideSettings),
 		WithSUBHappConfig(happCfg),
 		WithSUBIncyConfig(incyCfg),
+		WithSUBRiftConfigLoader(s.loadRiftConfig),
 		WithSUBIncyEnableRouting(SubIncyEnableRouting),
 		WithSUBIncyRoutingRules(SubIncyRoutingRules),
 		WithSUBRateLimit(subRateLimiterInst, subRateTrustedCIDRs),
@@ -468,6 +469,40 @@ func (s *Server) buildRouter() (*gin.Engine, *SUBController, error) {
 	)
 
 	return engine, ctrl, nil
+}
+
+func (s *Server) loadRiftConfig(ctx context.Context) (RiftConfig, error) {
+	rs, err := s.settingService.GetSubRiftSettingsWithContext(ctx)
+	if err != nil {
+		return RiftConfig{}, err
+	}
+	if !rs.AutoDetect {
+		return RiftConfig{}, nil
+	}
+	return RiftConfig{
+		AutoDetect:           true,
+		UserAgentRegex:       rs.UserAgentRegex,
+		ResponseFormat:       rs.ResponseFormat,
+		ConfigDelivery:       rs.ConfigDelivery,
+		ConfigExternalURL:    rs.ConfigExternalURL,
+		HideConfig:           rs.HideConfig,
+		PingConcurrency:      rs.PingConcurrency,
+		PingConcurrencyScope: rs.PingConcurrencyScope,
+		Announce:             rs.Announce,
+		AnnounceURL:          rs.AnnounceURL,
+		SupportURL:           rs.SupportURL,
+		WebPageURL:           rs.WebPageURL,
+		UpdateInterval:       rs.UpdateInterval,
+		DefaultMode:          rs.DefaultMode,
+		RoutingEnable:        rs.RoutingEnable,
+		ConfigJSON:           rs.ConfigJSON,
+		EmojiTriggers:        rs.EmojiTriggers,
+		SealedEnable:         rs.SealedEnable,
+		SealedRequire:        rs.SealedRequire,
+		SealedTTL:            rs.SealedTTL,
+		Ed25519PrivKey:       rs.Ed25519PrivKey,
+		AuthSecret:           rs.AuthSecret,
+	}, nil
 }
 
 // Start initializes and starts the subscription server with configured settings.

@@ -245,6 +245,37 @@ type AllSetting struct {
 	SubIncyResolveDnsDomain    string `json:"subIncyResolveDnsDomain" form:"subIncyResolveDnsDomain"`
 	SubIncyResolveDnsIp        string `json:"subIncyResolveDnsIp" form:"subIncyResolveDnsIp"`
 
+	// Rift (Windows + Android) native subscription integration.
+	// When SubRiftAutoDetect is false, zero Rift headers or endpoints are exposed.
+	SubRiftAutoDetect           bool   `json:"subRiftAutoDetect" form:"subRiftAutoDetect"`
+	SubRiftUserAgentRegex       string `json:"subRiftUserAgentRegex" form:"subRiftUserAgentRegex"`
+	SubRiftResponseFormat       string `json:"subRiftResponseFormat" form:"subRiftResponseFormat"`
+	SubRiftConfigDelivery       string `json:"subRiftConfigDelivery" form:"subRiftConfigDelivery"`
+	SubRiftConfigExternalUrl    string `json:"subRiftConfigExternalUrl" form:"subRiftConfigExternalUrl"`
+	SubRiftHideConfig           bool   `json:"subRiftHideConfig" form:"subRiftHideConfig"`
+	SubRiftPingConcurrency      int    `json:"subRiftPingConcurrency" form:"subRiftPingConcurrency" validate:"gte=0,lte=10"`
+	SubRiftPingConcurrencyScope string `json:"subRiftPingConcurrencyScope" form:"subRiftPingConcurrencyScope"`
+	SubRiftAnnounce             string `json:"subRiftAnnounce" form:"subRiftAnnounce"`
+	SubRiftAnnounceUrl          string `json:"subRiftAnnounceUrl" form:"subRiftAnnounceUrl"`
+	SubRiftSupportUrl           string `json:"subRiftSupportUrl" form:"subRiftSupportUrl"`
+	SubRiftWebPageUrl           string `json:"subRiftWebPageUrl" form:"subRiftWebPageUrl"`
+	SubRiftUpdateInterval       string `json:"subRiftUpdateInterval" form:"subRiftUpdateInterval"`
+	SubRiftDefaultMode          string `json:"subRiftDefaultMode" form:"subRiftDefaultMode"`
+	SubRiftRoutingEnable        string `json:"subRiftRoutingEnable" form:"subRiftRoutingEnable"`
+	SubRiftConfigJson           string `json:"subRiftConfigJson" form:"subRiftConfigJson"`
+	SubRiftEmojiTriggers        string `json:"subRiftEmojiTriggers" form:"subRiftEmojiTriggers"`
+	SubRiftSealedEnable         bool   `json:"subRiftSealedEnable" form:"subRiftSealedEnable"`
+	SubRiftSealedRequire        bool   `json:"subRiftSealedRequire" form:"subRiftSealedRequire"`
+	SubRiftSealedTTL            int    `json:"subRiftSealedTTL" form:"subRiftSealedTTL" validate:"gte=0,lte=86400"`
+	SubRiftEd25519PrivateKey    string `json:"subRiftEd25519PrivateKey" form:"subRiftEd25519PrivateKey"`
+	SubRiftEd25519PublicKey     string `json:"subRiftEd25519PublicKey" form:"subRiftEd25519PublicKey"`
+	SubRiftAuthSecret           string `json:"subRiftAuthSecret" form:"subRiftAuthSecret"`
+	SubRiftRskEnable            bool   `json:"subRiftRskEnable" form:"subRiftRskEnable"`
+	SubRiftRskMirrors           string `json:"subRiftRskMirrors" form:"subRiftRskMirrors"`
+	SubRiftRskHideOrigin        bool   `json:"subRiftRskHideOrigin" form:"subRiftRskHideOrigin"`
+	SubRiftRskPinPubKey         bool   `json:"subRiftRskPinPubKey" form:"subRiftRskPinPubKey"`
+	SubRiftRskHint              string `json:"subRiftRskHint" form:"subRiftRskHint"`
+
 	LdapEnable             bool   `json:"ldapEnable" form:"ldapEnable"`
 	LdapHost               string `json:"ldapHost" form:"ldapHost"`
 	LdapPort               int    `json:"ldapPort" form:"ldapPort" validate:"gte=0,lte=65535"`
@@ -275,16 +306,18 @@ type AllSettingView struct {
 
 	PostgresAutoMaintenanceStatus string `json:"postgresAutoMaintenanceStatus" example:"disabled"`
 
-	HasTgBotToken       bool `json:"hasTgBotToken"`
-	HasTwoFactorToken   bool `json:"hasTwoFactorToken"`
-	HasLdapPassword     bool `json:"hasLdapPassword"`
-	HasApiToken         bool `json:"hasApiToken"`
-	HasWarpSecret       bool `json:"hasWarpSecret"`
-	HasNordSecret       bool `json:"hasNordSecret"`
-	HasSmtpPassword     bool `json:"hasSmtpPassword"`
-	HasDiscordBotToken  bool `json:"hasDiscordBotToken"`
-	HasWechatWebhookURL bool `json:"hasWechatWebhookURL"`
-	HasWechatToken      bool `json:"hasWechatToken"`
+	HasTgBotToken               bool `json:"hasTgBotToken"`
+	HasTwoFactorToken           bool `json:"hasTwoFactorToken"`
+	HasLdapPassword             bool `json:"hasLdapPassword"`
+	HasApiToken                 bool `json:"hasApiToken"`
+	HasWarpSecret               bool `json:"hasWarpSecret"`
+	HasNordSecret               bool `json:"hasNordSecret"`
+	HasSmtpPassword             bool `json:"hasSmtpPassword"`
+	HasDiscordBotToken          bool `json:"hasDiscordBotToken"`
+	HasWechatWebhookURL         bool `json:"hasWechatWebhookURL"`
+	HasWechatToken              bool `json:"hasWechatToken"`
+	HasSubRiftEd25519PrivateKey bool `json:"hasSubRiftEd25519PrivateKey"`
+	HasSubRiftAuthSecret        bool `json:"hasSubRiftAuthSecret"`
 }
 
 func pathHasForbiddenChar(s string) bool {

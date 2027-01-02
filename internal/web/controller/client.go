@@ -52,16 +52,18 @@ func parseInboundIdsQuery(raw string) []int {
 }
 
 type ClientController struct {
-	clientService  service.ClientService
-	inboundService service.InboundService
-	xrayService    service.XrayService
-	settingService service.SettingService
-	happGenerator  service.HappLinkGenerator
+	clientService   service.ClientService
+	inboundService  service.InboundService
+	xrayService     service.XrayService
+	settingService  service.SettingService
+	happGenerator   service.HappLinkGenerator
+	riftLinkService *service.RiftLinkService
 }
 
 func NewClientController(g *gin.RouterGroup) *ClientController {
 	a := &ClientController{}
 	a.happGenerator = service.NewHappService(&a.clientService, &a.settingService)
+	a.riftLinkService = service.NewRiftLinkService(&a.clientService, &a.settingService)
 	a.initRouter(g)
 	return a
 }
@@ -84,6 +86,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/subLinks/lookup", a.lookupSubLinkIdentities)
 	g.GET("/links/:email", a.getClientLinks)
 	g.POST("/happLink/:id", a.generateHappLink)
+	g.POST("/riftLink/:id", a.generateRiftLink)
 
 	g.POST("/add", a.create)
 	g.POST("/renewalPreview", a.renewalPreview)
@@ -1171,6 +1174,21 @@ func (a *ClientController) generateHappLink(c *gin.Context) {
 			return
 		}
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), service.ErrHappLinkUnavailable)
+		return
+	}
+	jsonObj(c, result, nil)
+}
+
+func (a *ClientController) generateRiftLink(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	clientID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || clientID < 1 {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), service.ErrRiftLinkUnavailable)
+		return
+	}
+	result, err := a.riftLinkService.Generate(clientID, c.Request.Host)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonObj(c, result, nil)

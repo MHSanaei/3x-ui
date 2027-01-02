@@ -3,11 +3,23 @@ import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
-import { Alert, Button, Collapse, Empty, Modal, Segmented, Spin, Tag, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Collapse,
+  Divider,
+  Empty,
+  Modal,
+  Segmented,
+  Spin,
+  Tag,
+  Typography,
+} from 'antd';
 import { LockOutlined } from '@ant-design/icons';
+import { RiftCrystalIcon } from '@/pages/settings/rift/riftTypes';
 import { HttpUtil } from '@/utils';
-import type { HappLinkResult } from '@/generated/types';
-import { HappLinkResultSchema } from '@/generated/zod';
+import type { HappLinkResult, RiftLinkResult } from '@/generated/types';
+import { HappLinkResultSchema, RiftLinkResultSchema } from '@/generated/zod';
 import { isPostQuantumLink } from '@/lib/xray/inbound-link';
 import { LinkTags, linkMetaText, parseLinkParts } from '@/lib/xray/link-label';
 import { QrPanel } from '@/pages/inbounds/qr';
@@ -48,11 +60,12 @@ interface ApiMsg<T = unknown> {
   obj?: T;
 }
 
-type QrVariant = 'standard' | 'happ';
+type QrVariant = 'standard' | 'happ' | 'rift';
 type HappError = 'too_long' | 'unavailable' | null;
 
 const HAPP_CRYPT5_PREFIX = 'happ://crypt5/';
 const HAPP_SETTINGS_PATH = '/settings?subscriptionTab=happ#subscription';
+const RIFT_SETTINGS_PATH = '/settings?subscriptionTab=rift#subscription';
 
 function hasHappForbiddenCharacter(link: string) {
   return Array.from(link).some((character) => {
@@ -77,9 +90,14 @@ interface SubscriptionQrPresentationProps {
   happLoading: boolean;
   happError: HappError;
   happLinkEnabled: boolean;
+  riftLink: RiftLinkResult | null;
+  riftLoading: boolean;
+  riftError: boolean;
   onVariantChange: (variant: QrVariant) => void;
   onRegenerate: () => void;
+  onRetryRift: () => void;
   onOpenHappSettings: () => void;
+  onOpenRiftSettings: () => void;
 }
 
 function SubscriptionQrPresentation({
@@ -90,12 +108,19 @@ function SubscriptionQrPresentation({
   happLoading,
   happError,
   happLinkEnabled,
+  riftLink,
+  riftLoading,
+  riftError,
   onVariantChange,
   onRegenerate,
+  onRetryRift,
   onOpenHappSettings,
+  onOpenRiftSettings,
 }: SubscriptionQrPresentationProps) {
   const { t } = useTranslation();
   const showHappQr = fitsInQrCode(happLink);
+  const fallbackAddLink = `rift://add?url=${encodeURIComponent(standardLink)}`;
+  const effectiveAddLink = riftLink?.addLink || fallbackAddLink;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -115,11 +140,69 @@ function SubscriptionQrPresentation({
             ),
             value: 'happ',
           },
+          {
+            label: (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <RiftCrystalIcon size={13} />
+                <bdi>{t('pages.clients.riftLinkOptionLabel')}</bdi>
+              </span>
+            ),
+            value: 'rift',
+          },
         ]}
         onChange={onVariantChange}
       />
       {variant === 'standard' ? (
         <QrPanel value={standardLink} remark={remark} />
+      ) : variant === 'rift' ? (
+        <Spin aria-live="off" spinning={riftLoading}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {riftError ? (
+              <>
+                <Alert type="error" showIcon message={t('pages.clients.riftLinkErrorHint')} />
+                <Button size="small" onClick={onRetryRift}>
+                  {t('pages.clients.happLinkRetry')}
+                </Button>
+              </>
+            ) : riftLink ? (
+              <>
+                {riftLink.rskEnabled && riftLink.rskDeepLink ? (
+                  <>
+                    <Typography.Text strong>{t('pages.clients.riftRskQrTitle')}</Typography.Text>
+                    <QrPanel
+                      value={riftLink.rskDeepLink}
+                      remark={`${remark} — RSK1`}
+                      showQr={fitsInQrCode(riftLink.rskDeepLink)}
+                    />
+                    {riftLink.rskKey ? (
+                      <Typography.Paragraph
+                        copyable={{ text: riftLink.rskKey }}
+                        style={{ margin: 0, fontSize: 12, wordBreak: 'break-all' }}
+                      >
+                        <Tag color="blue">RSK1</Tag>
+                        <Typography.Text code>{riftLink.rskKey}</Typography.Text>
+                      </Typography.Paragraph>
+                    ) : null}
+                    <Divider style={{ margin: '4px 0' }} />
+                  </>
+                ) : riftLink.rskEnabled && riftLink.rskError ? (
+                  <Alert type="warning" showIcon message={riftLink.rskError} />
+                ) : null}
+                <Typography.Text strong>{t('pages.clients.riftAddQrTitle')}</Typography.Text>
+                <QrPanel
+                  value={effectiveAddLink}
+                  remark={`${remark} — Rift`}
+                  showQr={fitsInQrCode(effectiveAddLink)}
+                />
+                {!riftLink.rskEnabled ? (
+                  <Button size="small" onClick={onOpenRiftSettings}>
+                    {t('pages.clients.riftSettingsAction')}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        </Spin>
       ) : !happLinkEnabled ? (
         <Empty
           image={<LockOutlined aria-hidden style={{ fontSize: 40, opacity: 0.45 }} />}
@@ -243,6 +326,10 @@ function ClientQrModalContent({
   const [happLink, setHappLink] = useState('');
   const [happLoading, setHappLoading] = useState(false);
   const [happError, setHappError] = useState<HappError>(null);
+  const [riftLink, setRiftLink] = useState<RiftLinkResult | null>(null);
+  const [riftLoading, setRiftLoading] = useState(false);
+  const [riftError, setRiftError] = useState(false);
+  const [riftAttempt, setRiftAttempt] = useState(0);
   const canGenerateHapp =
     happLinkEnabled &&
     typeof clientId === 'number' &&
@@ -296,9 +383,25 @@ function ClientQrModalContent({
       setHappLink('');
       setHappLoading(generateHapp && canGenerateHapp);
       setHappError(generateHapp && !canGenerateHapp ? 'unavailable' : null);
+      if (nextVariant === 'rift' && subLink && typeof clientId === 'number' && clientId > 0) {
+        setRiftLink(null);
+        setRiftError(false);
+        setRiftLoading(true);
+      } else {
+        setRiftLink(null);
+        setRiftError(false);
+        setRiftLoading(false);
+      }
     },
-    [canGenerateHapp, happLinkEnabled],
+    [canGenerateHapp, happLinkEnabled, subLink, clientId],
   );
+
+  const retryRiftLink = useCallback(() => {
+    setRiftLink(null);
+    setRiftError(false);
+    setRiftLoading(true);
+    setRiftAttempt((attempt) => attempt + 1);
+  }, []);
 
   const regenerateHappLink = useCallback(() => {
     setHappLink('');
@@ -313,6 +416,47 @@ function ClientQrModalContent({
     onOpenChange(false);
     navigate(HAPP_SETTINGS_PATH);
   }, [navigate, onOpenChange]);
+
+  const openRiftSettings = useCallback(() => {
+    onOpenChange(false);
+    navigate(RIFT_SETTINGS_PATH);
+  }, [navigate, onOpenChange]);
+
+  useEffect(() => {
+    if (!open || variant !== 'rift' || !subLink || typeof clientId !== 'number' || clientId < 1) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const msg = await HttpUtil.post<RiftLinkResult>(
+          `/panel/api/clients/riftLink/${clientId}`,
+          undefined,
+          { silent: true },
+        );
+        if (!cancelled) {
+          const parsed = msg?.success ? RiftLinkResultSchema.safeParse(msg.obj) : null;
+          if (parsed?.success && parsed.data.addLink) {
+            setRiftLink(parsed.data);
+            setRiftError(false);
+          } else {
+            setRiftLink(null);
+            setRiftError(true);
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setRiftLink(null);
+          setRiftError(true);
+        }
+      } finally {
+        if (!cancelled) setRiftLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, variant, clientId, subLink, riftAttempt]);
 
   const wgInbounds = useMemo(
     () => findWireguardInbounds(client, inboundsById),
@@ -379,6 +523,8 @@ function ClientQrModalContent({
     setHappLink('');
     setHappLoading(false);
     setHappError(null);
+    setRiftLink(null);
+    setRiftLoading(false);
   }
 
   useEffect(() => {
@@ -418,9 +564,14 @@ function ClientQrModalContent({
             happLoading={happLoading}
             happError={happError}
             happLinkEnabled={happLinkEnabled}
+            riftLink={riftLink}
+            riftLoading={riftLoading}
+            riftError={riftError}
             onVariantChange={selectVariant}
             onRegenerate={regenerateHappLink}
+            onRetryRift={retryRiftLink}
             onOpenHappSettings={openHappSettings}
+            onOpenRiftSettings={openRiftSettings}
           />
         ),
       });
@@ -528,13 +679,18 @@ function ClientQrModalContent({
     happLoading,
     happError,
     happLinkEnabled,
+    riftLink,
+    riftLoading,
+    riftError,
     wgConfigs,
     awgConfigs,
     links,
     client?.email,
     selectVariant,
     regenerateHappLink,
+    retryRiftLink,
     openHappSettings,
+    openRiftSettings,
     tuicConfigs,
     t,
   ]);

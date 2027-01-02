@@ -609,6 +609,95 @@
           "subRateLimitEnable": {
             "type": "boolean"
           },
+          "subRiftAnnounce": {
+            "type": "string"
+          },
+          "subRiftAnnounceUrl": {
+            "type": "string"
+          },
+          "subRiftAuthSecret": {
+            "type": "string"
+          },
+          "subRiftAutoDetect": {
+            "description": "Rift (Windows + Android) native subscription integration.\nWhen SubRiftAutoDetect is false, zero Rift headers or endpoints are exposed.",
+            "type": "boolean"
+          },
+          "subRiftConfigDelivery": {
+            "type": "string"
+          },
+          "subRiftConfigExternalUrl": {
+            "type": "string"
+          },
+          "subRiftConfigJson": {
+            "type": "string"
+          },
+          "subRiftDefaultMode": {
+            "type": "string"
+          },
+          "subRiftEd25519PrivateKey": {
+            "type": "string"
+          },
+          "subRiftEd25519PublicKey": {
+            "type": "string"
+          },
+          "subRiftEmojiTriggers": {
+            "type": "string"
+          },
+          "subRiftHideConfig": {
+            "type": "boolean"
+          },
+          "subRiftPingConcurrency": {
+            "maximum": 10,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subRiftPingConcurrencyScope": {
+            "type": "string"
+          },
+          "subRiftResponseFormat": {
+            "type": "string"
+          },
+          "subRiftRoutingEnable": {
+            "type": "string"
+          },
+          "subRiftRskEnable": {
+            "type": "boolean"
+          },
+          "subRiftRskHideOrigin": {
+            "type": "boolean"
+          },
+          "subRiftRskHint": {
+            "type": "string"
+          },
+          "subRiftRskMirrors": {
+            "type": "string"
+          },
+          "subRiftRskPinPubKey": {
+            "type": "boolean"
+          },
+          "subRiftSealedEnable": {
+            "type": "boolean"
+          },
+          "subRiftSealedRequire": {
+            "type": "boolean"
+          },
+          "subRiftSealedTTL": {
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subRiftSupportUrl": {
+            "type": "string"
+          },
+          "subRiftUpdateInterval": {
+            "type": "string"
+          },
+          "subRiftUserAgentRegex": {
+            "type": "string"
+          },
+          "subRiftWebPageUrl": {
+            "type": "string"
+          },
           "subRoutingRules": {
             "type": "string"
           },
@@ -918,6 +1007,34 @@
           "subProfileUrl",
           "subRateLimit",
           "subRateLimitEnable",
+          "subRiftAnnounce",
+          "subRiftAnnounceUrl",
+          "subRiftAuthSecret",
+          "subRiftAutoDetect",
+          "subRiftConfigDelivery",
+          "subRiftConfigExternalUrl",
+          "subRiftConfigJson",
+          "subRiftDefaultMode",
+          "subRiftEd25519PrivateKey",
+          "subRiftEd25519PublicKey",
+          "subRiftEmojiTriggers",
+          "subRiftHideConfig",
+          "subRiftPingConcurrency",
+          "subRiftPingConcurrencyScope",
+          "subRiftResponseFormat",
+          "subRiftRoutingEnable",
+          "subRiftRskEnable",
+          "subRiftRskHideOrigin",
+          "subRiftRskHint",
+          "subRiftRskMirrors",
+          "subRiftRskPinPubKey",
+          "subRiftSealedEnable",
+          "subRiftSealedRequire",
+          "subRiftSealedTTL",
+          "subRiftSupportUrl",
+          "subRiftUpdateInterval",
+          "subRiftUserAgentRegex",
+          "subRiftWebPageUrl",
           "subRoutingRules",
           "subShowIdentityOnAllLinks",
           "subSupportUrl",
@@ -1045,6 +1162,12 @@
             "type": "boolean"
           },
           "hasSmtpPassword": {
+            "type": "boolean"
+          },
+          "hasSubRiftAuthSecret": {
+            "type": "boolean"
+          },
+          "hasSubRiftEd25519PrivateKey": {
             "type": "boolean"
           },
           "hasTgBotToken": {
@@ -1579,6 +1702,95 @@
           "subRateLimitEnable": {
             "type": "boolean"
           },
+          "subRiftAnnounce": {
+            "type": "string"
+          },
+          "subRiftAnnounceUrl": {
+            "type": "string"
+          },
+          "subRiftAuthSecret": {
+            "type": "string"
+          },
+          "subRiftAutoDetect": {
+            "description": "Rift (Windows + Android) native subscription integration.\nWhen SubRiftAutoDetect is false, zero Rift headers or endpoints are exposed.",
+            "type": "boolean"
+          },
+          "subRiftConfigDelivery": {
+            "type": "string"
+          },
+          "subRiftConfigExternalUrl": {
+            "type": "string"
+          },
+          "subRiftConfigJson": {
+            "type": "string"
+          },
+          "subRiftDefaultMode": {
+            "type": "string"
+          },
+          "subRiftEd25519PrivateKey": {
+            "type": "string"
+          },
+          "subRiftEd25519PublicKey": {
+            "type": "string"
+          },
+          "subRiftEmojiTriggers": {
+            "type": "string"
+          },
+          "subRiftHideConfig": {
+            "type": "boolean"
+          },
+          "subRiftPingConcurrency": {
+            "maximum": 10,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subRiftPingConcurrencyScope": {
+            "type": "string"
+          },
+          "subRiftResponseFormat": {
+            "type": "string"
+          },
+          "subRiftRoutingEnable": {
+            "type": "string"
+          },
+          "subRiftRskEnable": {
+            "type": "boolean"
+          },
+          "subRiftRskHideOrigin": {
+            "type": "boolean"
+          },
+          "subRiftRskHint": {
+            "type": "string"
+          },
+          "subRiftRskMirrors": {
+            "type": "string"
+          },
+          "subRiftRskPinPubKey": {
+            "type": "boolean"
+          },
+          "subRiftSealedEnable": {
+            "type": "boolean"
+          },
+          "subRiftSealedRequire": {
+            "type": "boolean"
+          },
+          "subRiftSealedTTL": {
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subRiftSupportUrl": {
+            "type": "string"
+          },
+          "subRiftUpdateInterval": {
+            "type": "string"
+          },
+          "subRiftUserAgentRegex": {
+            "type": "string"
+          },
+          "subRiftWebPageUrl": {
+            "type": "string"
+          },
           "subRoutingRules": {
             "type": "string"
           },
@@ -1743,6 +1955,8 @@
           "hasLdapPassword",
           "hasNordSecret",
           "hasSmtpPassword",
+          "hasSubRiftAuthSecret",
+          "hasSubRiftEd25519PrivateKey",
           "hasTgBotToken",
           "hasTwoFactorToken",
           "hasWarpSecret",
@@ -1899,6 +2113,34 @@
           "subProfileUrl",
           "subRateLimit",
           "subRateLimitEnable",
+          "subRiftAnnounce",
+          "subRiftAnnounceUrl",
+          "subRiftAuthSecret",
+          "subRiftAutoDetect",
+          "subRiftConfigDelivery",
+          "subRiftConfigExternalUrl",
+          "subRiftConfigJson",
+          "subRiftDefaultMode",
+          "subRiftEd25519PrivateKey",
+          "subRiftEd25519PublicKey",
+          "subRiftEmojiTriggers",
+          "subRiftHideConfig",
+          "subRiftPingConcurrency",
+          "subRiftPingConcurrencyScope",
+          "subRiftResponseFormat",
+          "subRiftRoutingEnable",
+          "subRiftRskEnable",
+          "subRiftRskHideOrigin",
+          "subRiftRskHint",
+          "subRiftRskMirrors",
+          "subRiftRskPinPubKey",
+          "subRiftSealedEnable",
+          "subRiftSealedRequire",
+          "subRiftSealedTTL",
+          "subRiftSupportUrl",
+          "subRiftUpdateInterval",
+          "subRiftUserAgentRegex",
+          "subRiftWebPageUrl",
           "subRoutingRules",
           "subShowIdentityOnAllLinks",
           "subSupportUrl",
@@ -4075,6 +4317,83 @@
         ],
         "type": "object"
       },
+      "GroupedGroupSpec": {
+        "description": "GroupedGroupSpec matches Rift's core/profile/types.go GroupedGroupSpec.",
+        "properties": {
+          "default": {
+            "description": "\"auto\" | node name | \"DIRECT\" | \"BLOCK\"",
+            "type": "string"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "interval_sec": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": {
+            "description": "\"select\" | \"url-test\" | \"fallback\"",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
+      "GroupedRoutingConfig": {
+        "description": "GroupedRoutingConfig matches Rift's core/profile/types.go GroupedRoutingConfig.",
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/GroupedGroupSpec"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/GroupedRuleSpec"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "GroupedRuleSpec": {
+        "description": "GroupedRuleSpec matches Rift's core/profile/types.go GroupedRuleSpec.",
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "match",
+          "target"
+        ],
+        "type": "object"
+      },
       "HappLinkResult": {
         "properties": {
           "encryptedLink": {
@@ -4595,6 +4914,58 @@
           "limit",
           "registered",
           "remaining"
+        ],
+        "type": "object"
+      },
+      "ImportResult": {
+        "description": "ImportResult carries the converted routing/DNS config plus a human-readable summary.",
+        "properties": {
+          "detectedFormat": {
+            "example": "happ_json",
+            "type": "string"
+          },
+          "dns": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemoteDNSConfig"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "routing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemoteRoutingConfig"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "stats": {
+            "example": "Standard: 2 direct, 1 proxy, 1 block, 2 IPs + DNS",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "detectedFormat",
+          "stats"
         ],
         "type": "object"
       },
@@ -7668,6 +8039,67 @@
         ],
         "type": "object"
       },
+      "RemoteDNSConfig": {
+        "description": "RemoteDNSConfig matches Rift's core/profile/types.go RemoteDNSConfig.",
+        "properties": {
+          "direct": {
+            "type": "string"
+          },
+          "fake_dns": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/RemoteDNSRule"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "RemoteDNSRule": {
+        "description": "RemoteDNSRule matches Rift's core/rules/dns.go DNSRule.",
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expectIps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "domains",
+          "enabled",
+          "id",
+          "server"
+        ],
+        "type": "object"
+      },
       "RemoteInboundOption": {
         "properties": {
           "id": {
@@ -7707,6 +8139,172 @@
           "protocol",
           "remark",
           "tag"
+        ],
+        "type": "object"
+      },
+      "RemoteRoutingConfig": {
+        "description": "RemoteRoutingConfig matches Rift's core/profile/types.go RemoteRoutingConfig (v1 flat + v2 hybrid).",
+        "properties": {
+          "block_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "direct_domains": {
+            "description": "Legacy v1 flat fields (100% backwards compatible)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "direct_ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "grouped": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupedRoutingConfig"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "preferred_mode": {
+            "description": "\"\" | \"standard\" | \"grouped\"",
+            "type": "string"
+          },
+          "proxy_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "proxy_ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "standard": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StandardRoutingConfig"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "RiftLinkResult": {
+        "description": "RiftLinkResult carries the Rift deep links and optional compact RSK1 key for a client.",
+        "properties": {
+          "addLink": {
+            "example": "rift://add?url=https%3A%2F%2Fsub.example.com%2Fsub%2Fabc123&name=MyVPN",
+            "type": "string"
+          },
+          "rskDeepLink": {
+            "example": "rift://key/RSK1-AQAA...",
+            "type": "string"
+          },
+          "rskEnabled": {
+            "example": true,
+            "type": "boolean"
+          },
+          "rskError": {
+            "type": "string"
+          },
+          "rskKey": {
+            "example": "RSK1-AQAA...",
+            "type": "string"
+          }
+        },
+        "required": [
+          "addLink",
+          "rskEnabled"
+        ],
+        "type": "object"
+      },
+      "RiftPreviewResult": {
+        "description": "RiftPreviewResult reports validation results, exact HTTP headers, and config payload metrics.",
+        "properties": {
+          "configBase64Len": {
+            "example": 179,
+            "type": "integer"
+          },
+          "configBytes": {
+            "example": 128,
+            "type": "integer"
+          },
+          "configJson": {
+            "example": "{\"version\":1}",
+            "type": "string"
+          },
+          "deliveryResolved": {
+            "example": "inline",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "valid": {
+            "example": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configBase64Len",
+          "configBytes",
+          "deliveryResolved",
+          "headers",
+          "valid"
+        ],
+        "type": "object"
+      },
+      "RiftRegenerateAuthSecretResult": {
+        "description": "RiftRegenerateAuthSecretResult is returned after rotating the panel's X-Rift-Key-Auth HMAC secret.",
+        "properties": {
+          "hasAuthSecret": {
+            "example": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hasAuthSecret"
+        ],
+        "type": "object"
+      },
+      "RiftRegenerateKeyResult": {
+        "description": "RiftRegenerateKeyResult is returned after rotating the panel's RIFT1 Ed25519 signing keypair.",
+        "properties": {
+          "publicKey": {
+            "example": "ebVWLr_mVPlAeLES6KmLp5AfhTrmlb7X4OORCa0ElmQ",
+            "type": "string"
+          }
+        },
+        "required": [
+          "publicKey"
         ],
         "type": "object"
       },
@@ -8001,6 +8599,51 @@
         "required": [
           "sponsors"
         ],
+        "type": "object"
+      },
+      "StandardRoutingConfig": {
+        "description": "StandardRoutingConfig matches Rift's core/profile/types.go StandardRoutingConfig.",
+        "properties": {
+          "block": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "block_ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "direct": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "direct_ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "proxy": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "proxy_ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "route_order": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "Status": {
@@ -18971,6 +19614,59 @@
         }
       }
     },
+    "/panel/api/clients/riftLink/{id}": {
+      "post": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Generate a Rift deep link (rift://add) and, when RSK1 is enabled, a compact RSK1 key and rift://key deep link for the given client.",
+        "operationId": "post_panel_api_clients_riftLink_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Stable client record ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/RiftLinkResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "addLink": "rift://add?url=https%3A%2F%2Fsub.example.com%2Fsub%2Fabc123&name=MyVPN",
+                    "rskDeepLink": "rift://key/RSK1-AQAA...",
+                    "rskEnabled": true,
+                    "rskError": "",
+                    "rskKey": "RSK1-AQAA..."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/clients/links/{email}": {
       "get": {
         "tags": [
@@ -22211,6 +22907,236 @@
                 "example": {
                   "success": true,
                   "msg": ""
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/setting/rift/regenerateKey": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Generate and persist a fresh Ed25519 signing keypair for RIFT1 sealed subscription envelopes, returning the base64url public key.",
+        "operationId": "post_panel_api_setting_rift_regenerateKey",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/RiftRegenerateKeyResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "publicKey": "ebVWLr_mVPlAeLES6KmLp5AfhTrmlb7X4OORCa0ElmQ"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/setting/rift/regenerateAuthSecret": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Generate and persist a fresh 16-byte authentication secret for X-Rift-Key-Auth header verification.",
+        "operationId": "post_panel_api_setting_rift_regenerateAuthSecret",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/RiftRegenerateAuthSecretResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "hasAuthSecret": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/setting/rift/preview": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Validate draft Rift settings and preview the exact HTTP headers, resolved config delivery mode, and compact JSON payload size without saving.",
+        "operationId": "post_panel_api_setting_rift_preview",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "subRiftAutoDetect": true,
+                "subRiftConfigDelivery": "auto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/RiftPreviewResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "configBase64Len": 179,
+                    "configBytes": 128,
+                    "configJson": "{\"version\":1}",
+                    "deliveryResolved": "inline",
+                    "error": "",
+                    "headers": {},
+                    "valid": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/setting/rift/importRouting": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Import and convert a Happ JSON, happ://routing deeplink, Clash YAML, Rift RemoteConfig JSON, or public HTTPS URL into Rift routing and DNS rules.",
+        "operationId": "post_panel_api_setting_rift_importRouting",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "source": "https://example.com/routing.json"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ImportResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "detectedFormat": "happ_json",
+                    "dns": null,
+                    "routing": null,
+                    "stats": "Standard: 2 direct, 1 proxy, 1 block, 2 IPs + DNS",
+                    "warnings": [
+                      ""
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/setting/rift/nodeSuggestions": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Return global enabled panel inbound remarks, inbound externalProxy remarks, and visible host remarks for the Rift proxy-group node picker.",
+        "operationId": "get_panel_api_setting_rift_nodeSuggestions",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "example": [
+                        "DE-Main",
+                        "NL-Backup"
+                      ]
+                    }
+                  }
                 }
               }
             }

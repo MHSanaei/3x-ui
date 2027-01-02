@@ -2838,6 +2838,14 @@ export const sections: readonly Section[] = [
         responseSchema: 'HappLinkResult',
       },
       {
+        method: 'POST',
+        path: '/panel/api/clients/riftLink/:id',
+        summary:
+          'Generate a Rift deep link (rift://add) and, when RSK1 is enabled, a compact RSK1 key and rift://key deep link for the given client.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Stable client record ID.' }],
+        responseSchema: 'RiftLinkResult',
+      },
+      {
         method: 'GET',
         path: '/panel/api/clients/links/:email',
         summary:
@@ -3365,6 +3373,47 @@ export const sections: readonly Section[] = [
           'Validate any regular expression with the backend Go RE2 compiler without saving it.',
         body: '{\n  "regex": "(?m)^general-purpose$"\n}',
         response: '{\n  "success": true,\n  "msg": ""\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/setting/rift/regenerateKey',
+        summary:
+          'Generate and persist a fresh Ed25519 signing keypair for RIFT1 sealed subscription envelopes, returning the base64url public key.',
+        responseSchema: 'RiftRegenerateKeyResult',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/setting/rift/regenerateAuthSecret',
+        summary:
+          'Generate and persist a fresh 16-byte authentication secret for X-Rift-Key-Auth header verification.',
+        responseSchema: 'RiftRegenerateAuthSecretResult',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/setting/rift/preview',
+        summary:
+          'Validate draft Rift settings and preview the exact HTTP headers, resolved config delivery mode, and compact JSON payload size without saving.',
+        body: '{\n  "subRiftAutoDetect": true,\n  "subRiftConfigDelivery": "auto"\n}',
+        responseSchema: 'RiftPreviewResult',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/setting/rift/importRouting',
+        summary:
+          'Import and convert a Happ JSON, happ://routing deeplink, Clash YAML, Rift RemoteConfig JSON, or public HTTPS URL into Rift routing and DNS rules.',
+        body: '{\n  "source": "https://example.com/routing.json"\n}',
+        responseSchema: 'ImportResult',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/setting/rift/nodeSuggestions',
+        summary:
+          'Return global enabled panel inbound remarks, inbound externalProxy remarks, and visible host remarks for the Rift proxy-group node picker.',
+        responseObjectSchema: {
+          type: 'array',
+          items: { type: 'string' },
+          example: ['DE-Main', 'NL-Backup'],
+        },
       },
       {
         method: 'POST',

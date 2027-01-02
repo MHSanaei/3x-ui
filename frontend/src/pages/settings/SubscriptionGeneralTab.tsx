@@ -20,6 +20,8 @@ import { catTabLabel } from './catTabLabel';
 import { sanitizePath, normalizePath } from './uriPath';
 import HappSettingsContent from './HappSettingsContent';
 import IncySettingsContent from './IncySettingsContent';
+import RiftSettingsContent from './rift/RiftSettingsContent';
+import { RiftCrystalIcon } from './rift/riftTypes';
 import { remoteSourceBadge } from './subscriptionShared';
 
 interface SubscriptionGeneralTabProps {
@@ -29,6 +31,7 @@ interface SubscriptionGeneralTabProps {
 
 const PANEL_SETTINGS_TAB = '1';
 const HAPP_SETTINGS_TAB = '5';
+const RIFT_SETTINGS_TAB = '8';
 
 export default function SubscriptionGeneralTab({
   allSetting,
@@ -39,8 +42,13 @@ export default function SubscriptionGeneralTab({
   const [searchParams] = useSearchParams();
   const { isMobile } = useMediaQuery();
   // Keep the URL semantic while mapping to the legacy numeric key used by these inner tabs.
+  const subTabParam = searchParams.get('subscriptionTab');
   const initialTab =
-    searchParams.get('subscriptionTab') === 'happ' ? HAPP_SETTINGS_TAB : PANEL_SETTINGS_TAB;
+    subTabParam === 'happ'
+      ? HAPP_SETTINGS_TAB
+      : subTabParam === 'rift'
+        ? RIFT_SETTINGS_TAB
+        : PANEL_SETTINGS_TAB;
 
   return (
     <Tabs
@@ -612,6 +620,17 @@ export default function SubscriptionGeneralTab({
               updateSetting={updateSetting}
               isMobile={isMobile}
               remoteSourceBadge={remoteSourceBadge}
+            />
+          ),
+        },
+        {
+          key: '8',
+          label: catTabLabel(<RiftCrystalIcon size={14} />, 'Rift', isMobile),
+          children: (
+            <RiftSettingsContent
+              allSetting={allSetting}
+              updateSetting={updateSetting}
+              isMobile={isMobile}
             />
           ),
         },

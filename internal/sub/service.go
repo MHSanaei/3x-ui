@@ -123,6 +123,7 @@ type SubService struct {
 	// linkRemarks maps a remark-less link (mtproto) to its remark; only the sub page
 	// sets it, so the Configs tab can name the row.
 	linkRemarks      map[string]string
+	hasXDriveInbound bool
 	fetchObservation *subscriptionFetchObservation
 	// linkFilter narrows the configs a sub page lists (nil lists all);
 	// omittedOwners keeps the emails of the configs that page leaves out.
@@ -786,7 +787,11 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 	}
 
 	seenEmails := make(map[string]struct{})
+	s.hasXDriveInbound = false
 	for _, inbound := range inbounds {
+		if inboundHasXDrive(inbound) {
+			s.hasXDriveInbound = true
+		}
 		if err := s.requestErr(); err != nil {
 			return nil, nil, 0, traffic, err
 		}

@@ -43,6 +43,7 @@ const (
 	DefaultSubClashUserAgentRegex     = `(?i)(clash|mihomo|rabbit-hole)`
 	DefaultExternalSubUserAgent       = "v2rayNG/1.8.5"
 	DefaultSubJsonUserAgentRegex      = ``
+	DefaultSubRiftUserAgentRegex      = `(?i)^rift(/|\s|$)`
 	DefaultRemarkTemplate             = "{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|⏳{{DAYS_LEFT}}D"
 	DefaultSubExpiredTemplate         = "⛔ {{EMAIL}} | Expired: {{EXPIRE_DATE}}"
 	DefaultSubTrafficDepletedTemplate = "🚫 {{EMAIL}} | Traffic Depleted | {{TRAFFIC_USED}}/{{TRAFFIC_TOTAL}}"
@@ -199,6 +200,34 @@ var defaultValueMap = map[string]string{
 	"subIncyResolveEnable":        "",
 	"subIncyResolveDnsDomain":     "",
 	"subIncyResolveDnsIp":         "",
+	"subRiftAutoDetect":           "false",
+	"subRiftUserAgentRegex":       "",
+	"subRiftResponseFormat":       "auto",
+	"subRiftConfigDelivery":       "auto",
+	"subRiftConfigExternalUrl":    "",
+	"subRiftHideConfig":           "false",
+	"subRiftPingConcurrency":      "0",
+	"subRiftPingConcurrencyScope": "always",
+	"subRiftAnnounce":             "",
+	"subRiftAnnounceUrl":          "",
+	"subRiftSupportUrl":           "",
+	"subRiftWebPageUrl":           "",
+	"subRiftUpdateInterval":       "",
+	"subRiftDefaultMode":          "",
+	"subRiftRoutingEnable":        "",
+	"subRiftConfigJson":           "",
+	"subRiftEmojiTriggers":        "",
+	"subRiftSealedEnable":         "false",
+	"subRiftSealedRequire":        "false",
+	"subRiftSealedTTL":            "3600",
+	"subRiftEd25519PrivateKey":    "",
+	"subRiftEd25519PublicKey":     "",
+	"subRiftAuthSecret":           "",
+	"subRiftRskEnable":            "false",
+	"subRiftRskMirrors":           "",
+	"subRiftRskHideOrigin":        "false",
+	"subRiftRskPinPubKey":         "true",
+	"subRiftRskHint":              "",
 	"subListen":                   "",
 	"subPort":                     "2096",
 	"subPath":                     "/sub/",
@@ -445,6 +474,8 @@ func (s *SettingService) GetAllSettingView() (*entity.AllSettingView, error) {
 	view.HasDiscordBotToken = secretConfigured(allSetting.DiscordBotToken)
 	view.HasWechatWebhookURL = secretConfigured(allSetting.WechatWebhookURL)
 	view.HasWechatToken = secretConfigured(allSetting.WechatToken)
+	view.HasSubRiftEd25519PrivateKey = secretConfigured(allSetting.SubRiftEd25519PrivateKey)
+	view.HasSubRiftAuthSecret = secretConfigured(allSetting.SubRiftAuthSecret)
 	var apiTokenCount int64
 	if err := database.GetDB().Model(model.ApiToken{}).Where("enabled = ?", true).Count(&apiTokenCount).Error; err == nil {
 		view.HasApiToken = apiTokenCount > 0
@@ -456,6 +487,8 @@ func (s *SettingService) GetAllSettingView() (*entity.AllSettingView, error) {
 	view.DiscordBotToken = ""
 	view.WechatWebhookURL = ""
 	view.WechatToken = ""
+	view.SubRiftEd25519PrivateKey = ""
+	view.SubRiftAuthSecret = ""
 	return view, nil
 }
 
@@ -2108,12 +2141,13 @@ func (s *SettingService) SetNodeDownThreshold(value int) error {
 // flag, a blank submitted secret means "unchanged" (the field is always served
 // blank to the browser) and the stored value is preserved.
 type SecretClears struct {
-	TgBotToken       bool
-	LdapPassword     bool
-	SmtpPassword     bool
-	DiscordBotToken  bool
-	WechatWebhookURL bool
-	WechatToken      bool
+	TgBotToken        bool
+	LdapPassword      bool
+	SmtpPassword      bool
+	DiscordBotToken   bool
+	WechatWebhookURL  bool
+	WechatToken       bool
+	SubRiftAuthSecret bool
 }
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears SecretClears) error {
@@ -2152,9 +2186,15 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	default:
 		return errors.New("subscription profile mode must be none, builtin, or custom")
 	}
+	// Preserve rotated Rift secrets against concurrent normal Settings saves.
+	riftPrivSubmitted := strings.TrimSpace(allSetting.SubRiftEd25519PrivateKey) != ""
+	riftAuthSubmitted := strings.TrimSpace(allSetting.SubRiftAuthSecret) != "" || clears.SubRiftAuthSecret
 	if err := s.preserveRedactedSecrets(allSetting, clears); err != nil {
 		return err
 	}
+	riftHadStoredPriv := strings.TrimSpace(allSetting.SubRiftEd25519PrivateKey) != ""
+	skipRiftKeypairWrite := !riftPrivSubmitted && riftHadStoredPriv
+	skipRiftAuthWrite := !riftAuthSubmitted
 	if allSetting.TwoFactorEnable {
 		if !totp.ValidSecret(allSetting.TwoFactorToken) {
 			return errors.New("two-factor secret must be a non-empty base32 key")
@@ -2174,6 +2214,9 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 		return err
 	}
 	if err := validateFinalMaskJSONSalamander(allSetting.SubJsonFinalMask); err != nil {
+		return err
+	}
+	if err := validateRiftSettings(allSetting); err != nil {
 		return err
 	}
 	if err := allSetting.CheckValid(); err != nil {
@@ -2223,6 +2266,17 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			// Older clients omit this pair; skipping its writes also preserves
 			// explicit selections committed concurrently with an unrelated save.
 			if preserveTrafficSelection && (key == "networkTrafficMode" || key == "networkTrafficInterface") {
+				continue
+			}
+			if !riftPrivSubmitted {
+				if existingPriv := byKey["subRiftEd25519PrivateKey"]; existingPriv != nil && strings.TrimSpace(existingPriv.Value) != "" {
+					skipRiftKeypairWrite = true
+				}
+			}
+			if skipRiftKeypairWrite && (key == "subRiftEd25519PrivateKey" || key == "subRiftEd25519PublicKey") {
+				continue
+			}
+			if skipRiftAuthWrite && key == "subRiftAuthSecret" {
 				continue
 			}
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
@@ -2277,8 +2331,13 @@ func validateSubUserAgentRegexes(allSetting *entity.AllSetting) error {
 	if err != nil {
 		return err
 	}
+	riftPattern, err := validateSubUserAgentRegex("Rift", allSetting.SubRiftUserAgentRegex, DefaultSubRiftUserAgentRegex)
+	if err != nil {
+		return err
+	}
 	allSetting.SubJsonUserAgentRegex = jsonPattern
 	allSetting.SubClashUserAgentRegex = clashPattern
+	allSetting.SubRiftUserAgentRegex = riftPattern
 	return nil
 }
 
@@ -2359,6 +2418,20 @@ func (s *SettingService) preserveRedactedSecrets(allSetting *entity.AllSetting, 
 			return err
 		}
 		allSetting.WechatToken = value
+	}
+	if strings.TrimSpace(allSetting.SubRiftEd25519PrivateKey) == "" {
+		value, err := s.GetSubRiftEd25519PrivateKey()
+		if err != nil {
+			return err
+		}
+		allSetting.SubRiftEd25519PrivateKey = value
+	}
+	if !clears.SubRiftAuthSecret && strings.TrimSpace(allSetting.SubRiftAuthSecret) == "" {
+		value, err := s.GetSubRiftAuthSecret()
+		if err != nil {
+			return err
+		}
+		allSetting.SubRiftAuthSecret = value
 	}
 	return nil
 }
@@ -2535,24 +2608,26 @@ func (s *SettingService) GetPanelSubscriptionLinks(host string) (PanelSubscripti
 func (s *SettingService) GetDefaultSettings(host string) (any, error) {
 	type settingFunc func() (any, error)
 	settings := map[string]settingFunc{
-		"expireDiff":       func() (any, error) { return s.GetExpireDiff() },
-		"trafficDiff":      func() (any, error) { return s.GetTrafficDiff() },
-		"pageSize":         func() (any, error) { return s.GetPageSize() },
-		"defaultCert":      func() (any, error) { return s.GetCertFile() },
-		"defaultKey":       func() (any, error) { return s.GetKeyFile() },
-		"tgBotEnable":      func() (any, error) { return s.GetTgbotEnabled() },
-		"subThemeDir":      func() (any, error) { return s.GetSubThemeDir() },
-		"happLinkEnable":   func() (any, error) { return s.GetHappLinkEnable() },
-		"subClashEnable":   func() (any, error) { return s.GetSubClashEnable() },
-		"subTitle":         func() (any, error) { return s.GetSubTitle() },
-		"subClashURI":      func() (any, error) { return s.GetSubClashURI() },
-		"datepicker":       func() (any, error) { return s.GetDatepicker() },
-		"ipLimitEnable":    func() (any, error) { return s.GetIpLimitEnable() },
-		"accessLogEnable":  func() (any, error) { return s.GetAccessLogEnable() },
-		"webDomain":        func() (any, error) { return s.GetWebDomain() },
-		"subDomain":        func() (any, error) { return s.GetSubDomain() },
-		"devChannelEnable": func() (any, error) { return s.GetDevChannelEnable() },
-		"isDevBuild":       func() (any, error) { return config.IsDevBuild(), nil },
+		"expireDiff":        func() (any, error) { return s.GetExpireDiff() },
+		"trafficDiff":       func() (any, error) { return s.GetTrafficDiff() },
+		"pageSize":          func() (any, error) { return s.GetPageSize() },
+		"defaultCert":       func() (any, error) { return s.GetCertFile() },
+		"defaultKey":        func() (any, error) { return s.GetKeyFile() },
+		"tgBotEnable":       func() (any, error) { return s.GetTgbotEnabled() },
+		"subThemeDir":       func() (any, error) { return s.GetSubThemeDir() },
+		"happLinkEnable":    func() (any, error) { return s.GetHappLinkEnable() },
+		"subRiftAutoDetect": func() (any, error) { return s.GetSubRiftAutoDetect() },
+		"subRiftRskEnable":  func() (any, error) { return s.GetSubRiftRskEnable() },
+		"subClashEnable":    func() (any, error) { return s.GetSubClashEnable() },
+		"subTitle":          func() (any, error) { return s.GetSubTitle() },
+		"subClashURI":       func() (any, error) { return s.GetSubClashURI() },
+		"datepicker":        func() (any, error) { return s.GetDatepicker() },
+		"ipLimitEnable":     func() (any, error) { return s.GetIpLimitEnable() },
+		"accessLogEnable":   func() (any, error) { return s.GetAccessLogEnable() },
+		"webDomain":         func() (any, error) { return s.GetWebDomain() },
+		"subDomain":         func() (any, error) { return s.GetSubDomain() },
+		"devChannelEnable":  func() (any, error) { return s.GetDevChannelEnable() },
+		"isDevBuild":        func() (any, error) { return config.IsDevBuild(), nil },
 	}
 
 	result := make(map[string]any)

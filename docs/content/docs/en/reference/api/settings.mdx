@@ -31,6 +31,26 @@ _openapi:
         saving it.
       url: '#validate-any-regular-expression-with-the-backend-go-re2-compiler-without-saving-it'
     - depth: 2
+      title: Generate and persist a fresh Ed25519 signing keypair for RIFT1 sealed
+        subscription envelopes, returning the base64url public key.
+      url: '#generate-and-persist-a-fresh-ed25519-signing-keypair-for-rift1-sealed-subscription-envelopes-returning-the-base64url-public-key'
+    - depth: 2
+      title: Generate and persist a fresh 16-byte authentication secret for
+        X-Rift-Key-Auth header verification.
+      url: '#generate-and-persist-a-fresh-16-byte-authentication-secret-for-x-rift-key-auth-header-verification'
+    - depth: 2
+      title: Validate draft Rift settings and preview the exact HTTP headers, resolved
+        config delivery mode, and compact JSON payload size without saving.
+      url: '#validate-draft-rift-settings-and-preview-the-exact-http-headers-resolved-config-delivery-mode-and-compact-json-payload-size-without-saving'
+    - depth: 2
+      title: Import and convert a Happ JSON, happ://routing deeplink, Clash YAML, Rift
+        RemoteConfig JSON, or public HTTPS URL into Rift routing and DNS rules.
+      url: '#import-and-convert-a-happ-json-happrouting-deeplink-clash-yaml-rift-remoteconfig-json-or-public-https-url-into-rift-routing-and-dns-rules'
+    - depth: 2
+      title: Return global enabled panel inbound remarks, inbound externalProxy
+        remarks, and visible host remarks for the Rift proxy-group node picker.
+      url: '#return-global-enabled-panel-inbound-remarks-inbound-externalproxy-remarks-and-visible-host-remarks-for-the-rift-proxy-group-node-picker'
+    - depth: 2
       title: Change the panel admin username and password. Requires the current
         credentials for verification. The session is refreshed with the new
         values on success.
@@ -85,6 +105,24 @@ _openapi:
       - content: Validate any regular expression with the backend Go RE2 compiler
           without saving it.
         id: validate-any-regular-expression-with-the-backend-go-re2-compiler-without-saving-it
+      - content: Generate and persist a fresh Ed25519 signing keypair for RIFT1 sealed
+          subscription envelopes, returning the base64url public key.
+        id: generate-and-persist-a-fresh-ed25519-signing-keypair-for-rift1-sealed-subscription-envelopes-returning-the-base64url-public-key
+      - content: Generate and persist a fresh 16-byte authentication secret for
+          X-Rift-Key-Auth header verification.
+        id: generate-and-persist-a-fresh-16-byte-authentication-secret-for-x-rift-key-auth-header-verification
+      - content: Validate draft Rift settings and preview the exact HTTP headers,
+          resolved config delivery mode, and compact JSON payload size without
+          saving.
+        id: validate-draft-rift-settings-and-preview-the-exact-http-headers-resolved-config-delivery-mode-and-compact-json-payload-size-without-saving
+      - content: Import and convert a Happ JSON, happ://routing deeplink, Clash YAML,
+          Rift RemoteConfig JSON, or public HTTPS URL into Rift routing and DNS
+          rules.
+        id: import-and-convert-a-happ-json-happrouting-deeplink-clash-yaml-rift-remoteconfig-json-or-public-https-url-into-rift-routing-and-dns-rules
+      - content: Return global enabled panel inbound remarks, inbound externalProxy
+          remarks, and visible host remarks for the Rift proxy-group node
+          picker.
+        id: return-global-enabled-panel-inbound-remarks-inbound-externalproxy-remarks-and-visible-host-remarks-for-the-rift-proxy-group-node-picker
       - content: Change the panel admin username and password. Requires the current
           credentials for verification. The session is refreshed with the new
           values on success.
@@ -128,7 +166,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/setting/all","method":"post"},{"path":"/panel/api/setting/defaultSettings","method":"post"},{"path":"/panel/api/setting/factoryDefaults","method":"post"},{"path":"/panel/api/setting/update","method":"post"},{"path":"/panel/api/setting/validateRegex","method":"post"},{"path":"/panel/api/setting/updateUser","method":"post"},{"path":"/panel/api/setting/restartPanel","method":"post"},{"path":"/panel/api/setting/testSmtp","method":"post"},{"path":"/panel/api/setting/testTgBot","method":"post"},{"path":"/panel/api/setting/tgBotCapabilities","method":"post"},{"path":"/panel/api/setting/testDiscord","method":"post"},{"path":"/panel/api/setting/testWechat","method":"post"},{"path":"/panel/api/setting/getDefaultJsonConfig","method":"get"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/setting/all","method":"post"},{"path":"/panel/api/setting/defaultSettings","method":"post"},{"path":"/panel/api/setting/factoryDefaults","method":"post"},{"path":"/panel/api/setting/update","method":"post"},{"path":"/panel/api/setting/validateRegex","method":"post"},{"path":"/panel/api/setting/rift/regenerateKey","method":"post"},{"path":"/panel/api/setting/rift/regenerateAuthSecret","method":"post"},{"path":"/panel/api/setting/rift/preview","method":"post"},{"path":"/panel/api/setting/rift/importRouting","method":"post"},{"path":"/panel/api/setting/rift/nodeSuggestions","method":"get"},{"path":"/panel/api/setting/updateUser","method":"post"},{"path":"/panel/api/setting/restartPanel","method":"post"},{"path":"/panel/api/setting/testSmtp","method":"post"},{"path":"/panel/api/setting/testTgBot","method":"post"},{"path":"/panel/api/setting/tgBotCapabilities","method":"post"},{"path":"/panel/api/setting/testDiscord","method":"post"},{"path":"/panel/api/setting/testWechat","method":"post"},{"path":"/panel/api/setting/getDefaultJsonConfig","method":"get"}]} showTitle />
     </>
   );
 }
