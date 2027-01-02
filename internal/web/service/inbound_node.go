@@ -2270,6 +2270,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			}
 		}
 
+		sweptIDs := make(map[int]struct{})
 		for _, c := range central {
 			if dirty || fences.protectsInbound(&c) {
 				continue
@@ -2367,8 +2368,18 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if err := noteClientsLeftByNode(tx, left, nodeID); err != nil {
 				return false, err
 			}
+			sweptIDs[c.Id] = struct{}{}
 			sweptTags = append(sweptTags, c.Tag)
 			structuralChange = true
+		}
+
+		fallbackParentsChanged, err := syncNodeFallbackParents(tx, nodeID, snap, tagToCentral, links, central, sweptIDs, degradedInbounds, fences, dirty)
+		if err != nil {
+			return false, err
+		}
+		if fallbackParentsChanged {
+			structuralChange = true
+			storedSettingsChanged = true
 		}
 
 	} else {

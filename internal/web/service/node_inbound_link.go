@@ -350,3 +350,106 @@ func withInboundTag(n *model.Node, tag string) *model.Node {
 	grown.InboundTags = append(slices.Clone(n.InboundTags), tag)
 	return &grown
 }
+
+// syncNodeFallbackParents reconciles read-only fallback parent links reported by
+// the node without writing master-owned inbound_fallbacks rows (#7952).
+func syncNodeFallbackParents(
+	tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot, tagToCentral map[string]*model.Inbound,
+	links nodeInboundLinks, central []model.Inbound, swept map[int]struct{}, degraded map[int]string,
+	fences nodeMoveFences, dirty bool,
+) (bool, error) {
+	if dirty {
+		return false, nil
+	}
+	surviving := make(map[int]struct{}, len(central))
+	for i := range central {
+		if _, gone := swept[central[i].Id]; !gone {
+			surviving[central[i].Id] = struct{}{}
+		}
+	}
+	remoteToCentral := make(map[int]int, len(links.byRemote)+len(snap.Inbounds))
+	for remoteID, link := range links.byRemote {
+		if _, ok := surviving[link.InboundId]; ok && remoteID > 0 {
+			remoteToCentral[remoteID] = link.InboundId
+		}
+	}
+	for _, snapIb := range snap.Inbounds {
+		if snapIb == nil || snapIb.Id <= 0 {
+			continue
+		}
+		if c := tagToCentral[snapIb.Tag]; c != nil {
+			remoteToCentral[snapIb.Id] = c.Id
+		}
+	}
+
+	observed := make(map[int]struct{}, len(snap.Inbounds))
+	desired := make(map[int]model.NodeInboundFallbackParent)
+	for _, snapIb := range snap.Inbounds {
+		if snapIb == nil {
+			continue
+		}
+		c := tagToCentral[snapIb.Tag]
+		if c == nil || fences.protectsInbound(c) {
+			continue
+		}
+		if _, skip := degraded[c.Id]; skip {
+			continue
+		}
+		observed[c.Id] = struct{}{}
+		if snapIb.FallbackParent == nil || snapIb.FallbackParent.MasterId <= 0 {
+			continue
+		}
+		masterID := remoteToCentral[snapIb.FallbackParent.MasterId]
+		if masterID > 0 && masterID != c.Id {
+			desired[c.Id] = model.NodeInboundFallbackParent{
+				ChildId:  c.Id,
+				NodeId:   nodeID,
+				MasterId: masterID,
+				Path:     snapIb.FallbackParent.Path,
+			}
+		}
+	}
+
+	var stored []model.NodeInboundFallbackParent
+	if err := tx.Where("node_id = ?", nodeID).Find(&stored).Error; err != nil {
+		return false, err
+	}
+	existing := make(map[int]model.NodeInboundFallbackParent, len(stored))
+	for _, row := range stored {
+		existing[row.ChildId] = row
+	}
+
+	var toUpsert []model.NodeInboundFallbackParent
+	for childID, want := range desired {
+		if cur, ok := existing[childID]; !ok || cur != want {
+			toUpsert = append(toUpsert, want)
+		}
+	}
+	var toDelete []int
+	for childID := range observed {
+		if _, want := desired[childID]; !want {
+			if _, had := existing[childID]; had {
+				toDelete = append(toDelete, childID)
+			}
+		}
+	}
+	if len(toDelete) == 0 && len(toUpsert) == 0 {
+		return false, nil
+	}
+	slices.Sort(toDelete)
+	for _, batch := range chunkInts(toDelete, sqlInChunk) {
+		if err := tx.Where("child_id IN ?", batch).Delete(&model.NodeInboundFallbackParent{}).Error; err != nil {
+			return false, err
+		}
+	}
+	if len(toUpsert) > 0 {
+		slices.SortFunc(toUpsert, func(a, b model.NodeInboundFallbackParent) int { return a.ChildId - b.ChildId })
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "child_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"node_id", "master_id", "path"}),
+		}).CreateInBatches(toUpsert, sqliteMaxVars/4).Error; err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}

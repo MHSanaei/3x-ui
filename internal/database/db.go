@@ -109,6 +109,7 @@ func allModels() []any {
 		&model.NodeClientSwitch{},
 		&model.NodePendingInboundDelete{},
 		&model.NodeInboundLink{},
+		&model.NodeInboundFallbackParent{},
 		&model.NodePendingInboundReset{},
 		&model.NodePendingDepletion{},
 		&model.OutboundSubscription{},
@@ -1316,6 +1317,10 @@ func pruneOrphanedFallbacks() error {
 // on their id. A rule with a destination of its own only loses the link.
 func ForgetFallbacksTx(tx *gorm.DB, gone string, args ...any) error {
 	both := append(slices.Clone(args), args...)
+	if err := tx.Where("master_id "+gone+" OR child_id "+gone, both...).
+		Delete(&model.NodeInboundFallbackParent{}).Error; err != nil {
+		return err
+	}
 	if err := tx.Where("master_id "+gone+" OR child_id > 0 AND TRIM(dest) = '' AND child_id "+gone, both...).
 		Delete(&model.InboundFallback{}).Error; err != nil {
 		return err
