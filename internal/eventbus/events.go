@@ -72,7 +72,30 @@ type LoginEventData struct {
 	IP       string
 	Time     string
 	Status   string // "success" or "fail"
-	Reason   string
+	Reason   string // one of the LoginReason* values
+}
+
+// Reasons a login attempt is refused. They are logged as they are, so they stay
+// English there; notifiers show ReasonText instead.
+const (
+	LoginReasonCredentials = "invalid credentials"
+	LoginReasonTwoFactor   = "invalid 2FA code"
+	LoginReasonTooMany     = "too many failed attempts"
+)
+
+// ReasonText translates the refusal reason with the caller's localizer. A reason
+// without a translation is returned unchanged.
+func (d *LoginEventData) ReasonText(tr func(key string, params ...string) string) string {
+	switch d.Reason {
+	case LoginReasonCredentials:
+		return tr("tgbot.messages.loginReasonCredentials")
+	case LoginReasonTwoFactor:
+		return tr("tgbot.messages.loginReasonTwoFactor")
+	case LoginReasonTooMany:
+		return tr("tgbot.messages.loginReasonTooMany")
+	default:
+		return d.Reason
+	}
 }
 
 // SystemMetricData carries raw system metric values for threshold-based events.

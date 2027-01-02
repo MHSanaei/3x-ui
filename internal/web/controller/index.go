@@ -5,6 +5,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
@@ -112,7 +113,7 @@ func (a *IndexController) login(c *gin.Context) {
 	safeUser := template.HTMLEscapeString(form.Username)
 	timeStr := time.Now().Format("2006-01-02 15:04:05")
 	if blockedUntil, ok := defaultLoginLimiter.allow(remoteIP, form.Username); !ok {
-		reason := "too many failed attempts"
+		reason := eventbus.LoginReasonTooMany
 		logger.Warningf("failed login: username=%q, IP=%q, reason=%q, blocked_until=%s", form.Username, remoteIP, reason, blockedUntil.Format(time.RFC3339))
 		a.tgbot.UserLoginNotify(tgbot.LoginAttempt{
 			Username: safeUser,
@@ -164,9 +165,9 @@ func (a *IndexController) login(c *gin.Context) {
 
 func loginFailureReason(err error) string {
 	if err != nil && err.Error() == "invalid 2fa code" {
-		return "invalid 2FA code"
+		return eventbus.LoginReasonTwoFactor
 	}
-	return "invalid credentials"
+	return eventbus.LoginReasonCredentials
 }
 
 func (a *IndexController) logout(c *gin.Context) {

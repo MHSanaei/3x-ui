@@ -398,7 +398,7 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 				cleanField("IP", data.IP, true),
 			}
 			if data.Reason != "" {
-				fields = append(fields, cleanField(tr("discord.fields.reason"), data.Reason, false))
+				fields = append(fields, cleanField(tr("discord.fields.reason"), data.ReasonText(tr), false))
 			}
 			if data.Time != "" {
 				fields = append(fields, cleanField(tr("discord.fields.time"), data.Time, true))

@@ -521,3 +521,23 @@ func TestUserLoginNotifyThrottlesOnlyFailures(t *testing.T) {
 		t.Fatalf("failed logins from two sources reported %d times, want 2", got)
 	}
 }
+
+// Regression test: the refusal reason was printed as the fixed English log text
+// in every bot language.
+func TestLoginAlertTranslatesTheReason(t *testing.T) {
+	shippedBotLocalizer(t)
+	for reason, want := range map[string]string{
+		eventbus.LoginReasonCredentials: "Reason: Wrong username or password\r\n",
+		eventbus.LoginReasonTwoFactor:   "Reason: Wrong two-factor code\r\n",
+		eventbus.LoginReasonTooMany:     "Reason: Too many failed attempts\r\n",
+		"something new":                 "Reason: something new\r\n",
+	} {
+		got := (&Tgbot{}).formatEventMessage(eventbus.Event{
+			Type: eventbus.EventLoginAttempt,
+			Data: &eventbus.LoginEventData{Username: "admin", IP: "192.0.2.1", Time: "now", Status: "fail", Reason: reason},
+		})
+		if !strings.Contains(got, want) {
+			t.Errorf("reason %q: message = %q, want it to contain %q", reason, got, want)
+		}
+	}
+}

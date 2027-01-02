@@ -64,12 +64,12 @@ describe('pickers over a tag shared by an outbound and a balancer', () => {
       />,
     );
     expect(await selectable(screen.getByRole('combobox', { name: 'Outbound tag' }))).toEqual([
-      '(none)',
+      '(None)',
       'exit',
       'lost',
     ]);
     expect(await selectable(screen.getByRole('combobox', { name: /Balancer tag/ }))).toEqual([
-      '(none)',
+      '(None)',
       'live',
     ]);
   });

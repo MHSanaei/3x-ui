@@ -627,7 +627,7 @@ export default function RuleFormModal({
             ) : (
               <Select
                 options={[
-                  { value: '', label: '(none)' },
+                  { value: '', label: `(${t('none')})` },
                   ...outboundTagOptions(
                     outboundTags.filter(Boolean),
                     availability?.outbounds,
@@ -648,7 +648,7 @@ export default function RuleFormModal({
             ) : (
               <Select
                 options={[
-                  { value: '', label: '(none)' },
+                  { value: '', label: `(${t('none')})` },
                   ...outboundTagOptions(
                     balancerTags.filter(Boolean),
                     availability?.balancers,

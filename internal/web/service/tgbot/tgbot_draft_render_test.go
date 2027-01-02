@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 
 	"github.com/mymmrac/telego"
 	"github.com/nicksnyder/go-i18n/v2/i18n"
@@ -20,6 +21,7 @@ const clientDraftTestChatID = -9001
 // Regression test: the draft is sent with ParseMode HTML, so Markdown markers
 // were rendered literally and an unescaped value could break the whole message.
 func TestClientDraftMessageRendersHTML(t *testing.T) {
+	draftLocalizer(t, &i18n.Message{ID: "tgbot.screens.wizard", Other: "New client"})
 	draft := addClientDrafts.forActor(chatUser{chatID: clientDraftTestChatID, userID: 1})
 	t.Cleanup(func() { addClientDrafts.reset(chatUser{chatID: clientDraftTestChatID, userID: 1}) })
 
@@ -32,10 +34,10 @@ func TestClientDraftMessageRendersHTML(t *testing.T) {
 	tb := &Tgbot{}
 	out := tb.buildClientDraftMessage(draft, tb.resolveDraftFlow(draft.receiverInboundIDs))
 
-	if !strings.Contains(out, "<b>New client draft</b>") {
+	if !strings.Contains(out, "<b>New client</b>") {
 		t.Errorf("draft title is not HTML markup: %q", out)
 	}
-	if strings.Contains(out, "*New client draft*") || strings.Contains(out, "`") {
+	if strings.Contains(out, "*New client*") || strings.Contains(out, "`") {
 		t.Errorf("draft still carries Markdown markers: %q", out)
 	}
 	if strings.Contains(out, "<b>promo</b>") {
@@ -107,5 +109,34 @@ func TestAddClientPromptsEscapeDraftValues(t *testing.T) {
 				t.Errorf("prompt = %q, want it to contain %q", got, html.EscapeString(tc.value))
 			}
 		})
+	}
+}
+
+// Regression test: the server report printed the raw Xray state and version
+// placeholder, so they stayed English whatever the bot language was.
+func TestXrayLabelsAreLocalized(t *testing.T) {
+	draftLocalizer(t,
+		&i18n.Message{ID: "pages.index.xrayStatusError", Other: "Hata"},
+		&i18n.Message{ID: "tgbot.unknown", Other: "Bilinmiyor"},
+	)
+	tb := &Tgbot{}
+	if got := tb.xrayStateLabel(service.Error); got != "Hata" {
+		t.Errorf("state label = %q, want the translation", got)
+	}
+	if got := tb.xrayVersionLabel("Unknown"); got != "Bilinmiyor" {
+		t.Errorf("unknown version = %q, want the translation", got)
+	}
+	if got := tb.xrayVersionLabel("26.10.21"); got != "26.10.21" {
+		t.Errorf("real version changed to %q", got)
+	}
+}
+
+// Regression test: saving a draft with no inbound picked answered that the
+// inbounds could not be fetched, which reads like a server fault.
+func TestDraftWithoutInboundAsksForOne(t *testing.T) {
+	draftLocalizer(t, &i18n.Message{ID: "tgbot.answers.chooseInbound", Other: "Choose an Inbound"})
+	err := (&Tgbot{}).validateDraftInboundIDs(nil, draftFlowSnapshot{})
+	if err == nil || err.Error() != "Choose an Inbound" {
+		t.Errorf("error = %v, want the prompt to choose an inbound", err)
 	}
 }

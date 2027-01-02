@@ -197,7 +197,7 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 			}
 			fields = append(fields, tr("username")+": "+plain(data.Username), "IP: "+plain(data.IP))
 			if data.Reason != "" {
-				fields = append(fields, tr("discord.fields.reason")+": "+plain(data.Reason))
+				fields = append(fields, tr("discord.fields.reason")+": "+plain(data.ReasonText(tr)))
 			}
 			if data.Time != "" {
 				fields = append(fields, tr("discord.fields.time")+": "+plain(data.Time))

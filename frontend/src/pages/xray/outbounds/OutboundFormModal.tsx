@@ -784,7 +784,7 @@ export default function OutboundFormModal({
                         aria-label={t('pages.clients.link')}
                         value={linkInput}
                         placeholder="vmess:// vless:// trojan:// ss:// socks5:// socks5h:// http:// hysteria2:// wireguard:// masque://"
-                        enterButton="Import"
+                        enterButton={t('pages.inbounds.import')}
                         loading={importing}
                         onChange={(e) => setLinkInput(e.target.value)}
                         onSearch={importLink}

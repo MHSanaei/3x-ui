@@ -78,7 +78,7 @@ func (t *Tgbot) validateDraftInbounds(draft *clientDraft, snap draftFlowSnapshot
 
 func (t *Tgbot) validateDraftInboundIDs(ids []int, snap draftFlowSnapshot) error {
 	if len(ids) == 0 {
-		return errors.New(t.I18nBot("tgbot.answers.getInboundsFailed"))
+		return errors.New(t.I18nBot("tgbot.answers.chooseInbound"))
 	}
 	var errs []error
 	for _, id := range ids {
