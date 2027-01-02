@@ -111,7 +111,7 @@ export function RoutingBuilder() {
   return (
     <ToolFrame
       title="Balancer & routing builder"
-      description="Compose Xray balancers and routing rules, then copy the routing block (with a matching observatory for leastPing/leastLoad)."
+      description="Compose Xray balancers and routing rules, then copy the routing block (with a matching observatory where a balancer needs one)."
       onReset={reset}
     >
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

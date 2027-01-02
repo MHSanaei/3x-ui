@@ -3,7 +3,8 @@
 // (frontend schemas/routing.ts, observatory.ts, xray.ts):
 //   - balancers live under `routing.balancers[]`; rules under `routing.rules[]`.
 //   - `observatory` / `burstObservatory` are TOP-LEVEL (siblings of routing).
-//   - leastPing pairs with observatory; leastLoad with burstObservatory.
+//   - leastPing pairs with observatory; leastLoad, and random/roundRobin with a
+//     fallbackTag, with burstObservatory.
 // No React/DOM imports — unit-tested in Node.
 
 export type Strategy = 'random' | 'roundRobin' | 'leastPing' | 'leastLoad';
@@ -107,6 +108,14 @@ function uniqueSelectors(balancers: BalancerInput[]): string[] {
   return [...new Set(balancers.flatMap((b) => b.selector))];
 }
 
+// Xray refuses to start over a random/roundRobin balancer with a fallbackTag and no monitor.
+function needsBurstObservatory(b: BalancerInput): boolean {
+  return (
+    b.strategy === 'leastLoad' ||
+    ((b.strategy === 'random' || b.strategy === 'roundRobin') && !!b.fallbackTag)
+  );
+}
+
 export function buildRouting(input: RoutingInput): Record<string, unknown> {
   const routing: Record<string, unknown> = {};
   if (input.domainStrategy) routing.domainStrategy = input.domainStrategy;
@@ -115,12 +124,11 @@ export function buildRouting(input: RoutingInput): Record<string, unknown> {
 
   const out: Record<string, unknown> = { routing };
 
-  // Latency-aware strategies need a health monitor. Honor an explicit one;
-  // otherwise scaffold the matching monitor (observatory for leastPing,
-  // burstObservatory for leastLoad) selecting the balancers' own selectors.
+  // Honor an explicit health monitor; otherwise scaffold the one the balancers
+  // need, selecting their own selectors.
   if (input.observatory) {
     Object.assign(out, buildObservatory(input.observatory));
-  } else if (input.balancers.some((b) => b.strategy === 'leastLoad')) {
+  } else if (input.balancers.some(needsBurstObservatory)) {
     Object.assign(
       out,
       buildObservatory({ mode: 'burst', subjectSelector: uniqueSelectors(input.balancers) }),
