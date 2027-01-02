@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 const fallbackHostStream = `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/c","keyFile":"/k"}]}}`
@@ -263,5 +265,180 @@ func TestFallbacksWaitForAMove(t *testing.T) {
 	}
 	if err := (&FallbackService{}).SetByMaster(ids[1], []FallbackInput{{ChildId: ids[2]}}); err != nil {
 		t.Errorf("a rule between two others: %v", err)
+	}
+}
+
+// Node-defined fallbacks sync read-only without polluting master-owned inbound_fallbacks (#7952).
+func TestNodeReportedFallbackParentSyncUpdateClearAndReadOnly(t *testing.T) {
+	child := identityInbound("in-444-ws", 444, "child", heldUUID, 5)
+	child.Listen = "127.0.0.1"
+	child.StreamSettings = `{"network":"ws","security":"none","wsSettings":{"path":"/ws"}}`
+	host := identityInbound("in-443-tcp", 443, "host", oursUUID, 700)
+	host.StreamSettings = fallbackHostStream
+	host2 := identityInbound("in-8443-tcp", 8443, "host2", "44444444-4444-4444-8444-444444444444", 0)
+	host2.StreamSettings = fallbackHostStream
+	// Child sits at remote id 1 before host at remote id 2 to verify order-independent resolution.
+	child.FallbackParent = &model.FallbackParentInfo{MasterId: 2, Path: "/ws"}
+	n := newSyncedNode(t, "all", nil, child, host, host2)
+
+	db := database.GetDB()
+	centralChild := n.row("child")
+	centralHost := n.row("host")
+	centralHost2 := n.row("host2")
+
+	assertParent := func(stage string, want *model.FallbackParentInfo) {
+		t.Helper()
+		list, err := n.svc.GetInbounds(centralChild.UserId)
+		if err != nil {
+			t.Fatalf("%s: GetInbounds: %v", stage, err)
+		}
+		var got *model.FallbackParentInfo
+		for _, ib := range list {
+			if ib.Id == centralChild.Id {
+				got = ib.FallbackParent
+			}
+		}
+		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Fatalf("%s: GetInbounds FallbackParent = %+v, want %+v", stage, got, want)
+		}
+		summaries, err := n.svc.GetInboundSummaries(t.Context(), centralChild.UserId)
+		if err != nil {
+			t.Fatalf("%s: GetInboundSummaries: %v", stage, err)
+		}
+		for _, row := range summaries {
+			if row.ID != centralChild.Id {
+				continue
+			}
+			if want == nil {
+				if row.FallbackParent != nil {
+					t.Fatalf("%s: summary FallbackParent = %+v, want nil", stage, row.FallbackParent)
+				}
+			} else if row.FallbackParent == nil || row.FallbackParent.MasterID != want.MasterId || row.FallbackParent.Path != want.Path {
+				t.Fatalf("%s: summary FallbackParent = %+v, want %+v", stage, row.FallbackParent, want)
+			}
+		}
+	}
+
+	assertParent("adopted", &model.FallbackParentInfo{MasterId: centralHost.Id, Path: "/ws"})
+
+	var ownedCount int64
+	if err := db.Model(&model.InboundFallback{}).Count(&ownedCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ownedCount != 0 {
+		t.Fatalf("inbound_fallbacks count = %d, want 0 (must stay read-only)", ownedCount)
+	}
+	hosts, err := (&FallbackService{}).hostsOnNode(db, n.node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts) != 0 {
+		t.Fatalf("hostsOnNode = %v, want empty so master never pushes node-owned fallbacks back", hosts)
+	}
+
+	// Master edits to the host must not push fallback rules back onto the node.
+	n.edit("host", func(ib *model.Inbound) { ib.Total = 1234 })
+	n.sync()
+	assertFallbackDests(t, "the node after master edit", n.remote.inbounds()[1].Settings)
+
+	// Node switches the child's fallback parent and path.
+	n.remote.change(1, func(ib *model.Inbound) {
+		ib.FallbackParent = &model.FallbackParentInfo{MasterId: 3, Path: "/v2"}
+	})
+	n.sync()
+	assertParent("updated", &model.FallbackParentInfo{MasterId: centralHost2.Id, Path: "/v2"})
+
+	// Master-owned inbound_fallbacks must still take precedence when explicitly configured.
+	if err := db.Create(&model.InboundFallback{MasterId: centralHost.Id, ChildId: centralChild.Id, Path: "/master"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertParent("master precedence", &model.FallbackParentInfo{MasterId: centralHost.Id, Path: "/master"})
+	if err := db.Where("1 = 1").Delete(&model.InboundFallback{}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Removing the fallback on the node clears the read-only relation on the next sync.
+	n.remote.change(1, func(ib *model.Inbound) { ib.FallbackParent = nil })
+	n.sync()
+	assertParent("cleared", nil)
+}
+
+// Compact trafficSnapshot and split parts must emit FallbackParent and advance StructureRevision (#7952).
+func TestNodeTrafficSnapshotEmitsAndInvalidatesFallbackParent(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	if err := db.Create(&model.Setting{Key: "panelGuid", Value: "node-fb-guid"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	master := &model.Inbound{
+		UserId: 1, Tag: "in-443", Enable: true, Port: 443, Protocol: model.VLESS,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: fallbackHostStream,
+	}
+	child := &model.Inbound{
+		UserId: 1, Tag: "in-ws", Enable: true, Listen: "127.0.0.1", Port: 10086, Protocol: model.VLESS,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"ws","security":"none","wsSettings":{"path":"/ws"}}`,
+	}
+	if err := db.Create(master).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(child).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	opts := nodeSnapshotOptions{knownStructureRevision: "0", omitLastOnline: true}
+	initial, err := nodeTrafficSnapshot(db, 1, "", "node-fb-guid", opts)
+	if err != nil || initial.Structure == nil {
+		t.Fatalf("initial snapshot: %v", err)
+	}
+
+	if err := (&FallbackService{}).SetByMaster(master.Id, []FallbackInput{{ChildId: child.Id, Path: "/ws"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts.knownStructureRevision = initial.StructureRevision
+	added, err := nodeTrafficSnapshot(db, 1, initial.Revision, "node-fb-guid", opts)
+	if err != nil || added.Structure == nil || added.StructureRevision == initial.StructureRevision {
+		t.Fatalf("snapshot after adding fallback did not send new structure: err=%v struct=%v", err, added.Structure != nil)
+	}
+	var gotParent *model.FallbackParentInfo
+	for _, ib := range added.Structure.Inbounds {
+		if ib.Id == child.Id {
+			gotParent = ib.FallbackParent
+		}
+	}
+	if gotParent == nil || gotParent.MasterId != master.Id || gotParent.Path != "/ws" {
+		t.Fatalf("monolithic snapshot child FallbackParent = %+v, want {MasterId:%d Path:/ws}", gotParent, master.Id)
+	}
+
+	svc := &InboundService{}
+	manifest, err := svc.GetNodeTrafficSnapshotWithMode(context.Background(), 1, "", "0", true, runtime.SnapshotStructureModePartsV1)
+	if err != nil || manifest.Structure == nil || len(manifest.Structure.InboundRefs) != 2 {
+		t.Fatalf("parts manifest: %+v (%v)", manifest, err)
+	}
+	var childRef runtime.NodeSnapshotInboundRef
+	for _, ref := range manifest.Structure.InboundRefs {
+		if ref.ID == child.Id {
+			childRef = ref
+		}
+	}
+	part, err := svc.GetNodeTrafficSnapshotPart(context.Background(), 1, childRef.ID, childRef.Token)
+	if err != nil || part.FallbackParent == nil || part.FallbackParent.MasterId != master.Id || part.FallbackParent.Path != "/ws" {
+		t.Fatalf("split part child FallbackParent = %+v (err=%v), want {MasterId:%d Path:/ws}", part.FallbackParent, err, master.Id)
+	}
+
+	if err := (&FallbackService{}).SetByMaster(master.Id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetNodeTrafficSnapshotPart(context.Background(), 1, childRef.ID, childRef.Token); !errors.Is(err, ErrSnapshotPartStale) {
+		t.Fatalf("part token after fallback removal err = %v, want ErrSnapshotPartStale", err)
+	}
+	opts.knownStructureRevision = added.StructureRevision
+	cleared, err := nodeTrafficSnapshot(db, 1, added.Revision, "node-fb-guid", opts)
+	if err != nil || cleared.Structure == nil || cleared.StructureRevision == added.StructureRevision {
+		t.Fatalf("snapshot after clearing fallback did not send new structure: err=%v struct=%v", err, cleared.Structure != nil)
+	}
+	for _, ib := range cleared.Structure.Inbounds {
+		if ib.Id == child.Id && ib.FallbackParent != nil {
+			t.Fatalf("cleared snapshot still has FallbackParent = %+v", ib.FallbackParent)
+		}
 	}
 }

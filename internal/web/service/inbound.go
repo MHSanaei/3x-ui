@@ -373,10 +373,46 @@ func slimSettingsClients(settings string) string {
 	return string(out)
 }
 
-// annotateFallbackParents fills FallbackParent on each inbound that is
-// the child side of a fallback rule. One DB round-trip serves the full
-// list — the frontend needs this to rewrite the child's client-share
-// link so it points at the master's reachable endpoint.
+// loadEffectiveFallbackParents resolves each child's fallback parent, preferring
+// master-owned inbound_fallbacks over read-only node-reported parents (#7952).
+func loadEffectiveFallbackParents(db *gorm.DB, childIDs []int) (map[int]model.FallbackParentInfo, error) {
+	out := make(map[int]model.FallbackParentInfo)
+	if len(childIDs) == 0 {
+		return out, nil
+	}
+	for _, batch := range chunkInts(childIDs, sqlInChunk) {
+		var rows []model.InboundFallback
+		if err := db.Where("child_id IN ?", batch).
+			Order("sort_order ASC, id ASC").
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if _, ok := out[r.ChildId]; !ok {
+				out[r.ChildId] = model.FallbackParentInfo{
+					MasterId: r.MasterId,
+					Path:     r.Path,
+				}
+			}
+		}
+		var remote []model.NodeInboundFallbackParent
+		if err := db.Where("child_id IN ?", batch).Find(&remote).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range remote {
+			if _, ok := out[r.ChildId]; !ok && r.MasterId > 0 {
+				out[r.ChildId] = model.FallbackParentInfo{
+					MasterId: r.MasterId,
+					Path:     r.Path,
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// annotateFallbackParents fills FallbackParent on each inbound that is a
+// fallback child so the UI and sub-node snapshots see its shared-port master.
 func (s *InboundService) annotateFallbackParents(db *gorm.DB, inbounds []*model.Inbound) {
 	if len(inbounds) == 0 {
 		return
@@ -385,24 +421,14 @@ func (s *InboundService) annotateFallbackParents(db *gorm.DB, inbounds []*model.
 	for _, ib := range inbounds {
 		childIds = append(childIds, ib.Id)
 	}
-	var rows []model.InboundFallback
-	if err := db.Where("child_id IN ?", childIds).
-		Order("sort_order ASC, id ASC").
-		Find(&rows).Error; err != nil {
+	first, err := loadEffectiveFallbackParents(db, childIds)
+	if err != nil {
 		return
-	}
-	first := make(map[int]model.InboundFallback, len(rows))
-	for _, r := range rows {
-		if _, ok := first[r.ChildId]; !ok {
-			first[r.ChildId] = r
-		}
 	}
 	for _, ib := range inbounds {
 		if r, ok := first[ib.Id]; ok {
-			ib.FallbackParent = &model.FallbackParentInfo{
-				MasterId: r.MasterId,
-				Path:     r.Path,
-			}
+			parent := r
+			ib.FallbackParent = &parent
 		}
 	}
 }

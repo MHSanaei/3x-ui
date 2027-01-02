@@ -1254,6 +1254,16 @@ func (s *SubService) projectThroughFallbackMaster(inbound *model.Inbound) bool {
 		}
 	}
 
+	if master == nil {
+		var remote model.NodeInboundFallbackParent
+		if err := db.Where("child_id = ?", inbound.Id).First(&remote).Error; err == nil && remote.MasterId > 0 {
+			var m model.Inbound
+			if err := db.Where("id = ?", remote.MasterId).First(&m).Error; err == nil {
+				master = &m
+			}
+		}
+	}
+
 	if master == nil && len(inbound.Listen) > 0 && inbound.Listen[0] == '@' {
 		// A unix socket exists only on the host that binds it, so only an inbound
 		// hosted where the child runs (this panel, or the same node) can front it.

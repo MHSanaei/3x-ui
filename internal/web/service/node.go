@@ -984,6 +984,9 @@ func (s *NodeService) Delete(id int) error {
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodeInboundLink{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodeInboundFallbackParent{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingInboundReset{}).Error; err != nil {
 			return err
 		}
@@ -1638,7 +1641,7 @@ func (s *NodeService) forgetNodeServerTx(tx *gorm.DB, id int, oldGuid string) er
 	if err := carryNodeInboundDeletesTx(tx, id, oldGuid); err != nil {
 		return err
 	}
-	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}, &model.NodeInboundLink{}, &model.NodePendingInboundReset{}} {
+	for _, learned := range []any{&model.NodeClientTraffic{}, &model.NodeClientSwitch{}, &model.NodeInboundLink{}, &model.NodeInboundFallbackParent{}, &model.NodePendingInboundReset{}} {
 		if err := tx.Where("node_id = ?", id).Delete(learned).Error; err != nil {
 			return err
 		}

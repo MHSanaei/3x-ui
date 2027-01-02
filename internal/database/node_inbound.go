@@ -14,5 +14,5 @@ func ForgetNodeInboundTx(tx *gorm.DB, inboundID int) error {
 			return err
 		}
 	}
-	return nil
+	return tx.Where("child_id = ? OR master_id = ?", inboundID, inboundID).Delete(&model.NodeInboundFallbackParent{}).Error
 }

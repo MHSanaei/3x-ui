@@ -115,7 +115,15 @@ func nodeTrafficSnapshotPart(db *gorm.DB, dbGen uint64, guid string, userID, inb
 			}
 			return err
 		}
-		expected, tokErr := snapshotInboundPartToken(dbGen, guid, userID, ib.Id, ib.SnapshotRevision)
+		parents, err := loadEffectiveFallbackParents(tx, []int{ib.Id})
+		if err != nil {
+			return err
+		}
+		var parent *model.FallbackParentInfo
+		if p, ok := parents[ib.Id]; ok {
+			parent = &p
+		}
+		expected, tokErr := snapshotInboundPartToken(dbGen, guid, userID, ib.Id, ib.SnapshotRevision, parent)
 		if tokErr != nil {
 			return tokErr
 		}
@@ -123,6 +131,7 @@ func nodeTrafficSnapshotPart(db *gorm.DB, dbGen uint64, guid string, userID, inb
 			return ErrSnapshotPartStale
 		}
 		stripSnapshotCounters(&ib)
+		ib.FallbackParent = parent
 		return nameInboundServers(tx, guid, &ib)
 	})
 	if diagnostic != nil {
@@ -161,13 +170,17 @@ func IsValidSnapshotPartToken(token string) bool {
 	return true
 }
 
-func snapshotInboundPartToken(dbGen uint64, guid string, userID, inboundID int, rev string) (string, error) {
+func snapshotInboundPartToken(dbGen uint64, guid string, userID, inboundID int, rev string, parent *model.FallbackParentInfo) (string, error) {
 	if !validInboundSnapshotRevision(rev) {
 		return "", ErrSnapshotRevisionInvalid
 	}
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	for _, value := range []any{"snapshot-inbound-part-v1", nodeSnapshotBootID, dbGen, guid, userID, inboundID, rev} {
+	values := []any{"snapshot-inbound-part-v1", nodeSnapshotBootID, dbGen, guid, userID, inboundID, rev}
+	if parent != nil {
+		values = append(values, *parent)
+	}
+	for _, value := range values {
 		if err := enc.Encode(value); err != nil {
 			return "", err
 		}
@@ -220,8 +233,14 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			return err
 		}
 		tokens := make([]string, 0, len(inboundRows))
+		inboundIDs := make([]int, 0, len(inboundRows))
 		for _, row := range inboundRows {
 			tokens = append(tokens, row.MembershipRevision)
+			inboundIDs = append(inboundIDs, row.ID)
+		}
+		fallbackParents, err := loadEffectiveFallbackParents(tx, inboundIDs)
+		if err != nil {
+			return err
 		}
 		mode, memberships, err := servingMembershipVersions(tx, userID, tokens)
 		if err != nil {
@@ -255,6 +274,15 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			result.InboundTraffic = append(result.InboundTraffic, runtime.NodeInboundTraffic{ID: v.ID, Up: v.Up, Down: v.Down, CounterEpoch: v.CounterEpoch})
 			if err := encoder.Encode(snapshotInboundVersion{ID: v.ID, SnapshotRevision: v.SnapshotRevision}); err != nil {
 				return err
+			}
+			if parent, ok := fallbackParents[v.ID]; ok {
+				if err := encoder.Encode(struct {
+					ChildID  int
+					MasterID int
+					Path     string
+				}{v.ID, parent.MasterId, parent.Path}); err != nil {
+					return err
+				}
 			}
 		}
 		// The transport cache only needs the inbound/membership revisions and the
@@ -307,7 +335,11 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 			if opts.structureMode == runtime.SnapshotStructureModePartsV1 && len(inboundRows) > 0 {
 				refs := make([]runtime.NodeSnapshotInboundRef, 0, len(inboundRows))
 				for _, row := range inboundRows {
-					token, tokErr := snapshotInboundPartToken(dbGen, guid, userID, row.ID, row.SnapshotRevision)
+					var parent *model.FallbackParentInfo
+					if p, ok := fallbackParents[row.ID]; ok {
+						parent = &p
+					}
+					token, tokErr := snapshotInboundPartToken(dbGen, guid, userID, row.ID, row.SnapshotRevision, parent)
 					if tokErr != nil {
 						return tokErr
 					}
@@ -321,6 +353,10 @@ func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevi
 				}
 				for _, ib := range structure.Inbounds {
 					stripSnapshotCounters(ib)
+					if p, ok := fallbackParents[ib.Id]; ok {
+						parent := p
+						ib.FallbackParent = &parent
+					}
 				}
 				if err := nameInboundServers(tx, guid, structure.Inbounds...); err != nil {
 					return err
