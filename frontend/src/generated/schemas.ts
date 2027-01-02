@@ -583,6 +583,95 @@ export const SCHEMAS: Record<string, unknown> = {
       "subRateLimitEnable": {
         "type": "boolean"
       },
+      "subRiftAnnounce": {
+        "type": "string"
+      },
+      "subRiftAnnounceUrl": {
+        "type": "string"
+      },
+      "subRiftAuthSecret": {
+        "type": "string"
+      },
+      "subRiftAutoDetect": {
+        "description": "Rift (Windows + Android) native subscription integration.\nWhen SubRiftAutoDetect is false, zero Rift headers or endpoints are exposed.",
+        "type": "boolean"
+      },
+      "subRiftConfigDelivery": {
+        "type": "string"
+      },
+      "subRiftConfigExternalUrl": {
+        "type": "string"
+      },
+      "subRiftConfigJson": {
+        "type": "string"
+      },
+      "subRiftDefaultMode": {
+        "type": "string"
+      },
+      "subRiftEd25519PrivateKey": {
+        "type": "string"
+      },
+      "subRiftEd25519PublicKey": {
+        "type": "string"
+      },
+      "subRiftEmojiTriggers": {
+        "type": "string"
+      },
+      "subRiftHideConfig": {
+        "type": "boolean"
+      },
+      "subRiftPingConcurrency": {
+        "maximum": 10,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "subRiftPingConcurrencyScope": {
+        "type": "string"
+      },
+      "subRiftResponseFormat": {
+        "type": "string"
+      },
+      "subRiftRoutingEnable": {
+        "type": "string"
+      },
+      "subRiftRskEnable": {
+        "type": "boolean"
+      },
+      "subRiftRskHideOrigin": {
+        "type": "boolean"
+      },
+      "subRiftRskHint": {
+        "type": "string"
+      },
+      "subRiftRskMirrors": {
+        "type": "string"
+      },
+      "subRiftRskPinPubKey": {
+        "type": "boolean"
+      },
+      "subRiftSealedEnable": {
+        "type": "boolean"
+      },
+      "subRiftSealedRequire": {
+        "type": "boolean"
+      },
+      "subRiftSealedTTL": {
+        "maximum": 86400,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "subRiftSupportUrl": {
+        "type": "string"
+      },
+      "subRiftUpdateInterval": {
+        "type": "string"
+      },
+      "subRiftUserAgentRegex": {
+        "type": "string"
+      },
+      "subRiftWebPageUrl": {
+        "type": "string"
+      },
       "subRoutingRules": {
         "type": "string"
       },
@@ -892,6 +981,34 @@ export const SCHEMAS: Record<string, unknown> = {
       "subProfileUrl",
       "subRateLimit",
       "subRateLimitEnable",
+      "subRiftAnnounce",
+      "subRiftAnnounceUrl",
+      "subRiftAuthSecret",
+      "subRiftAutoDetect",
+      "subRiftConfigDelivery",
+      "subRiftConfigExternalUrl",
+      "subRiftConfigJson",
+      "subRiftDefaultMode",
+      "subRiftEd25519PrivateKey",
+      "subRiftEd25519PublicKey",
+      "subRiftEmojiTriggers",
+      "subRiftHideConfig",
+      "subRiftPingConcurrency",
+      "subRiftPingConcurrencyScope",
+      "subRiftResponseFormat",
+      "subRiftRoutingEnable",
+      "subRiftRskEnable",
+      "subRiftRskHideOrigin",
+      "subRiftRskHint",
+      "subRiftRskMirrors",
+      "subRiftRskPinPubKey",
+      "subRiftSealedEnable",
+      "subRiftSealedRequire",
+      "subRiftSealedTTL",
+      "subRiftSupportUrl",
+      "subRiftUpdateInterval",
+      "subRiftUserAgentRegex",
+      "subRiftWebPageUrl",
       "subRoutingRules",
       "subShowIdentityOnAllLinks",
       "subSupportUrl",
@@ -1019,6 +1136,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "hasSmtpPassword": {
+        "type": "boolean"
+      },
+      "hasSubRiftAuthSecret": {
+        "type": "boolean"
+      },
+      "hasSubRiftEd25519PrivateKey": {
         "type": "boolean"
       },
       "hasTgBotToken": {
@@ -1553,6 +1676,95 @@ export const SCHEMAS: Record<string, unknown> = {
       "subRateLimitEnable": {
         "type": "boolean"
       },
+      "subRiftAnnounce": {
+        "type": "string"
+      },
+      "subRiftAnnounceUrl": {
+        "type": "string"
+      },
+      "subRiftAuthSecret": {
+        "type": "string"
+      },
+      "subRiftAutoDetect": {
+        "description": "Rift (Windows + Android) native subscription integration.\nWhen SubRiftAutoDetect is false, zero Rift headers or endpoints are exposed.",
+        "type": "boolean"
+      },
+      "subRiftConfigDelivery": {
+        "type": "string"
+      },
+      "subRiftConfigExternalUrl": {
+        "type": "string"
+      },
+      "subRiftConfigJson": {
+        "type": "string"
+      },
+      "subRiftDefaultMode": {
+        "type": "string"
+      },
+      "subRiftEd25519PrivateKey": {
+        "type": "string"
+      },
+      "subRiftEd25519PublicKey": {
+        "type": "string"
+      },
+      "subRiftEmojiTriggers": {
+        "type": "string"
+      },
+      "subRiftHideConfig": {
+        "type": "boolean"
+      },
+      "subRiftPingConcurrency": {
+        "maximum": 10,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "subRiftPingConcurrencyScope": {
+        "type": "string"
+      },
+      "subRiftResponseFormat": {
+        "type": "string"
+      },
+      "subRiftRoutingEnable": {
+        "type": "string"
+      },
+      "subRiftRskEnable": {
+        "type": "boolean"
+      },
+      "subRiftRskHideOrigin": {
+        "type": "boolean"
+      },
+      "subRiftRskHint": {
+        "type": "string"
+      },
+      "subRiftRskMirrors": {
+        "type": "string"
+      },
+      "subRiftRskPinPubKey": {
+        "type": "boolean"
+      },
+      "subRiftSealedEnable": {
+        "type": "boolean"
+      },
+      "subRiftSealedRequire": {
+        "type": "boolean"
+      },
+      "subRiftSealedTTL": {
+        "maximum": 86400,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "subRiftSupportUrl": {
+        "type": "string"
+      },
+      "subRiftUpdateInterval": {
+        "type": "string"
+      },
+      "subRiftUserAgentRegex": {
+        "type": "string"
+      },
+      "subRiftWebPageUrl": {
+        "type": "string"
+      },
       "subRoutingRules": {
         "type": "string"
       },
@@ -1717,6 +1929,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "hasLdapPassword",
       "hasNordSecret",
       "hasSmtpPassword",
+      "hasSubRiftAuthSecret",
+      "hasSubRiftEd25519PrivateKey",
       "hasTgBotToken",
       "hasTwoFactorToken",
       "hasWarpSecret",
@@ -1873,6 +2087,34 @@ export const SCHEMAS: Record<string, unknown> = {
       "subProfileUrl",
       "subRateLimit",
       "subRateLimitEnable",
+      "subRiftAnnounce",
+      "subRiftAnnounceUrl",
+      "subRiftAuthSecret",
+      "subRiftAutoDetect",
+      "subRiftConfigDelivery",
+      "subRiftConfigExternalUrl",
+      "subRiftConfigJson",
+      "subRiftDefaultMode",
+      "subRiftEd25519PrivateKey",
+      "subRiftEd25519PublicKey",
+      "subRiftEmojiTriggers",
+      "subRiftHideConfig",
+      "subRiftPingConcurrency",
+      "subRiftPingConcurrencyScope",
+      "subRiftResponseFormat",
+      "subRiftRoutingEnable",
+      "subRiftRskEnable",
+      "subRiftRskHideOrigin",
+      "subRiftRskHint",
+      "subRiftRskMirrors",
+      "subRiftRskPinPubKey",
+      "subRiftSealedEnable",
+      "subRiftSealedRequire",
+      "subRiftSealedTTL",
+      "subRiftSupportUrl",
+      "subRiftUpdateInterval",
+      "subRiftUserAgentRegex",
+      "subRiftWebPageUrl",
       "subRoutingRules",
       "subShowIdentityOnAllLinks",
       "subSupportUrl",
@@ -4049,6 +4291,83 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "GroupedGroupSpec": {
+    "description": "GroupedGroupSpec matches Rift's core/profile/types.go GroupedGroupSpec.",
+    "properties": {
+      "default": {
+        "description": "\"auto\" | node name | \"DIRECT\" | \"BLOCK\"",
+        "type": "string"
+      },
+      "filter": {
+        "type": "string"
+      },
+      "icon": {
+        "type": "string"
+      },
+      "id": {
+        "type": "string"
+      },
+      "interval_sec": {
+        "type": "integer"
+      },
+      "name": {
+        "type": "string"
+      },
+      "nodes": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "type": {
+        "description": "\"select\" | \"url-test\" | \"fallback\"",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "type"
+    ],
+    "type": "object"
+  },
+  "GroupedRoutingConfig": {
+    "description": "GroupedRoutingConfig matches Rift's core/profile/types.go GroupedRoutingConfig.",
+    "properties": {
+      "groups": {
+        "items": {
+          "$ref": "#/components/schemas/GroupedGroupSpec"
+        },
+        "type": "array"
+      },
+      "rules": {
+        "items": {
+          "$ref": "#/components/schemas/GroupedRuleSpec"
+        },
+        "type": "array"
+      }
+    },
+    "type": "object"
+  },
+  "GroupedRuleSpec": {
+    "description": "GroupedRuleSpec matches Rift's core/profile/types.go GroupedRuleSpec.",
+    "properties": {
+      "comment": {
+        "type": "string"
+      },
+      "match": {
+        "type": "string"
+      },
+      "target": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "match",
+      "target"
+    ],
+    "type": "object"
+  },
   "HappLinkResult": {
     "properties": {
       "encryptedLink": {
@@ -4569,6 +4888,58 @@ export const SCHEMAS: Record<string, unknown> = {
       "limit",
       "registered",
       "remaining"
+    ],
+    "type": "object"
+  },
+  "ImportResult": {
+    "description": "ImportResult carries the converted routing/DNS config plus a human-readable summary.",
+    "properties": {
+      "detectedFormat": {
+        "example": "happ_json",
+        "type": "string"
+      },
+      "dns": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/RemoteDNSConfig"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      },
+      "routing": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/RemoteRoutingConfig"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      },
+      "stats": {
+        "example": "Standard: 2 direct, 1 proxy, 1 block, 2 IPs + DNS",
+        "type": "string"
+      },
+      "warnings": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "detectedFormat",
+      "stats"
     ],
     "type": "object"
   },
@@ -7642,6 +8013,67 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "RemoteDNSConfig": {
+    "description": "RemoteDNSConfig matches Rift's core/profile/types.go RemoteDNSConfig.",
+    "properties": {
+      "direct": {
+        "type": "string"
+      },
+      "fake_dns": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "remote": {
+        "type": "string"
+      },
+      "rules": {
+        "items": {
+          "$ref": "#/components/schemas/RemoteDNSRule"
+        },
+        "type": "array"
+      }
+    },
+    "type": "object"
+  },
+  "RemoteDNSRule": {
+    "description": "RemoteDNSRule matches Rift's core/rules/dns.go DNSRule.",
+    "properties": {
+      "comment": {
+        "type": "string"
+      },
+      "domains": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "expectIps": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "id": {
+        "type": "string"
+      },
+      "server": {
+        "type": "string"
+      },
+      "source": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "domains",
+      "enabled",
+      "id",
+      "server"
+    ],
+    "type": "object"
+  },
   "RemoteInboundOption": {
     "properties": {
       "id": {
@@ -7681,6 +8113,172 @@ export const SCHEMAS: Record<string, unknown> = {
       "protocol",
       "remark",
       "tag"
+    ],
+    "type": "object"
+  },
+  "RemoteRoutingConfig": {
+    "description": "RemoteRoutingConfig matches Rift's core/profile/types.go RemoteRoutingConfig (v1 flat + v2 hybrid).",
+    "properties": {
+      "block_domains": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "direct_domains": {
+        "description": "Legacy v1 flat fields (100% backwards compatible)",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "direct_ips": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "grouped": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GroupedRoutingConfig"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      },
+      "preferred_mode": {
+        "description": "\"\" | \"standard\" | \"grouped\"",
+        "type": "string"
+      },
+      "proxy_domains": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "proxy_ips": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "standard": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/StandardRoutingConfig"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "RiftLinkResult": {
+    "description": "RiftLinkResult carries the Rift deep links and optional compact RSK1 key for a client.",
+    "properties": {
+      "addLink": {
+        "example": "rift://add?url=https%3A%2F%2Fsub.example.com%2Fsub%2Fabc123\u0026name=MyVPN",
+        "type": "string"
+      },
+      "rskDeepLink": {
+        "example": "rift://key/RSK1-AQAA...",
+        "type": "string"
+      },
+      "rskEnabled": {
+        "example": true,
+        "type": "boolean"
+      },
+      "rskError": {
+        "type": "string"
+      },
+      "rskKey": {
+        "example": "RSK1-AQAA...",
+        "type": "string"
+      }
+    },
+    "required": [
+      "addLink",
+      "rskEnabled"
+    ],
+    "type": "object"
+  },
+  "RiftPreviewResult": {
+    "description": "RiftPreviewResult reports validation results, exact HTTP headers, and config payload metrics.",
+    "properties": {
+      "configBase64Len": {
+        "example": 179,
+        "type": "integer"
+      },
+      "configBytes": {
+        "example": 128,
+        "type": "integer"
+      },
+      "configJson": {
+        "example": "{\"version\":1}",
+        "type": "string"
+      },
+      "deliveryResolved": {
+        "example": "inline",
+        "type": "string"
+      },
+      "error": {
+        "type": "string"
+      },
+      "headers": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "valid": {
+        "example": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "configBase64Len",
+      "configBytes",
+      "deliveryResolved",
+      "headers",
+      "valid"
+    ],
+    "type": "object"
+  },
+  "RiftRegenerateAuthSecretResult": {
+    "description": "RiftRegenerateAuthSecretResult is returned after rotating the panel's X-Rift-Key-Auth HMAC secret.",
+    "properties": {
+      "hasAuthSecret": {
+        "example": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "hasAuthSecret"
+    ],
+    "type": "object"
+  },
+  "RiftRegenerateKeyResult": {
+    "description": "RiftRegenerateKeyResult is returned after rotating the panel's RIFT1 Ed25519 signing keypair.",
+    "properties": {
+      "publicKey": {
+        "example": "ebVWLr_mVPlAeLES6KmLp5AfhTrmlb7X4OORCa0ElmQ",
+        "type": "string"
+      }
+    },
+    "required": [
+      "publicKey"
     ],
     "type": "object"
   },
@@ -7975,6 +8573,51 @@ export const SCHEMAS: Record<string, unknown> = {
     "required": [
       "sponsors"
     ],
+    "type": "object"
+  },
+  "StandardRoutingConfig": {
+    "description": "StandardRoutingConfig matches Rift's core/profile/types.go StandardRoutingConfig.",
+    "properties": {
+      "block": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "block_ips": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "direct": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "direct_ips": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "proxy": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "proxy_ips": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "route_order": {
+        "type": "string"
+      }
+    },
     "type": "object"
   },
   "Status": {

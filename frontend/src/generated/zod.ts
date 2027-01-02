@@ -36,6 +36,12 @@ export type ReplicaRetireConflict = z.infer<typeof ReplicaRetireConflictSchema>;
 export const RowSchema = z.lazy(() => InboundSummaryRowSchema);
 export type Row = z.infer<typeof RowSchema>;
 
+export const flexBoolSchema = z.boolean();
+export type flexBool = z.infer<typeof flexBoolSchema>;
+
+export const flexStringListSchema = z.array(z.string());
+export type flexStringList = z.infer<typeof flexStringListSchema>;
+
 export const subscriptionFormatSchema = z.string();
 export type subscriptionFormat = z.infer<typeof subscriptionFormatSchema>;
 
@@ -214,6 +220,34 @@ export const AllSettingSchema = z.object({
   subProfileUrl: z.string(),
   subRateLimit: z.number().int().min(1).max(1000),
   subRateLimitEnable: z.boolean(),
+  subRiftAnnounce: z.string(),
+  subRiftAnnounceUrl: z.string(),
+  subRiftAuthSecret: z.string(),
+  subRiftAutoDetect: z.boolean(),
+  subRiftConfigDelivery: z.string(),
+  subRiftConfigExternalUrl: z.string(),
+  subRiftConfigJson: z.string(),
+  subRiftDefaultMode: z.string(),
+  subRiftEd25519PrivateKey: z.string(),
+  subRiftEd25519PublicKey: z.string(),
+  subRiftEmojiTriggers: z.string(),
+  subRiftHideConfig: z.boolean(),
+  subRiftPingConcurrency: z.number().int().min(0).max(10),
+  subRiftPingConcurrencyScope: z.string(),
+  subRiftResponseFormat: z.string(),
+  subRiftRoutingEnable: z.string(),
+  subRiftRskEnable: z.boolean(),
+  subRiftRskHideOrigin: z.boolean(),
+  subRiftRskHint: z.string(),
+  subRiftRskMirrors: z.string(),
+  subRiftRskPinPubKey: z.boolean(),
+  subRiftSealedEnable: z.boolean(),
+  subRiftSealedRequire: z.boolean(),
+  subRiftSealedTTL: z.number().int().min(0).max(86400),
+  subRiftSupportUrl: z.string(),
+  subRiftUpdateInterval: z.string(),
+  subRiftUserAgentRegex: z.string(),
+  subRiftWebPageUrl: z.string(),
   subRoutingRules: z.string(),
   subShowIdentityOnAllLinks: z.boolean(),
   subSupportUrl: z.string(),
@@ -283,6 +317,8 @@ export const AllSettingViewSchema = z.object({
   hasLdapPassword: z.boolean(),
   hasNordSecret: z.boolean(),
   hasSmtpPassword: z.boolean(),
+  hasSubRiftAuthSecret: z.boolean(),
+  hasSubRiftEd25519PrivateKey: z.boolean(),
   hasTgBotToken: z.boolean(),
   hasTwoFactorToken: z.boolean(),
   hasWarpSecret: z.boolean(),
@@ -444,6 +480,34 @@ export const AllSettingViewSchema = z.object({
   subProfileUrl: z.string(),
   subRateLimit: z.number().int().min(1).max(1000),
   subRateLimitEnable: z.boolean(),
+  subRiftAnnounce: z.string(),
+  subRiftAnnounceUrl: z.string(),
+  subRiftAuthSecret: z.string(),
+  subRiftAutoDetect: z.boolean(),
+  subRiftConfigDelivery: z.string(),
+  subRiftConfigExternalUrl: z.string(),
+  subRiftConfigJson: z.string(),
+  subRiftDefaultMode: z.string(),
+  subRiftEd25519PrivateKey: z.string(),
+  subRiftEd25519PublicKey: z.string(),
+  subRiftEmojiTriggers: z.string(),
+  subRiftHideConfig: z.boolean(),
+  subRiftPingConcurrency: z.number().int().min(0).max(10),
+  subRiftPingConcurrencyScope: z.string(),
+  subRiftResponseFormat: z.string(),
+  subRiftRoutingEnable: z.string(),
+  subRiftRskEnable: z.boolean(),
+  subRiftRskHideOrigin: z.boolean(),
+  subRiftRskHint: z.string(),
+  subRiftRskMirrors: z.string(),
+  subRiftRskPinPubKey: z.boolean(),
+  subRiftSealedEnable: z.boolean(),
+  subRiftSealedRequire: z.boolean(),
+  subRiftSealedTTL: z.number().int().min(0).max(86400),
+  subRiftSupportUrl: z.string(),
+  subRiftUpdateInterval: z.string(),
+  subRiftUserAgentRegex: z.string(),
+  subRiftWebPageUrl: z.string(),
   subRoutingRules: z.string(),
   subShowIdentityOnAllLinks: z.boolean(),
   subSupportUrl: z.string(),
@@ -1033,6 +1097,31 @@ export const GroupClientSelectionSchema = z.object({
 });
 export type GroupClientSelection = z.infer<typeof GroupClientSelectionSchema>;
 
+export const GroupedGroupSpecSchema = z.object({
+  default: z.string().optional(),
+  filter: z.string().optional(),
+  icon: z.string().optional(),
+  id: z.string(),
+  interval_sec: z.number().int().optional(),
+  name: z.string(),
+  nodes: z.array(z.string()).optional(),
+  type: z.string(),
+});
+export type GroupedGroupSpec = z.infer<typeof GroupedGroupSpecSchema>;
+
+export const GroupedRoutingConfigSchema = z.object({
+  groups: z.array(z.lazy(() => GroupedGroupSpecSchema)).optional(),
+  rules: z.array(z.lazy(() => GroupedRuleSpecSchema)).optional(),
+});
+export type GroupedRoutingConfig = z.infer<typeof GroupedRoutingConfigSchema>;
+
+export const GroupedRuleSpecSchema = z.object({
+  comment: z.string().optional(),
+  match: z.string(),
+  target: z.string(),
+});
+export type GroupedRuleSpec = z.infer<typeof GroupedRuleSpecSchema>;
+
 export const HappLinkResultSchema = z.object({
   encryptedLink: z.string(),
 });
@@ -1151,6 +1240,15 @@ export const HwidSlotStatusSchema = z.object({
   remaining: z.number().int(),
 });
 export type HwidSlotStatus = z.infer<typeof HwidSlotStatusSchema>;
+
+export const ImportResultSchema = z.object({
+  detectedFormat: z.string(),
+  dns: z.lazy(() => RemoteDNSConfigSchema).nullable().optional(),
+  routing: z.lazy(() => RemoteRoutingConfigSchema).nullable().optional(),
+  stats: z.string(),
+  warnings: z.array(z.string()).optional(),
+});
+export type ImportResult = z.infer<typeof ImportResultSchema>;
 
 export const InboundSchema = z.object({
   clientStats: z.array(z.lazy(() => ClientTrafficSchema)),
@@ -1882,6 +1980,25 @@ export const RealityWatchStatusSchema = z.object({
 });
 export type RealityWatchStatus = z.infer<typeof RealityWatchStatusSchema>;
 
+export const RemoteDNSConfigSchema = z.object({
+  direct: z.string().optional(),
+  fake_dns: z.boolean().nullable().optional(),
+  remote: z.string().optional(),
+  rules: z.array(z.lazy(() => RemoteDNSRuleSchema)).optional(),
+});
+export type RemoteDNSConfig = z.infer<typeof RemoteDNSConfigSchema>;
+
+export const RemoteDNSRuleSchema = z.object({
+  comment: z.string().optional(),
+  domains: z.array(z.string()),
+  enabled: z.boolean(),
+  expectIps: z.array(z.string()).optional(),
+  id: z.string(),
+  server: z.string(),
+  source: z.string().optional(),
+});
+export type RemoteDNSRule = z.infer<typeof RemoteDNSRuleSchema>;
+
 export const RemoteInboundOptionSchema = z.object({
   id: z.number().int(),
   listen: z.string(),
@@ -1892,6 +2009,48 @@ export const RemoteInboundOptionSchema = z.object({
   tag: z.string(),
 });
 export type RemoteInboundOption = z.infer<typeof RemoteInboundOptionSchema>;
+
+export const RemoteRoutingConfigSchema = z.object({
+  block_domains: z.array(z.string()).optional(),
+  direct_domains: z.array(z.string()).optional(),
+  direct_ips: z.array(z.string()).optional(),
+  grouped: z.lazy(() => GroupedRoutingConfigSchema).nullable().optional(),
+  preferred_mode: z.string().optional(),
+  proxy_domains: z.array(z.string()).optional(),
+  proxy_ips: z.array(z.string()).optional(),
+  standard: z.lazy(() => StandardRoutingConfigSchema).nullable().optional(),
+});
+export type RemoteRoutingConfig = z.infer<typeof RemoteRoutingConfigSchema>;
+
+export const RiftLinkResultSchema = z.object({
+  addLink: z.string(),
+  rskDeepLink: z.string().optional(),
+  rskEnabled: z.boolean(),
+  rskError: z.string().optional(),
+  rskKey: z.string().optional(),
+});
+export type RiftLinkResult = z.infer<typeof RiftLinkResultSchema>;
+
+export const RiftPreviewResultSchema = z.object({
+  configBase64Len: z.number().int(),
+  configBytes: z.number().int(),
+  configJson: z.string().optional(),
+  deliveryResolved: z.string(),
+  error: z.string().optional(),
+  headers: z.record(z.string(), z.string()),
+  valid: z.boolean(),
+});
+export type RiftPreviewResult = z.infer<typeof RiftPreviewResultSchema>;
+
+export const RiftRegenerateAuthSecretResultSchema = z.object({
+  hasAuthSecret: z.boolean(),
+});
+export type RiftRegenerateAuthSecretResult = z.infer<typeof RiftRegenerateAuthSecretResultSchema>;
+
+export const RiftRegenerateKeyResultSchema = z.object({
+  publicKey: z.string(),
+});
+export type RiftRegenerateKeyResult = z.infer<typeof RiftRegenerateKeyResultSchema>;
 
 export const ServerSettingsSchema = z.object({
   clientAllowedIPs: z.string().optional(),
@@ -1969,6 +2128,17 @@ export const SponsorListSchema = z.object({
   sponsors: z.array(z.lazy(() => SponsorSchema)),
 });
 export type SponsorList = z.infer<typeof SponsorListSchema>;
+
+export const StandardRoutingConfigSchema = z.object({
+  block: z.array(z.string()).optional(),
+  block_ips: z.array(z.string()).optional(),
+  direct: z.array(z.string()).optional(),
+  direct_ips: z.array(z.string()).optional(),
+  proxy: z.array(z.string()).optional(),
+  proxy_ips: z.array(z.string()).optional(),
+  route_order: z.string().optional(),
+});
+export type StandardRoutingConfig = z.infer<typeof StandardRoutingConfigSchema>;
 
 export const StatusSchema = z.object({
   amneziawg: z.unknown(),

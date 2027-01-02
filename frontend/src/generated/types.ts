@@ -11,6 +11,8 @@ export type ProcessState = string;
 export type Protocol = string;
 export type ReplicaRetireConflict = string;
 export type Row = InboundSummaryRow;
+export type flexBool = boolean;
+export type flexStringList = string[];
 export type subscriptionFormat = string;
 
 export interface AllSetting {
@@ -188,6 +190,34 @@ export interface AllSetting {
   subProfileUrl: string;
   subRateLimit: number;
   subRateLimitEnable: boolean;
+  subRiftAnnounce: string;
+  subRiftAnnounceUrl: string;
+  subRiftAuthSecret: string;
+  subRiftAutoDetect: boolean;
+  subRiftConfigDelivery: string;
+  subRiftConfigExternalUrl: string;
+  subRiftConfigJson: string;
+  subRiftDefaultMode: string;
+  subRiftEd25519PrivateKey: string;
+  subRiftEd25519PublicKey: string;
+  subRiftEmojiTriggers: string;
+  subRiftHideConfig: boolean;
+  subRiftPingConcurrency: number;
+  subRiftPingConcurrencyScope: string;
+  subRiftResponseFormat: string;
+  subRiftRoutingEnable: string;
+  subRiftRskEnable: boolean;
+  subRiftRskHideOrigin: boolean;
+  subRiftRskHint: string;
+  subRiftRskMirrors: string;
+  subRiftRskPinPubKey: boolean;
+  subRiftSealedEnable: boolean;
+  subRiftSealedRequire: boolean;
+  subRiftSealedTTL: number;
+  subRiftSupportUrl: string;
+  subRiftUpdateInterval: string;
+  subRiftUserAgentRegex: string;
+  subRiftWebPageUrl: string;
   subRoutingRules: string;
   subShowIdentityOnAllLinks: boolean;
   subSupportUrl: string;
@@ -256,6 +286,8 @@ export interface AllSettingView {
   hasLdapPassword: boolean;
   hasNordSecret: boolean;
   hasSmtpPassword: boolean;
+  hasSubRiftAuthSecret: boolean;
+  hasSubRiftEd25519PrivateKey: boolean;
   hasTgBotToken: boolean;
   hasTwoFactorToken: boolean;
   hasWarpSecret: boolean;
@@ -417,6 +449,34 @@ export interface AllSettingView {
   subProfileUrl: string;
   subRateLimit: number;
   subRateLimitEnable: boolean;
+  subRiftAnnounce: string;
+  subRiftAnnounceUrl: string;
+  subRiftAuthSecret: string;
+  subRiftAutoDetect: boolean;
+  subRiftConfigDelivery: string;
+  subRiftConfigExternalUrl: string;
+  subRiftConfigJson: string;
+  subRiftDefaultMode: string;
+  subRiftEd25519PrivateKey: string;
+  subRiftEd25519PublicKey: string;
+  subRiftEmojiTriggers: string;
+  subRiftHideConfig: boolean;
+  subRiftPingConcurrency: number;
+  subRiftPingConcurrencyScope: string;
+  subRiftResponseFormat: string;
+  subRiftRoutingEnable: string;
+  subRiftRskEnable: boolean;
+  subRiftRskHideOrigin: boolean;
+  subRiftRskHint: string;
+  subRiftRskMirrors: string;
+  subRiftRskPinPubKey: boolean;
+  subRiftSealedEnable: boolean;
+  subRiftSealedRequire: boolean;
+  subRiftSealedTTL: number;
+  subRiftSupportUrl: string;
+  subRiftUpdateInterval: string;
+  subRiftUserAgentRegex: string;
+  subRiftWebPageUrl: string;
   subRoutingRules: string;
   subShowIdentityOnAllLinks: boolean;
   subSupportUrl: string;
@@ -952,6 +1012,28 @@ export interface GroupClientSelection {
   search?: string;
 }
 
+export interface GroupedGroupSpec {
+  default?: string;
+  filter?: string;
+  icon?: string;
+  id: string;
+  interval_sec?: number;
+  name: string;
+  nodes?: string[];
+  type: string;
+}
+
+export interface GroupedRoutingConfig {
+  groups?: GroupedGroupSpec[];
+  rules?: GroupedRuleSpec[];
+}
+
+export interface GroupedRuleSpec {
+  comment?: string;
+  match: string;
+  target: string;
+}
+
 export interface HappLinkResult {
   encryptedLink: string;
 }
@@ -1062,6 +1144,14 @@ export interface HwidSlotStatus {
   limit: number;
   registered: number;
   remaining: number;
+}
+
+export interface ImportResult {
+  detectedFormat: string;
+  dns?: RemoteDNSConfig | null;
+  routing?: RemoteRoutingConfig | null;
+  stats: string;
+  warnings?: string[];
 }
 
 export interface Inbound {
@@ -1734,6 +1824,23 @@ export interface RealityWatchStatus {
   target: string;
 }
 
+export interface RemoteDNSConfig {
+  direct?: string;
+  fake_dns?: boolean | null;
+  remote?: string;
+  rules?: RemoteDNSRule[];
+}
+
+export interface RemoteDNSRule {
+  comment?: string;
+  domains: string[];
+  enabled: boolean;
+  expectIps?: string[];
+  id: string;
+  server: string;
+  source?: string;
+}
+
 export interface RemoteInboundOption {
   id: number;
   listen: string;
@@ -1742,6 +1849,43 @@ export interface RemoteInboundOption {
   protocol: Protocol;
   remark: string;
   tag: string;
+}
+
+export interface RemoteRoutingConfig {
+  block_domains?: string[];
+  direct_domains?: string[];
+  direct_ips?: string[];
+  grouped?: GroupedRoutingConfig | null;
+  preferred_mode?: string;
+  proxy_domains?: string[];
+  proxy_ips?: string[];
+  standard?: StandardRoutingConfig | null;
+}
+
+export interface RiftLinkResult {
+  addLink: string;
+  rskDeepLink?: string;
+  rskEnabled: boolean;
+  rskError?: string;
+  rskKey?: string;
+}
+
+export interface RiftPreviewResult {
+  configBase64Len: number;
+  configBytes: number;
+  configJson?: string;
+  deliveryResolved: string;
+  error?: string;
+  headers: Record<string, string>;
+  valid: boolean;
+}
+
+export interface RiftRegenerateAuthSecretResult {
+  hasAuthSecret: boolean;
+}
+
+export interface RiftRegenerateKeyResult {
+  publicKey: string;
 }
 
 export interface ServerSettings {
@@ -1814,6 +1958,16 @@ export interface Sponsor {
 export interface SponsorList {
   contact?: string;
   sponsors: Sponsor[];
+}
+
+export interface StandardRoutingConfig {
+  block?: string[];
+  block_ips?: string[];
+  direct?: string[];
+  direct_ips?: string[];
+  proxy?: string[];
+  proxy_ips?: string[];
+  route_order?: string;
 }
 
 export interface Status {

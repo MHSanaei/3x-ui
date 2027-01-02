@@ -38,13 +38,14 @@ type updateUserForm struct {
 // "unchanged", so clearing needs its own signal — see #5724).
 type updateSettingForm struct {
 	entity.AllSetting
-	TwoFactorCode         string `json:"twoFactorCode" form:"twoFactorCode"`
-	ClearTgBotToken       bool   `json:"clearTgBotToken" form:"clearTgBotToken"`
-	ClearLdapPassword     bool   `json:"clearLdapPassword" form:"clearLdapPassword"`
-	ClearSmtpPassword     bool   `json:"clearSmtpPassword" form:"clearSmtpPassword"`
-	ClearDiscordBotToken  bool   `json:"clearDiscordBotToken" form:"clearDiscordBotToken"`
-	ClearWechatWebhookURL bool   `json:"clearWechatWebhookURL" form:"clearWechatWebhookURL"`
-	ClearWechatToken      bool   `json:"clearWechatToken" form:"clearWechatToken"`
+	TwoFactorCode          string `json:"twoFactorCode" form:"twoFactorCode"`
+	ClearTgBotToken        bool   `json:"clearTgBotToken" form:"clearTgBotToken"`
+	ClearLdapPassword      bool   `json:"clearLdapPassword" form:"clearLdapPassword"`
+	ClearSmtpPassword      bool   `json:"clearSmtpPassword" form:"clearSmtpPassword"`
+	ClearDiscordBotToken   bool   `json:"clearDiscordBotToken" form:"clearDiscordBotToken"`
+	ClearWechatWebhookURL  bool   `json:"clearWechatWebhookURL" form:"clearWechatWebhookURL"`
+	ClearWechatToken       bool   `json:"clearWechatToken" form:"clearWechatToken"`
+	ClearSubRiftAuthSecret bool   `json:"clearSubRiftAuthSecret" form:"clearSubRiftAuthSecret"`
 }
 
 type validateRegexForm struct {
@@ -88,6 +89,11 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/tgBotCapabilities", a.tgBotCapabilities)
 	g.POST("/testDiscord", a.testDiscord)
 	g.POST("/testWechat", a.testWechat)
+	g.POST("/rift/regenerateKey", a.regenerateRiftKey)
+	g.POST("/rift/regenerateAuthSecret", a.regenerateRiftAuthSecret)
+	g.POST("/rift/preview", a.previewRiftHeaders)
+	g.POST("/rift/importRouting", a.importRiftRouting)
+	g.GET("/rift/nodeSuggestions", a.getRiftNodeSuggestions)
 }
 
 func (a *SettingController) validateRegex(c *gin.Context) {
@@ -158,12 +164,13 @@ func (a *SettingController) updateSetting(c *gin.Context) {
 		}
 	}
 	err := a.settingService.UpdateAllSetting(allSetting, service.SecretClears{
-		TgBotToken:       form.ClearTgBotToken,
-		LdapPassword:     form.ClearLdapPassword,
-		SmtpPassword:     form.ClearSmtpPassword,
-		DiscordBotToken:  form.ClearDiscordBotToken,
-		WechatWebhookURL: form.ClearWechatWebhookURL,
-		WechatToken:      form.ClearWechatToken,
+		TgBotToken:        form.ClearTgBotToken,
+		LdapPassword:      form.ClearLdapPassword,
+		SmtpPassword:      form.ClearSmtpPassword,
+		DiscordBotToken:   form.ClearDiscordBotToken,
+		WechatWebhookURL:  form.ClearWechatWebhookURL,
+		WechatToken:       form.ClearWechatToken,
+		SubRiftAuthSecret: form.ClearSubRiftAuthSecret,
 	})
 	if err == nil && twoFactorErr == nil && !oldTwoFactor && allSetting.TwoFactorEnable {
 		if bumpErr := a.userService.BumpLoginEpoch(); bumpErr != nil {

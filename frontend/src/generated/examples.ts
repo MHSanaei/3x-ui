@@ -175,6 +175,34 @@ export const EXAMPLES: Record<string, unknown> = {
     "subProfileUrl": "",
     "subRateLimit": 1,
     "subRateLimitEnable": false,
+    "subRiftAnnounce": "",
+    "subRiftAnnounceUrl": "",
+    "subRiftAuthSecret": "",
+    "subRiftAutoDetect": false,
+    "subRiftConfigDelivery": "",
+    "subRiftConfigExternalUrl": "",
+    "subRiftConfigJson": "",
+    "subRiftDefaultMode": "",
+    "subRiftEd25519PrivateKey": "",
+    "subRiftEd25519PublicKey": "",
+    "subRiftEmojiTriggers": "",
+    "subRiftHideConfig": false,
+    "subRiftPingConcurrency": 0,
+    "subRiftPingConcurrencyScope": "",
+    "subRiftResponseFormat": "",
+    "subRiftRoutingEnable": "",
+    "subRiftRskEnable": false,
+    "subRiftRskHideOrigin": false,
+    "subRiftRskHint": "",
+    "subRiftRskMirrors": "",
+    "subRiftRskPinPubKey": false,
+    "subRiftSealedEnable": false,
+    "subRiftSealedRequire": false,
+    "subRiftSealedTTL": 0,
+    "subRiftSupportUrl": "",
+    "subRiftUpdateInterval": "",
+    "subRiftUserAgentRegex": "",
+    "subRiftWebPageUrl": "",
     "subRoutingRules": "",
     "subShowIdentityOnAllLinks": false,
     "subSupportUrl": "",
@@ -242,6 +270,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "hasLdapPassword": false,
     "hasNordSecret": false,
     "hasSmtpPassword": false,
+    "hasSubRiftAuthSecret": false,
+    "hasSubRiftEd25519PrivateKey": false,
     "hasTgBotToken": false,
     "hasTwoFactorToken": false,
     "hasWarpSecret": false,
@@ -403,6 +433,34 @@ export const EXAMPLES: Record<string, unknown> = {
     "subProfileUrl": "",
     "subRateLimit": 1,
     "subRateLimitEnable": false,
+    "subRiftAnnounce": "",
+    "subRiftAnnounceUrl": "",
+    "subRiftAuthSecret": "",
+    "subRiftAutoDetect": false,
+    "subRiftConfigDelivery": "",
+    "subRiftConfigExternalUrl": "",
+    "subRiftConfigJson": "",
+    "subRiftDefaultMode": "",
+    "subRiftEd25519PrivateKey": "",
+    "subRiftEd25519PublicKey": "",
+    "subRiftEmojiTriggers": "",
+    "subRiftHideConfig": false,
+    "subRiftPingConcurrency": 0,
+    "subRiftPingConcurrencyScope": "",
+    "subRiftResponseFormat": "",
+    "subRiftRoutingEnable": "",
+    "subRiftRskEnable": false,
+    "subRiftRskHideOrigin": false,
+    "subRiftRskHint": "",
+    "subRiftRskMirrors": "",
+    "subRiftRskPinPubKey": false,
+    "subRiftSealedEnable": false,
+    "subRiftSealedRequire": false,
+    "subRiftSealedTTL": 0,
+    "subRiftSupportUrl": "",
+    "subRiftUpdateInterval": "",
+    "subRiftUserAgentRegex": "",
+    "subRiftWebPageUrl": "",
     "subRoutingRules": "",
     "subShowIdentityOnAllLinks": false,
     "subSupportUrl": "",
@@ -1129,6 +1187,46 @@ export const EXAMPLES: Record<string, unknown> = {
     "scopeToken": "",
     "search": ""
   },
+  "GroupedGroupSpec": {
+    "default": "",
+    "filter": "",
+    "icon": "",
+    "id": "",
+    "interval_sec": 0,
+    "name": "",
+    "nodes": [
+      ""
+    ],
+    "type": ""
+  },
+  "GroupedRoutingConfig": {
+    "groups": [
+      {
+        "default": "",
+        "filter": "",
+        "icon": "",
+        "id": "",
+        "interval_sec": 0,
+        "name": "",
+        "nodes": [
+          ""
+        ],
+        "type": ""
+      }
+    ],
+    "rules": [
+      {
+        "comment": "",
+        "match": "",
+        "target": ""
+      }
+    ]
+  },
+  "GroupedRuleSpec": {
+    "comment": "",
+    "match": "",
+    "target": ""
+  },
   "HappLinkResult": {
     "encryptedLink": "happ://crypt5/example"
   },
@@ -1267,6 +1365,15 @@ export const EXAMPLES: Record<string, unknown> = {
     "limit": 2,
     "registered": 1,
     "remaining": 1
+  },
+  "ImportResult": {
+    "detectedFormat": "happ_json",
+    "dns": null,
+    "routing": null,
+    "stats": "Standard: 2 direct, 1 proxy, 1 block, 2 IPs + DNS",
+    "warnings": [
+      ""
+    ]
   },
   "Inbound": {
     "clientStats": [
@@ -2071,6 +2178,39 @@ export const EXAMPLES: Record<string, unknown> = {
     ],
     "target": "old.example.com:443"
   },
+  "RemoteDNSConfig": {
+    "direct": "",
+    "fake_dns": null,
+    "remote": "",
+    "rules": [
+      {
+        "comment": "",
+        "domains": [
+          ""
+        ],
+        "enabled": false,
+        "expectIps": [
+          ""
+        ],
+        "id": "",
+        "server": "",
+        "source": ""
+      }
+    ]
+  },
+  "RemoteDNSRule": {
+    "comment": "",
+    "domains": [
+      ""
+    ],
+    "enabled": false,
+    "expectIps": [
+      ""
+    ],
+    "id": "",
+    "server": "",
+    "source": ""
+  },
   "RemoteInboundOption": {
     "id": 7,
     "listen": "127.0.0.1",
@@ -2079,6 +2219,48 @@ export const EXAMPLES: Record<string, unknown> = {
     "protocol": "vless",
     "remark": "VLESS-443",
     "tag": "in-443"
+  },
+  "RemoteRoutingConfig": {
+    "block_domains": [
+      ""
+    ],
+    "direct_domains": [
+      ""
+    ],
+    "direct_ips": [
+      ""
+    ],
+    "grouped": null,
+    "preferred_mode": "",
+    "proxy_domains": [
+      ""
+    ],
+    "proxy_ips": [
+      ""
+    ],
+    "standard": null
+  },
+  "RiftLinkResult": {
+    "addLink": "rift://add?url=https%3A%2F%2Fsub.example.com%2Fsub%2Fabc123\u0026name=MyVPN",
+    "rskDeepLink": "rift://key/RSK1-AQAA...",
+    "rskEnabled": true,
+    "rskError": "",
+    "rskKey": "RSK1-AQAA..."
+  },
+  "RiftPreviewResult": {
+    "configBase64Len": 179,
+    "configBytes": 128,
+    "configJson": "{\"version\":1}",
+    "deliveryResolved": "inline",
+    "error": "",
+    "headers": {},
+    "valid": true
+  },
+  "RiftRegenerateAuthSecretResult": {
+    "hasAuthSecret": true
+  },
+  "RiftRegenerateKeyResult": {
+    "publicKey": "ebVWLr_mVPlAeLES6KmLp5AfhTrmlb7X4OORCa0ElmQ"
   },
   "ServerSettings": {
     "clientAllowedIPs": "",
@@ -2175,6 +2357,27 @@ export const EXAMPLES: Record<string, unknown> = {
         "until": "2026-11-01T00:00:00Z"
       }
     ]
+  },
+  "StandardRoutingConfig": {
+    "block": [
+      ""
+    ],
+    "block_ips": [
+      ""
+    ],
+    "direct": [
+      ""
+    ],
+    "direct_ips": [
+      ""
+    ],
+    "proxy": [
+      ""
+    ],
+    "proxy_ips": [
+      ""
+    ],
+    "route_order": ""
   },
   "Status": {
     "amneziawg": null,

@@ -168,6 +168,38 @@ export class AllSetting {
   subIncyResolveDnsDomain = '';
   subIncyResolveDnsIp = '';
 
+  subRiftAutoDetect = false;
+  subRiftUserAgentRegex = '';
+  subRiftResponseFormat = 'auto';
+  subRiftConfigDelivery = 'auto';
+  subRiftConfigExternalUrl = '';
+  subRiftHideConfig = false;
+  subRiftPingConcurrency = 0;
+  subRiftPingConcurrencyScope = 'always';
+  subRiftAnnounce = '';
+  subRiftAnnounceUrl = '';
+  subRiftSupportUrl = '';
+  subRiftWebPageUrl = '';
+  subRiftUpdateInterval = '';
+  subRiftDefaultMode = '';
+  subRiftRoutingEnable = '';
+  subRiftConfigJson = '';
+  subRiftEmojiTriggers = '';
+  subRiftSealedEnable = false;
+  subRiftSealedRequire = false;
+  subRiftSealedTTL = 3600;
+  subRiftEd25519PrivateKey = '';
+  subRiftEd25519PublicKey = '';
+  subRiftAuthSecret = '';
+  subRiftRskEnable = false;
+  subRiftRskMirrors = '';
+  subRiftRskHideOrigin = false;
+  subRiftRskPinPubKey = true;
+  subRiftRskHint = '';
+  hasSubRiftEd25519PrivateKey = false;
+  hasSubRiftAuthSecret = false;
+  clearSubRiftAuthSecret = false;
+
   timeLocation = 'Local';
 
   ldapEnable = false;

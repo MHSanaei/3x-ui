@@ -76,6 +76,11 @@ type SUBController struct {
 	subHideSettings     bool
 	happConfig          HappConfig
 	incyConfig          IncyConfig
+	riftConfigLoader    func(ctx context.Context) (RiftConfig, error)
+	riftReplay          *riftReplayCache
+	riftUAMu            sync.RWMutex
+	riftUAPattern       string
+	riftUARegex         *regexp.Regexp
 
 	subIncyEnableRouting bool
 	subIncyRoutingRules  string
@@ -150,6 +155,7 @@ type subControllerConfig struct {
 	subHideSettings  bool
 	happConfig       HappConfig
 	incyConfig       IncyConfig
+	riftConfigLoader func(ctx context.Context) (RiftConfig, error)
 
 	subIncyEnableRouting bool
 	subIncyRoutingRules  string
@@ -331,6 +337,10 @@ func WithSUBIncyConfig(value IncyConfig) SUBControllerOption {
 	return func(config *subControllerConfig) { config.incyConfig = value }
 }
 
+func WithSUBRiftConfigLoader(loader func(ctx context.Context) (RiftConfig, error)) SUBControllerOption {
+	return func(config *subControllerConfig) { config.riftConfigLoader = loader }
+}
+
 func defaultSUBControllerConfig() subControllerConfig {
 	return subControllerConfig{
 		subPath:        "/sub/",
@@ -374,6 +384,8 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		subHideSettings:     config.subHideSettings,
 		happConfig:          config.happConfig,
 		incyConfig:          config.incyConfig,
+		riftConfigLoader:    config.riftConfigLoader,
+		riftReplay:          newRiftReplayCache(),
 
 		subIncyEnableRouting: config.subIncyEnableRouting,
 		subIncyRoutingRules:  config.subIncyRoutingRules,
@@ -418,6 +430,8 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 	gLink.HEAD(":subid", a.subs)
 	gLink.GET(":subid/hwid-status", a.hwidStatus)
 	gLink.HEAD(":subid/hwid-status", a.hwidStatus)
+	gLink.GET(":subid/rift-config", a.riftConfigHandler)
+	gLink.HEAD(":subid/rift-config", a.riftConfigHandler)
 	if a.jsonEnabled {
 		gJson := g.Group(a.subJsonPath, setNoCacheHeaders)
 		gJson.GET(":subid", a.subJsons)
@@ -589,6 +603,14 @@ func (a *SUBController) subs(c *gin.Context) {
 	loon := strings.EqualFold(requestedFormat, "loon") ||
 		requestedFormat == "" && strings.HasPrefix(strings.ToLower(userAgent), "loon/")
 	c.Writer.Header().Add("Vary", "User-Agent")
+	if a.serveRiftSealed(c, hwidLinks) {
+		logSubscriptionRoute(userAgent, "rift-sealed")
+		return
+	}
+	riftCfg, riftOk := a.enforceRiftAccessGate(c)
+	if !riftOk {
+		return
+	}
 	if a.maybeServeSubInfo(c) {
 		logSubscriptionRoute(userAgent, "info")
 		return
@@ -597,10 +619,21 @@ func (a *SUBController) subs(c *gin.Context) {
 		logSubscriptionRoute(userAgent, "html")
 		return
 	}
+	riftManaged := riftCfg.AutoDetect && a.matchRiftUserAgent(userAgent, riftCfg.UserAgentRegex)
+	riftFormat := strings.ToLower(strings.TrimSpace(riftCfg.ResponseFormat))
 	format := hwidLinks
-	if !loon && shouldAutoServeClash(a.subClashAutoDetect, a.clashEnabled, false, userAgent, a.clashUserAgent) {
+	if riftManaged && riftFormat == "clash_yaml" && a.subClashService != nil {
 		format = hwidClash
-	} else if !loon && shouldAutoServeJson(a.jsonAutoDetect, a.jsonEnabled, false, userAgent, a.jsonUserAgent) {
+	} else if riftManaged && riftFormat == "xray_json" && a.subJsonService != nil {
+		format = hwidJSONArray
+	} else if riftManaged && (riftFormat == "" || riftFormat == "auto") && a.subJsonService != nil {
+		_, reqHost, _, _ := a.subService.ResolveRequest(c)
+		if a.subHasXDriveInbound(c.Request.Context(), c.Param("subid"), reqHost) {
+			format = hwidJSONArray
+		}
+	} else if !riftManaged && !loon && shouldAutoServeClash(a.subClashAutoDetect, a.clashEnabled, false, userAgent, a.clashUserAgent) {
+		format = hwidClash
+	} else if !riftManaged && !loon && shouldAutoServeJson(a.jsonAutoDetect, a.jsonEnabled, false, userAgent, a.jsonUserAgent) {
 		format = hwidJSONArray
 	}
 	if !a.enforceHwid(c, format) {
@@ -610,7 +643,7 @@ func (a *SUBController) subs(c *gin.Context) {
 		logSubscriptionRoute(userAgent, "clash")
 		return
 	}
-	if !loon && shouldAutoServeJson(a.jsonAutoDetect, a.jsonEnabled, false, userAgent, a.jsonUserAgent) && a.serveJsonBody(c, true, "application/json; charset=utf-8", false) {
+	if (format == hwidJSONArray || (!riftManaged && !loon && shouldAutoServeJson(a.jsonAutoDetect, a.jsonEnabled, false, userAgent, a.jsonUserAgent))) && a.serveJsonBody(c, true, "application/json; charset=utf-8", false) {
 		logSubscriptionRoute(userAgent, "json")
 		return
 	}
@@ -1009,6 +1042,13 @@ func (a *SUBController) loadSubTemplate(themeDir string) (*template.Template, er
 // subJsons handles HTTP requests for JSON subscription configurations. The
 // device limit is enforced on every body route, ?view=raw included (#GHSA-7ww3).
 func (a *SUBController) subJsons(c *gin.Context) {
+	if a.serveRiftSealed(c, hwidJSON) {
+		logSubscriptionRoute(c.GetHeader("User-Agent"), "rift-sealed")
+		return
+	}
+	if _, ok := a.enforceRiftAccessGate(c); !ok {
+		return
+	}
 	if strings.EqualFold(c.Query("view"), "raw") {
 		if !a.enforceHwid(c, hwidJSON) {
 			return
@@ -1082,6 +1122,13 @@ func (a *SUBController) subClashLegacy(c *gin.Context) {
 }
 
 func (a *SUBController) subClash(c *gin.Context, legacy bool) {
+	if a.serveRiftSealed(c, hwidClash) {
+		logSubscriptionRoute(c.GetHeader("User-Agent"), "rift-sealed")
+		return
+	}
+	if _, ok := a.enforceRiftAccessGate(c); !ok {
+		return
+	}
 	if strings.EqualFold(c.Query("view"), "raw") {
 		if !a.enforceHwid(c, hwidClash) {
 			return
@@ -1334,4 +1381,11 @@ func (a *SUBController) ApplyCommonHeaders(
 
 	ApplyHappHeaders(c, a.happConfig, happManaged)
 	ApplyIncyHeaders(c, a.incyConfig, a.incyConfig.AutoDetect && incyClient)
+	if c.Request != nil {
+		if riftCfg, err := a.cachedRiftConfig(c); err == nil && riftCfg.AutoDetect && a.matchRiftUserAgent(c.GetHeader("User-Agent"), riftCfg.UserAgentRegex) {
+			scheme, _, hostWithPort, _ := a.subService.ResolveRequest(c)
+			hostedURL := a.riftHostedConfigURL(scheme, hostWithPort, c.Param("subid"))
+			applyRiftHeaders(c, riftCfg, hostedURL)
+		}
+	}
 }
