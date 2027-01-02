@@ -552,7 +552,9 @@ export default function OutboundFormModal({
                         <Select
                           id="protocol"
                           disabled={protocol === 'openvpn' && (editingOpenVPN || !!initialProtocol)}
-                          options={PROTOCOL_OPTIONS}
+                          options={PROTOCOL_OPTIONS.filter(
+                            (p) => p.value !== 'openvpn' || editingOpenVPN || !!initialProtocol,
+                          )}
                         />
                       </FormField>
 

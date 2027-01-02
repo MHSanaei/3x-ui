@@ -25988,9 +25988,10 @@
                   "enum": [
                     "xray",
                     "tuic",
-                    "node"
+                    "node",
+                    "openvpn"
                   ],
-                  "description": "Present for native TUIC samples and for clients served by managed nodes; omitted Xray samples default to xray."
+                  "description": "Native TUIC and OpenVPN samples, and clients served by managed nodes; omitted Xray samples default to xray."
                 },
                 "clientTrafficIntervalMs": {
                   "type": "integer",
